@@ -6,7 +6,7 @@
 ; Copilot (VS Code, IntelliJ) and Claude Desktop of the installing user. Data lives in %ProgramData%\PromptBackup and survives updates.
 
 #ifndef AppVersion
-  #define AppVersion "1.8.0"
+  #define AppVersion "1.9.0"
 #endif
 ; shown in Settings > Apps; for a signed release use the name on the code-signing certificate (build.ps1 -Publisher)
 #ifndef AppPublisher
