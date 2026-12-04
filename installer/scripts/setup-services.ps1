@@ -1,0 +1,281 @@
+<#
+.SYNOPSIS
+    Sets up (or updates) the two PromptBackup services from an installed copy: its own PostgreSQL ("PromptBackupDB")
+    and the app ("PromptBackup"). Run elevated; PromptBackup-Setup.exe runs it after copying the files.
+
+.DESCRIPTION
+    Program files (AppDir, e.g. C:\Program Files\PromptBackup): jre\, pgsql\, prompt-store.war, service\PromptBackup.exe.
+    Data (DataDir, %ProgramData%\PromptBackup), kept when the program is updated or uninstalled:
+      pgdata\    the database (created on first install: UTF-8, password logins only, listens on 127.0.0.1 only)
+      secrets\   the PostgreSQL superuser password (Administrators and SYSTEM only)
+      .env       the app's settings: the database login (readable by the service account), rewritten on every run,
+                 plus any settings a person adds below it, which updates keep (app-env.ps1)
+      logs\      setup.log, the app's and the database's logs
+      backups\   nightly exports
+    Both services run as NT AUTHORITY\LocalService, start automatically and the app restarts on failure. Re-running is
+    safe: an existing database is kept (its app password is re-applied from .env), the services are re-registered.
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File setup-services.ps1 -AppDir "C:\Program Files\PromptBackup"
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)] [string]$AppDir,
+    [string]$DataDir = (Join-Path $env:ProgramData 'PromptBackup'),
+    [int]$Port = 18080,
+    [int]$DbPort = 18432,
+    # other names only to try an installation next to an existing one
+    [string]$AppService = 'PromptBackup',
+    [string]$DbService = 'PromptBackupDB'
+)
+
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'postgresql-conf.ps1')
+. (Join-Path $PSScriptRoot 'app-env.ps1')
+$DbName = 'promptbackup'
+$DbUser = 'promptbackup'
+$LocalService = '*S-1-5-19'
+$Admins = '*S-1-5-32-544'
+$System = '*S-1-5-18'
+$Users = '*S-1-5-32-545'
+
+$java = Join-Path $AppDir 'jre\bin\java.exe'
+$war = Join-Path $AppDir 'prompt-store.war'
+$pgBin = Join-Path $AppDir 'pgsql\bin'
+$winsw = Join-Path $AppDir 'service\PromptBackup.exe'
+$pgData = Join-Path $DataDir 'pgdata'
+$secrets = Join-Path $DataDir 'secrets'
+$logs = Join-Path $DataDir 'logs'
+$backups = Join-Path $DataDir 'backups'
+$envFile = Join-Path $DataDir '.env'
+$superFile = Join-Path $secrets 'postgres-superuser.txt'
+
+# Windows PowerShell 5.1 turns stderr output of native programs into errors while ErrorActionPreference is Stop.
+function Invoke-Native([string]$What, [scriptblock]$Command, [switch]$AllowFailure) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = @(& $Command 2>&1 | ForEach-Object { "$_" })
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    $output | ForEach-Object { Write-Host "  $_" }
+    if ($code -ne 0 -and -not $AllowFailure) { throw "$What failed (exit $code)" }
+    return $code
+}
+
+function New-Secret {
+    # 160 random bits as 40 hex characters: always the same length, nothing to escape anywhere
+    $bytes = New-Object byte[] 20
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    return -join ($bytes | ForEach-Object { $_.ToString('x2') })
+}
+
+function Write-Utf8([string]$Path, [string]$Text) {
+    [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding $false))
+}
+
+function Test-Port([int]$Number) {
+    $client = New-Object Net.Sockets.TcpClient
+    try {
+        $async = $client.BeginConnect('127.0.0.1', $Number, $null, $null)
+        return $async.AsyncWaitHandle.WaitOne(500) -and $client.Connected
+    } catch {
+        return $false
+    } finally {
+        $client.Close()
+    }
+}
+
+function Assert-PortFree([int]$Number, [string]$What) {
+    $listener = Get-NetTCPConnection -LocalPort $Number -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($listener) {
+        $owner = (Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)" -ErrorAction SilentlyContinue).Name
+        throw "Port $Number (needed for $What) is already used by $owner (PID $($listener.OwningProcess)). Stop that program and run the setup again."
+    }
+}
+
+function Stop-IfRunning([string]$Name) {
+    $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if ($service -and $service.Status -ne 'Stopped') {
+        Write-Host "Stopping $Name"
+        Stop-Service -Name $Name -Force
+        (Get-Service $Name).WaitForStatus('Stopped', '00:01:00')
+    }
+}
+
+function Set-ServiceAccount([string]$Name, [string]$DisplayName, [string]$Description) {
+    # sc.exe handles the built-in, password-less account reliably. --% passes the rest literally (Windows PowerShell
+    # 5.1 would drop the empty password argument), so the values travel in environment variables.
+    $env:PB_SVC = $Name
+    $env:PB_SVC_NAME = $DisplayName
+    Invoke-Native "sc config $Name" {
+        sc.exe --% config %PB_SVC% obj= "NT AUTHORITY\LocalService" password= "" DisplayName= "%PB_SVC_NAME%"
+    } | Out-Null
+    Invoke-Native "sc description $Name" { sc.exe description $Name $Description } | Out-Null
+}
+
+New-Item -ItemType Directory -Force -Path $DataDir, $logs, $backups, $secrets | Out-Null
+Start-Transcript -Path (Join-Path $logs 'setup.log') -Append -Force | Out-Null
+$exitCode = 0
+try {
+    Write-Host "PromptBackup setup $(Get-Date -Format s): program $AppDir, data $DataDir, ports $Port / $DbPort"
+    foreach ($required in $java, $war, (Join-Path $pgBin 'initdb.exe'), (Join-Path $pgBin 'pg_ctl.exe'), $winsw) {
+        if (-not (Test-Path $required)) { throw "Missing $required - the installation is incomplete" }
+    }
+
+    # A PromptBackup service of another kind (e.g. a developer install from the source tree) cannot be taken over.
+    $existing = Get-CimInstance Win32_Service -Filter "Name='$AppService'" -ErrorAction SilentlyContinue
+    if ($existing -and $existing.PathName -notlike "*$winsw*") {
+        throw "A different PromptBackup service is already installed ($($existing.PathName)). Remove it first (windows-service\uninstall.ps1 in its source folder), then run this setup again."
+    }
+
+    Stop-IfRunning $AppService
+
+    # ------------------------------------------------------------------ data folder permissions
+    # Administrators + SYSTEM full control, the service account may change everything but secrets\, users may read logs.
+    Invoke-Native 'icacls (data)' { icacls $DataDir /inheritance:r /grant:r "${Admins}:(OI)(CI)F" "${System}:(OI)(CI)F" "${LocalService}:(OI)(CI)M" /Q } | Out-Null
+    Invoke-Native 'icacls (data, inherit)' { icacls "$DataDir\*" /reset /T /C /Q } | Out-Null
+    Invoke-Native 'icacls (secrets)' { icacls $secrets /inheritance:r /grant:r "${Admins}:(OI)(CI)F" "${System}:(OI)(CI)F" /Q } | Out-Null
+    Invoke-Native 'icacls (logs)' { icacls $logs /grant "${Users}:(OI)(CI)RX" /Q } | Out-Null
+
+    # ------------------------------------------------------------------ database: create once
+    if (-not (Test-Path (Join-Path $pgData 'PG_VERSION'))) {
+        if (Test-Path $pgData) { Remove-Item -Recurse -Force $pgData } # leftovers of a failed first attempt
+        Assert-PortFree $DbPort 'the PromptBackup database'
+        Write-Host 'Creating the database cluster'
+        $superPassword = New-Secret
+        Write-Utf8 $superFile $superPassword
+        # initdb drops administrator rights (restricted token), so it can neither write a folder that only
+        # Administrators may change nor read secrets\: give this account the (empty) data folder and a temporary copy
+        # of the password in its own temp folder.
+        New-Item -ItemType Directory -Force -Path $pgData | Out-Null
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        Invoke-Native 'icacls (pgdata, setup account)' { icacls $pgData /grant "*${me}:(OI)(CI)F" /Q } | Out-Null
+        $pwFile = Join-Path ([IO.Path]::GetTempPath()) "pb-initdb-$([guid]::NewGuid()).txt"
+        Write-Utf8 $pwFile $superPassword
+        try {
+            Invoke-Native 'initdb' { & (Join-Path $pgBin 'initdb.exe') -D $pgData -U postgres "--pwfile=$pwFile" -E UTF8 -A scram-sha-256 } | Out-Null
+        } finally {
+            Remove-Item $pwFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if (-not (Test-Path $superFile)) { throw "The database exists but $superFile is missing - cannot manage it" }
+
+    # Our settings live in a marked block at the end of postgresql.conf (postgresql-conf.ps1), rewritten on every run.
+    $confFile = Join-Path $pgData 'postgresql.conf'
+    $conf = Get-PromptBackupConf (Read-PostgresConf $confFile) $DbPort
+    $confChanged = $conf.Changed
+    if ($confChanged) {
+        if ($null -ne $conf.PreviousPort -and $conf.PreviousPort -ne $DbPort) {
+            Assert-PortFree $DbPort 'the PromptBackup database'
+            Write-Host "Database port: $($conf.PreviousPort) -> $DbPort"
+        }
+        Write-PostgresConf $confFile $conf.Text
+    }
+    Invoke-Native 'icacls (pgdata)' { icacls $pgData /grant "${LocalService}:(OI)(CI)F" /T /C /Q } | Out-Null
+
+    $dbServiceInfo = Get-CimInstance Win32_Service -Filter "Name='$DbService'" -ErrorAction SilentlyContinue
+    if ($dbServiceInfo -and $dbServiceInfo.PathName -notlike "*$pgBin*") {
+        Stop-IfRunning $DbService
+        Invoke-Native 'pg_ctl unregister' { & (Join-Path $pgBin 'pg_ctl.exe') unregister -N $DbService } -AllowFailure | Out-Null
+        $dbServiceInfo = $null
+    }
+    if (-not $dbServiceInfo) {
+        Write-Host "Registering service $DbService"
+        Invoke-Native 'pg_ctl register' { & (Join-Path $pgBin 'pg_ctl.exe') register -N $DbService -D $pgData -S auto -w } | Out-Null
+        Set-ServiceAccount $DbService "$AppService database" 'PostgreSQL for PromptBackup (127.0.0.1 only).'
+    }
+    if ((Get-Service $DbService).Status -ne 'Running') {
+        Write-Host "Starting $DbService"
+        Start-Service -Name $DbService
+    } elseif ($confChanged) {
+        Write-Host "Restarting $DbService (settings changed)"
+        Restart-Service -Name $DbService -Force
+    }
+    $ready = $false
+    for ($i = 0; $i -lt 60 -and -not $ready; $i++) { $ready = Test-Port $DbPort; if (-not $ready) { Start-Sleep -Seconds 1 } }
+    if (-not $ready) { throw "The database did not start on port $DbPort - see $pgData\log" }
+
+    # ------------------------------------------------------------------ the app's role and database (idempotent)
+    $appPassword = $null
+    if (Test-Path $envFile) {
+        $line = Get-Content $envFile | Where-Object { $_ -match '^DB_PASSWORD=' } | Select-Object -First 1
+        if ($line) { $appPassword = $line.Substring('DB_PASSWORD='.Length) }
+    }
+    if (-not $appPassword) { $appPassword = New-Secret }
+    $appFile = Join-Path $secrets 'app.tmp'
+    Write-Utf8 $appFile $appPassword
+    try {
+        Invoke-Native 'setup database' { & $java -jar $war setup database --port $DbPort --superuser postgres --superuser-password-file $superFile --user $DbUser --password-file $appFile --database $DbName } | Out-Null
+    } finally {
+        Remove-Item $appFile -Force -ErrorAction SilentlyContinue
+    }
+    # only the database login is the setup's: settings a person added to .env stay through updates
+    $currentEnv = if (Test-Path $envFile) { [IO.File]::ReadAllText($envFile, [Text.Encoding]::UTF8) } else { '' }
+    Write-Utf8 $envFile (Get-AppEnv $currentEnv ([ordered]@{
+        DB_URL = "jdbc:postgresql://127.0.0.1:$DbPort/$DbName"; DB_USERNAME = $DbUser; DB_PASSWORD = $appPassword }))
+
+    # ------------------------------------------------------------------ the app service (WinSW)
+    Assert-PortFree $Port 'PromptBackup'
+    $xml = @"
+<service>
+  <id>$AppService</id>
+  <name>$AppService</name>
+  <description>PromptBackup: backs up AI chat prompts and answers, notes and search. UI http://localhost:$Port, MCP /mcp and /sse.</description>
+  <executable>$([Security.SecurityElement]::Escape($java))</executable>
+  <arguments>-Xms64m -Xmx512m -jar "$([Security.SecurityElement]::Escape($war))"</arguments>
+  <workingdirectory>$([Security.SecurityElement]::Escape($DataDir))</workingdirectory>
+  <env name="PORT" value="$Port"/>
+  <env name="UI_DIR" value="classpath:/static/"/>
+  <depend>$DbService</depend>
+  <startmode>Automatic</startmode>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <onfailure action="restart" delay="60 sec"/>
+  <resetfailure>1 hour</resetfailure>
+  <stoptimeout>15 sec</stoptimeout>
+  <logpath>$([Security.SecurityElement]::Escape($logs))</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>8</keepFiles>
+  </log>
+</service>
+"@
+    Write-Utf8 ([IO.Path]::ChangeExtension($winsw, '.xml')) $xml
+    if (Get-Service -Name $AppService -ErrorAction SilentlyContinue) {
+        Invoke-Native 'WinSW uninstall' { & $winsw uninstall } -AllowFailure | Out-Null
+        Start-Sleep -Seconds 2
+    }
+    Write-Host "Registering service $AppService"
+    Invoke-Native 'WinSW install' { & $winsw install } | Out-Null
+    Set-ServiceAccount $AppService $AppService "PromptBackup app: http://localhost:$Port (needs $DbService)."
+    Start-Service -Name $AppService
+
+    Write-Host "Waiting for http://127.0.0.1:$Port/actuator/health (the first start creates the tables)"
+    $healthy = $false
+    for ($i = 0; $i -lt 90 -and -not $healthy; $i++) {
+        Start-Sleep -Seconds 2
+        try {
+            $healthy = (Invoke-RestMethod -Uri "http://127.0.0.1:$Port/actuator/health" -TimeoutSec 3).status -eq 'UP'
+        } catch { }
+    }
+    if (-not $healthy) {
+        Get-ChildItem $logs -Filter "$AppService*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime |
+            Select-Object -Last 2 | ForEach-Object { "---- $($_.Name)"; Get-Content $_.FullName -Tail 25 }
+        throw "PromptBackup did not become healthy within 3 minutes - see $logs"
+    }
+    Write-Host "PromptBackup is running: http://localhost:$Port" -ForegroundColor Green
+    # the Chrome extension (loaded from this folder) takes its default server URL from here
+    $extension = Join-Path $AppDir 'chrome-extension'
+    if (Test-Path $extension) {
+        Write-Utf8 (Join-Path $extension 'install-config.json') "{`"serverUrl`": `"http://localhost:$Port`"}`n"
+    }
+} catch {
+    $exitCode = 1
+    Write-Host "SETUP FAILED: $($_.Exception.Message)" -ForegroundColor Red
+} finally {
+    Stop-Transcript | Out-Null
+}
+exit $exitCode

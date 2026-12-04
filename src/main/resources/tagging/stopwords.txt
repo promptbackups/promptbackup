@@ -1,0 +1,39 @@
+# Words that never become fallback tags (com.kvn.promptstore.tagging.TagExtractor): everyday English, and words
+# that turn up in almost every chat about code. Whitespace-separated, lower-case.
+
+a about above across actually add added adding after again against all almost along already also although always am
+among an and another any anybody anyone anything anyway anywhere are aren around as ask asked asking at available away
+back based basically be became because become been before being below best better between both bring but by
+call called can cannot cant case cases certain change changed changes check checked choose clear clearly come comes
+could couldn current currently
+day days define defined did didn different do does doesn doing don done down during
+each easy either else end enough entire especially etc even ever every everything example examples exactly except
+fact few find fine first fix fixed follow following for found from full fully further
+get gets getting give given gives go goes going gone good got great
+had hand happen happens has hasn have haven having he help helps her here hers him his how however
+i idea if important in include included including instead into is isn issue issues it its itself
+just keep kind know known
+last later least less let lets like likely line lines list little long look looking looks lot lots
+made main make makes making many may maybe me mean means might mine more most much must my myself
+name named need needed needs never new next nice no none nor not note nothing now number
+of off often ok okay old on once one ones only onto open or other others otherwise our ours out output over own
+part particular per perhaps place please point possible pretty probably problem problems put
+question questions quick quickly quite
+rather read real really reason related right run running runs
+said same say says second see seem seems seen set sets several shall she should show shown shows side simple simply
+since small so some something sometimes soon sort specific start started step steps still such suggest suppose sure
+take taken tell than thank thanks that the their theirs them then there these they thing things think this those
+though three through thus time times to today together too top total try trying turn two type types
+under understand unless until up update updated upon us use used useful uses using usually
+value values various very via
+want wants was wasn way ways we well went were weren what whatever when where whether which while who whole whom whose
+why will with within without won work worked working works would wouldn write writing written wrong
+yes yet you your yours yourself
+
+# chat about code
+able answer answers api app apps approach code codes command commands config configuration content create created
+creates creating data default details doc docs document documentation error errors explain file files fixes function
+functions get implement implementation import info information input instance item items method methods mode module
+object objects option options output page pages parameter parameters print project result results return returns
+sample script service services setting settings setup snippet solution source support system test tests text tool
+tools true false null user users version versions view

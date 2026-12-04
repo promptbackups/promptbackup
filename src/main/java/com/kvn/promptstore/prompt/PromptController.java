@@ -1,0 +1,131 @@
+package com.kvn.promptstore.prompt;
+
+import java.util.List;
+import java.util.Map;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+import com.kvn.promptstore.search.PageDto;
+import com.kvn.promptstore.search.PageResult;
+import com.kvn.promptstore.search.SearchCriteria;
+
+@RestController
+@RequestMapping("/api/prompts")
+class PromptController {
+
+    private final PromptService service;
+
+    PromptController(PromptService service) {
+        this.service = service;
+    }
+
+    /** Idempotent backup: 201 when stored, 200 when the identical exchange already exists in the workspace. */
+    @PostMapping
+    ResponseEntity<BackupResult> backup(@RequestBody PromptInput input) {
+        BackupResult result = service.backup(input);
+        return ResponseEntity.status(result.duplicate() ? HttpStatus.OK : HttpStatus.CREATED).body(result);
+    }
+
+    /** Atomic bulk import: every item is validated first; reports received / created / duplicates. */
+    @PostMapping("/bulk")
+    PromptService.BulkImportResult bulkImport(@RequestBody BulkImportRequest request) {
+        return service.bulkImport(request.items());
+    }
+
+    /** Plain listing, newest first (Spring-Page-shaped JSON; size 1..200). */
+    @GetMapping
+    PageDto<PromptSummary> list(@RequestParam(required = false) Long workspaceId,
+            @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
+        return service.list(workspaceId, page, size);
+    }
+
+    @GetMapping("/{id}")
+    PromptEntry get(@PathVariable long id) {
+        return service.get(id);
+    }
+
+    @PutMapping("/{id}")
+    PromptEntry update(@PathVariable long id, @RequestBody PromptInput input) {
+        return service.update(id, input);
+    }
+
+    @DeleteMapping("/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void delete(@PathVariable long id) {
+        service.delete(id);
+    }
+
+    /** The exchange's conversation (or session) in the order it was asked, so its follow-up questions are a click away. */
+    @GetMapping("/{id}/thread")
+    ThreadView thread(@PathVariable long id) {
+        return service.thread(id);
+    }
+
+    /** Earlier answers to similar questions, most alike first ({@code limit} 1..20, default 5). */
+    @GetMapping("/{id}/related")
+    List<PromptSummary> related(@PathVariable long id, @RequestParam(defaultValue = "5") int limit) {
+        return service.related(id, limit);
+    }
+
+    /** Stars the exchange (starring again keeps the first time); returns when it was starred. */
+    @PutMapping("/{id}/star")
+    StarState star(@PathVariable long id) {
+        return new StarState(id, service.star(id));
+    }
+
+    @DeleteMapping("/{id}/star")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void unstar(@PathVariable long id) {
+        service.unstar(id);
+    }
+
+    @PostMapping("/bulk-delete")
+    Map<String, Integer> bulkDelete(@RequestBody BulkDeleteRequest request) {
+        return Map.of("deleted", service.bulkDelete(request.ids()));
+    }
+
+    /**
+     * Search. {@code mode}: fulltext (default; "phrase", -exclude, OR, ^literal, -^literal) | fuzzy | exact | regex.
+     * {@code scope}: all | prompt | response. {@code sort}: auto | relevance | newest | oldest.
+     * {@code tags} / repeated {@code tag}: all must match. {@code field} is an alias of {@code scope}.
+     * {@code from}/{@code to}: yyyy-MM-dd (whole days, inclusive) or ISO-8601. {@code starred=true}: only starred
+     * exchanges. Size 1..200.
+     */
+    @GetMapping("/search")
+    PageResult<PromptSummary> search(@RequestParam(required = false) String q,
+            @RequestParam(required = false) String mode, @RequestParam(required = false) String scope,
+            @RequestParam(required = false) String field, @RequestParam(required = false) String sort,
+            @RequestParam(required = false) Long workspaceId, @RequestParam(required = false) String model,
+            @RequestParam(required = false) List<String> tags, @RequestParam(required = false) List<String> tag,
+            @RequestParam(required = false) String from, @RequestParam(required = false) String to,
+            @RequestParam(required = false) Integer page, @RequestParam(required = false) Integer size,
+            @RequestParam(required = false) Boolean starred) {
+        List<String> allTags = tags == null ? tag : tag == null ? tags
+                : java.util.stream.Stream.concat(tags.stream(), tag.stream()).toList();
+        return service.search(SearchCriteria.fromRequest(q, mode, scope != null ? scope : field, sort, workspaceId, model,
+                allTags, from, to, page, size, starred));
+    }
+
+    @GetMapping("/facets")
+    Facets facets(@RequestParam(required = false) Long workspaceId) {
+        return service.facets(workspaceId);
+    }
+
+    record StarState(long id, java.time.Instant starredAt) {
+    }
+
+    record BulkDeleteRequest(List<Long> ids) {
+    }
+
+    record BulkImportRequest(List<PromptInput> items) {
+    }
+}

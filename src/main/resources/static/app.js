@@ -1,0 +1,3345 @@
+// Prompt Backup UI — one dependency-free ES module. Spec: index.html loads only styles.css, markdown.js and app.js.
+// Sections: rendering helpers · REST client · PDF export · app (state, sidebar, search, results, dialogs, start-up).
+// Markdown is rendered by markdown.js (globalThis.PromptBackupMarkdown). Under Node (scripts/test-markdown.js) the DOM
+// start-up is skipped and the pure helpers are exported.
+
+// =============================================================================== rendering helpers
+
+const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, c => ESC[c]);
+}
+
+/** Markdown → HTML through markdown.js (spec renderer: escapes everything, fixed tag set, safe links only). */
+function markdown(md) {
+    const renderer = globalThis.PromptBackupMarkdown;
+    return renderer ? renderer.renderMarkdown(md ?? '') : `<pre class="raw">${escapeHtml(md ?? '')}</pre>`;
+}
+
+/**
+ * Server snippets are plain text with [[HL]]…[[/HL]] markers: escape everything first, then turn balanced marker
+ * pairs into <mark>. Text can never become markup, and stray markers stay visible as text.
+ */
+function snippetHtml(snippet) {
+    return escapeHtml(snippet ?? '').replace(/\[\[HL\]\]([\s\S]*?)\[\[\/HL\]\]/g, '<mark>$1</mark>');
+}
+
+/** "11/21/2026, 2:10:45 PM" — same format as the reference UI. */
+function formatDate(iso) {
+    if (!iso) return '';
+    return new Date(iso).toLocaleString('en-US');
+}
+
+/** "0 30 2 * * *" → "every night at 02:30"; "-" → "off"; anything fancier is shown as the cron expression. */
+function describeSchedule(cron) {
+    const text = (cron ?? '').trim();
+    if (text === '-' || text === '') return 'off';
+    const m = /^0 (\d{1,2}) (\d{1,2}) \* \* \*$/.exec(text);
+    if (!m) return `cron ${text}`;
+    const hour = Number(m[2]);
+    const time = `${String(hour).padStart(2, '0')}:${m[1].padStart(2, '0')}`;
+    return hour < 6 || hour >= 22 ? `every night at ${time}` : `every day at ${time}`;
+}
+
+function formatBytes(n) {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+/** "21 backups, 230.0 MB in total": backups are never deleted automatically, so the folder only grows. */
+function backupTotal(files) {
+    const bytes = formatBytes(files.reduce((sum, f) => sum + f.size, 0));
+    return files.length === 1 ? `1 backup, ${bytes}` : `${plural(files.length, 'backup')}, ${bytes} in total`;
+}
+
+function plural(n, word, many = `${word}s`) {
+    return `${n.toLocaleString('en-US')} ${n === 1 ? word : many}`;
+}
+
+/**
+ * Terms worth highlighting for the current query and mode. Full-text terms get a light suffix strip so
+ * "retries" also marks "retry" (Postgres matched them through stemming).
+ */
+function highlightPattern(q, mode) {
+    const text = (q ?? '').trim();
+    if (!text) return null;
+    const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // Regex hits are marked by the server's time-bounded snippets; running a user regex here could freeze the tab.
+    if (mode === 'regex') return null;
+    if (mode === 'exact') return new RegExp(escapeRe(text), 'gi');
+    const terms = [];
+    const re = /(-?)\^"([^"]*)"?|(-?)\^(\S+)|(-?)"([^"]*)"?|(\S+)/g;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+        if (m[2] !== undefined && !m[1]) terms.push(escapeRe(m[2]));
+        else if (m[4] !== undefined && !m[3]) terms.push(escapeRe(m[4]));
+        else if (m[6] !== undefined && !m[5]) terms.push(escapeRe(m[6]));
+        else if (m[7] !== undefined) {
+            const word = m[7];
+            if (word.startsWith('-') || /^(or|and|not)$/i.test(word)) continue;
+            const clean = word.replace(/[^\p{L}\p{N}_@.#-]/gu, '');
+            if (clean.length < 2) continue;
+            const stem = mode === 'fuzzy' ? clean : clean.replace(/(ies|es|s|ing|ed)$/i, '');
+            terms.push(`${escapeRe(stem.length >= 3 ? stem : clean)}[\\p{L}\\p{N}_]*`);
+        }
+    }
+    const usable = terms.filter(t => t.length > 0);
+    if (!usable.length) return null;
+    return new RegExp(`(${usable.join('|')})`, 'giu');
+}
+
+/** Wraps matches of {@code pattern} inside text nodes of {@code root} in <mark> (never touches markup). */
+function highlight(root, pattern) {
+    if (!root || !pattern) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+        acceptNode: node => node.parentElement && node.parentElement.closest('mark')
+            ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    });
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    for (const node of nodes) {
+        const text = node.nodeValue;
+        pattern.lastIndex = 0;
+        if (!pattern.test(text)) continue;
+        pattern.lastIndex = 0;
+        const frag = document.createDocumentFragment();
+        let last = 0;
+        let m;
+        while ((m = pattern.exec(text)) !== null) {
+            if (m[0].length === 0) {
+                pattern.lastIndex++;
+                continue;
+            }
+            frag.append(text.slice(last, m.index));
+            const mark = document.createElement('mark');
+            mark.textContent = m[0];
+            frag.append(mark);
+            last = m.index + m[0].length;
+        }
+        frag.append(text.slice(last));
+        node.replaceWith(frag);
+    }
+}
+
+/** Adds a "Copy" button to every code block inside root. */
+function addCopyButtons(root, onCopied) {
+    root.querySelectorAll('pre').forEach(pre => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'copy-code';
+        button.textContent = 'Copy';
+        button.addEventListener('click', () => {
+            const code = pre.querySelector('code') ?? pre;
+            navigator.clipboard.writeText(code.innerText).then(() => onCopied?.());
+        });
+        pre.append(button);
+    });
+}
+
+/**
+ * Textareas normalise line endings to LF. When the original text used CRLF consistently, give the edited text CRLF
+ * again so a partial edit doesn't silently rewrite every line ending of a verbatim backup.
+ */
+function restoreLineEndings(original, edited) {
+    const text = original ?? '';
+    const crlf = (text.match(/\r\n/g) || []).length;
+    const lf = (text.match(/\n/g) || []).length;
+    if (crlf > 0 && crlf === lf) {
+        return edited.replace(/\r?\n/g, '\r\n');
+    }
+    return edited;
+}
+
+/** The one icon the UI draws: the filled folder of the reference screenshot's notes list (decorative). */
+const ICONS = {
+    folder: '<svg class="icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" '
+        + 'd="M3.5 5.5A1.5 1.5 0 0 1 5 4h4.4c.5 0 .9.2 1.2.6L11.8 6H19a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5Z"/>'
+        + '<path fill="#fff" fill-opacity=".22" d="M3.5 8.5h17V10h-17Z"/></svg>',
+    star: '<svg class="icon star-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">'
+        + '<path d="M12 2.5l2.85 6.1 6.65.7-4.9 4.6 1.4 6.6L12 17.2l-6 3.3 1.4-6.6-4.9-4.6 6.65-.7z"/></svg>',
+    search: '<svg class="icon search-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<circle cx="10.5" cy="10.5" r="6.25" fill="none" stroke="currentColor" stroke-width="2.4"/>'
+        + '<path d="M15.2 15.2l5 5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>',
+    code: '<svg class="icon code-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<path d="M8.5 6.5 3 12l5.5 5.5M15.5 6.5 21 12l-5.5 5.5" fill="none" stroke="currentColor" stroke-width="2.6" '
+        + 'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    // keys and passwords: a key
+    key: '<svg class="icon key-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<circle cx="8" cy="15.5" r="4.3" fill="none" stroke="currentColor" stroke-width="2.4"/>'
+        + '<path d="M11.2 12.3 19.5 4M16 7.5l2.6 2.6M13.7 9.8l2 2" fill="none" stroke="currentColor" stroke-width="2.4" '
+        + 'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    // prompt templates: curly braces, as in their {{fields}}
+    template: '<svg class="icon template-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<path d="M9 4C7 4 6.5 5 6.5 7v2.2c0 1.3-.7 2.3-2.5 2.8 1.8.5 2.5 1.5 2.5 2.8V17c0 2 .5 3 2.5 3M15 4c2 0 2.5 1 '
+        + '2.5 3v2.2c0 1.3.7 2.3 2.5 2.8-1.8.5-2.5 1.5-2.5 2.8V17c0 2-.5 3-2.5 3" fill="none" stroke="currentColor" '
+        + 'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    // the popup's full-screen toggle: corners pointing out, then in
+    expand: '<svg class="icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5'
+        + 'M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" '
+        + 'stroke-linejoin="round"/></svg>',
+    shrink: '<svg class="icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M9 4v5H4M20 9h-5V4'
+        + 'M15 20v-5h5M4 15h5v5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" '
+        + 'stroke-linejoin="round"/></svg>',
+};
+
+/** How the code library names languages (the server keeps one lower-case id per language). */
+const LANGUAGE_NAMES = {
+    text: 'Plain text', shell: 'Shell', powershell: 'PowerShell', batch: 'Batch', javascript: 'JavaScript',
+    typescript: 'TypeScript', python: 'Python', java: 'Java', kotlin: 'Kotlin', scala: 'Scala', groovy: 'Groovy',
+    csharp: 'C#', cpp: 'C++', c: 'C', go: 'Go', rust: 'Rust', ruby: 'Ruby', php: 'PHP', swift: 'Swift', dart: 'Dart',
+    sql: 'SQL', json: 'JSON', yaml: 'YAML', toml: 'TOML', ini: 'INI', xml: 'XML', html: 'HTML', css: 'CSS',
+    scss: 'SCSS', markdown: 'Markdown', diff: 'Diff', dockerfile: 'Dockerfile', makefile: 'Makefile',
+    terraform: 'Terraform', hcl: 'HCL', graphql: 'GraphQL', properties: 'Properties', regex: 'Regex',
+};
+
+function languageName(id) {
+    if (!id) return LANGUAGE_NAMES.text;
+    return LANGUAGE_NAMES[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
+}
+
+/** The result line of the code library, e.g. "3 Python blocks in shop matching “docker” · 12 ms". */
+function codeStats({ total, q = '', language = '', workspace = '', tookMs, pending = 0 }) {
+    const what = language ? `${total} ${languageName(language)} ${total === 1 ? 'block' : 'blocks'}`
+        : plural(total, 'code block');
+    const parts = [what + (workspace ? ` in ${workspace}` : '') + (q.trim() ? ` matching “${q.trim()}”` : ''),
+        `${tookMs} ms`];
+    if (pending > 0) parts.push(`still reading ${plural(pending, 'older answer')}`);
+    return parts.join(' · ');
+}
+
+/** What a search for {@code q} marks in the code: each word or "phrase", as typed, ignoring case. */
+function codePattern(q) {
+    const terms = [];
+    const re = /"([^"]*)"|(\S+)/g;
+    let m;
+    while ((m = re.exec(q ?? '')) !== null) {
+        const term = m[1] ?? m[2];
+        if (term.trim()) terms.push(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    }
+    return terms.length ? new RegExp(`(${terms.join('|')})`, 'gi') : null;
+}
+
+// ===================================================================================== REST client
+
+class ApiError extends Error {
+    constructor(message, status) {
+        super(message);
+        this.status = status;
+    }
+}
+
+const UNREACHABLE = "Can't reach PromptBackup. Check that the PromptBackup service is running, then try again.";
+
+/** Messages for errors that arrive without one (a proxy, the web server itself, or a crash before the app answered). */
+const STATUS_MESSAGES = {
+    400: 'PromptBackup could not accept this request; it may be too long. Shorten it and try again.',
+    403: 'PromptBackup refused this request. Open PromptBackup from this computer (http://localhost) and try again.',
+    404: "That item doesn't exist any more; it may have been deleted. Refresh the page.",
+    413: 'This is too large for PromptBackup to accept.',
+    500: "PromptBackup ran into an unexpected problem and could not finish this. Try again; if it keeps happening, the app's log has the details.",
+    502: UNREACHABLE,
+    503: "PromptBackup's database is not reachable right now. Try again in a moment.",
+    504: UNREACHABLE,
+};
+
+/** The server's own message when it sent one, else a plain sentence for the status. */
+function problemMessage(data, status) {
+    const own = data && typeof data === 'object' ? data.detail || data.title : null;
+    return own || STATUS_MESSAGES[status] || `PromptBackup could not finish this (error ${status}). Try again.`;
+}
+
+async function request(method, url, body) {
+    let res;
+    try {
+        res = await fetch(url, {
+            method,
+            headers: body === undefined ? { Accept: 'application/json' }
+                : { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: body === undefined ? undefined : JSON.stringify(body),
+        });
+    } catch (e) {
+        throw new ApiError(UNREACHABLE, 0);
+    }
+    if (res.status === 204) {
+        return null;
+    }
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+        throw new ApiError(problemMessage(data, res.status), res.status);
+    }
+    return data;
+}
+
+function query(params) {
+    const qs = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+        if (value === undefined || value === null || value === '') continue;
+        if (Array.isArray(value)) {
+            value.forEach(v => qs.append(key, v));
+        } else {
+            qs.append(key, value);
+        }
+    }
+    return qs.toString();
+}
+
+const api = {
+    workspaces: () => request('GET', '/api/workspaces'),
+    createWorkspace: body => request('POST', '/api/workspaces', body),
+    updateWorkspace: (id, body) => request('PUT', `/api/workspaces/${id}`, body),
+    deleteWorkspace: id => request('DELETE', `/api/workspaces/${id}`),
+
+    searchPrompts: params => request('GET', `/api/prompts/search?${query(params)}`),
+    promptFacets: workspaceId => request('GET', `/api/prompts/facets?${query({ workspaceId })}`),
+    getPrompt: id => request('GET', `/api/prompts/${id}`),
+    relatedPrompts: id => request('GET', `/api/prompts/${id}/related?limit=5`),
+    promptThread: id => request('GET', `/api/prompts/${id}/thread`),
+    createPrompt: body => request('POST', '/api/prompts', body),
+    updatePrompt: (id, body) => request('PUT', `/api/prompts/${id}`, body),
+    deletePrompt: id => request('DELETE', `/api/prompts/${id}`),
+    bulkDeletePrompts: ids => request('POST', '/api/prompts/bulk-delete', { ids }),
+    promotePrompt: (id, body) => request('POST', `/api/prompts/${id}/promote`, body),
+    starPrompt: id => request('PUT', `/api/prompts/${id}/star`),
+    unstarPrompt: id => request('DELETE', `/api/prompts/${id}/star`),
+
+    searchCode: params => request('GET', `/api/code?${query(params)}`),
+    getCode: id => request('GET', `/api/code/${id}`),
+
+    savedSearches: () => request('GET', '/api/saved-searches'),
+    createSavedSearch: body => request('POST', '/api/saved-searches', body),
+    renameSavedSearch: (id, name) => request('PUT', `/api/saved-searches/${id}`, { name }),
+    deleteSavedSearch: id => request('DELETE', `/api/saved-searches/${id}`),
+
+    templates: () => request('GET', '/api/templates'),
+    createTemplate: body => request('POST', '/api/templates', body),
+    updateTemplate: (id, body) => request('PUT', `/api/templates/${id}`, body),
+    deleteTemplate: id => request('DELETE', `/api/templates/${id}`),
+
+    secrets: () => request('GET', '/api/secrets'),
+    secretSummary: () => request('GET', '/api/secrets/summary'),
+    redactSecrets: ids => request('POST', '/api/secrets/redact', { ids }),
+    ignoreSecret: id => request('POST', `/api/secrets/${id}/ignore`),
+    unignoreSecret: id => request('DELETE', `/api/secrets/${id}/ignore`),
+
+    notebooks: workspaceId => request('GET', `/api/notebooks?${query({ workspaceId })}`),
+    createNotebook: body => request('POST', '/api/notebooks', body),
+    renameNotebook: (id, name) => request('PUT', `/api/notebooks/${id}`, { name }),
+    deleteNotebook: id => request('DELETE', `/api/notebooks/${id}`),
+
+    searchNotes: params => request('GET', `/api/notes/search?${query(params)}`),
+    noteFacets: workspaceId => request('GET', `/api/notes/facets?${query({ workspaceId })}`),
+    getNote: id => request('GET', `/api/notes/${id}`),
+    createNote: body => request('POST', '/api/notes', body),
+    updateNote: (id, body) => request('PUT', `/api/notes/${id}`, body),
+    deleteNote: id => request('DELETE', `/api/notes/${id}`),
+    bulkDeleteNotes: ids => request('POST', '/api/notes/bulk-delete', { ids }),
+
+    backupFiles: () => request('GET', '/api/backup/files'),
+    runBackup: () => request('POST', '/api/backup/run'),
+    restoreBackup: name => request('POST', `/api/backup/files/${encodeURIComponent(name)}/restore`),
+    deleteBackup: name => request('DELETE', `/api/backup/files/${encodeURIComponent(name)}`),
+    importBackup: file => upload('/api/backup/import', file),
+    importChats: (file, workspace) => upload(`/api/import/chats?${query({ workspace })}`, file),
+};
+
+/** POSTs a file as the raw request body (exports are gzip or JSON). */
+async function upload(url, file) {
+    let res;
+    try {
+        res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': file.type || 'application/octet-stream', Accept: 'application/json' },
+            body: file,
+        });
+    } catch (e) {
+        throw new ApiError(UNREACHABLE, 0);
+    }
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+        throw new ApiError(problemMessage(data, res.status), res.status);
+    }
+    return data;
+}
+
+// ====================================================================================== PDF export
+
+// PDF export via the browser's "Save as PDF": build a clean, self-contained print document and print it from a hidden,
+// sandboxed iframe (no scripts run inside it). buildPrintDocument is pure so it can be tested in Node.
+
+const PRINT_CSS = `
+@page { margin: 16mm; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #fff; color: #1d2b27; }
+body { font: 11pt/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+.item.page-break { break-before: page; page-break-before: always; }
+.item-head { border-bottom: 2px solid #00796b; padding-bottom: 8px; margin-bottom: 14px; }
+.brand { color: #00796b; font-size: 9pt; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; }
+h1 { font-size: 15pt; margin: 4px 0 4px; line-height: 1.3; }
+h1 .id { color: #6a7a75; font-weight: 400; font-size: 11pt; }
+.meta { color: #55655f; font-size: 9.5pt; }
+.tags { margin-top: 6px; }
+.chip { display: inline-block; border: 1px solid #c9d5d1; border-radius: 10px; padding: 0 7px; margin: 0 4px 2px 0;
+        font-size: 8.5pt; color: #44544f; }
+h2 { font-size: 9pt; letter-spacing: .8px; text-transform: uppercase; color: #4d5d58; margin: 16px 0 6px; }
+pre.prompt { margin: 0; padding: 8px 10px; border: 1px solid #dde5e2; border-radius: 4px; white-space: pre-wrap;
+             overflow-wrap: anywhere; font: inherit; }
+.md { overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md h1, .md h2, .md h3, .md h4 { text-transform: none; letter-spacing: 0; color: #22332e; margin: 12px 0 6px; }
+.md h1 { font-size: 14pt; } .md h2 { font-size: 13pt; border-bottom: 1px solid #c9d5d1; padding-bottom: 3px; }
+.md h3 { font-size: 12pt; } .md h4 { font-size: 11pt; }
+.md p { margin: 0 0 8px; }
+.md ul, .md ol { margin: 0 0 8px; padding-left: 22px; }
+.md a { color: #00695c; }
+.md code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 9.5pt;
+           background: #f2f6f5; padding: 0 3px; border-radius: 3px; }
+.md pre { background: #f6f8f8; border: 1px solid #dde5e2; border-radius: 4px; padding: 8px 10px; white-space: pre-wrap;
+          overflow-wrap: anywhere; break-inside: avoid-page; }
+.md pre code { background: none; padding: 0; }
+.md table { border-collapse: collapse; margin: 8px 0; break-inside: avoid-page; }
+.md th, .md td { border: 1px solid #c9d5d1; padding: 3px 7px; text-align: left; font-size: 10pt; }
+.md th { background: #f2f6f5; }
+.md blockquote { margin: 8px 0; padding: 0 10px; border-left: 3px solid #c9d5d1; color: #55655f; }
+.md img { max-width: 100%; }
+`;
+
+function localDate(date) {
+    const pad = n => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function printChips(tags) {
+    return (tags ?? []).map(t => `<span class="chip">${escapeHtml(t)}</span>`).join('');
+}
+
+function printMeta(...parts) {
+    return parts.filter(Boolean).map(escapeHtml).join(' · ');
+}
+
+function itemTitle(item) {
+    return item.kind === 'note' ? item.title : `Prompt #${item.id}`;
+}
+
+function promptItem(item, renderMarkdown) {
+    return `
+        <header class="item-head">
+            <div class="brand">PromptBackup</div>
+            <h1>${escapeHtml(item.workspace)} <span class="id">· Prompt #${escapeHtml(item.id)}</span></h1>
+            <div class="meta">${printMeta(formatDate(item.createdAt), item.model, item.source)}</div>
+            ${item.tags?.length ? `<div class="tags">${printChips(item.tags)}</div>` : ''}
+        </header>
+        <section><h2>Prompt</h2><pre class="prompt">${escapeHtml(item.prompt)}</pre></section>
+        <section><h2>Response</h2><div class="md">${item.response ? renderMarkdown(item.response) : '<p><em>No response stored</em></p>'}</div></section>`;
+}
+
+function noteItem(item, renderMarkdown) {
+    return `
+        <header class="item-head">
+            <div class="brand">PromptBackup · ${escapeHtml(item.workspace)} › ${escapeHtml(item.notebook)}</div>
+            <h1>${escapeHtml(item.title)} <span class="id">· Note #${escapeHtml(item.id)}</span></h1>
+            <div class="meta">${printMeta(`updated ${formatDate(item.updatedAt)}`, item.model, item.source)}</div>
+            ${item.tags?.length ? `<div class="tags">${printChips(item.tags)}</div>` : ''}
+        </header>
+        <section><div class="md">${renderMarkdown(item.content ?? '')}</div></section>
+        ${item.sourcePrompt != null ? `<section><h2>Source prompt</h2><pre class="prompt">${escapeHtml(item.sourcePrompt)}</pre></section>` : ''}`;
+}
+
+/**
+ * Stored attachments on paper: images load before printing (no lazy loading, the iframe's load event waits for them);
+ * a video or audio player cannot be printed, so it becomes a link to the file.
+ */
+function printableMedia(html) {
+    return html.replaceAll(' loading="lazy"', '').replace(
+        /<(video|audio) controls preload="metadata" src="([^"]*)"(?: aria-label="([^"]*)")?[^>]*><\/\1>/g,
+        (m, kind, src, label) => `<a href="${src}">${kind === 'video' ? 'Video' : 'Audio'}: ${label || src.split('/').pop()}</a>`);
+}
+
+/**
+ * Self-contained HTML for printing. items: full prompt entries ({kind:'prompt', id, workspace, prompt, response, ...})
+ * or notes ({kind:'note', id, workspace, notebook, title, content, sourcePrompt, ...}). renderMarkdown must return
+ * sanitised HTML. The <title> becomes the suggested PDF file name.
+ */
+function buildPrintDocument(items, { renderMarkdown: render, now = new Date() }) {
+    if (!items || items.length === 0) {
+        throw new Error('Nothing to export');
+    }
+    const renderMarkdown = md => printableMedia(render(md));
+    const title = items.length === 1
+        ? `PromptBackup – ${items[0].workspace} – ${itemTitle(items[0])}`
+        : `PromptBackup export – ${items.length} items – ${localDate(now)}`;
+    const body = items.map((item, i) => `<article class="item${i > 0 ? ' page-break' : ''}">`
+        + (item.kind === 'note' ? noteItem(item, renderMarkdown) : promptItem(item, renderMarkdown))
+        + '</article>').join('\n');
+    return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>`
+        + `<style>${PRINT_CSS}</style></head><body>${body}</body></html>`;
+}
+
+/** Prints the document from a hidden, script-less iframe; the browser's dialog offers "Save as PDF". */
+function printHtml(html) {
+    const frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', 'allow-same-origin allow-modals');
+    frame.setAttribute('aria-hidden', 'true');
+    frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+    const cleanup = () => setTimeout(() => frame.remove(), 1000);
+    frame.addEventListener('load', () => {
+        const win = frame.contentWindow;
+        win.addEventListener('afterprint', cleanup, { once: true });
+        win.focus();
+        win.print();
+        setTimeout(() => frame.remove(), 120_000); // safety net if afterprint never fires
+    }, { once: true });
+    frame.srcdoc = html;
+    document.body.append(frame);
+}
+
+// ============================================================================================= app
+
+const $ = selector => document.querySelector(selector);
+const PAGE_SIZE = 20;
+const PLACEHOLDER = {
+    prompts: 'Search prompts & responses...  e.g.  kafka retry  "dead letter"  -spring  ^@Transactional',
+    notes: 'Search notes…  e.g.  code location  "dead letter"  -draft',
+    code: 'Search inside code…  e.g.  docker run   useEffect   "ON CONFLICT"',
+};
+/** Lines a code block shows before "Show all". */
+const CODE_PREVIEW_LINES = 14;
+
+const state = {
+    view: 'prompts',        // 'prompts' | 'notes' | 'code' (the code blocks of the answers)
+    language: '',           // code view: one language, '' for any
+    workspaceId: null,      // selected workspace id or null for all
+    notebookId: null,       // notes view: selected notebook
+    notebooks: [],          // notes view: notebooks of the selected workspace
+    q: '', mode: 'fulltext', scope: 'all', sort: 'auto',
+    model: '', tags: [], from: '', to: '',
+    starred: false,         // prompts view: only starred answers
+    page: 0,
+    workspaces: [],
+    savedSearches: [],      // sidebar "Saved searches", sorted by name
+    templates: [],          // sidebar "Templates" (prompts to reuse), sorted by name
+    secrets: null,          // sidebar "Keys and passwords": { count, answers, pending } or null before the first look
+    facets: { models: [], tags: [] },
+    result: null,
+    selected: new Set(),
+    seq: 0,
+};
+
+const el = typeof document === 'undefined' ? {} : {
+    form: $('#search-form'), q: $('#q'), mode: $('#mode'), scope: $('#scope'), sort: $('#sort'),
+    addBtn: $('#add-btn'), workspaceList: $('#workspace-list'), notesList: $('#notes-list'),
+    savedSection: $('#saved-section'), savedList: $('#saved-list'), saveSearch: $('#save-search'),
+    addWorkspace: $('#add-workspace'), addNote: $('#add-note'),
+    templatesList: $('#templates-list'), templatesHint: $('#templates-hint'), addTemplate: $('#add-template'),
+    model: $('#model-filter'), modelLabel: $('#model-label'), tagFilter: $('#tag-filter'), tagsLabel: $('#tags-label'),
+    languageFilter: $('#language-filter'), languageLabel: $('#language-label'),
+    from: $('#from-filter'), to: $('#to-filter'), clear: $('#clear-filters'),
+    starred: $('#starred-filter'), starredLabel: $('#starred-label'),
+    stats: $('#result-stats'), bulk: $('#bulk-controls'), selectPage: $('#select-page'),
+    deleteSelected: $('#delete-selected'), exportSelected: $('#export-selected'), results: $('#results'),
+    continueSelected: $('#continue-selected'),
+    pager: $('#pager'),
+    modal: $('#modal'), modalBox: $('#modal'), modalTitle: $('#modal-title'), modalBody: $('#modal-body'),
+    modalFoot: $('#modal-foot'), modalClose: $('#modal-close'), modalFull: $('#modal-full'), toasts: $('#toasts'),
+    datalist: $('#workspace-names'),
+    banner: $('#db-banner'),
+    sideFooter: $('#side-footer'),
+};
+
+// ---------------------------------------------------------------- utilities
+
+function toast(message, type = 'info') {
+    const node = document.createElement('div');
+    node.className = `toast${type === 'error' ? ' error' : ''}`;
+    node.setAttribute('role', type === 'error' ? 'alert' : 'status');
+    node.textContent = message;
+    el.toasts.append(node);
+    setTimeout(() => node.remove(), 3500);
+}
+
+function debounce(fn, ms) {
+    let timer;
+    return (...args) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => fn(...args), ms);
+    };
+}
+
+function button(label, className, onClick, attrs = {}, icon = null) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = className;
+    if (icon) {
+        b.innerHTML = `${ICONS[icon]}<span class="label"></span>`;
+        b.lastChild.textContent = label;
+    } else {
+        b.textContent = label;
+    }
+    Object.entries(attrs).forEach(([k, v]) => b.setAttribute(k, v));
+    b.addEventListener('click', onClick);
+    return b;
+}
+
+function workspaceName(id) {
+    return state.workspaces.find(w => w.id === id)?.name ?? '';
+}
+
+function parseTags(text) {
+    return text.split(',').map(t => t.trim()).filter(Boolean);
+}
+
+/**
+ * Textareas normalise CRLF to LF: only send text the user actually changed so stored text stays verbatim, and give
+ * edited CRLF text its CRLF line endings back.
+ */
+function changed(original, edited) {
+    return (original ?? '').replace(/\r\n?/g, '\n') === edited ? null : restoreLineEndings(original, edited);
+}
+
+// ---------------------------------------------------------------- URL state
+
+function readUrl() {
+    const p = new URLSearchParams(location.search);
+    state.view = ['notes', 'code'].includes(p.get('view')) ? p.get('view') : 'prompts';
+    state.language = state.view === 'code' ? p.get('lang') ?? '' : '';
+    state.workspaceId = p.get('ws') ? Number(p.get('ws')) : null;
+    state.notebookId = p.get('nb') ? Number(p.get('nb')) : null;
+    state.q = p.get('q') ?? '';
+    state.mode = p.get('mode') ?? 'fulltext';
+    state.scope = p.get('scope') ?? 'all';
+    state.sort = p.get('sort') ?? 'auto';
+    state.model = p.get('model') ?? '';
+    state.tags = p.get('tags') ? p.get('tags').split(',').filter(Boolean) : [];
+    state.from = p.get('from') ?? '';
+    state.to = p.get('to') ?? '';
+    state.starred = p.get('starred') === '1';
+    state.page = Math.max(0, Number(p.get('page') ?? 1) - 1) || 0;
+}
+
+function writeUrl() {
+    const p = new URLSearchParams();
+    const code = state.view === 'code'; // searches inside code: no mode, field, sort, model or tags
+    if (state.view !== 'prompts') p.set('view', state.view);
+    if (state.workspaceId) p.set('ws', state.workspaceId);
+    if (state.view === 'notes' && state.notebookId) p.set('nb', state.notebookId);
+    if (state.q) p.set('q', state.q);
+    if (code && state.language) p.set('lang', state.language);
+    if (!code && state.mode !== 'fulltext') p.set('mode', state.mode);
+    if (!code && state.scope !== 'all') p.set('scope', state.scope);
+    if (!code && state.sort !== 'auto') p.set('sort', state.sort);
+    if (!code && state.model) p.set('model', state.model);
+    if (!code && state.tags.length) p.set('tags', state.tags.join(','));
+    if (state.from) p.set('from', state.from);
+    if (state.to) p.set('to', state.to);
+    if (state.starred && state.view !== 'notes') p.set('starred', '1');
+    if (state.page > 0) p.set('page', state.page + 1);
+    const qs = p.toString();
+    history.replaceState(null, '', qs ? `?${qs}` : location.pathname);
+}
+
+function syncControls() {
+    el.q.value = state.q;
+    el.mode.value = state.mode;
+    el.scope.value = state.scope;
+    el.sort.value = state.sort;
+    el.from.value = state.from;
+    el.to.value = state.to;
+    el.q.placeholder = PLACEHOLDER[state.view];
+    const notes = state.view === 'notes';
+    const code = state.view === 'code';
+    // note mode hides the prompt-only controls (field, sort, model); the code view searches inside code, by language
+    el.mode.hidden = code;
+    el.scope.hidden = el.sort.hidden = notes || code;
+    el.model.hidden = el.modelLabel.hidden = notes || code;
+    el.tagFilter.hidden = el.tagsLabel.hidden = code;
+    el.languageFilter.hidden = el.languageLabel.hidden = !code;
+    el.starred.checked = state.starred;
+    el.starredLabel.hidden = notes;
+    el.bulk.hidden = code;
+    el.addBtn.textContent = notes ? '+ Note' : '+ Add';
+}
+
+// ---------------------------------------------------------------- data loading
+
+async function refreshWorkspaces() {
+    // the keys-and-passwords count is extra: if it can't be read, the sidebar shows without it
+    [state.workspaces, state.savedSearches, state.secrets] = await Promise.all([api.workspaces(), api.savedSearches(),
+        api.secretSummary().catch(() => state.secrets)]);
+    if (state.workspaceId && !state.workspaces.some(w => w.id === state.workspaceId)) {
+        state.workspaceId = null;
+    }
+    state.notebooks = state.view === 'notes' && state.workspaceId ? await api.notebooks(state.workspaceId) : [];
+    if (state.notebookId && !state.notebooks.some(n => n.id === state.notebookId)) {
+        state.notebookId = null;
+    }
+    renderSidebar();
+    watchSecrets();
+}
+
+async function refreshFacets() {
+    if (state.view === 'code') return; // the languages come with each code search
+    const facets = state.view === 'notes' ? await api.noteFacets(state.workspaceId)
+        : await api.promptFacets(state.workspaceId);
+    state.facets = facets;
+    renderFacets();
+}
+
+async function runSearch() {
+    const seq = ++state.seq;
+    clearTimeout(state.codeRetry);
+    let params = {
+        q: state.q, mode: state.mode, sort: state.sort, workspaceId: state.workspaceId, tags: state.tags,
+        from: state.from, to: state.to, page: state.page, size: PAGE_SIZE,
+    };
+    if (state.view === 'code') {
+        params = { q: state.q, language: state.language, workspaceId: state.workspaceId,
+            starred: state.starred || undefined, from: state.from, to: state.to, page: state.page, size: PAGE_SIZE };
+    } else if (state.view === 'prompts') {
+        params.scope = state.scope;
+        params.model = state.model;
+        params.starred = state.starred || undefined;
+    } else if (state.notebookId) {
+        params.notebookId = state.notebookId;
+    }
+    writeUrl();
+    if (!state.result) {
+        el.results.innerHTML = skeleton();
+    }
+    el.results.setAttribute('aria-busy', 'true');
+    try {
+        const result = state.view === 'notes' ? await api.searchNotes(params)
+            : state.view === 'code' ? await api.searchCode(params) : await api.searchPrompts(params);
+        if (seq !== state.seq) return;
+        if (result.items.length === 0 && result.total > 0 && state.page > 0) {
+            state.page = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
+            return runSearch();
+        }
+        state.result = result;
+        state.selected.clear();
+        el.results.removeAttribute('aria-busy');
+        renderResults();
+    } catch (e) {
+        if (seq !== state.seq) return;
+        state.result = null;
+        el.results.removeAttribute('aria-busy');
+        el.results.innerHTML = '<div class="empty-state"><h3>Search failed</h3><p></p></div>';
+        el.results.querySelector('p').textContent = e.message;
+        el.pager.replaceChildren();
+        el.stats.innerHTML = '<span class="err">Error</span>';
+        if (e.status === 503 || e.status === 0) checkHealth();
+    }
+}
+
+async function refreshAll() {
+    try {
+        await refreshWorkspaces();
+        await refreshFacets();
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+    await runSearch();
+}
+
+function search({ resetPage = true } = {}) {
+    if (resetPage) state.page = 0;
+    runSearch();
+}
+
+// ---------------------------------------------------------------- sidebar
+
+function sideItem({ name, count, active, data, folder = false, actions = false, kind = 'workspace', title = name,
+    sub = false, addNotebook = false, icon = null, editLabel = 'Rename' }) {
+    const li = document.createElement('li');
+    li.className = `side-item${active ? ' active' : ''}${sub ? ' sub' : ''}${icon === 'star' ? ' starred-entry' : ''}`
+        + (icon === 'code' ? ' code-entry' : '') + (icon === 'key' ? ' secret-entry' : '');
+    li.tabIndex = 0;
+    if (active) li.setAttribute('aria-current', 'true');
+    Object.entries(data).forEach(([k, v]) => { li.dataset[k] = v; });
+    li.innerHTML = `${icon ? ICONS[icon] : folder ? ICONS.folder : ''}<span class="name" title="${escapeHtml(title)}">${escapeHtml(name)}</span>`
+        + (actions || addNotebook ? `<span class="side-actions">${addNotebook
+            ? `<button class="icon-btn" data-action="add-notebook" title="New notebook" aria-label="New notebook in ${escapeHtml(name)}">+</button>` : ''}${actions ? `
+              <button class="icon-btn" data-action="edit" title="${editLabel} ${kind}" aria-label="${editLabel} ${escapeHtml(name)}">✎</button>
+              <button class="icon-btn" data-action="delete" title="Delete ${kind}" aria-label="Delete ${escapeHtml(name)}">×</button>` : ''}
+           </span>` : '')
+        + (count === null ? '' : `<span class="count">${count}</span>`);
+    return li;
+}
+
+/** Which sidebar entry has the keyboard focus (its data-* values), so a re-render can give it back. */
+function focusedSideItem() {
+    const li = document.activeElement?.closest?.('.side-list .side-item');
+    return li ? JSON.stringify(li.dataset) : null;
+}
+
+function renderSidebar() {
+    const focused = focusedSideItem();
+    const totalPrompts = state.workspaces.reduce((n, w) => n + w.promptCount, 0);
+    const totalNotes = state.workspaces.reduce((n, w) => n + w.noteCount, 0);
+    const totalStarred = state.workspaces.reduce((n, w) => n + (w.starredCount ?? 0), 0);
+    const totalCode = state.workspaces.reduce((n, w) => n + (w.codeCount ?? 0), 0);
+    // while a saved search is on screen, it is the one entry marked as the current place
+    const shown = activeSavedSearch();
+    const prompts = state.view === 'prompts' && !shown;
+    const notes = state.view === 'notes' && !shown;
+    const code = state.view === 'code';
+
+    el.workspaceList.replaceChildren(
+        sideItem({ name: 'All workspaces', count: totalPrompts, active: prompts && !state.workspaceId && !state.starred,
+            data: { view: 'prompts', ws: '' } }),
+        sideItem({ name: 'Starred', count: totalStarred, icon: 'star', title: 'Starred answers from every workspace',
+            active: prompts && !state.workspaceId && state.starred, data: { view: 'prompts', ws: '', starred: '1' } }),
+        sideItem({ name: 'Code', count: totalCode, icon: 'code',
+            title: 'Code from the answers of every workspace, ready to copy', active: code && !state.workspaceId,
+            data: { view: 'code', ws: '' } }),
+        // only while something was found: a list to act on, not a place to browse
+        ...(state.secrets?.count > 0 ? [sideItem({ name: 'Keys and passwords', count: state.secrets.count, icon: 'key',
+            title: 'Keys, tokens and passwords pasted into your chats: check them and blank them out', active: false,
+            data: { secrets: '1' } })] : []),
+        ...state.workspaces.map(w => sideItem({ name: w.name, count: w.promptCount, actions: true,
+            title: w.path ? `${w.name} — ${w.path}` : w.name,
+            active: (prompts || code) && state.workspaceId === w.id, data: { view: 'prompts', ws: w.id } })));
+
+    el.savedSection.hidden = state.savedSearches.length === 0;
+    el.savedList.replaceChildren(...state.savedSearches.map(s => sideItem({ name: s.name, count: null, icon: 'search',
+        actions: true, kind: 'saved search', title: `${s.name}\n${describeSearch(s)}`, active: shown?.id === s.id,
+        data: { saved: s.id } })));
+
+    el.templatesList.replaceChildren(...state.templates.map(t => sideItem({ name: t.name, count: null, icon: 'template',
+        actions: true, kind: 'template', editLabel: 'Edit', title: templateTitle(t), active: false,
+        data: { template: t.id } })));
+    el.templatesHint.hidden = state.templates.length > 0;
+
+    el.notesList.replaceChildren(
+        sideItem({ name: 'All notes', count: totalNotes, active: notes && !state.workspaceId,
+            data: { view: 'notes', ws: '' } }),
+        ...state.workspaces.flatMap(w => {
+            const folder = sideItem({ name: w.name, count: w.noteCount, folder: true, addNotebook: true,
+                active: notes && state.workspaceId === w.id && !state.notebookId, data: { view: 'notes', ws: w.id } });
+            if (state.view !== 'notes' || state.workspaceId !== w.id) return [folder];
+            return [folder, ...state.notebooks.map(nb => sideItem({ name: nb.name, count: nb.noteCount, sub: true,
+                actions: true, kind: 'notebook', active: notes && state.notebookId === nb.id,
+                data: { view: 'notes', ws: w.id, notebook: nb.id } }))];
+        }));
+    updateSaveButton();
+    if (focused) {
+        [...document.querySelectorAll('.side-list .side-item')].find(li => JSON.stringify(li.dataset) === focused)?.focus();
+    }
+
+    el.datalist.replaceChildren(...state.workspaces.map(w => {
+        const option = document.createElement('option');
+        option.value = w.name;
+        return option;
+    }));
+}
+
+/**
+ * Where a sidebar item leads. "All workspaces" shows every answer, so the starred filter goes off; "Starred" shows
+ * the starred answers of every workspace; "Code" the code of every workspace; a workspace or notebook keeps the
+ * starred filter as it was, and a workspace picked in the code view shows that workspace's code.
+ */
+function sidebarTarget(current, data) {
+    let view = data.view;
+    const workspaceId = data.ws ? Number(data.ws) : null;
+    const notebookId = data.notebook ? Number(data.notebook) : null;
+    let starred = current.starred;
+    if (view === 'prompts' && data.starred === '1') starred = true;
+    else if ((view === 'prompts' || view === 'code') && workspaceId === null) starred = false;
+    if (view === 'prompts' && workspaceId !== null && current.view === 'code') view = 'code';
+    return { view, workspaceId, notebookId, starred };
+}
+
+function onSidebarClick(event) {
+    const item = event.target.closest('.side-item');
+    if (!item) return;
+    if (item.dataset.secrets) return openSecrets();
+    const action = event.target.closest('[data-action]')?.dataset.action;
+    const wsId = item.dataset.ws ? Number(item.dataset.ws) : null;
+    const notebookId = item.dataset.notebook ? Number(item.dataset.notebook) : null;
+    if (notebookId && action === 'edit') return openNotebookForm(state.notebooks.find(n => n.id === notebookId));
+    if (notebookId && action === 'delete') return deleteNotebook(state.notebooks.find(n => n.id === notebookId));
+    if (action === 'add-notebook') return openNewNotebookForm(state.workspaces.find(w => w.id === wsId));
+    if (action === 'edit') return openWorkspaceForm(state.workspaces.find(w => w.id === wsId));
+    if (action === 'delete') return deleteWorkspace(state.workspaces.find(w => w.id === wsId));
+    const next = sidebarTarget(state, item.dataset);
+    if (next.view === state.view && next.workspaceId === state.workspaceId && next.notebookId === state.notebookId
+        && next.starred === state.starred) return;
+    const workspaceChanged = next.view !== state.view || next.workspaceId !== state.workspaceId;
+    if (next.view !== state.view) state.language = '';
+    Object.assign(state, next);
+    if (workspaceChanged) {
+        state.tags = [];
+        state.model = '';
+    }
+    syncControls();
+    state.page = 0;
+    (workspaceChanged ? refreshAll() : (renderSidebar(), runSearch())).catch?.(e => toast(e.message, 'error'));
+}
+
+// ---------------------------------------------------------------- keys and passwords
+
+/** Kinds a sentence names in lower case ("this password"); the others are names ("this OpenAI API key"). */
+const PLAIN_SECRET_KINDS = new Set(['password', 'connection-password', 'secret', 'private-key', 'bearer-token', 'jwt',
+    'basic-auth']);
+
+function secretNoun(item) {
+    return PLAIN_SECRET_KINDS.has(item.kind) ? item.label.charAt(0).toLowerCase() + item.label.slice(1) : item.label;
+}
+
+/** The line above the list: what was found, how much of it is listed, how many older chats are still being checked. */
+function secretsHeadline({ total, answers, pending }, shown = Infinity) {
+    const parts = [];
+    if (total > 0) parts.push(`Found ${total.toLocaleString('en-US')} in ${plural(answers, 'chat')}.`);
+    if (total > shown) {
+        parts.push(`The newest ${shown.toLocaleString('en-US')} are listed: blank those out to see the rest.`);
+    }
+    if (pending > 0) parts.push(`Still checking ${plural(pending, 'older chat')}…`);
+    return parts.length ? parts.join(' ') : 'Nothing found. PromptBackup checks every chat it saves.';
+}
+
+/** The question before blanking out: what the text becomes, and that it can't be undone (backups keep the old text). */
+function secretConfirm(items) {
+    const tail = 'This can’t be undone, and backup files saved before now still contain';
+    if (items.length === 1) {
+        return `Blank out this ${secretNoun(items[0])}? It becomes ${items[0].replacement} in the chat. ${tail} it.`;
+    }
+    const chats = new Set(items.map(i => i.promptId)).size;
+    return `Blank out all ${items.length.toLocaleString('en-US')} in ${plural(chats, 'chat')}? Each becomes a note `
+        + `like ${items[0].replacement}. ${tail} them.`;
+}
+
+/** What blanking out did, for the message afterwards. */
+function secretDone({ removed, answers, skipped }) {
+    const one = skipped === 1;
+    if (removed === 0) {
+        return one
+            ? 'Nothing blanked out: it was skipped because its chat changed since it was checked. It was checked again'
+            : `Nothing blanked out: ${skipped} were skipped because their chats changed since they were checked. `
+                + 'They were checked again';
+    }
+    const done = `Blanked out ${removed.toLocaleString('en-US')} in ${plural(answers, 'chat')}`;
+    if (!skipped) return done;
+    return one ? `${done}. 1 was skipped: its chat changed since it was checked, so it was checked again`
+        : `${done}. ${skipped} were skipped: their chats changed since they were checked, so they were checked again`;
+}
+
+let secretsTimer = null;
+
+/** While older chats are still being checked, looks again every 10 seconds, so the sidebar count keeps up. */
+function watchSecrets() {
+    clearTimeout(secretsTimer);
+    if (!(state.secrets?.pending > 0)) return;
+    secretsTimer = setTimeout(async () => {
+        try {
+            const next = await api.secretSummary();
+            const changed = next.count !== state.secrets?.count;
+            state.secrets = next;
+            if (changed) renderSidebar();
+        } catch {
+            // busy or stopping: the next look tries again
+        }
+        watchSecrets();
+    }, 10_000);
+}
+
+/**
+ * The "Keys and passwords" list: what was found in the saved chats (never the values: a few characters, the kind and
+ * the text around them), each to blank out, mark "not a secret" (with Undo) or open. {@code focus}: which row's
+ * "Blank out" gets the keyboard after an action (the next one moves up into its place).
+ */
+async function openSecrets({ focus = null, notice = null } = {}) {
+    let list;
+    try {
+        list = await api.secrets();
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    const changed = list.total !== state.secrets?.count;
+    state.secrets = { count: list.total, answers: list.answers, pending: list.pending };
+    if (changed) renderSidebar();
+    watchSecrets();
+
+    const intro = document.createElement('p');
+    intro.className = 'secrets-intro';
+    intro.textContent = 'Keys, tokens and passwords pasted into a chat stay in it, and go wherever the chat goes: '
+        + 'exports, copies, other AI tools. Blank out the real ones: only the value changes, the rest of the chat stays '
+        + 'as it is. Nothing leaves this PC.';
+    const body = [intro];
+    if (notice) body.push(secretNotice(notice));
+    const headline = document.createElement('p');
+    headline.className = 'secrets-headline';
+    headline.textContent = secretsHeadline(list, list.items.length);
+    body.push(headline);
+    const ul = document.createElement('ul');
+    ul.className = 'secret-list';
+    ul.setAttribute('aria-label', 'Keys and passwords found');
+    list.items.forEach((item, i) => ul.append(secretRow(item, i)));
+    if (list.items.length) body.push(ul);
+
+    const close = button('Close', 'btn btn-outline', closeModal);
+    const foot = [close];
+    if (list.items.length > 1) {
+        foot.push(button(`Blank out all (${list.items.length.toLocaleString('en-US')})`, 'btn btn-danger',
+            () => blankOut(list.items, 0)));
+    }
+    openModal({ title: 'Keys and passwords in your chats', body, foot });
+    if (focus !== null) {
+        const targets = [...ul.querySelectorAll('[data-act="redact"]')];
+        (targets[Math.min(focus, targets.length - 1)] ?? close).focus();
+    }
+}
+
+function secretRow(item, index) {
+    const li = document.createElement('li');
+    li.className = 'secret-item';
+    const head = document.createElement('div');
+    head.className = 'secret-head';
+    const name = document.createElement('strong');
+    name.textContent = item.label;
+    const hint = document.createElement('code');
+    hint.className = 'secret-hint';
+    hint.textContent = item.hint;
+    hint.title = 'Only a few characters are shown';
+    const size = document.createElement('span');
+    size.className = 'secret-size';
+    size.textContent = plural(item.length, 'character');
+    head.append(name, ' ', hint, ' ', size);
+
+    const where = document.createElement('div');
+    where.className = 'secret-where';
+    where.textContent = `In the ${item.field === 'prompt' ? 'question' : 'answer'} of “${item.question || 'a chat'}”`;
+    const meta = document.createElement('div');
+    meta.className = 'secret-meta';
+    meta.textContent = [item.workspace, formatDate(item.createdAt), item.model].filter(Boolean).join(' · ');
+
+    // the text around it, as text: whatever the chat holds never becomes markup
+    const context = document.createElement('div');
+    context.className = 'secret-context';
+    const mark = document.createElement('mark');
+    mark.textContent = item.label;
+    context.append(item.before, mark, item.after);
+
+    const what = `${item.label} ${item.hint}`;
+    const actions = document.createElement('div');
+    actions.className = 'secret-actions';
+    actions.append(
+        button('Blank out', 'btn btn-sm btn-danger', () => blankOut([item], index),
+            { 'data-act': 'redact', 'aria-label': `Blank out ${what}` }),
+        button('Not a secret', 'btn btn-sm btn-outline', () => notASecret(item, index),
+            { 'aria-label': `${what} is not a secret` }),
+        button('Open chat', 'btn btn-sm btn-outline', () => openPrompt(item.promptId),
+            { 'aria-label': `Open the chat with ${what}` }));
+    li.append(head, where, meta, context, actions);
+    return li;
+}
+
+async function blankOut(items, index) {
+    if (!await confirmDialog(secretConfirm(items), items.length === 1 ? 'Blank out' : 'Blank out all')) return;
+    let result;
+    try {
+        result = await api.redactSecrets(items.map(i => i.id));
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    toast(secretDone(result), result.removed ? 'info' : 'error');
+    await openSecrets({ focus: index });
+    refreshAll(); // the chats changed: their cards, tags and code
+}
+
+async function notASecret(item, index) {
+    let removed;
+    try {
+        ({ removed } = await api.ignoreSecret(item.id));
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    toast('Marked as not a secret. Undo is at the top of the list');
+    await openSecrets({ focus: index, notice: { item, removed } });
+}
+
+/** Says what "Not a secret" did, with Undo: the value is listed again wherever it is. */
+function secretNotice({ item, removed }) {
+    const p = document.createElement('p');
+    p.className = 'secret-notice';
+    const where = removed > 1 ? ` (found in ${plural(removed, 'place')})` : '';
+    p.append(`${item.label} ${item.hint} is marked as not a secret${where}: it isn’t listed any more. `);
+    p.append(button('Undo', 'text-btn', async () => {
+        try {
+            await api.unignoreSecret(item.id);
+        } catch (e) {
+            return toast(e.message, 'error');
+        }
+        toast('Listed again');
+        await openSecrets({ focus: 0 });
+    }));
+    return p;
+}
+
+// ---------------------------------------------------------------- saved searches
+
+/** What makes one search differ from another in its view: not the page, nor the order the tags were picked in. */
+function searchKey(s) {
+    const notes = s.view === 'notes';
+    return JSON.stringify([notes ? 'notes' : 'prompts', s.workspaceId ?? null, notes ? (s.notebookId ?? null) : null,
+        s.q ?? '', s.mode || 'fulltext', notes ? 'all' : (s.scope || 'all'), s.sort || 'auto',
+        notes ? '' : (s.model || ''), [...(s.tags ?? [])].sort(), s.from || '', s.to || '', !notes && !!s.starred]);
+}
+
+/** The search a saved search stands for, on its first page. */
+function savedSearchState(s) {
+    const notes = s.view === 'notes';
+    return {
+        view: notes ? 'notes' : 'prompts', workspaceId: s.workspaceId ?? null,
+        notebookId: notes ? (s.notebookId ?? null) : null, q: s.q ?? '', mode: s.mode || 'fulltext',
+        scope: s.scope || 'all', sort: s.sort || 'auto', model: notes ? '' : (s.model ?? ''), tags: [...(s.tags ?? [])],
+        from: s.from ?? '', to: s.to ?? '', starred: !notes && !!s.starred, page: 0,
+    };
+}
+
+/** What "Save search" sends: the search box and the filters as they are. */
+function searchRequest(s, name) {
+    const notes = s.view === 'notes';
+    return {
+        name, view: notes ? 'notes' : 'prompts', workspaceId: s.workspaceId ?? null,
+        notebookId: notes ? (s.notebookId ?? null) : null, q: s.q, mode: s.mode, scope: s.scope, sort: s.sort,
+        model: notes ? null : (s.model || null), tags: [...s.tags], from: s.from || null, to: s.to || null,
+        starred: !notes && !!s.starred,
+    };
+}
+
+function dateRangeText(from, to) {
+    if (from && to) return `${from} to ${to}`;
+    if (from) return `from ${from}`;
+    return to ? `until ${to}` : '';
+}
+
+const SEARCH_NAME_MAX = 80;
+
+/** The name "Save search" suggests: the search text, else what the filters pick, plus where it looks. */
+function defaultSearchName(s, workspace = '', notebook = '') {
+    const notes = s.view === 'notes';
+    let what = s.q.trim();
+    if (!what) {
+        const parts = [];
+        if (!notes && s.starred) parts.push('Starred');
+        if (!notes && s.model) parts.push(s.model);
+        if (s.tags.length) parts.push(`tagged ${s.tags.join(' + ')}`);
+        const dates = dateRangeText(s.from, s.to);
+        if (dates) parts.push(dates);
+        what = parts.join(', ') || (notes ? 'Notes' : 'Answers');
+    }
+    let where = '';
+    if (notes) where = notebook ? ` in ${workspace} › ${notebook}` : workspace ? ` in ${workspace} notes` : ' in notes';
+    else if (workspace) where = ` in ${workspace}`;
+    const name = what + where + (!notes && s.starred && s.q.trim() ? ' (starred)' : '');
+    return name.length > SEARCH_NAME_MAX ? `${name.slice(0, SEARCH_NAME_MAX - 1)}…` : name;
+}
+
+const MODE_WORDS = { fuzzy: 'fuzzy', exact: 'exact text', regex: 'regular expression' };
+const SCOPE_WORDS = { prompt: 'prompt only', response: 'response only' };
+const SORT_WORDS = { relevance: 'best match first', newest: 'newest first', oldest: 'oldest first' };
+
+/** In plain words, what a saved search finds (its sidebar tooltip, and the line in the save dialog). */
+function describeSearch(s) {
+    const notes = s.view === 'notes';
+    let text = notes ? 'Notes' : 'Answers';
+    if (s.q) text += ` matching “${s.q}”`;
+    text += s.workspace ? ` in ${s.workspace}${notes && s.notebook ? ` › ${s.notebook}` : ''}` : ' in every workspace';
+    const extras = [];
+    if (!notes && s.starred) extras.push('starred only');
+    if (!notes && s.model) extras.push(`model ${s.model}`);
+    if (s.tags?.length) extras.push(`tags ${s.tags.join(' + ')}`);
+    const dates = dateRangeText(s.from, s.to);
+    if (dates) extras.push(dates);
+    if (MODE_WORDS[s.mode]) extras.push(MODE_WORDS[s.mode]);
+    if (!notes && SCOPE_WORDS[s.scope]) extras.push(SCOPE_WORDS[s.scope]);
+    if (SORT_WORDS[s.sort]) extras.push(SORT_WORDS[s.sort]);
+    return extras.length ? `${text}: ${extras.join(', ')}` : text;
+}
+
+/** The saved search the page shows right now, if any. */
+function activeSavedSearch() {
+    const key = searchKey(state);
+    return state.savedSearches.find(s => searchKey(savedSearchState(s)) === key) ?? null;
+}
+
+/** "Save search" appears while a search or filter is on, unless a saved search is exactly that. */
+function updateSaveButton() {
+    // saved searches keep answer and note searches; the code view is one click away in the sidebar
+    el.saveSearch.hidden = state.view === 'code' || !hasFilters() || activeSavedSearch() !== null;
+}
+
+function onSavedClick(event) {
+    const item = event.target.closest('.side-item');
+    const saved = item && state.savedSearches.find(s => s.id === Number(item.dataset.saved));
+    if (!saved) return;
+    const action = event.target.closest('[data-action]')?.dataset.action;
+    if (action === 'edit') return openSavedSearchForm(saved);
+    if (action === 'delete') return deleteSavedSearch(saved);
+    applySavedSearch(saved);
+}
+
+function applySavedSearch(saved) {
+    const next = savedSearchState(saved);
+    if (searchKey(next) === searchKey(state) && state.page === 0) return;
+    const workspaceChanged = next.view !== state.view || next.workspaceId !== state.workspaceId;
+    Object.assign(state, next);
+    syncControls();
+    if (workspaceChanged) return refreshAll();
+    renderFacets();
+    renderSidebar();
+    runSearch();
+}
+
+/** Reloads the list; the keyboard focus goes to that saved search's entry, else the first entry, else the search box. */
+async function reloadSavedSearches(focusId = null) {
+    state.savedSearches = await api.savedSearches();
+    renderSidebar();
+    (el.savedList.querySelector(`.side-item[data-saved="${focusId}"]`)
+        ?? el.savedList.querySelector('.side-item') ?? el.q).focus();
+}
+
+function openSaveSearchForm() {
+    const workspace = workspaceName(state.workspaceId);
+    const notebook = state.view === 'notes' ? state.notebooks.find(n => n.id === state.notebookId)?.name ?? '' : '';
+    const name = input(defaultSearchName(state, workspace, notebook), { maxlength: 255 });
+    const what = document.createElement('p');
+    what.className = 'save-search-what';
+    what.textContent = describeSearch({ ...searchRequest(state, ''), workspace, notebook });
+    const hint = document.createElement('p');
+    hint.className = 'muted small';
+    hint.textContent = 'It goes in the sidebar under Saved searches. One click runs it again, with every filter.';
+    const error = errorSpan();
+    const save = async () => {
+        error.textContent = '';
+        try {
+            const saved = await api.createSavedSearch(searchRequest(state, name.value));
+            closeModal();
+            toast(`Search saved as “${saved.name}”`);
+            await reloadSavedSearches(saved.id);
+        } catch (e) {
+            error.textContent = e.message;
+        }
+    };
+    name.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+    openModal({
+        title: 'Save search',
+        body: [formRow('Name', name), what, hint],
+        foot: [error, button('Cancel', 'btn btn-outline', () => leaveModal()),
+            button('Save search', 'btn btn-primary', save)],
+        narrow: true,
+        form: true,
+    });
+    name.focus();
+    name.select();
+}
+
+function openSavedSearchForm(saved) {
+    const name = input(saved.name, { maxlength: 255 });
+    const error = errorSpan();
+    const save = async () => {
+        error.textContent = '';
+        try {
+            await api.renameSavedSearch(saved.id, name.value);
+            closeModal();
+            toast('Saved search renamed');
+            await reloadSavedSearches(saved.id);
+        } catch (e) {
+            error.textContent = e.message;
+        }
+    };
+    name.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+    openModal({
+        title: 'Rename saved search',
+        body: [formRow('Name', name)],
+        foot: [error, button('Cancel', 'btn btn-outline', () => leaveModal()), button('Save', 'btn btn-primary', save)],
+        narrow: true,
+        form: true,
+    });
+    name.focus();
+}
+
+async function deleteSavedSearch(saved) {
+    const message = `Delete the saved search "${saved.name}"? Only the search goes; every answer and note it finds stays.`;
+    if (!await confirmDialog(message, 'Delete saved search')) return;
+    try {
+        await api.deleteSavedSearch(saved.id);
+        toast(`Saved search "${saved.name}" deleted`);
+        await reloadSavedSearches();
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+
+// ---------------------------------------------------------------- prompt templates
+
+/**
+ * A {{field}} of a template: 1-40 letters, digits, spaces, hyphens or underscores. Braces that belong to code stay
+ * text: ${{ x }} (GitHub Actions), {{{x}}}, {{user.name}} and anything spanning lines. Placeholders.java has the same
+ * rules for the slash commands.
+ */
+const TEMPLATE_FIELD = /(?<![$\{])\{\{[ \t]*([\p{L}\p{M}\p{N}_ -]{1,40}?)[ \t]*\}\}(?!\})/gu;
+/** The MCP server's name as the setup registers it: AI tools put it in the slash command. */
+const MCP_SERVER = 'prompt-backup';
+const TEMPLATE_NAME_MAX = 80;
+const TEMPLATE_NAME_SUGGEST = 50;
+
+/** "Target language" -> "target_language": one field however it is spelled. */
+function fieldId(label) {
+    return label.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '');
+}
+
+/** The {{fields}} of a template, in the order they are first used. */
+function templateFields(body) {
+    const fields = new Map();
+    for (const m of String(body ?? '').matchAll(TEMPLATE_FIELD)) {
+        const label = m[1].trim();
+        const id = fieldId(label);
+        if (id && !fields.has(id)) fields.set(id, { id, label });
+    }
+    return [...fields.values()];
+}
+
+/** A field's value; only values given count ({{constructor}} is a field like any other, not a property). */
+function fieldValue(values, id) {
+    return Object.hasOwn(values, id) ? values[id] : '';
+}
+
+/** The template with each value (keyed by field id) put in exactly as typed; an empty field keeps its placeholder. */
+function fillTemplate(body, values) {
+    return String(body ?? '').replace(TEMPLATE_FIELD,
+        (whole, label) => fieldValue(values, fieldId(label.trim())) || whole);
+}
+
+/** The name "Save as template" suggests: the prompt's first line, cut at a word. */
+function defaultTemplateName(prompt) {
+    const line = String(prompt ?? '').split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).find(Boolean) ?? '';
+    if (line.length <= TEMPLATE_NAME_SUGGEST) return line;
+    const cut = line.slice(0, TEMPLATE_NAME_SUGGEST);
+    const space = cut.lastIndexOf(' ');
+    return `${space >= 20 ? cut.slice(0, space) : cut.slice(0, TEMPLATE_NAME_SUGGEST - 1)}…`;
+}
+
+/** The prompt as it will be copied: values marked where they go, fields still empty outlined. */
+function templatePreviewHtml(body, values) {
+    let html = '';
+    let last = 0;
+    for (const m of body.matchAll(TEMPLATE_FIELD)) {
+        const id = fieldId(m[1].trim());
+        if (!id) continue;
+        const value = fieldValue(values, id);
+        html += escapeHtml(body.slice(last, m.index)) + (value
+            ? `<mark>${escapeHtml(value)}</mark>` : `<span class="field-empty">${escapeHtml(m[0])}</span>`);
+        last = m.index + m[0].length;
+    }
+    return html + escapeHtml(body.slice(last));
+}
+
+function slashCommand(t) {
+    return `/mcp__${MCP_SERVER}__${t.command}`;
+}
+
+/** Sidebar tooltip: the fields to fill in and the slash command. */
+function templateTitle(t) {
+    const fields = t.fields.length ? `Fields: ${t.fields.map(f => f.label).join(', ')}` : 'No fields to fill in';
+    return `${t.name}\n${fields}\nIn Claude Code: ${slashCommand(t)}`;
+}
+
+/**
+ * Templates change only through their own dialogs or a restore, so the sidebar loads them then (and at startup), not
+ * with every workspace refresh: a long list of long prompts would slow each click.
+ */
+async function loadTemplates() {
+    try {
+        state.templates = await api.templates();
+        renderSidebar();
+    } catch {
+        // the sidebar keeps what it had; the next start, save or restore loads them again
+    }
+}
+
+/** Reloads the list; the keyboard focus goes to that template's entry, else the first one, else the + button. */
+async function reloadTemplates(focusId = null) {
+    state.templates = await api.templates();
+    renderSidebar();
+    (el.templatesList.querySelector(`.side-item[data-template="${focusId}"]`)
+        ?? el.templatesList.querySelector('.side-item') ?? el.addTemplate).focus();
+}
+
+function onTemplateClick(event) {
+    const item = event.target.closest('.side-item');
+    const template = item && state.templates.find(t => t.id === Number(item.dataset.template));
+    if (!template) return;
+    const action = event.target.closest('[data-action]')?.dataset.action;
+    if (action === 'edit') return openTemplateForm(template);
+    if (action === 'delete') return deleteTemplate(template);
+    openTemplate(template);
+}
+
+/** A field's box: one line that grows with what is typed or pasted (up to the CSS max-height). */
+function fieldBox() {
+    const box = textarea('');
+    box.classList.add('field-value');
+    box.rows = 1;
+    box.spellcheck = true;
+    box.addEventListener('input', () => {
+        box.style.height = 'auto';
+        box.style.height = `${box.scrollHeight + 2}px`;
+    });
+    return box;
+}
+
+/** Fills in a template's fields and copies the prompt, ready to paste into any AI chat (Ctrl+Enter copies). */
+function openTemplate(t) {
+    const values = Object.create(null);
+    const grid = document.createElement('div');
+    grid.className = 'form-grid template-values';
+    const boxes = t.fields.map(f => {
+        const box = fieldBox();
+        box.addEventListener('input', () => {
+            values[f.id] = box.value;
+            show();
+        });
+        grid.append(formRow(f.label, box));
+        return box;
+    });
+    const body = fragment(`
+        <div class="section-label">Prompt <span><button type="button" class="text-btn" data-copy-prompt>Copy</button></span></div>
+        <div class="template-preview" role="region" aria-label="The prompt as it will be copied" tabindex="0"></div>
+        <p class="template-command">In Claude Code, type <code></code>
+            <button type="button" class="text-btn" data-copy-command>Copy command</button></p>
+        <p class="muted small template-note">A new or renamed template shows up there once Claude Code reconnects:
+            restart it, or reconnect PromptBackup in /mcp.</p>`);
+    const preview = body.querySelector('.template-preview');
+    const show = () => { preview.innerHTML = templatePreviewHtml(t.body, values); };
+    show();
+    body.querySelector('.template-command code').textContent = slashCommand(t);
+    const copy = async () => {
+        try {
+            await navigator.clipboard.writeText(fillTemplate(t.body, values));
+        } catch {
+            return toast("Couldn't copy: select the prompt and press Ctrl+C", 'error');
+        }
+        closeModal();
+        const empty = t.fields.filter(f => !values[f.id]).length;
+        toast(empty ? `Prompt copied, with ${plural(empty, 'empty field')} left as {{…}}`
+            : 'Prompt copied: paste it into your AI chat');
+    };
+    body.querySelector('[data-copy-prompt]').addEventListener('click', copy);
+    body.querySelector('[data-copy-command]').addEventListener('click', () => {
+        navigator.clipboard.writeText(slashCommand(t)).then(() => toast('Command copied'),
+            () => toast("Couldn't copy the command", 'error'));
+    });
+    const spacer = document.createElement('span');
+    spacer.className = 'spacer';
+    openModal({
+        title: t.name,
+        body: t.fields.length ? [grid, body] : [body],
+        foot: [
+            button('Delete', 'btn btn-danger', async () => {
+                if (!await deleteTemplate(t)) return;
+                closeModal(); // its sidebar entry is gone: the keyboard goes to the next one
+                (el.templatesList.querySelector('.side-item') ?? el.addTemplate).focus();
+            }),
+            spacer,
+            button('Edit', 'btn btn-outline', () => openTemplateForm(t, { back: saved => openTemplate(saved) })),
+            button('Copy prompt', 'btn btn-primary', copy, { title: 'Copy the filled-in prompt (Ctrl+Enter)',
+                'aria-keyshortcuts': 'Control+Enter' }),
+        ],
+    });
+    // on this dialog's own content, which goes when the popup shows something else
+    const ctrlEnter = e => {
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            copy();
+        }
+    };
+    grid.addEventListener('keydown', ctrlEnter);
+    body.addEventListener('keydown', ctrlEnter);
+    (boxes[0] ?? el.modalFoot.querySelector('.btn-primary')).focus();
+}
+
+/**
+ * Saves a prompt as a template ({@code body}: the prompt it starts from), or edits {@code template}. "Add a field" turns
+ * the selected text into a {{field}}, or adds one at the cursor, with its name selected to type over. Cancel and Save
+ * lead to {@code back} (it gets the saved template), else close.
+ */
+function openTemplateForm(template = null, { body = '', back = null } = {}) {
+    const source = template?.body ?? body;
+    const name = input(template?.name ?? defaultTemplateName(body), { maxlength: TEMPLATE_NAME_MAX,
+        placeholder: 'e.g. Security review' });
+    const text = textarea(source, true);
+    const fieldsLine = document.createElement('p');
+    fieldsLine.className = 'template-fields-line';
+    fieldsLine.setAttribute('aria-live', 'polite');
+    const showFields = () => {
+        const fields = templateFields(text.value);
+        fieldsLine.innerHTML = fields.length
+            ? `To fill in each time: ${fields.map(f => `<span class="chip">${escapeHtml(f.label)}</span>`).join(' ')}`
+            : 'No fields yet: put <code>{{ }}</code> around the parts that change each time, like <code>{{topic}}</code>.';
+    };
+    text.addEventListener('input', debounce(showFields, 250));
+    showFields();
+    const addField = button('Add a field', 'btn btn-outline btn-sm', () => {
+        const { selectionStart: start, selectionEnd: end } = text;
+        const picked = text.value.slice(start, end).trim();
+        const label = picked && picked.length <= 40 && /^[\p{L}\p{M}\p{N}_ -]+$/u.test(picked) ? picked : 'field';
+        text.setRangeText(`{{${label}}}`, start, end, 'start');
+        text.focus();
+        text.setSelectionRange(start + 2, start + 2 + label.length);
+        showFields();
+    }, { title: 'Turn the selected text into a {{field}}, or add one where the cursor is; then type its name' });
+    const tools = document.createElement('div');
+    tools.className = 'template-tools';
+    tools.append(addField, fieldsLine);
+    const hint = document.createElement('p');
+    hint.className = 'muted small';
+    hint.textContent = 'Find it in the sidebar under Templates: fill in the fields, copy, paste into any AI chat. '
+        + 'AI tools connected to PromptBackup also get it as a slash command.';
+    const error = errorSpan();
+    const done = saved => (back ? back(saved) : closeModal());
+    const save = async () => {
+        error.textContent = '';
+        const request = { name: name.value, body: changed(source, text.value) ?? source };
+        try {
+            const saved = template ? await api.updateTemplate(template.id, request) : await api.createTemplate(request);
+            state.templates = await api.templates();
+            renderSidebar();
+            toast(template ? `Template “${saved.name}” saved` : `Saved as template “${saved.name}”: find it under Templates`);
+            if (back) return done(saved);
+            closeModal();
+            el.templatesList.querySelector(`.side-item[data-template="${saved.id}"]`)?.focus();
+        } catch (e) {
+            error.textContent = e.message;
+        }
+    };
+    name.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+    openModal({
+        title: template ? 'Edit template' : body ? 'Save as template' : 'New template',
+        body: [formRow('Name', name), formRow('Prompt', text), tools, hint],
+        foot: [error, button('Cancel', 'btn btn-outline', () => leaveModal(back && template ? () => back(template)
+            : back ?? closeModal)), button('Save template', 'btn btn-primary', save)],
+        form: true,
+    });
+    name.focus();
+    name.select();
+}
+
+/** Asks first; true when the template was deleted. */
+async function deleteTemplate(t) {
+    const message = `Delete the template "${t.name}"? Its slash command goes too; the answers it came from stay.`;
+    if (!await confirmDialog(message, 'Delete template')) return false;
+    try {
+        await api.deleteTemplate(t.id);
+        toast(`Template "${t.name}" deleted`);
+        await reloadTemplates();
+        return true;
+    } catch (e) {
+        toast(e.message, 'error');
+        return false;
+    }
+}
+
+// ---------------------------------------------------------------- filters
+
+function renderFacets() {
+    const models = state.facets.models ?? [];
+    el.model.replaceChildren(new Option('Any', ''), ...models.map(m => new Option(m, m)));
+    if (state.model && !models.includes(state.model)) el.model.append(new Option(state.model, state.model));
+    el.model.value = state.model;
+
+    const tags = [...(state.facets.tags ?? [])];
+    state.tags.filter(t => !tags.some(f => f.tag === t)).forEach(t => tags.push({ tag: t, count: 0 }));
+    if (!tags.length) {
+        el.tagFilter.innerHTML = '<span class="muted small">No tags</span>';
+        return;
+    }
+    el.tagFilter.replaceChildren(...tags.map(({ tag, count }) => {
+        const chip = button(`${tag} · ${count}`, `chip${state.tags.includes(tag) ? ' on' : ''}`, () => {
+            state.tags = state.tags.includes(tag) ? state.tags.filter(t => t !== tag) : [...state.tags, tag];
+            renderFacets();
+            search();
+        }, { 'aria-pressed': state.tags.includes(tag) });
+        return chip;
+    }));
+}
+
+// ---------------------------------------------------------------- results
+
+function hasFilters() {
+    if (state.view === 'code') return Boolean(state.q || state.language || state.from || state.to || state.starred);
+    return state.q || state.model || state.tags.length || state.from || state.to
+        || (state.view === 'prompts' && state.starred);
+}
+
+function renderResults() {
+    if (state.view === 'code') return renderCode();
+    const { items, total, tookMs } = state.result;
+    const noun = state.view === 'prompts' && state.starred ? 'starred answer' : 'result';
+    const summary = [plural(total, noun) + (state.q ? ` for “${state.q}”` : ''), `${tookMs} ms`];
+    if (state.q && state.view === 'prompts') summary.push(el.scope.selectedOptions[0]?.textContent ?? '');
+    el.stats.textContent = summary.filter(Boolean).join(' · ');
+    el.selectPage.checked = false;
+    updateBulk();
+    renderSidebar(); // the saved search on screen, if any, and whether "Save search" is offered
+
+    if (!items.length) {
+        el.results.innerHTML = emptyState();
+        el.pager.replaceChildren();
+        return;
+    }
+    const pattern = highlightPattern(state.q, state.mode);
+    el.results.replaceChildren(...items.map(item => state.view === 'notes' ? noteCard(item) : promptCard(item)));
+    el.results.querySelectorAll('.card-response').forEach(box => {
+        if (box.scrollHeight > box.clientHeight + 2) box.classList.add('long');
+    });
+    if (pattern) {
+        el.results.querySelectorAll('.card-prompt:not(.snippet), .card-title, .card-response:not(.snippet)')
+            .forEach(n => highlight(n, pattern));
+    }
+    renderPager(total);
+}
+
+function skeleton() {
+    const card = `<div class="card skeleton" aria-hidden="true"><div class="bar" style="width:38%"></div>
+        <div class="bar" style="width:82%"></div><div class="bar" style="width:64%"></div></div>`;
+    return card.repeat(4);
+}
+
+function suggestion(label, action) {
+    return `<button type="button" class="btn btn-outline btn-sm" data-suggest="${action}">${escapeHtml(label)}</button>`;
+}
+
+/** The first screen, before anything is saved: how to connect the AI tools (a Microsoft Store install leaves it out). */
+function nothingBackedUpHtml(origin) {
+    return `<div class="empty-state"><h3>Nothing backed up yet</h3>
+        <p>On Windows, open <strong>PromptBackup - Connect AI tools</strong> from the Start menu: it connects Claude
+        Code, GitHub Copilot and Claude Desktop, and every answer is saved from then on. Other AI tools can use the MCP
+        server <code>${escapeHtml(origin)}/mcp</code>. Or save an exchange by hand.</p>
+        <div class="suggestions">${suggestion('Add prompt & response', 'add')}</div></div>`;
+}
+
+function emptyState() {
+    const totalPrompts = state.workspaces.reduce((n, w) => n + w.promptCount, 0);
+    if (state.view === 'prompts' && totalPrompts === 0 && !hasFilters()) {
+        return nothingBackedUpHtml(location.origin);
+    }
+    if (state.view === 'notes' && !hasFilters()) {
+        return `<div class="empty-state"><h3>No notes here yet</h3>
+            <p>Write one, keep an answer with <b>Save to notes</b>, or ask your agent to <code>save_note</code>.</p>
+            <div class="suggestions">${suggestion('New note', 'add')}</div></div>`;
+    }
+    if (state.view === 'prompts' && state.starred && !state.q && !state.model && !state.tags.length && !state.from
+        && !state.to) {
+        return `<div class="empty-state"><h3>No starred answers${state.workspaceId ? ' in this workspace' : ''} yet</h3>
+            <p>Click the star on an answer, or press <kbd>S</kbd> while it's open, to keep it here, one click away.</p>
+            ${state.workspaceId ? `<div class="suggestions">${suggestion('Starred answers from every workspace', 'all')}</div>`
+                : ''}</div>`;
+    }
+    const tips = [];
+    if (state.mode !== 'fuzzy' && state.q) tips.push(suggestion('Try fuzzy search (tolerates typos)', 'fuzzy'));
+    if (state.view === 'prompts' && state.scope !== 'all') tips.push(suggestion('Search prompt + response', 'scope'));
+    if (state.model || state.tags.length || state.from || state.to || (state.view === 'prompts' && state.starred)) {
+        tips.push(suggestion('Clear filters', 'clear'));
+    }
+    if (state.workspaceId) tips.push(suggestion('Search everywhere', 'all'));
+    return `<div class="empty-state"><h3>No matches${state.q ? ` for “${escapeHtml(state.q)}”` : ''}</h3>
+        <p>Full-text syntax: <code>"exact phrase"</code> <code>-exclude</code> <code>OR</code> <code>^@Literal</code></p>
+        <div class="suggestions">${tips.join('')}</div></div>`;
+}
+
+function onSuggestion(action) {
+    if (action === 'add') return state.view === 'notes' ? openNoteForm() : openPromptForm();
+    if (action === 'fuzzy') state.mode = 'fuzzy';
+    if (action === 'scope') state.scope = 'all';
+    if (action === 'any-language') state.language = '';
+    if (action === 'clear') {
+        Object.assign(state, { model: '', tags: [], from: '', to: '', starred: false, language: '' });
+        renderSidebar();
+    }
+    if (action === 'all') {
+        state.workspaceId = null;
+        state.notebookId = null;
+        state.page = 0;
+        syncControls();
+        return refreshAll();
+    }
+    syncControls();
+    renderFacets();
+    search();
+}
+
+function meta(...parts) {
+    return parts.filter(Boolean).map(escapeHtml).join(' · ');
+}
+
+function chips(tags) {
+    return tags.map(t => `<span class="chip">${escapeHtml(t)}</span>`).join('');
+}
+
+function promptCard(p) {
+    const card = document.createElement('article');
+    card.className = `card${state.selected.has(p.id) ? ' selected' : ''}`;
+    card.dataset.id = p.id;
+    card.innerHTML = `
+        <input type="checkbox" class="sel" aria-label="Select prompt ${p.id}" ${state.selected.has(p.id) ? 'checked' : ''}>
+        <div class="card-head">
+            ${starButton(p.id, p.starredAt != null)}
+            <span class="card-ws">${escapeHtml(p.workspace)}</span>
+            <span class="card-meta">${meta(formatDate(p.createdAt), p.model, p.source)}</span>
+            <span class="card-tags">${chips(p.tags)}</span>
+            <span class="card-actions">
+                <button type="button" class="text-btn" data-act="open">Open</button>
+                <button type="button" class="btn btn-outline btn-sm" data-act="delete">Delete</button>
+            </span>
+        </div>
+        ${p.promptSnippet != null
+            ? `<div class="card-prompt snippet" data-act="open">${snippetHtml(p.promptSnippet)}</div>`
+            : `<div class="card-prompt" data-act="open">${escapeHtml(p.promptPreview)}</div>`}
+        ${p.responseLength === 0 ? '<div class="card-response empty" data-act="open">No response stored</div>'
+            : p.responseSnippet != null
+                ? `<div class="card-response snippet" data-act="open">${snippetHtml(p.responseSnippet)}</div>`
+                : `<div class="card-response md" data-act="open">${markdown(p.responsePreview)}</div>`}`;
+    return card;
+}
+
+const STAR_TITLE = { on: 'Starred: click to remove the star', off: 'Star this answer to find it in Starred' };
+
+/** The star toggle of an answer: aria-pressed holds its state, and every copy on the page shares data-id. */
+function starButton(id, starred) {
+    return `<button type="button" class="star-btn" data-act="star" data-id="${id}" aria-pressed="${starred}"
+        aria-label="Star answer #${id}" title="${starred ? STAR_TITLE.on : STAR_TITLE.off}">${ICONS.star}</button>`;
+}
+
+function noteCard(n) {
+    const card = document.createElement('article');
+    card.className = `card note${state.selected.has(n.id) ? ' selected' : ''}`;
+    card.dataset.id = n.id;
+    card.innerHTML = `
+        <input type="checkbox" class="sel" aria-label="Select note ${n.id}" ${state.selected.has(n.id) ? 'checked' : ''}>
+        <div class="card-head">
+            <span class="card-ws">${escapeHtml(n.workspace)} › ${escapeHtml(n.notebook)}</span>
+            <span class="card-meta">${meta(formatDate(n.updatedAt), n.source)}</span>
+            <span class="card-tags">${chips(n.tags)}</span>
+            <span class="card-actions">
+                <button type="button" class="text-btn" data-act="open">Open</button>
+                <button type="button" class="btn btn-outline btn-sm" data-act="delete">Delete</button>
+            </span>
+        </div>
+        <div class="card-title" data-act="open">${escapeHtml(n.title)}</div>
+        ${n.contentLength === 0 ? '<div class="card-response empty" data-act="open">Empty note</div>'
+            : `<div class="card-response md" data-act="open">${markdown(n.contentPreview)}</div>`}`;
+    return card;
+}
+
+// ---------------------------------------------------------------- code library
+
+function renderCode() {
+    const { items, total, tookMs, languages, pending } = state.result;
+    el.stats.textContent = codeStats({ total, q: state.q, language: state.language, tookMs, pending,
+        workspace: state.workspaceId ? workspaceName(state.workspaceId) : '' });
+    renderLanguages(languages);
+    renderSidebar();
+    if (!items.length) {
+        el.results.innerHTML = codeEmptyState(pending);
+        el.pager.replaceChildren();
+        // answers saved before the library existed are being read: look again soon (nothing on screen to lose),
+        // with the sidebar's counts
+        if (pending > 0) {
+            state.codeRetry = setTimeout(async () => {
+                if (state.view !== 'code') return;
+                await refreshWorkspaces().catch(() => {});
+                runSearch();
+            }, 4000);
+        }
+        return;
+    }
+    el.results.replaceChildren(...items.map(codeCard));
+    const pattern = codePattern(state.q);
+    if (pattern) el.results.querySelectorAll('.code-body code').forEach(n => highlight(n, pattern));
+    renderPager(total);
+}
+
+/** One chip per language with its count; a second click on the chosen one shows every language again. */
+function renderLanguages(languages = []) {
+    const focused = el.languageFilter.contains(document.activeElement) ? document.activeElement.dataset.language : null;
+    const list = [...languages];
+    if (state.language && !list.some(l => l.language === state.language)) {
+        list.push({ language: state.language, count: 0 });
+    }
+    if (!list.length) {
+        el.languageFilter.innerHTML = '<span class="muted small">No code yet</span>';
+        return;
+    }
+    el.languageFilter.replaceChildren(...list.map(({ language, count }) => button(
+        `${languageName(language)} · ${count}`, `chip${state.language === language ? ' on' : ''}`, () => {
+            state.language = state.language === language ? '' : language;
+            search();
+        }, { 'aria-pressed': state.language === language, 'data-language': language })));
+    if (focused) el.languageFilter.querySelector(`[data-language="${CSS.escape(focused)}"]`)?.focus();
+}
+
+function codeEmptyState(pending) {
+    if (pending > 0) {
+        return `<div class="empty-state"><h3>Looking for code in your answers…</h3>
+            <p>${plural(pending, 'answer')} saved earlier still to read. The code shows up here as it's found.</p></div>`;
+    }
+    if (!hasFilters()) {
+        const anywhere = state.workspaceId && state.workspaces.some(w => w.codeCount > 0);
+        return `<div class="empty-state"><h3>No code ${state.workspaceId ? 'in this workspace ' : ''}yet</h3>
+            <p>Every code block of a saved answer lands here, ready to copy: commands, snippets, config files.</p>
+            ${anywhere ? `<div class="suggestions">${suggestion('Code from every workspace', 'all')}</div>` : ''}</div>`;
+    }
+    const tips = [];
+    if (state.language) tips.push(suggestion('Any language', 'any-language'));
+    if (state.starred || state.from || state.to) tips.push(suggestion('Clear filters', 'clear'));
+    if (state.workspaceId) tips.push(suggestion('Search everywhere', 'all'));
+    return `<div class="empty-state"><h3>No code matches${state.q ? ` “${escapeHtml(state.q)}”` : ''}</h3>
+        <p>Every word must appear in the code, in any case; put <code>"a few words"</code> in quotes to find them
+        side by side.</p>
+        <div class="suggestions">${tips.join('')}</div></div>`;
+}
+
+function codeCard(c) {
+    const card = document.createElement('article');
+    const name = languageName(c.language);
+    const long = c.lines > CODE_PREVIEW_LINES;
+    card.className = 'card code-card';
+    card.dataset.block = c.id; // not data-id: that names an answer (stars find their cards by it)
+    card.setAttribute('aria-label', `${name}, ${plural(c.lines, 'line')}, from: ${c.question || 'an answer'}`);
+    card.innerHTML = `
+        <div class="card-head">
+            <span class="lang-badge">${escapeHtml(name)}</span>
+            <span class="card-ws">${escapeHtml(c.workspace)}</span>
+            <span class="card-meta">${meta(plural(c.lines, 'line'), formatDate(c.createdAt), c.model)}</span>
+            ${c.starred ? `<span class="code-starred" role="img" aria-label="From a starred answer"
+                title="From a starred answer">${ICONS.star}</span>` : ''}
+            <span class="card-actions">
+                <button type="button" class="btn btn-outline btn-sm" data-act="copy-code"
+                    aria-describedby="code-q-${c.id}">Copy</button>
+                <button type="button" class="text-btn" data-act="open-code"
+                    aria-describedby="code-q-${c.id}">Open answer</button>
+            </span>
+        </div>
+        <div class="card-prompt code-question" id="code-q-${c.id}" data-act="open-code"
+            title="Open the answer at this code">${
+            escapeHtml(c.question || 'Untitled question')}</div>
+        <pre class="code-body${long ? ' collapsed' : ''}" tabindex="0" aria-label="${escapeHtml(name)} code"><code>${
+            escapeHtml(c.code)}</code></pre>
+        ${long || c.truncated ? `<button type="button" class="text-btn code-more" data-act="more-code"
+            aria-expanded="false">Show all ${plural(c.lines, 'line')}</button>` : ''}`;
+    return card;
+}
+
+function onCodeClick(event, card) {
+    const act = event.target.closest('[data-act]')?.dataset.act;
+    const item = state.result?.items.find(i => i.id === Number(card.dataset.block));
+    if (!item || !act) return;
+    if (act === 'copy-code') copyCode(item);
+    if (act === 'open-code') openPrompt(item.promptId, { code: item });
+    if (act === 'more-code') toggleCode(card, item, event.target.closest('button'));
+}
+
+/** The whole block: the list cuts very long code, so it comes from PromptBackup the first time it's needed. */
+async function fullCode(item) {
+    if (item.truncated) {
+        const whole = await api.getCode(item.id);
+        Object.assign(item, { code: whole.code, truncated: false });
+    }
+    return item.code;
+}
+
+async function copyCode(item) {
+    try {
+        await navigator.clipboard.writeText(await fullCode(item));
+        toast(`Copied ${plural(item.lines, 'line')} of ${languageName(item.language)}`);
+    } catch (e) {
+        toast(e instanceof ApiError ? e.message : 'The browser didn’t allow copying: select the code and copy it instead',
+            'error');
+    }
+}
+
+async function toggleCode(card, item, toggle) {
+    const open = toggle.getAttribute('aria-expanded') !== 'true';
+    const pre = card.querySelector('.code-body');
+    if (open && item.truncated) {
+        try {
+            pre.firstElementChild.textContent = await fullCode(item);
+        } catch (e) {
+            return toast(e.message, 'error');
+        }
+        const pattern = codePattern(state.q);
+        if (pattern) highlight(pre.firstElementChild, pattern);
+    }
+    pre.classList.toggle('collapsed', !open && item.lines > CODE_PREVIEW_LINES);
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.textContent = open ? 'Show less' : `Show all ${plural(item.lines, 'line')}`;
+}
+
+/** Scrolls the open answer to the code block the library showed and marks it for a moment. */
+function revealCode(box, item) {
+    const blocks = [...box.querySelectorAll('pre')];
+    const text = pre => (pre.querySelector('code')?.textContent ?? '').replace(/\n$/, '');
+    const target = blocks.find(pre => text(pre) === item.code) ?? blocks[item.position - 1];
+    if (!target) return;
+    target.classList.add('code-target');
+    target.scrollIntoView({ block: 'center' });
+    setTimeout(() => target.classList.remove('code-target'), 2500);
+}
+
+function onResultsClick(event) {
+    const suggest = event.target.closest('[data-suggest]')?.dataset.suggest;
+    if (suggest) return onSuggestion(suggest);
+    const card = event.target.closest('.card');
+    if (!card) return;
+    if (state.view === 'code') return onCodeClick(event, card);
+    const id = Number(card.dataset.id);
+    if (event.target.classList.contains('sel')) {
+        event.target.checked ? state.selected.add(id) : state.selected.delete(id);
+        card.classList.toggle('selected', event.target.checked);
+        updateBulk();
+        return;
+    }
+    if (event.target.closest('a')) return; // links inside rendered markdown
+    if (event.target.closest('video, audio')) return; // playing a video in the preview
+    const act = event.target.closest('[data-act]')?.dataset.act;
+    // a click on the preview opens it, but selecting some of its text doesn't
+    if (act === 'open' && event.target.closest('.card-response') && String(window.getSelection() ?? '')) return;
+    if (act === 'star') {
+        const star = event.target.closest('.star-btn');
+        return setStar(id, star.getAttribute('aria-pressed') !== 'true',
+            state.result?.items.find(i => i.id === id)?.workspaceId);
+    }
+    if (act === 'open') state.view === 'notes' ? openNote(id) : openPrompt(id);
+    if (act === 'delete') state.view === 'notes' ? deleteNotes([id]) : deletePrompts([id]);
+}
+
+// ---------------------------------------------------------------- stars
+
+const starWrites = new Map(); // answer id -> its latest star request, so quick clicks reach PromptBackup in order
+
+/**
+ * Stars or unstars an answer. Its star buttons and the sidebar counts change at once and go back if PromptBackup
+ * refuses; in the Starred view an unstarred card stays, dimmed, until the next search, so a slip is one click to undo.
+ */
+async function setStar(id, starred, workspaceId) {
+    const show = on => {
+        document.querySelectorAll(`.star-btn[data-id="${id}"]`).forEach(b => {
+            b.setAttribute('aria-pressed', String(on));
+            b.title = on ? STAR_TITLE.on : STAR_TITLE.off;
+            const label = b.querySelector('.label');
+            if (label) label.textContent = on ? 'Starred' : 'Star';
+            b.classList.remove('pop');
+            if (on) {
+                void b.offsetWidth; // restart the animation
+                b.classList.add('pop');
+            }
+        });
+        el.results.querySelector(`.card[data-id="${id}"]`)?.classList.toggle('unstarred', state.starred && !on);
+        const item = state.result?.items.find(i => i.id === id);
+        if (item) item.starredAt = on ? (item.starredAt ?? new Date().toISOString()) : null;
+        const ws = state.workspaces.find(w => w.id === workspaceId);
+        if (ws) {
+            ws.starredCount = Math.max(0, (ws.starredCount ?? 0) + (on ? 1 : -1));
+            renderSidebar();
+        }
+    };
+    show(starred);
+    const write = (starWrites.get(id) ?? Promise.resolve()).catch(() => {})
+        .then(() => starred ? api.starPrompt(id) : api.unstarPrompt(id));
+    starWrites.set(id, write);
+    try {
+        await write;
+    } catch (e) {
+        show(!starred);
+        toast(e.message, 'error');
+    } finally {
+        if (starWrites.get(id) === write) starWrites.delete(id);
+    }
+}
+
+function updateBulk() {
+    const count = state.selected.size;
+    el.deleteSelected.disabled = count === 0;
+    el.deleteSelected.querySelector('.label').textContent = count ? `Delete selected (${count})` : 'Delete selected';
+    el.exportSelected.disabled = count === 0;
+    el.exportSelected.querySelector('.label').textContent = count ? `Export selected (${count})` : 'Export selected';
+    el.continueSelected.disabled = count === 0;
+    el.continueSelected.querySelector('.label').textContent = count ? `Continue in new chat (${count})`
+        : 'Continue in new chat';
+    const onPage = state.result?.items.length ?? 0;
+    el.selectPage.checked = onPage > 0 && count === onPage;
+}
+
+function renderPager(total) {
+    const pages = Math.ceil(total / PAGE_SIZE);
+    if (pages <= 1) {
+        el.pager.replaceChildren();
+        return;
+    }
+    const info = document.createElement('span');
+    info.textContent = `Page ${state.page + 1} of ${pages}`;
+    const go = page => () => {
+        state.page = page;
+        runSearch();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    const prev = button('‹ Prev', 'btn btn-outline btn-sm', go(state.page - 1));
+    const next = button('Next ›', 'btn btn-outline btn-sm', go(state.page + 1));
+    prev.disabled = state.page === 0;
+    next.disabled = state.page >= pages - 1;
+    el.pager.replaceChildren(prev, info, next);
+}
+
+// ---------------------------------------------------------------- modal + confirm
+
+const modal = { snapshot: null };
+
+/** Values of every form control in the modal: a form is "dirty" when they differ from the snapshot taken at open. */
+function formValues() {
+    return [...el.modalBody.querySelectorAll('input, textarea, select')]
+        .map(c => (c.type === 'checkbox' ? String(c.checked) : c.value)).join('\u0000');
+}
+
+/** {@code form: true} guards Escape, the backdrop, Close and Cancel against losing unsaved edits. */
+/** Remembered on this PC (the browser's storage): whoever reads answers full screen gets the next one that way too. */
+const FULL_SCREEN_KEY = 'promptbackup.fullScreenPopups';
+
+function wantsFullScreen() {
+    try {
+        return localStorage.getItem(FULL_SCREEN_KEY) === '1';
+    } catch {
+        return false;
+    }
+}
+
+/** Fills the window with the popup, or gives it its usual size; {@code remember} keeps the choice for next time. */
+function setFullScreen(on, remember = true) {
+    el.modal.classList.toggle('full', on);
+    el.modalFull.setAttribute('aria-pressed', String(on));
+    el.modalFull.setAttribute('aria-label', on ? 'Exit full screen' : 'Full screen');
+    el.modalFull.title = on ? 'Exit full screen (F)' : 'Full screen (F)';
+    el.modalFull.innerHTML = on ? ICONS.shrink : ICONS.expand;
+    if (!remember) return;
+    try {
+        localStorage.setItem(FULL_SCREEN_KEY, on ? '1' : '0');
+    } catch {
+        // storage switched off: the choice lasts until the popup closes
+    }
+}
+
+function toggleFullScreen() {
+    if (!el.modal.open || el.modalFull.hidden) return;
+    setFullScreen(!el.modal.classList.contains('full'));
+}
+
+function openModal({ title, body, foot = [], narrow = false, form = false }) {
+    el.modalTitle.textContent = title;
+    el.modalBody.replaceChildren(...(Array.isArray(body) ? body : [body]));
+    el.modalFoot.replaceChildren(...foot);
+    el.modal.classList.toggle('narrow', narrow);
+    el.modalFull.hidden = narrow; // short questions (confirmations) stay small
+    setFullScreen(!narrow && wantsFullScreen(), false);
+    if (!el.modal.open) el.modal.showModal();
+    el.modalBody.scrollTop = 0;
+    modal.snapshot = form ? formValues() : null;
+}
+
+function closeModal() {
+    modal.snapshot = null;
+    if (el.modal.open) el.modal.close();
+}
+
+function isDirty() {
+    return modal.snapshot !== null && modal.snapshot !== formValues();
+}
+
+/** Runs {@code next} (default: close) unless the open form has unsaved edits and the user wants to keep them. */
+async function leaveModal(next = closeModal) {
+    if (isDirty() && !await confirmDialog('Discard your unsaved changes?', 'Discard changes')) {
+        return;
+    }
+    modal.snapshot = null;
+    next();
+}
+
+function fragment(html) {
+    const div = document.createElement('div');
+    div.innerHTML = html;
+    return div;
+}
+
+/** Confirmation in a native dialog (never window.confirm). Resolves true when confirmed; Escape cancels. */
+function confirmDialog(message, confirmLabel = 'Delete') {
+    return new Promise(resolve => {
+        const dialog = document.createElement('dialog');
+        dialog.className = 'modal narrow';
+        dialog.setAttribute('role', 'alertdialog');
+        dialog.setAttribute('aria-labelledby', 'confirm-title');
+        dialog.setAttribute('aria-describedby', 'confirm-body');
+        dialog.innerHTML = `<header class="modal-head"><h2 id="confirm-title">Please confirm</h2></header>
+            <div class="modal-body" id="confirm-body">${escapeHtml(message)}</div><footer class="modal-foot"></footer>`;
+        let confirmed = false;
+        const ok = button(confirmLabel, 'btn btn-danger', () => { confirmed = true; dialog.close(); });
+        dialog.querySelector('.modal-foot').append(button('Cancel', 'btn btn-outline', () => dialog.close()), ok);
+        dialog.addEventListener('close', () => { dialog.remove(); resolve(confirmed); });
+        document.body.append(dialog);
+        dialog.showModal();
+        ok.focus();
+    });
+}
+
+function formRow(label, control) {
+    const row = document.createElement('div');
+    row.className = 'form-row';
+    const id = `f-${Math.random().toString(36).slice(2, 8)}`;
+    control.id = id;
+    const l = document.createElement('label');
+    l.htmlFor = id;
+    l.textContent = label;
+    row.append(l, control);
+    return row;
+}
+
+function input(value = '', attrs = {}) {
+    const i = document.createElement('input');
+    i.className = 'form-field';
+    i.value = value ?? '';
+    Object.entries(attrs).forEach(([k, v]) => i.setAttribute(k, v));
+    return i;
+}
+
+function textarea(value = '', tall = false) {
+    const t = document.createElement('textarea');
+    t.className = `form-field${tall ? ' tall' : ''}`;
+    t.value = value ?? '';
+    t.spellcheck = false;
+    return t;
+}
+
+function errorSpan() {
+    const span = document.createElement('span');
+    span.className = 'form-error';
+    span.setAttribute('role', 'alert'); // screen readers read the reason out when it appears
+    return span;
+}
+
+// ---------------------------------------------------------------- prompts: view / edit / add / delete
+
+/** Opens an answer; {@code code}: a block of the code library to scroll to and mark. */
+async function openPrompt(id, { focusTitle = false, code = null } = {}) {
+    let entry;
+    try {
+        entry = await api.getPrompt(id);
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    const body = fragment(`
+        <div class="detail-meta">
+            <span class="card-ws">${escapeHtml(entry.workspace)}</span>
+            <span class="card-meta">${meta(formatDate(entry.createdAt), entry.model, entry.source,
+                entry.updatedAt !== entry.createdAt ? `edited ${formatDate(entry.updatedAt)}` : '')}</span>
+            <span class="card-tags">${chips(entry.tags)}</span>
+        </div>
+        <nav class="thread" aria-label="Conversation" hidden></nav>
+        <div class="section-label">Prompt <span><button class="text-btn" data-raw>Raw</button>
+            <button class="text-btn" data-copy="prompt">Copy</button>
+            <button class="text-btn" data-template title="Keep this prompt to reuse, with {{fields}} for the parts that change">Save as template</button></span></div>
+        <div class="prompt-full md"></div>
+        <div class="section-label">Response <span><button class="text-btn" data-copy="response">Copy</button></span></div>
+        <div class="response-full md"></div>
+        <section class="related" aria-label="Related answers" hidden>
+            <div class="section-label">Related answers</div>
+            <ul class="related-list"></ul>
+        </section>`);
+    const promptBox = body.querySelector('.prompt-full');
+    const responseBox = body.querySelector('.response-full');
+    const show = (box, text, raw, empty) => {
+        if (raw) {
+            const area = document.createElement('textarea');
+            area.className = 'raw-text';
+            area.readOnly = true;
+            area.spellcheck = false;
+            area.value = text;
+            area.rows = Math.min(24, Math.max(3, text.split('\n').length + 1));
+            box.replaceChildren(area);
+            return;
+        }
+        box.innerHTML = text ? markdown(text) : `<span class="muted">${empty}</span>`;
+        addCopyButtons(box, () => toast('Code copied'));
+        highlight(box, highlightPattern(state.q, state.mode));
+    };
+    const render = raw => {
+        show(promptBox, entry.prompt, raw, '');
+        show(responseBox, entry.response, raw, 'No response stored');
+    };
+    render(false);
+    body.querySelector('[data-raw]').addEventListener('click', e => {
+        const raw = e.target.textContent === 'Raw';
+        e.target.textContent = raw ? 'Formatted' : 'Raw';
+        render(raw);
+    });
+    body.querySelector('[data-template]').addEventListener('click', () => openTemplateForm(null,
+        { body: entry.prompt, back: () => openPrompt(entry.id) }));
+    body.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', () => {
+        navigator.clipboard.writeText(entry[b.dataset.copy]).then(() => toast(`${b.dataset.copy === 'prompt' ? 'Prompt' : 'Response'} copied`));
+    }));
+    const spacer = document.createElement('span');
+    spacer.className = 'spacer';
+    openModal({
+        title: `Prompt #${entry.id}`,
+        body,
+        foot: [
+            button('Delete', 'btn btn-danger', () => deletePrompts([entry.id], true)),
+            spacer,
+            button(entry.starredAt ? 'Starred' : 'Star', 'btn btn-outline star-btn',
+                e => setStar(entry.id, e.currentTarget.getAttribute('aria-pressed') !== 'true', entry.workspaceId),
+                { 'aria-pressed': String(entry.starredAt != null), 'data-id': entry.id, 'aria-keyshortcuts': 'S',
+                    title: entry.starredAt ? STAR_TITLE.on : STAR_TITLE.off }, 'star'),
+            button('Continue in new chat', 'btn btn-outline', () => continueConversation(entry), {
+                title: 'Copy this conversation as one message, to carry on in a new chat in any AI tool' }),
+            button('Export PDF', 'btn btn-outline', () => exportItems([{ kind: 'prompt', ...entry }])),
+            button('📝 Save as note', 'btn btn-outline', () => openPromoteForm(entry)),
+            button('Edit', 'btn btn-outline', () => openPromptForm(entry)),
+            button('Close', 'btn btn-primary', closeModal),
+        ],
+    });
+    if (focusTitle) {
+        el.modalTitle.tabIndex = -1; // the clicked related answer is gone: keep keyboard users in the dialog
+        el.modalTitle.focus();
+    }
+    if (code) revealCode(responseBox, code);
+    showThread(entry.id, body.querySelector('.thread'));
+    showRelated(entry.id, body.querySelector('.related'));
+}
+
+/** The thread bar's text and the answers before and after this one; null when the answer stands alone. */
+function threadNav(thread, id) {
+    if (!thread || thread.total < 2) return null;
+    const at = thread.items.findIndex(item => item.id === id);
+    return {
+        label: `${thread.kind === 'conversation' ? 'Conversation' : 'Same session'} · ${thread.position} of ${thread.total}`,
+        prev: at > 0 ? thread.items[at - 1].id : null,
+        next: at >= 0 && at < thread.items.length - 1 ? thread.items[at + 1].id : null,
+    };
+}
+
+const THREAD_HINT = {
+    conversation: 'Answers from the same conversation, in the order they were asked',
+    session: 'Answers the same AI tool saved in this workspace, less than an hour apart',
+};
+
+/**
+ * The open answer's thread bar: where it sits in its conversation (or session), Previous and Next (also the ← and →
+ * keys), and every question of the thread, numbered, to jump to. Loaded after the answer shows; left out when the
+ * answer stands alone or the thread can't be loaded.
+ */
+async function showThread(id, bar) {
+    let thread;
+    try {
+        thread = await api.promptThread(id);
+    } catch {
+        return;
+    }
+    const nav = threadNav(thread, id);
+    if (!nav || !bar.isConnected) return;
+    const at = thread.items.findIndex(item => item.id === id);
+    const first = thread.position - at; // the number of the first question in the list
+    const step = (to, label, key) => `<button type="button" class="btn btn-outline btn-sm" data-thread-go="${to ?? ''}"
+        aria-keyshortcuts="${key}"${to ? '' : ' disabled'}>${label}</button>`;
+    bar.innerHTML = `${step(nav.prev, '‹ Previous', 'ArrowLeft')}
+        <span class="thread-pos" title="${THREAD_HINT[thread.kind]}">${escapeHtml(nav.label)}</span>
+        ${step(nav.next, 'Next ›', 'ArrowRight')}
+        <button type="button" class="text-btn thread-toggle" aria-expanded="false">All ${thread.total} questions</button>
+        <ol class="thread-list" hidden>${thread.items.map((item, i) => `<li><button type="button" class="thread-item"
+            data-thread-go="${Number(item.id)}"${item.id === id ? ' aria-current="true"' : ''}><span class="thread-n">${first + i
+            }</span><span class="related-star">${item.starredAt ? ICONS.star : ''}</span><span class="thread-q">${
+            escapeHtml(item.prompt)}</span><span class="thread-time">${escapeHtml(formatDate(item.createdAt))}</span></button></li>`)
+            .join('')}</ol>`;
+    bar.addEventListener('click', e => {
+        const toggle = e.target.closest('.thread-toggle');
+        if (toggle) {
+            const list = bar.querySelector('.thread-list');
+            list.hidden = !list.hidden;
+            toggle.setAttribute('aria-expanded', String(!list.hidden));
+            if (!list.hidden) list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
+            return;
+        }
+        const to = Number(e.target.closest('[data-thread-go]')?.dataset.threadGo);
+        if (to && to !== id) openPrompt(to, { focusTitle: true });
+    });
+    bar.hidden = false;
+}
+
+/**
+ * Fills the open answer's "Related answers": earlier answers to similar questions, found on this PC. Loaded after the
+ * answer is shown, and left out when there are none or they can't be loaded; the answer itself never waits for it.
+ */
+async function showRelated(id, box) {
+    let items;
+    try {
+        items = await api.relatedPrompts(id);
+    } catch {
+        return;
+    }
+    if (!items.length || !box.isConnected) return;
+    box.querySelector('.related-list').innerHTML = items.map(relatedItemHtml).join('');
+    box.addEventListener('click', e => {
+        const item = e.target.closest('[data-related]');
+        if (item) openPrompt(Number(item.dataset.related), { focusTitle: true });
+    });
+    box.hidden = false;
+}
+
+/** One related answer: its question as text, where and when it was asked, and a star when it has one. */
+function relatedItemHtml(item) {
+    return `<li><button type="button" class="related-item" data-related="${Number(item.id)}"><span class="related-star">${
+        item.starredAt ? ICONS.star : ''}</span><span class="related-q">${escapeHtml(item.promptPreview)}</span>
+        <span class="related-meta">${meta(item.workspace, formatDate(item.createdAt), item.model)}</span></button></li>`;
+}
+
+/** Add (entry = null) or edit an exchange. */
+function openPromptForm(entry = null) {
+    const ws = input(entry ? entry.workspace : workspaceName(state.workspaceId), { list: 'workspace-names', placeholder: 'e.g. prompt-store' });
+    const model = input(entry?.model ?? '', { placeholder: 'e.g. gpt-5.1' });
+    const tags = input(entry ? entry.tags.join(', ') : '', { placeholder: 'comma separated' });
+    const prompt = textarea(entry?.prompt);
+    const response = textarea(entry?.response, true);
+    const grid = document.createElement('div');
+    grid.className = 'form-grid';
+    grid.append(formRow('Workspace', ws), formRow('Model', model), formRow('Tags', tags));
+    const error = errorSpan();
+
+    const save = async () => {
+        error.textContent = '';
+        try {
+            if (entry) {
+                await api.updatePrompt(entry.id, {
+                    workspace: ws.value, model: model.value, tags: parseTags(tags.value),
+                    prompt: changed(entry.prompt, prompt.value), response: changed(entry.response, response.value),
+                });
+                toast('Saved');
+                await refreshAll();
+                openPrompt(entry.id);
+            } else {
+                const result = await api.createPrompt({
+                    workspace: ws.value, model: model.value, tags: parseTags(tags.value),
+                    prompt: prompt.value, response: response.value, source: 'manual-ui',
+                });
+                toast(result.duplicate ? `Already stored as #${result.id}` : `Saved as #${result.id}`);
+                closeModal();
+                await refreshAll();
+            }
+        } catch (e) {
+            error.textContent = e.message;
+        }
+    };
+    openModal({
+        title: entry ? `Edit prompt #${entry.id}` : 'Add prompt & response',
+        body: [grid, formRow('Prompt', prompt), formRow('Response (markdown)', response)],
+        foot: [error, button('Cancel', 'btn btn-outline', () => leaveModal(entry ? () => openPrompt(entry.id) : closeModal)),
+            button('Save', 'btn btn-primary', save)],
+        form: true,
+    });
+    (entry ? prompt : ws.value ? prompt : ws).focus();
+}
+
+async function deletePrompts(ids, fromModal = false) {
+    const message = ids.length === 1 ? `Delete prompt #${ids[0]}? This cannot be undone.`
+        : `Delete ${ids.length} selected prompts? This cannot be undone.`;
+    if (!await confirmDialog(message)) return;
+    try {
+        if (ids.length === 1) {
+            await api.deletePrompt(ids[0]);
+        } else {
+            await api.bulkDeletePrompts(ids);
+        }
+        toast(ids.length === 1 ? 'Deleted' : `Deleted ${ids.length} prompts`);
+        if (fromModal) closeModal();
+        await refreshAll();
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+
+// ---------------------------------------------------------------- notes
+
+async function openNote(id) {
+    let note;
+    try {
+        note = await api.getNote(id);
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    const body = fragment(`
+        <div class="detail-meta">
+            <span class="card-ws">${escapeHtml(note.workspace)} › ${escapeHtml(note.notebook)}</span>
+            <span class="card-meta">${meta(`updated ${formatDate(note.updatedAt)}`, note.model, note.source)}</span>
+            <span class="card-tags">${chips(note.tags)}</span>
+        </div>
+        <div class="response-full md"></div>
+        <details class="source-prompt" hidden>
+            <summary class="section-label">Source prompt <span class="source-link"></span></summary>
+            <div class="prompt-full md"></div>
+        </details>`);
+    const content = body.querySelector('.response-full');
+    content.innerHTML = markdown(note.content);
+    addCopyButtons(content, () => toast('Code copied'));
+    highlight(content, highlightPattern(state.q, state.mode));
+    if (note.sourcePrompt != null || note.sourcePromptId != null) {
+        const section = body.querySelector('.source-prompt');
+        section.hidden = false;
+        section.querySelector('.prompt-full').innerHTML = note.sourcePrompt != null ? markdown(note.sourcePrompt)
+            : '<span class="muted">(prompt text not kept)</span>';
+        if (note.sourcePromptId != null) {
+            section.querySelector('.source-link').append(button(`Open prompt #${note.sourcePromptId}`, 'text-btn', e => {
+                e.preventDefault(); // do not toggle the section
+                openPrompt(note.sourcePromptId);
+            }));
+        }
+    }
+    const spacer = document.createElement('span');
+    spacer.className = 'spacer';
+    openModal({
+        title: note.title,
+        body,
+        foot: [
+            button('Delete', 'btn btn-danger', () => deleteNotes([note.id], true)),
+            spacer,
+            button('Export PDF', 'btn btn-outline', () => exportItems([{ kind: 'note', ...note }])),
+            button('Copy', 'btn btn-outline', () => navigator.clipboard.writeText(note.content).then(() => toast('Note copied'))),
+            button('Edit', 'btn btn-outline', () => openNoteForm(note)),
+            button('Close', 'btn btn-primary', closeModal),
+        ],
+    });
+}
+
+/** Notebook names of a workspace (by name) for the notebook datalist. */
+async function notebookOptions(workspaceNameValue, datalist) {
+    const ws = state.workspaces.find(w => w.name.toLowerCase() === (workspaceNameValue ?? '').trim().toLowerCase());
+    const notebooks = ws ? await api.notebooks(ws.id).catch(() => []) : [];
+    const names = new Set(['General', ...notebooks.map(n => n.name)]);
+    datalist.replaceChildren(...[...names].map(n => Object.assign(document.createElement('option'), { value: n })));
+}
+
+function notebookField(value, workspaceInput) {
+    const listId = `nb-${Math.random().toString(36).slice(2, 8)}`;
+    const datalist = document.createElement('datalist');
+    datalist.id = listId;
+    const field = input(value ?? 'General', { list: listId, placeholder: 'General', maxlength: 255 });
+    const refresh = async reset => {
+        await notebookOptions(workspaceInput.value, datalist);
+        const names = [...datalist.options].map(o => o.value.toLowerCase());
+        if (reset && !names.includes(field.value.trim().toLowerCase())) field.value = 'General';
+    };
+    workspaceInput.addEventListener('change', () => refresh(true));
+    refresh(false);
+    return { field, datalist };
+}
+
+function currentNotebookName() {
+    return state.notebooks.find(n => n.id === state.notebookId)?.name ?? 'General';
+}
+
+function openNoteForm(note = null) {
+    const ws = input(note ? note.workspace : workspaceName(state.workspaceId), { list: 'workspace-names', placeholder: 'default' });
+    const { field: notebook, datalist } = notebookField(note ? note.notebook : currentNotebookName(), ws);
+    const title = input(note?.title ?? '', { maxlength: 500, placeholder: 'derived from the content when empty' });
+    const tags = input(note ? note.tags.join(', ') : '', { placeholder: 'comma separated' });
+    const content = textarea(note?.content, true);
+    const grid = document.createElement('div');
+    grid.className = 'form-grid four';
+    grid.append(formRow('Workspace', ws), formRow('Notebook', notebook), formRow('Title', title), formRow('Tags', tags));
+    const error = errorSpan();
+    const save = async () => {
+        error.textContent = '';
+        try {
+            if (note) {
+                const target = state.workspaces.find(w => w.name.toLowerCase() === ws.value.trim().toLowerCase());
+                if (!target && ws.value.trim() && ws.value.trim().toLowerCase() !== note.workspace.toLowerCase()) {
+                    throw new Error(`Workspace "${ws.value.trim()}" does not exist — create it first`);
+                }
+                await api.updateNote(note.id, {
+                    title: title.value.trim() ? title.value : note.title, tags: parseTags(tags.value),
+                    notebook: notebook.value.trim() || 'General', workspaceId: target ? target.id : note.workspaceId,
+                    content: changed(note.content, content.value),
+                });
+                toast('Note saved');
+                await refreshAll();
+                openNote(note.id);
+            } else {
+                const created = await api.createNote({ workspace: ws.value, notebook: notebook.value, title: title.value,
+                    tags: parseTags(tags.value), content: content.value, source: 'manual-ui' });
+                toast(`Saved to My Notes › ${created.notebook}`);
+                closeModal();
+                await refreshAll();
+            }
+        } catch (e) {
+            error.textContent = e.message;
+        }
+    };
+    openModal({
+        title: note ? 'Edit note' : 'New note',
+        body: [grid, datalist, formRow('Content (markdown)', content)],
+        foot: [error, button('Cancel', 'btn btn-outline', () => leaveModal(note ? () => openNote(note.id) : closeModal)),
+            button('Save', 'btn btn-primary', save)],
+        form: true,
+    });
+    (ws.value ? (note ? content : title) : ws).focus();
+}
+
+/** "Save to notes": the response becomes a note in the prompt's workspace, the prompt is kept as its source. */
+function openPromoteForm(entry) {
+    const ws = input(entry.workspace, { disabled: 'disabled' });
+    const { field: notebook, datalist } = notebookField('General', ws);
+    const title = input('', { maxlength: 500, placeholder: 'derived from the prompt when empty' });
+    const tags = input(entry.tags.join(', '), { placeholder: 'comma separated' });
+    const include = document.createElement('input');
+    include.type = 'checkbox';
+    include.checked = true;
+    const includeRow = document.createElement('label');
+    includeRow.className = 'check-label';
+    includeRow.append(include, ' Keep the prompt as the note\'s source');
+    const grid = document.createElement('div');
+    grid.className = 'form-grid four';
+    grid.append(formRow('Workspace', ws), formRow('Notebook', notebook), formRow('Title', title), formRow('Tags', tags));
+    const error = errorSpan();
+    const save = async () => {
+        error.textContent = '';
+        try {
+            const note = await api.promotePrompt(entry.id, { notebook: notebook.value, title: title.value,
+                tags: parseTags(tags.value), includePrompt: include.checked });
+            toast(`Saved to My Notes › ${note.notebook}`);
+            closeModal();
+            await refreshAll();
+        } catch (e) {
+            error.textContent = e.message;
+        }
+    };
+    openModal({
+        title: `Save prompt #${entry.id} to notes`,
+        body: [grid, datalist, includeRow],
+        foot: [error, button('Cancel', 'btn btn-outline', () => leaveModal(() => openPrompt(entry.id))),
+            button('Save as note', 'btn btn-primary', save)],
+        form: true,
+    });
+    notebook.focus();
+}
+
+async function deleteNotes(ids, fromModal = false) {
+    const message = ids.length === 1 ? `Delete note #${ids[0]}? This cannot be undone.`
+        : `Delete ${ids.length} selected notes? This cannot be undone.`;
+    if (!await confirmDialog(message)) return;
+    try {
+        if (ids.length === 1) {
+            await api.deleteNote(ids[0]);
+        } else {
+            await api.bulkDeleteNotes(ids);
+        }
+        toast(ids.length === 1 ? 'Note deleted' : `Deleted ${ids.length} notes`);
+        if (fromModal) closeModal();
+        await refreshAll();
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+
+// ---------------------------------------------------------------- notebooks
+
+function openNotebookForm(notebook) {
+    if (!notebook) return;
+    const name = input(notebook.name, { maxlength: 255 });
+    const error = errorSpan();
+    const save = async () => {
+        error.textContent = '';
+        try {
+            await api.renameNotebook(notebook.id, name.value);
+            toast('Notebook renamed');
+            closeModal();
+            await refreshAll();
+        } catch (e) {
+            error.textContent = e.message;
+        }
+    };
+    name.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+    openModal({
+        title: 'Rename notebook',
+        body: [formRow('Name', name)],
+        foot: [error, button('Cancel', 'btn btn-outline', () => leaveModal()), button('Save', 'btn btn-primary', save)],
+        narrow: true,
+        form: true,
+    });
+    name.focus();
+}
+
+async function deleteNotebook(notebook) {
+    if (!notebook) return;
+    const message = `Delete notebook "${notebook.name}" with ${plural(notebook.noteCount, 'note')}? This cannot be undone.`;
+    if (!await confirmDialog(message, 'Delete notebook')) return;
+    try {
+        await api.deleteNotebook(notebook.id);
+        if (state.notebookId === notebook.id) state.notebookId = null;
+        toast(`Notebook "${notebook.name}" deleted`);
+        await refreshAll();
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+
+/** "+" on a workspace folder in My Notes: create a notebook there and open it. */
+function openNewNotebookForm(ws) {
+    if (!ws) return;
+    const name = input('', { maxlength: 255, placeholder: 'e.g. Architecture' });
+    const error = errorSpan();
+    const save = async () => {
+        error.textContent = '';
+        try {
+            const nb = await api.createNotebook({ workspaceId: ws.id, name: name.value });
+            toast(`Notebook "${nb.name}" created in ${ws.name}`);
+            closeModal();
+            Object.assign(state, { view: 'notes', workspaceId: ws.id, notebookId: nb.id, page: 0, tags: [], model: '' });
+            syncControls();
+            await refreshAll();
+        } catch (e) {
+            error.textContent = e.message;
+        }
+    };
+    name.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+    openModal({
+        title: `New notebook in ${ws.name}`,
+        body: [formRow('Name', name)],
+        foot: [error, button('Cancel', 'btn btn-outline', () => leaveModal()), button('Create', 'btn btn-primary', save)],
+        narrow: true,
+        form: true,
+    });
+    name.focus();
+}
+
+// ---------------------------------------------------------------- workspaces
+
+function openWorkspaceForm(ws = null) {
+    const name = input(ws?.name ?? '', { maxlength: 255, placeholder: 'e.g. prompt-store' });
+    const description = input(ws?.description ?? '', { placeholder: 'optional' });
+    const pathField = input(ws?.path ?? '', { placeholder: 'project folder, optional' });
+    const error = errorSpan();
+    const save = async () => {
+        error.textContent = '';
+        try {
+            const body = { name: name.value, description: description.value, path: pathField.value };
+            const saved = ws ? await api.updateWorkspace(ws.id, body) : await api.createWorkspace(body);
+            toast(ws ? 'Workspace renamed' : `Workspace "${saved.name}" created`);
+            closeModal();
+            await refreshAll();
+        } catch (e) {
+            error.textContent = e.message;
+        }
+    };
+    name.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+    openModal({
+        title: ws ? `Rename workspace` : 'New workspace',
+        body: [formRow('Name', name), formRow('Description', description), formRow('Path', pathField)],
+        foot: [error, button('Cancel', 'btn btn-outline', () => leaveModal()), button('Save', 'btn btn-primary', save)],
+        narrow: true,
+        form: true,
+    });
+    name.focus();
+}
+
+async function deleteWorkspace(ws) {
+    if (!ws) return;
+    const message = `Delete workspace "${ws.name}" with ${plural(ws.promptCount, 'prompt')} and ${plural(ws.noteCount, 'note')}? This cannot be undone.`;
+    if (!await confirmDialog(message, 'Delete workspace')) return;
+    try {
+        await api.deleteWorkspace(ws.id);
+        if (state.workspaceId === ws.id) state.workspaceId = null;
+        toast(`Workspace "${ws.name}" deleted`);
+        await refreshAll();
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+
+// ---------------------------------------------------------------- backup & restore
+
+function importSummary(r) {
+    const counts = [plural(r.promptsImported, 'prompt'), plural(r.notesImported, 'note')];
+    if (r.attachmentsImported) counts.push(plural(r.attachmentsImported, 'attachment'));
+    if (r.savedSearchesImported) counts.push(plural(r.savedSearchesImported, 'saved search', 'saved searches'));
+    if (r.templatesImported) counts.push(plural(r.templatesImported, 'template'));
+    const added = `${counts.slice(0, -1).join(', ')} and ${counts.at(-1)} added`;
+    const skipped = r.promptsSkipped + r.notesSkipped + (r.attachmentsSkipped ?? 0) + (r.savedSearchesSkipped ?? 0)
+        + (r.templatesSkipped ?? 0);
+    return skipped ? `${added}, ${skipped} already present` : added;
+}
+
+/** "Imported from ChatGPT into ChatGPT: 4,210 exchanges added from 812 chats, 37 already there." */
+function chatImportSummary(r) {
+    if (!r.chats) return 'No chats found in this file.';
+    const counts = [`${plural(r.added, 'exchange')} added from ${plural(r.chats, 'chat')}`];
+    if (r.alreadyThere) counts.push(`${r.alreadyThere.toLocaleString('en-US')} already there`);
+    if (r.skipped) counts.push(`${r.skipped.toLocaleString('en-US')} skipped`);
+    return `Imported from ${r.service} into ${r.workspace}: ${counts.join(', ')}.`;
+}
+
+async function openBackupDialog() {
+    let info;
+    try {
+        info = await api.backupFiles();
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    const body = fragment(`
+        <p class="backup-meta">Automatic backups run <b></b>. They are kept until you delete them; nothing is deleted
+            automatically.<br>Folder: <code class="backup-dir"></code></p>
+        <div class="section-label">Backups</div>
+        <div class="backup-files"></div>
+        <p class="muted small backup-total" hidden></p>
+        <div class="section-label">Restore from a file</div>
+        <div class="file-row">
+            <input type="file" accept=".gz,.json,application/gzip,application/json" class="form-field" aria-label="Export file">
+            <button type="button" class="btn btn-outline" data-import>Import</button>
+        </div>
+        <p class="note-box">Restoring merges into what is already here: workspaces and notebooks are matched by name,
+            prompts and notes that already exist are skipped, and nothing is deleted or overwritten.</p>
+        <div class="section-label">Import from ChatGPT or Claude</div>
+        <div class="file-row">
+            <input type="file" accept=".zip,.json,application/zip,application/json" class="form-field" data-chats-file
+                aria-label="ChatGPT or Claude history download">
+            <input type="text" class="form-field chats-workspace" list="workspace-names" data-chats-workspace
+                placeholder="Workspace (optional)" aria-label="Workspace for the imported chats">
+            <button type="button" class="btn btn-outline" data-import-chats>Import</button>
+        </div>
+        <p class="note-box">First download your history: in ChatGPT, Settings → Data controls → Export data; in Claude,
+            Settings → Privacy → Export data. Choose the .zip you receive, unchanged. Each of your messages and the
+            answer after it becomes a saved prompt with its original date, in the workspace ChatGPT or Claude unless
+            you name another. Chats imported before are skipped; images and files aren't imported.</p>
+        <p class="chats-result" role="status" hidden></p>`);
+    body.querySelector('.backup-meta b').textContent = describeSchedule(info.schedule);
+    body.querySelector('.backup-dir').textContent = info.directory;
+
+    const list = body.querySelector('.backup-files');
+    if (!info.files.length) {
+        list.innerHTML = '<p class="muted small">No backups yet. <b>Back up now</b> writes the first one.</p>';
+    } else {
+        const table = document.createElement('table');
+        table.className = 'backup-table';
+        table.innerHTML = '<thead><tr><th>Created</th><th>Size</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody></tbody>';
+        for (const f of info.files) {
+            const row = table.tBodies[0].insertRow();
+            row.insertCell().textContent = formatDate(f.createdAt);
+            row.insertCell().textContent = formatBytes(f.size);
+            const actions = row.insertCell();
+            actions.className = 'actions';
+            const download = document.createElement('a');
+            download.className = 'text-btn';
+            download.href = `/api/backup/files/${encodeURIComponent(f.name)}`;
+            download.setAttribute('download', f.name);
+            download.title = f.name;
+            download.textContent = 'Download';
+            const restore = button('Restore', 'text-btn', async () => {
+                if (!await confirmDialog(`Restore the backup from ${formatDate(f.createdAt)}? It merges into the current data; nothing is deleted.`, 'Restore')) return;
+                try {
+                    toast(`Restored: ${importSummary(await api.restoreBackup(f.name))}`);
+                    closeModal();
+                    await Promise.all([refreshAll(), loadTemplates()]);
+                } catch (e) {
+                    toast(e.message, 'error');
+                }
+            });
+            const remove = button('Delete', 'text-btn', async () => {
+                if (!await confirmDialog(`Delete the backup from ${formatDate(f.createdAt)}? This cannot be undone.`, 'Delete backup')) return;
+                try {
+                    await api.deleteBackup(f.name);
+                    toast('Backup deleted');
+                } catch (e) {
+                    toast(e.message, 'error');
+                }
+                openBackupDialog();
+            });
+            remove.title = `Delete ${f.name}`;
+            actions.append(download, restore, remove);
+        }
+        list.append(table);
+        const total = body.querySelector('.backup-total');
+        total.textContent = backupTotal(info.files);
+        total.hidden = false;
+    }
+
+    const fileInput = body.querySelector('input[type=file]');
+    body.querySelector('[data-import]').addEventListener('click', async () => {
+        const file = fileInput.files[0];
+        if (!file) return toast('Choose an export file first (.json.gz or .json)', 'error');
+        try {
+            toast(`Imported ${file.name}: ${importSummary(await api.importBackup(file))}`);
+            closeModal();
+            await Promise.all([refreshAll(), loadTemplates()]);
+        } catch (e) {
+            toast(e.message, 'error');
+        }
+    });
+
+    const chatsButton = body.querySelector('[data-import-chats]');
+    const chatsResult = body.querySelector('.chats-result');
+    chatsButton.addEventListener('click', async () => {
+        const file = body.querySelector('[data-chats-file]').files[0];
+        if (!file) return toast('Choose the .zip you downloaded from ChatGPT or Claude first', 'error');
+        chatsButton.disabled = true;
+        chatsButton.textContent = 'Importing…';
+        chatsResult.hidden = false;
+        chatsResult.textContent = `Importing ${file.name}. A long history can take a few minutes.`;
+        try {
+            const r = await api.importChats(file, body.querySelector('[data-chats-workspace]').value.trim());
+            chatsResult.textContent = chatImportSummary(r);
+            if (r.problems.length) {
+                const list = document.createElement('ul');
+                for (const problem of r.problems) {
+                    list.append(Object.assign(document.createElement('li'), { textContent: problem }));
+                }
+                chatsResult.append(list);
+            }
+            toast(r.chats ? `Imported from ${r.service}` : 'No chats found in this file');
+            await refreshAll();
+        } catch (e) {
+            chatsResult.textContent = e.message;
+            toast(e.message, 'error');
+        } finally {
+            chatsButton.disabled = false;
+            chatsButton.textContent = 'Import';
+        }
+    });
+
+    const exportLink = document.createElement('a');
+    exportLink.className = 'btn btn-outline';
+    exportLink.href = '/api/backup/export';
+    exportLink.setAttribute('download', '');
+    exportLink.textContent = 'Download export';
+    const spacer = document.createElement('span');
+    spacer.className = 'spacer';
+    openModal({
+        title: 'Backup & restore',
+        body,
+        foot: [
+            exportLink,
+            spacer,
+            button('Close', 'btn btn-outline', closeModal),
+            button('Back up now', 'btn btn-primary', async () => {
+                try {
+                    const file = await api.runBackup();
+                    toast(`Backup written (${formatBytes(file.size)})`);
+                    openBackupDialog();
+                } catch (e) {
+                    toast(e.message, 'error');
+                }
+            }),
+        ],
+    });
+}
+
+// ---------------------------------------------------------------- continue in a new chat
+
+/** Characters of each answer kept when "Shorten long answers" is on. */
+const HANDOFF_SHORT = 1500;
+/** Above this many tokens (roughly) the size line says the message is long for some AI chats. */
+const HANDOFF_LONG_TOKENS = 30000;
+/** How the message ends when the person adds no next message of their own. */
+const HANDOFF_SUM_UP = 'First, sum up in a few lines what this covers and where it got to: what was decided and what is '
+    + 'still open. Then wait for my next message.';
+/** Shown in the preview at most; Copy always takes the whole message. */
+const HANDOFF_PREVIEW_MAX = 40000;
+
+/** "2026-12-03 14:02" in the person's own time zone: plain to read for them and for any AI. */
+function handoffDate(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    const two = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+/** {@code [["n", 1], ["model", null]]} → ` n="1"`: empty values left out, quotes and angle brackets escaped. */
+function handoffAttrs(pairs) {
+    const escape = c => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[c];
+    return pairs.filter(([, value]) => value != null && value !== '')
+        .map(([key, value]) => ` ${key}="${String(value).replace(/\s+/g, ' ').replace(/[&"<>]/g, escape)}"`).join('');
+}
+
+/** The fence of a code block still open at the end of {@code text} (``` or ~~~, as long as written), else null. */
+function openFence(text) {
+    let fence = null;
+    for (const line of text.split('\n')) {
+        const m = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+        if (!m) continue;
+        if (!fence) {
+            fence = m[1];
+        } else if (m[1][0] === fence[0] && m[1].length >= fence.length && !line.slice(m[0].length).trim()) {
+            fence = null;
+        }
+    }
+    return fence;
+}
+
+/**
+ * The start of a long answer: cut at the last line end (else space) before {@code max} characters, never inside a
+ * character, an open code block closed again, then how much was left out. Answers close to the limit stay whole.
+ */
+function shortenAnswer(text, max = HANDOFF_SHORT) {
+    const value = String(text ?? '');
+    if (value.length <= max * 1.2) return value;
+    let cut = value.lastIndexOf('\n', max);
+    if (cut < max * 0.6) cut = value.lastIndexOf(' ', max);
+    if (cut < max * 0.6) cut = max;
+    if (/[\uD800-\uDBFF]/.test(value[cut - 1])) cut--; // the first half of an emoji or a rare character
+    let kept = value.slice(0, cut);
+    const fence = openFence(kept);
+    if (fence) kept += `\n${fence}`;
+    return `${kept}\n[… ${(value.length - cut).toLocaleString('en-US')} more characters left out]`;
+}
+
+function handoffIntro(items, conversation) {
+    const many = items.length > 1;
+    if (items.every(item => item.kind === 'note')) {
+        return many ? 'Here are notes I kept from earlier AI chats, oldest first. Read them so you have the context.'
+            : 'Here is a note I kept from an earlier AI chat. Read it so you have the context.';
+    }
+    if (!many) return 'Here is a question I asked an AI assistant earlier, with its answer. Read it so you have the context.';
+    return conversation
+        ? 'Here is an earlier conversation of mine with an AI assistant: my questions and its answers, oldest first. '
+            + 'Read it so you have the context.'
+        : 'Here are questions I asked AI assistants earlier, with their answers, oldest first. '
+            + 'Read them so you have the context.';
+}
+
+/**
+ * Earlier questions and answers (or notes) as one message to paste into a new chat in any AI tool: a sentence on what
+ * it is, every text verbatim inside plain tags (what all of them share on the outer tag, what differs on each
+ * question), then the person's next message or a request to sum up first. {@code items}: prompt entries
+ * ({@code kind: 'prompt'}) or notes ({@code kind: 'note'}), oldest first.
+ */
+function handoffText(items, { conversation = false, shorten = false, next = '' } = {}) {
+    const list = items ?? [];
+    const shared = {};
+    for (const [key, field] of [['workspace', 'workspace'], ['tool', 'source']]) {
+        const values = new Set(list.map(item => item[field] ?? ''));
+        shared[key] = values.size === 1 ? [...values][0] : null; // null: it differs, so each question says it
+    }
+    const own = item => [['workspace', shared.workspace === null ? item.workspace : null],
+        ['tool', shared.tool === null ? item.source : null]];
+    const answer = text => shorten ? shortenAnswer(text) : text;
+    const parts = list.map((item, i) => {
+        const n = i + 1;
+        const date = item.createdAt ? handoffDate(item.createdAt) : null;
+        const note = item.kind === 'note';
+        const question = note ? item.sourcePrompt : item.prompt;
+        const reply = (note ? item.content : item.response) ?? '';
+        const title = note ? item.title : null;
+        if (note && !question) {
+            return `<note${handoffAttrs([['n', n], ['date', date], ...own(item), ['model', item.model], ['title', title]])}>`
+                + `\n${answer(reply)}\n</note>`;
+        }
+        const asked = `<question${handoffAttrs([['n', n], ['date', date], ...own(item)])}>\n${question ?? ''}\n</question>`;
+        return reply ? `${asked}\n<answer${handoffAttrs([['n', n], ['model', item.model], ['title', title]])}>`
+            + `\n${answer(reply)}\n</answer>` : asked;
+    });
+    const context = `<context${handoffAttrs([['workspace', shared.workspace], ['tool', shared.tool]])}>\n`
+        + `${parts.join('\n')}\n</context>`;
+    const ask = String(next ?? '').trim();
+    return `${handoffIntro(list, conversation)}\n\n${context}\n\n${ask
+        ? `With that as context, here is my next message:\n\n${ask}` : HANDOFF_SUM_UP}`;
+}
+
+/** A rough token count: about 4 characters a token in English and code, 2 in other scripts, 1 in Chinese/Japanese/Korean. */
+function tokenEstimate(text) {
+    let ascii = 0;
+    let wide = 0;
+    let other = 0;
+    for (const ch of String(text ?? '')) {
+        const c = ch.codePointAt(0);
+        if (c < 0x80) ascii++;
+        else if ((c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0xF900 && c <= 0xFAFF)
+            || c >= 0x20000) wide++;
+        else other++;
+    }
+    return Math.ceil(ascii / 4 + other / 2 + wide);
+}
+
+/** "5 questions · 12,340 characters · about 3,100 tokens", and whether that is long for some AI chats. */
+function handoffSize(text, count, noun = 'question') {
+    const tokens = tokenEstimate(text);
+    const step = tokens < 100 ? 1 : tokens < 1000 ? 10 : 100;
+    const about = Math.round(tokens / step) * step;
+    return { line: `${plural(count, noun)} · ${plural(text.length, 'character')} · about ${plural(about, 'token')}`,
+        long: tokens > HANDOFF_LONG_TOKENS };
+}
+
+/** Fetches items in full, 8 at a time, in the order given; any that fail (deleted meanwhile) are left out. */
+async function fetchInFull(ids, fetchOne) {
+    const out = new Array(ids.length);
+    let next = 0;
+    const worker = async () => {
+        while (next < ids.length) {
+            const at = next++;
+            try {
+                out[at] = await fetchOne(ids[at]);
+            } catch {
+                // left out; the dialog says how many could not be loaded
+            }
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, ids.length) }, worker));
+    const items = out.filter(Boolean);
+    return { items, missing: ids.length - items.length };
+}
+
+/** "Continue in new chat" on an open answer: its whole conversation (or the answer alone), to carry on elsewhere. */
+async function continueConversation(entry) {
+    let items = [{ kind: 'prompt', ...entry }];
+    let missing = 0;
+    try {
+        const thread = await api.promptThread(entry.id);
+        if (thread.total > 1 && thread.items.length > 1) {
+            if (thread.items.length > 20) toast(`Gathering ${plural(thread.items.length, 'question')}…`);
+            ({ items, missing } = await fetchInFull(thread.items.map(item => item.id),
+                async id => ({ kind: 'prompt', ...(id === entry.id ? entry : await api.getPrompt(id)) })));
+        }
+    } catch {
+        // the thread could not be loaded: the open answer alone still carries on
+    }
+    openHandoff(items, { conversation: true, currentId: entry.id, missing, back: () => openPrompt(entry.id) });
+}
+
+/** "Continue in new chat" for the selected results: fetched in full, oldest first. */
+async function continueSelected() {
+    const ids = (state.result?.items ?? []).map(i => i.id).filter(id => state.selected.has(id));
+    if (!ids.length) return;
+    const notes = state.view === 'notes';
+    if (ids.length > 20) toast(`Gathering ${plural(ids.length, notes ? 'note' : 'answer')}…`);
+    const { items, missing } = await fetchInFull(ids, notes
+        ? async id => ({ kind: 'note', ...await api.getNote(id) })
+        : async id => ({ kind: 'prompt', ...await api.getPrompt(id) }));
+    if (!items.length) return toast('The selected items could not be loaded: they may have been deleted', 'error');
+    items.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+    openHandoff(items, { missing });
+}
+
+/**
+ * The "Continue in a new chat" dialog: which questions go in (all to start with), shorter answers, the person's next
+ * message, the size, a preview, and Copy (Ctrl+Enter). Back returns to the answer it came from.
+ */
+function openHandoff(items, { conversation = false, currentId = null, missing = 0, back = null } = {}) {
+    const notes = items.every(item => item.kind === 'note');
+    const noun = notes ? 'note' : 'question';
+    const chosen = new Set(items.map((_, i) => i));
+    let text = '';
+    const body = fragment(`
+        <p class="muted small handoff-intro">Copies ${notes ? 'these notes' : 'these questions and their answers'} as one
+            message. Paste it into a new chat in any AI tool, and the AI picks up where you left off.</p>
+        <fieldset class="handoff-pick">
+            <legend>${notes ? 'Notes' : 'Questions'} to include${items.length > 10
+                ? '<span class="muted small handoff-hint">Shift+click ticks or clears a whole range</span>' : ''}
+                <button type="button" class="text-btn" data-all>Clear all</button></legend>
+            <ol class="handoff-list"></ol>
+        </fieldset>
+        <label class="check-label"><input type="checkbox" data-shorten> Shorten long answers (keep the first
+            ${HANDOFF_SHORT.toLocaleString('en-US')} characters of each)</label>
+        <p class="handoff-size" aria-live="polite"></p>
+        <details class="handoff-details"><summary>Preview</summary>
+            <pre class="template-preview handoff-preview" tabindex="0" aria-label="The message as it will be copied"></pre>
+        </details>`);
+    const list = body.querySelector('.handoff-list');
+    list.innerHTML = items.map((item, i) => {
+        const what = item.kind === 'note' ? item.title || item.sourcePrompt || item.content : item.prompt;
+        const firstLine = String(what ?? '').trim().split('\n')[0];
+        return `<li><label class="handoff-item${item.id === currentId && !notes ? ' current' : ''}">
+            <input type="checkbox" checked data-i="${i}"><span class="thread-n">${i + 1}</span>
+            <span class="thread-q">${escapeHtml(firstLine.slice(0, 200))}${item.id === currentId && !notes
+                ? '<span class="sr-only"> (the answer you opened)</span>' : ''}</span>
+            <span class="thread-time">${escapeHtml(formatDate(item.createdAt))}</span></label></li>`;
+    }).join('');
+    const all = body.querySelector('[data-all]');
+    const shorten = body.querySelector('[data-shorten]');
+    const size = body.querySelector('.handoff-size');
+    const details = body.querySelector('.handoff-details');
+    const preview = body.querySelector('.handoff-preview');
+    const next = fieldBox(); // grows with what is typed, like a template's fields
+    next.rows = 2;
+    next.placeholder = 'What do you want to ask next? Leave it empty and the AI starts by summing up.';
+    const nextRow = formRow('Your next message (optional)', next);
+    size.before(nextRow);
+    const showPreview = () => {
+        if (!details.open) return;
+        preview.textContent = text.length > HANDOFF_PREVIEW_MAX
+            ? `${text.slice(0, HANDOFF_PREVIEW_MAX)}\n\n[… the preview stops here; Copy takes the whole message]` : text;
+    };
+    const copyBtn = button('Copy', 'btn btn-primary', () => copy(), { title: 'Copy the message (Ctrl+Enter)',
+        'aria-keyshortcuts': 'Control+Enter' });
+    // quiet: typing the next message changes the size too, but a screen reader need not read it out at every pause
+    const update = ({ quiet = false } = {}) => {
+        size.setAttribute('aria-live', quiet ? 'off' : 'polite');
+        const picked = items.filter((_, i) => chosen.has(i));
+        text = picked.length ? handoffText(picked, { conversation, shorten: shorten.checked, next: next.value }) : '';
+        const { line, long } = handoffSize(text, picked.length, noun);
+        const lost = missing ? ` (${plural(missing, noun)} could not be loaded)` : '';
+        const advice = shorten.checked ? 'Leave some out.' : 'Shorten the answers or leave some out.';
+        size.textContent = picked.length ? `${line}${long ? `: long for some AI chats. ${advice}` : ''}${lost}`
+            : `Choose at least one ${noun} to copy`;
+        size.classList.toggle('warn', long);
+        copyBtn.disabled = !picked.length;
+        all.textContent = chosen.size === items.length ? 'Clear all' : 'Select all';
+        showPreview();
+    };
+    const copy = async () => {
+        if (!text) return;
+        try {
+            await navigator.clipboard.writeText(text);
+        } catch {
+            return toast("Couldn't copy: open the preview, select the message and press Ctrl+C", 'error');
+        }
+        const count = chosen.size;
+        closeModal();
+        toast(`Copied ${plural(count, noun)} as one message: paste it into a new chat`);
+    };
+    list.addEventListener('change', e => {
+        const i = Number(e.target.dataset.i);
+        e.target.checked ? chosen.add(i) : chosen.delete(i);
+        update();
+    });
+    // Shift+click gives every question between the last one clicked and this one the same tick
+    let lastClicked = null;
+    list.addEventListener('click', e => {
+        const box = e.target.closest('input[type=checkbox]');
+        if (!box) return;
+        const i = Number(box.dataset.i);
+        if (e.shiftKey && lastClicked !== null && lastClicked !== i) {
+            for (let k = Math.min(i, lastClicked); k <= Math.max(i, lastClicked); k++) {
+                box.checked ? chosen.add(k) : chosen.delete(k);
+            }
+            list.querySelectorAll('input[type=checkbox]').forEach(b => { b.checked = chosen.has(Number(b.dataset.i)); });
+            update();
+        }
+        lastClicked = i;
+    });
+    all.addEventListener('click', () => {
+        const on = chosen.size !== items.length;
+        items.forEach((_, i) => on ? chosen.add(i) : chosen.delete(i));
+        list.querySelectorAll('input[type=checkbox]').forEach(box => { box.checked = on; });
+        update();
+    });
+    shorten.addEventListener('change', () => update());
+    next.addEventListener('input', debounce(() => update({ quiet: true }), 150));
+    details.addEventListener('toggle', showPreview);
+    body.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            update(); // a message typed within the last moment counts too
+            copy();
+        }
+    });
+    update();
+    openModal({
+        title: 'Continue in a new chat',
+        body,
+        foot: [button(back ? 'Back' : 'Cancel', 'btn btn-outline', () => (back ?? closeModal)()), copyBtn],
+    });
+    list.querySelector('.current')?.scrollIntoView({ block: 'nearest' });
+    next.focus();
+}
+
+// ---------------------------------------------------------------- PDF export (browser "Save as PDF")
+
+function exportItems(items) {
+    try {
+        printHtml(buildPrintDocument(items, { renderMarkdown: markdown }));
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+
+/** Fetches the selected items in full (search rows only carry previews), in the order shown, and prints them. */
+async function exportSelected() {
+    const ids = (state.result?.items ?? []).map(i => i.id).filter(id => state.selected.has(id));
+    if (!ids.length) return;
+    toast(`Preparing ${plural(ids.length, 'item')} for PDF…`);
+    try {
+        const items = state.view === 'notes'
+            ? (await Promise.all(ids.map(id => api.getNote(id)))).map(n => ({ kind: 'note', ...n }))
+            : (await Promise.all(ids.map(id => api.getPrompt(id)))).map(p => ({ kind: 'prompt', ...p }));
+        exportItems(items);
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+
+// ---------------------------------------------------------------- wiring
+
+function bind() {
+    el.form.addEventListener('submit', e => {
+        e.preventDefault();
+        state.q = el.q.value;
+        search();
+    });
+    el.q.addEventListener('input', debounce(() => {
+        if (el.q.value === state.q) return;
+        state.q = el.q.value;
+        search();
+    }, 300));
+    for (const [control, key] of [[el.mode, 'mode'], [el.scope, 'scope'], [el.sort, 'sort'], [el.model, 'model'],
+        [el.from, 'from'], [el.to, 'to']]) {
+        control.addEventListener('change', () => {
+            state[key] = control.value;
+            search();
+        });
+    }
+    el.clear.addEventListener('click', () => {
+        Object.assign(state, { model: '', tags: [], from: '', to: '', starred: false, language: '' });
+        syncControls();
+        renderFacets();
+        renderSidebar();
+        search();
+    });
+    el.starred.addEventListener('change', () => {
+        state.starred = el.starred.checked;
+        renderSidebar();
+        search();
+    });
+    el.workspaceList.addEventListener('click', onSidebarClick);
+    el.notesList.addEventListener('click', onSidebarClick);
+    el.savedList.addEventListener('click', onSavedClick);
+    el.templatesList.addEventListener('click', onTemplateClick);
+    el.addTemplate.addEventListener('click', () => openTemplateForm());
+    el.saveSearch.addEventListener('click', () => openSaveSearchForm());
+    for (const list of [el.workspaceList, el.savedList, el.templatesList, el.notesList]) {
+        list.addEventListener('keydown', e => {
+            if (e.key !== 'Enter' || !e.target.classList.contains('side-item')) return;
+            e.preventDefault(); // the Enter must not also land in a field of the popup the click opens
+            e.target.click();
+        });
+    }
+    el.addWorkspace.addEventListener('click', () => openWorkspaceForm());
+    el.addNote.addEventListener('click', () => openNoteForm());
+    el.addBtn.addEventListener('click', () => state.view === 'notes' ? openNoteForm() : openPromptForm());
+    el.results.addEventListener('click', onResultsClick);
+    el.selectPage.addEventListener('change', () => {
+        const ids = state.result?.items.map(i => i.id) ?? [];
+        state.selected = el.selectPage.checked ? new Set(ids) : new Set();
+        el.results.querySelectorAll('.card').forEach(card => {
+            const on = state.selected.has(Number(card.dataset.id));
+            card.classList.toggle('selected', on);
+            const box = card.querySelector('.sel');
+            if (box) box.checked = on;
+        });
+        updateBulk();
+    });
+    el.exportSelected.addEventListener('click', exportSelected);
+    el.continueSelected.addEventListener('click', continueSelected);
+    el.deleteSelected.addEventListener('click', () => state.view === 'notes'
+        ? deleteNotes([...state.selected]) : deletePrompts([...state.selected]));
+    el.modalClose.addEventListener('click', () => leaveModal());
+    el.modalFull.addEventListener('click', toggleFullScreen);
+    // a double-click on the title bar does the same, as on a desktop window
+    el.modal.querySelector('.modal-head').addEventListener('dblclick', e => {
+        if (!e.target.closest('button')) toggleFullScreen();
+    });
+    // Escape keeps the native dialog behaviour; only a form with unsaved edits asks first
+    el.modal.addEventListener('cancel', e => {
+        if (isDirty()) {
+            e.preventDefault();
+            leaveModal();
+        }
+    });
+    el.modal.addEventListener('close', () => {
+        modal.snapshot = null;
+        el.modalBody.replaceChildren();
+    });
+    el.modal.addEventListener('mousedown', e => {
+        if (e.target !== el.modal) return;
+        const r = el.modal.getBoundingClientRect();
+        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) leaveModal();
+    });
+    document.addEventListener('keydown', e => {
+        const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+        if (e.key === '/' && !typing && !document.querySelector('dialog[open]')) {
+            e.preventDefault();
+            el.q.focus();
+        }
+        if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
+            && !e.shiftKey) {
+            const step = document.querySelector(`dialog[open] .thread [aria-keyshortcuts="${e.key}"]:not([disabled])`);
+            if (step) {
+                e.preventDefault();
+                step.click();
+            }
+        }
+        if (e.key.toLowerCase() === 's' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            const star = document.querySelector('dialog[open] .star-btn'); // an answer is open
+            if (star) {
+                e.preventDefault();
+                star.click();
+            }
+        }
+        // F: the popup full screen and back (not while a confirmation is on top of it)
+        if (e.key.toLowerCase() === 'f' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && el.modal.open
+            && !document.querySelector('dialog[open][role="alertdialog"]')) {
+            e.preventDefault();
+            toggleFullScreen();
+        }
+    });
+}
+
+/** The sidebar's backup entry, and a link to rate PromptBackup (it opens the website; the app itself sends nothing). */
+function placeIcons() {
+    const feedback = document.createElement('a');
+    feedback.className = 'text-btn';
+    feedback.href = 'https://promptbackups.com/feedback';
+    feedback.target = '_blank';
+    feedback.rel = 'noopener noreferrer';
+    feedback.title = 'Rate PromptBackup on promptbackups.com (opens your browser)';
+    feedback.textContent = 'Give feedback';
+    el.sideFooter.append(button('Backup & restore', 'text-btn', () => openBackupDialog()), feedback);
+}
+
+// ---------------------------------------------------------------- connection status (banner while the server or DB is down)
+
+let healthTimer = null;
+
+async function checkHealth() {
+    let up = false;
+    let detail = '';
+    try {
+        const res = await fetch('/actuator/health', { headers: { Accept: 'application/json' } });
+        up = res.ok;
+        if (!up) detail = 'the database is not reachable';
+    } catch {
+        detail = 'the PromptBackup server is not running';
+    }
+    clearTimeout(healthTimer);
+    healthTimer = null;
+    if (up) {
+        const wasDown = !el.banner.hidden;
+        el.banner.hidden = true;
+        if (wasDown) {
+            toast('Connection restored');
+            refreshAll();
+            loadTemplates();
+        }
+        return;
+    }
+    el.banner.textContent = `Not connected: ${detail}. Retrying every 10 seconds…`;
+    el.banner.hidden = false;
+    healthTimer = setTimeout(checkHealth, 10000);
+}
+
+if (typeof document !== 'undefined') {
+    readUrl();
+    placeIcons();
+    syncControls();
+    bind();
+    refreshAll();
+    loadTemplates();
+}
+
+// Pure helpers for scripts/test-markdown.js (the browser ignores these exports).
+export { backupTotal, buildPrintDocument, codePattern, codeStats, defaultSearchName, defaultTemplateName,
+    describeSchedule, describeSearch, escapeHtml, fillTemplate, formatBytes, handoffSize, handoffText,
+    highlightPattern, importSummary, languageName, markdown, nothingBackedUpHtml, plural, relatedItemHtml, restoreLineEndings,
+    savedSearchState, searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shortenAnswer,
+    sidebarTarget, snippetHtml, templateFields, threadNav, tokenEstimate };

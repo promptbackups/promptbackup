@@ -1,0 +1,688 @@
+// Node check of the UI's pure rendering helpers (no browser needed):  node scripts/test-markdown.js
+// Focus: server snippets ([[HL]] markers) and escaping must never turn stored text into markup.
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { readFileSync } from 'node:fs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const STATIC = resolve(here, '../src/main/resources/static');
+// markdown.js first (it defines globalThis.PromptBackupMarkdown), then the single app.js (DOM start-up is skipped in Node)
+const markdownJs = (await import(pathToFileURL(resolve(STATIC, 'markdown.js')).href)).default;
+const render = await import(pathToFileURL(resolve(STATIC, 'app.js')).href);
+const { escapeHtml, snippetHtml, highlightPattern, plural } = render;
+
+let passed = 0;
+function test(name, fn) {
+    fn();
+    passed++;
+    console.log(`ok - ${name}`);
+}
+
+test('escapeHtml escapes all five characters', () => {
+    assert.equal(escapeHtml(`<a href="x">'&'</a>`), '&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;');
+    assert.equal(escapeHtml(null), '');
+});
+
+test('snippet markers become <mark>, everything else is text', () => {
+    assert.equal(snippetHtml('use [[HL]]kafka[[/HL]] <script>x</script>'),
+        'use <mark>kafka</mark> &lt;script&gt;x&lt;/script&gt;');
+});
+
+test('markup inside a highlighted region is escaped', () => {
+    assert.equal(snippetHtml('[[HL]]<img src=x onerror=alert(1)>[[/HL]]'),
+        '<mark>&lt;img src=x onerror=alert(1)&gt;</mark>');
+});
+
+test('unbalanced markers stay literal', () => {
+    assert.equal(snippetHtml('a [[HL]]b'), 'a [[HL]]b');
+    assert.equal(snippetHtml('[[/HL]] c'), '[[/HL]] c');
+});
+
+test('multiple highlights and fragment delimiter survive', () => {
+    assert.equal(snippetHtml('[[HL]]a[[/HL]] … [[HL]]b[[/HL]]'), '<mark>a</mark> … <mark>b</mark>');
+});
+
+test('snippetHtml of null is empty', () => {
+    assert.equal(snippetHtml(undefined), '');
+});
+
+test('highlightPattern handles phrases, literals and exclusions', () => {
+    const re = highlightPattern('kafka "dead letter" -spring ^@Transactional', 'fulltext');
+    assert.ok(re.test('dead letter'));
+    re.lastIndex = 0;
+    assert.ok(re.test('@Transactional'));
+    re.lastIndex = 0;
+    assert.ok(!re.test('spring'));
+});
+
+test('invalid regex in regex mode gives no pattern instead of throwing', () => {
+    assert.equal(highlightPattern('(unclosed', 'regex'), null);
+});
+
+test('regex mode never compiles the user regex in the browser (catastrophic backtracking would freeze the tab)', () => {
+    assert.equal(highlightPattern('(.*foo){3}bar', 'regex'), null);
+    assert.equal(highlightPattern('kafka', 'regex'), null);
+});
+
+test('edited text keeps CRLF when the original used CRLF consistently', () => {
+    const { restoreLineEndings } = render;
+    assert.equal(restoreLineEndings('a\r\nb\r\n', 'a\nb changed\n'), 'a\r\nb changed\r\n');
+    assert.equal(restoreLineEndings('a\nb\n', 'a\nb changed\n'), 'a\nb changed\n', 'LF original stays LF');
+    assert.equal(restoreLineEndings('mixed\r\nand\nlf', 'x\ny'), 'x\ny', 'mixed endings are left alone');
+    assert.equal(restoreLineEndings('one line', 'one\nline'), 'one\nline', 'no line breaks in original → LF');
+    assert.equal(restoreLineEndings(null, 'x\ny'), 'x\ny');
+});
+
+test('backup schedule in words', () => {
+    const { describeSchedule, formatBytes } = render;
+    assert.equal(describeSchedule('0 30 2 * * *'), 'every night at 02:30');
+    assert.equal(describeSchedule('0 5 14 * * *'), 'every day at 14:05');
+    assert.equal(describeSchedule('-'), 'off');
+    assert.equal(describeSchedule('0 0 */6 * * *'), 'cron 0 0 */6 * * *');
+    assert.equal(formatBytes(512), '512 B');
+    assert.equal(formatBytes(2048), '2.0 KB');
+    assert.equal(formatBytes(3 * 1024 * 1024), '3.0 MB');
+    assert.equal(formatBytes(5.5 * 1024 * 1024 * 1024), '5.5 GB', 'backups are never pruned, so the total can pass 1 GB');
+});
+
+test('backup folder total: how many backups and how much space they take', () => {
+    const { backupTotal } = render;
+    assert.equal(backupTotal([{ size: 1024 * 1024 }, { size: 2 * 1024 * 1024 }]), '2 backups, 3.0 MB in total');
+    assert.equal(backupTotal([{ size: 2048 }]), '1 backup, 2.0 KB');
+});
+
+test('links: only http, https, mailto, /, # and . targets are allowed', () => {
+    const { isSafeHref } = markdownJs;
+    for (const ok of ['http://x.test', 'https://x.test/a?b', 'mailto:a@b.test', '/api/prompts', '#top', './a.md', '../b',
+        '  HTTPS://upper.test  ']) {
+        assert.equal(isSafeHref(ok), true, ok);
+    }
+    for (const bad of ['javascript:alert(1)', ' JavaScript:alert(1)', 'data:text/html,<b>x</b>', 'vbscript:x', 'ftp://x',
+        'file:///c:/x', 'foo.html', '', null, undefined]) {
+        assert.equal(isSafeHref(bad), false, String(bad));
+    }
+});
+
+test('plural', () => {
+    assert.equal(plural(1, 'result'), '1 result');
+    assert.equal(plural(1200, 'result'), '1,200 results');
+});
+
+// ---------------------------------------------------------------- markdown.js: the dependency-free renderer
+const { renderMarkdown } = markdownJs;
+const LINK_ATTRS = 'target="_blank" rel="noopener noreferrer"';
+
+test('md: ATX headings 1-6, closing hashes dropped, 7 hashes is a paragraph', () => {
+    assert.equal(renderMarkdown('# One\n###### Six ##'), '<h1>One</h1>\n<h6>Six</h6>');
+    assert.equal(renderMarkdown('####### seven'), '<p>####### seven</p>');
+});
+
+test('md: bold, italic, strikethrough; no intraword underscore emphasis', () => {
+    assert.equal(renderMarkdown('**b** *i* _u_ ~~s~~ __bb__ snake_case_name'),
+        '<p><strong>b</strong> <em>i</em> <em>u</em> <del>s</del> <strong>bb</strong> snake_case_name</p>');
+});
+
+test('md: inline code is protected from later formatting and escaped', () => {
+    assert.equal(renderMarkdown('use `**not bold** <b>` here'), '<p>use <code>**not bold** &lt;b&gt;</code> here</p>');
+});
+
+test('md: safe explicit links, bare URLs, relative links; titles kept', () => {
+    const html = renderMarkdown('[ok](https://x.test/a?b=1&c=2 "T") see https://bare.test/p. and [rel](./doc.md)');
+    assert.ok(html.includes(`<a href="https://x.test/a?b=1&amp;c=2" title="T" ${LINK_ATTRS}>ok</a>`), html);
+    assert.ok(html.includes(`<a href="https://bare.test/p" ${LINK_ATTRS}>https://bare.test/p</a>.`), html);
+    assert.ok(html.includes(`<a href="./doc.md" ${LINK_ATTRS}>rel</a>`), html);
+});
+
+test('md: link text keeps its code spans; an image inside link text shows its alt text', () => {
+    assert.equal(renderMarkdown('[`code` label](https://a.test)'),
+        `<p><a href="https://a.test" ${LINK_ATTRS}><code>code</code> label</a></p>`);
+    assert.equal(renderMarkdown('[![logo](https://img.test/l.png)](https://a.test)'),
+        `<p><a href="https://a.test" ${LINK_ATTRS}>logo</a></p>`);
+});
+
+const SHA = '0123456789abcdef'.repeat(4);
+
+test('md: stored attachments show inline as image, video or audio; other images stay links', () => {
+    const img = `/api/attachments/${SHA}/chart.png`;
+    assert.equal(renderMarkdown(`![A "chart" <b>](${img} "T")`),
+        `<p><a href="${img}" ${LINK_ATTRS}><img src="${img}" alt="A &quot;chart&quot; &lt;b&gt;" loading="lazy" title="T"></a></p>`);
+    assert.equal(renderMarkdown(`![clip](/api/attachments/${SHA}/clip.mp4)`),
+        `<p><video controls preload="metadata" src="/api/attachments/${SHA}/clip.mp4" aria-label="clip"></video></p>`);
+    assert.equal(renderMarkdown(`![talk](/api/attachments/${SHA.toUpperCase()}/talk.mp3)`),
+        `<p><audio controls preload="metadata" src="/api/attachments/${SHA.toUpperCase()}/talk.mp3" aria-label="talk"></audio></p>`);
+    assert.equal(renderMarkdown(`[![thumb](${img})](https://source.test)`),
+        `<p><a href="https://source.test" ${LINK_ATTRS}><img src="${img}" alt="thumb" loading="lazy"></a></p>`, 'no nested links');
+    assert.equal(renderMarkdown('![cat](https://img.test/cat.png)'), `<p><a href="https://img.test/cat.png" ${LINK_ATTRS}>cat</a></p>`);
+});
+
+test('md: only exact same-origin attachment URLs become media', () => {
+    for (const url of [`https://evil.test/api/attachments/${SHA}/x.png`, `//evil.test/api/attachments/${SHA}/x.png`,
+        `/api/attachments/${SHA.slice(1)}/x.png`, `/api/attachments/${SHA}/../../x.png`, `/api/attachments/${SHA}?x=1`,
+        `/api/attachments/${SHA}"onerror="alert(1)`, `javascript:/api/attachments/${SHA}`]) {
+        const html = renderMarkdown(`![x](${url})`);
+        assert.ok(!/<(img|video|audio)\b/.test(html), `${url} -> ${html}`);
+    }
+    assert.ok(!/<img/.test(renderMarkdown(`\`![x](/api/attachments/${SHA})\``)), 'not inside code');
+});
+
+test('md: javascript:, data: and other active schemes never become links', () => {
+    for (const bad of ['[x](javascript:alert(1))', '[x]( JavaScript:alert(1))', '[x](data:text/html,<b>x</b>)', '[x](vbscript:x)',
+        '<javascript:alert(1)>', '[x](java\tscript:alert(1))']) {
+        const html = renderMarkdown(bad);
+        assert.ok(!/href="\s*(java|data|vbscript)/i.test(html) && !html.includes('<a'), `${bad} -> ${html}`);
+    }
+});
+
+test('md: nested lists, ordered start, task checkboxes, continuation lines', () => {
+    const html = renderMarkdown('3. three\n4. four\n   - nested\n   - [x] done\n   - [ ] todo\n\n- a\n  continued\n- b');
+    assert.ok(html.includes('<ol start="3">'), html);
+    assert.ok(html.includes('<li>three</li>'), html);
+    assert.ok(html.includes('<li>four\n<ul>\n<li>nested</li>'), html);
+    assert.ok(html.includes('<li><input type="checkbox" disabled checked> done</li>'), html);
+    assert.ok(html.includes('<li><input type="checkbox" disabled> todo</li>'), html);
+    assert.ok(html.includes('<li>a\ncontinued</li>'), html);
+    assert.equal(renderMarkdown('1. one\n2. two'), '<ol>\n<li>one</li>\n<li>two</li>\n</ol>');
+});
+
+test('md: tables with escaped pipes and left/center/right alignment', () => {
+    const html = renderMarkdown('| L | C | R |\n|:--|:-:|--:|\n| a \\| b | **c** | 3 |');
+    assert.ok(html.startsWith('<table>\n<thead>\n<tr><th style="text-align:left">L</th>'), html);
+    assert.ok(html.includes('<th style="text-align:center">C</th><th style="text-align:right">R</th>'), html);
+    assert.ok(html.includes('<td style="text-align:left">a | b</td><td style="text-align:center"><strong>c</strong></td>'), html);
+});
+
+test('md: fenced code (backticks or tildes) is escaped; language label sanitised; unterminated fences are safe', () => {
+    assert.equal(renderMarkdown('```js\n<script>alert(1)</script>\n  indented\n```'),
+        '<pre><code class="language-js">&lt;script&gt;alert(1)&lt;/script&gt;\n  indented\n</code></pre>');
+    assert.equal(renderMarkdown('~~~~\nx\n~~~\ny'), '<pre><code>x\n~~~\ny\n</code></pre>');
+    const hostile = renderMarkdown('```"><img src=x onerror=alert(1)>\ncode\n```');
+    assert.ok(!hostile.includes('<img') && hostile.includes('<pre><code'), hostile);
+});
+
+test('md: blockquotes, horizontal rules, paragraphs and hard line breaks', () => {
+    assert.equal(renderMarkdown('> quoted **x**\n> more'), '<blockquote>\n<p>quoted <strong>x</strong>\nmore</p>\n</blockquote>');
+    assert.equal(renderMarkdown('a\n\n---\n\nb'), '<p>a</p>\n<hr>\n<p>b</p>');
+    assert.equal(renderMarkdown('one  \ntwo\\\nthree'), '<p>one<br>\ntwo<br>\nthree</p>');
+});
+
+test('md: raw HTML, scripts and event handlers are shown as text', () => {
+    const html = renderMarkdown('<script>alert(1)</script> <img src=x onerror=alert(1)> **<b>x</b>**');
+    assert.ok(!/<script|<img|<b>/i.test(html), html);
+    assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;') && html.includes('<strong>&lt;b&gt;x&lt;/b&gt;</strong>'), html);
+});
+
+test('md: output only ever uses the fixed tag set', () => {
+    const allowed = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'br', 'hr', 'strong', 'em', 'del', 'code', 'pre', 'ul', 'ol',
+        'li', 'input', 'blockquote', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'a']);
+    const doc = '# t\n\n<div><iframe src=x></iframe></div>\n\n![img](https://x.test/a.png)\n\n| a |\n|---|\n| <svg onload=x> |\n\n'
+        + '> - [x] **`c`** ~~d~~ https://e.test\n\n```\n</code></pre><script>\n```\n\n 0  [[HL]]';
+    const tags = [...renderMarkdown(doc).matchAll(/<\/?([a-zA-Z][a-zA-Z0-9]*)/g)].map(m => m[1].toLowerCase());
+    assert.ok(tags.every(t => allowed.has(t)), tags.filter(t => !allowed.has(t)).join(','));
+    const media = `![i](/api/attachments/${SHA}/i.png) ![v](/api/attachments/${SHA}/v.webm) ![a](/api/attachments/${SHA}/a.ogg)`;
+    const mediaTags = new Set([...renderMarkdown(media).matchAll(/<\/?([a-zA-Z][a-zA-Z0-9]*)/g)].map(m => m[1].toLowerCase()));
+    assert.deepEqual([...mediaTags].filter(t => !allowed.has(t)).sort(), ['audio', 'img', 'video'], 'plus media for attachments');
+});
+
+test('md: empty and nullish input', () => {
+    assert.equal(renderMarkdown(''), '');
+    assert.equal(renderMarkdown(null), '');
+    assert.equal(renderMarkdown(undefined), '');
+});
+
+// ---------------------------------------------------------------- PDF export (print document builder)
+const { buildPrintDocument } = render;
+const fakeMarkdown = md => `<div class="md-rendered">${escapeHtml(md)}</div>`;
+const prompt = (over = {}) => ({
+    kind: 'prompt', id: 12, workspace: 'prompt-store', model: 'gpt-5.1', source: 'copilot-mcp', tags: ['kafka'],
+    createdAt: '2026-11-21T09:15:00Z', prompt: 'How do I <retry>?\r\n\tsecond line', response: '## Use a **DLT**', ...over,
+});
+
+test('export: one exchange — escaped header, verbatim prompt, rendered response', () => {
+    const html = buildPrintDocument([prompt()], { renderMarkdown: fakeMarkdown });
+    assert.ok(html.startsWith('<!doctype html>'));
+    assert.ok(html.includes('<title>PromptBackup – prompt-store – Prompt #12</title>'));
+    assert.ok(html.includes('How do I &lt;retry&gt;?\r\n\tsecond line'), 'prompt kept verbatim and escaped');
+    assert.ok(html.includes('<div class="md-rendered">## Use a **DLT**</div>'), 'response through the markdown renderer');
+    assert.ok(html.includes('gpt-5.1') && html.includes('copilot-mcp') && html.includes('kafka'));
+});
+
+test('export: hostile metadata is escaped and the document has no scripts', () => {
+    const html = buildPrintDocument([prompt({ workspace: '<img src=x onerror=alert(1)>', tags: ['<b>t</b>'],
+        model: '"><script>alert(1)</script>' })], { renderMarkdown: fakeMarkdown });
+    assert.ok(!/<script/i.test(html), 'no script tag');
+    assert.ok(!html.includes('<img src=x'), 'workspace escaped');
+    assert.ok(html.includes('&lt;b&gt;t&lt;/b&gt;'), 'tags escaped');
+});
+
+test('export: several items — one per page, plural title', () => {
+    const html = buildPrintDocument([prompt(), prompt({ id: 13 }), prompt({ id: 14 })],
+        { renderMarkdown: fakeMarkdown, now: new Date('2026-11-22T10:00:00Z') });
+    assert.ok(html.includes('<title>PromptBackup export – 3 items – 2026-11-22</title>'));
+    assert.equal((html.match(/<article class="item/g) || []).length, 3);
+    assert.equal((html.match(/class="item page-break"/g) || []).length, 2, 'every item after the first starts a page');
+});
+
+test('export: notes show title, notebook, content and the kept source prompt', () => {
+    const html = buildPrintDocument([{ kind: 'note', id: 5, workspace: 'PandIProject', notebook: 'General',
+        title: 'Code location', content: 'see `/src`', sourcePrompt: 'where is the code?', tags: [],
+        updatedAt: '2026-11-21T09:15:00Z' }], { renderMarkdown: fakeMarkdown });
+    assert.ok(html.includes('<title>PromptBackup – PandIProject – Code location</title>'));
+    assert.ok(html.includes('PandIProject › General'));
+    assert.ok(html.includes('<div class="md-rendered">see `/src`</div>'));
+    assert.ok(html.includes('where is the code?'));
+});
+
+test('export: stored images print (no lazy loading); video and audio become links', () => {
+    const html = buildPrintDocument([{ kind: 'note', id: 1, workspace: 'w', notebook: 'General', title: 'Media',
+        content: `![chart](/api/attachments/${SHA}/c.png)\n\n![clip](/api/attachments/${SHA}/clip.webm)\n\n`
+            + `![](/api/attachments/${SHA}/talk.mp3)`, updatedAt: '2026-11-21T09:15:00Z' }],
+    { renderMarkdown });
+    assert.ok(html.includes(`<img src="/api/attachments/${SHA}/c.png" alt="chart">`), html);
+    assert.ok(html.includes(`<a href="/api/attachments/${SHA}/clip.webm">Video: clip</a>`), html);
+    assert.ok(html.includes(`<a href="/api/attachments/${SHA}/talk.mp3">Audio: talk.mp3</a>`), html);
+    assert.ok(!/<video|<audio|loading=/.test(html), html);
+});
+
+test('import summary names attachments only when some were added', () => {
+    const { importSummary } = render;
+    assert.equal(importSummary({ promptsImported: 2, notesImported: 1, promptsSkipped: 0, notesSkipped: 0 }),
+        '2 prompts and 1 note added');
+    assert.equal(importSummary({ promptsImported: 0, notesImported: 3, attachmentsImported: 2, promptsSkipped: 1,
+        notesSkipped: 0, attachmentsSkipped: 1 }), '0 prompts, 3 notes and 2 attachments added, 2 already present');
+});
+
+test('export: empty list is rejected', () => {
+    assert.throws(() => buildPrintDocument([], { renderMarkdown: fakeMarkdown }));
+});
+
+// ---------------------------------------------------------------- page structure (spec: three files, no libraries)
+test('index.html loads only styles.css, markdown.js and app.js', () => {
+    const html = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map(m => m[1]);
+    const styles = [...html.matchAll(/<link\b[^>]*>/g)].map(m => m[0]).filter(tag => /rel="stylesheet"/.test(tag))
+        .map(tag => /href="([^"]+)"/.exec(tag)[1]);
+    assert.deepEqual(scripts, ['/markdown.js', '/app.js']);
+    assert.deepEqual(styles, ['/styles.css']);
+    assert.ok(!/<style\b|webjars/i.test(html), 'no inline styles or library files');
+});
+
+test('the UI renders Markdown with markdown.js (no marked / DOMPurify)', () => {
+    const md = '# T\n\n**b** [x](javascript:alert(1)) <script>x</script>';
+    assert.equal(render.markdown(md), renderMarkdown(md));
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.ok(!/\bmarked\.|DOMPurify|webjars\/(marked|dompurify)|^import\b/m.test(app), 'app.js uses no library and imports nothing');
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.ok(!/@import|webjars\/[^'")]*\.css/i.test(css), 'styles.css pulls in no other stylesheet');
+});
+
+test('sidebar: "All workspaces" shows every answer, so the starred filter goes off', () => {
+    assert.deepEqual(render.sidebarTarget({ starred: true }, { view: 'prompts', ws: '' }),
+        { view: 'prompts', workspaceId: null, notebookId: null, starred: false });
+});
+
+test('sidebar: "Starred" shows the starred answers of every workspace', () => {
+    assert.deepEqual(render.sidebarTarget({ starred: false }, { view: 'prompts', ws: '', starred: '1' }),
+        { view: 'prompts', workspaceId: null, notebookId: null, starred: true });
+});
+
+test('sidebar: a workspace or notebook keeps the starred filter as it was', () => {
+    assert.equal(render.sidebarTarget({ starred: true }, { view: 'prompts', ws: '7' }).starred, true);
+    assert.equal(render.sidebarTarget({ starred: false }, { view: 'prompts', ws: '7' }).starred, false);
+    assert.deepEqual(render.sidebarTarget({ starred: true }, { view: 'notes', ws: '7', notebook: '3' }),
+        { view: 'notes', workspaceId: 7, notebookId: 3, starred: true });
+});
+
+test('related answers: the question shows as text, never as markup', () => {
+    const html = render.relatedItemHtml({ id: 7, workspace: 'a<b', promptPreview: '<img src=x onerror=alert(1)>',
+        createdAt: '2026-12-03T03:00:00Z', model: 'gpt"x', starredAt: null });
+    assert.ok(!/<img/.test(html), 'no markup from the stored text');
+    assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'));
+    assert.ok(html.includes('a&lt;b') && html.includes('gpt&quot;x'));
+    assert.ok(html.includes('data-related="7"'));
+    assert.ok(!html.includes('star-icon'), 'not starred, so no star');
+});
+
+test('related answers: a starred one shows its star', () => {
+    const html = render.relatedItemHtml({ id: 8, workspace: 'w', promptPreview: 'q', createdAt: '2026-12-03T03:00:00Z',
+        starredAt: '2026-12-03T04:00:00Z' });
+    assert.ok(html.includes('star-icon'));
+});
+
+test('thread: where this answer sits in its conversation, and its neighbours', () => {
+    const thread = { kind: 'conversation', position: 2, total: 3, items: [{ id: 5 }, { id: 9 }, { id: 12 }] };
+    assert.deepEqual(render.threadNav(thread, 9), { label: 'Conversation · 2 of 3', prev: 5, next: 12 });
+});
+
+test('thread: a session says so, and the first and last answers have one neighbour', () => {
+    const thread = { kind: 'session', position: 1, total: 2, items: [{ id: 3 }, { id: 4 }] };
+    assert.deepEqual(render.threadNav(thread, 3), { label: 'Same session · 1 of 2', prev: null, next: 4 });
+    assert.deepEqual(render.threadNav({ ...thread, position: 2 }, 4), { label: 'Same session · 2 of 2', prev: 3, next: null });
+});
+
+test('thread: an answer on its own gets no thread bar', () => {
+    assert.equal(render.threadNav({ kind: 'single', position: 1, total: 1, items: [{ id: 3 }] }, 3), null);
+});
+
+// ---------------------------------------------------------------- saved searches
+const SEARCH = { view: 'prompts', workspaceId: null, notebookId: null, q: '', mode: 'fulltext', scope: 'all',
+    sort: 'auto', model: '', tags: [], from: '', to: '', starred: false, page: 0 };
+
+test('saved search: the key ignores the page and the order tags were picked in', () => {
+    const search = { ...SEARCH, workspaceId: 3, q: 'kafka', tags: ['retry', 'kafka'], starred: true, page: 4 };
+    assert.equal(render.searchKey(search), render.searchKey({ ...search, page: 0, tags: ['kafka', 'retry'] }));
+    assert.notEqual(render.searchKey(search), render.searchKey({ ...search, q: 'kafka ' }));
+    assert.notEqual(render.searchKey(search), render.searchKey({ ...search, starred: false }));
+    assert.notEqual(render.searchKey(search), render.searchKey({ ...search, workspaceId: null }));
+    assert.notEqual(render.searchKey(search), render.searchKey({ ...search, mode: 'fuzzy' }));
+});
+
+test('saved search: a notes search ignores what only answers have, an answers search the notebook', () => {
+    const notes = { ...SEARCH, view: 'notes', workspaceId: 3, notebookId: 8, q: 'dlt', scope: 'response', model: 'gpt',
+        starred: true };
+    assert.equal(render.searchKey(notes), render.searchKey({ ...notes, scope: 'all', model: '', starred: false }));
+    assert.notEqual(render.searchKey(notes), render.searchKey({ ...notes, notebookId: 9 }));
+    assert.notEqual(render.searchKey(notes), render.searchKey({ ...notes, view: 'prompts' }));
+    const answers = { ...notes, view: 'prompts' };
+    assert.equal(render.searchKey(answers), render.searchKey({ ...answers, notebookId: null }));
+});
+
+test('saved search: what is saved, applied again, is the same search on page one', () => {
+    const search = { ...SEARCH, workspaceId: 3, notebookId: 5, q: 'kafka retry ', mode: 'fuzzy', scope: 'response',
+        sort: 'newest', model: 'gpt-5.1', tags: ['kafka'], from: '2026-11-01', starred: true, page: 2 };
+    const request = render.searchRequest(search, 'Kafka');
+    assert.deepEqual(request, { name: 'Kafka', view: 'prompts', workspaceId: 3, notebookId: null, q: 'kafka retry ',
+        mode: 'fuzzy', scope: 'response', sort: 'newest', model: 'gpt-5.1', tags: ['kafka'], from: '2026-11-01',
+        to: null, starred: true });
+    const saved = { id: 1, ...request, workspace: 'alpha', notebook: null, createdAt: '2026-12-03T07:00:00Z' };
+    const applied = render.savedSearchState(saved);
+    assert.equal(applied.page, 0);
+    assert.equal(render.searchKey(applied), render.searchKey(search));
+    assert.deepEqual(render.savedSearchState({ ...saved, view: 'notes', notebookId: 8, model: null, to: null }),
+        { view: 'notes', workspaceId: 3, notebookId: 8, q: 'kafka retry ', mode: 'fuzzy', scope: 'response',
+            sort: 'newest', model: '', tags: ['kafka'], from: '2026-11-01', to: '', starred: false, page: 0 });
+});
+
+test('saved search: the suggested name is the search text, else what the filters pick', () => {
+    assert.equal(render.defaultSearchName({ ...SEARCH, q: '  kafka retry ' }), 'kafka retry');
+    assert.equal(render.defaultSearchName({ ...SEARCH, q: 'kafka', workspaceId: 3 }, 'prompt-store'),
+        'kafka in prompt-store');
+    assert.equal(render.defaultSearchName({ ...SEARCH, starred: true, workspaceId: 3 }, 'prompt-store'),
+        'Starred in prompt-store');
+    assert.equal(render.defaultSearchName({ ...SEARCH, q: 'retry', starred: true, workspaceId: 3 }, 'prompt-store'),
+        'retry in prompt-store (starred)');
+    assert.equal(render.defaultSearchName({ ...SEARCH, model: 'gpt-5.1', tags: ['kafka', 'retry'] }),
+        'gpt-5.1, tagged kafka + retry');
+    assert.equal(render.defaultSearchName({ ...SEARCH, from: '2026-11-01', to: '2026-11-30' }), '2026-11-01 to 2026-11-30');
+    assert.equal(render.defaultSearchName({ ...SEARCH, to: '2026-11-30' }), 'until 2026-11-30');
+    assert.equal(render.defaultSearchName({ ...SEARCH, view: 'notes', q: 'dlt', workspaceId: 3, notebookId: 8 }, 'alpha',
+        'Kafka'), 'dlt in alpha › Kafka');
+    assert.equal(render.defaultSearchName({ ...SEARCH, view: 'notes', q: 'dlt', workspaceId: 3 }, 'alpha'),
+        'dlt in alpha notes');
+    assert.equal(render.defaultSearchName({ ...SEARCH, view: 'notes', q: 'dlt' }), 'dlt in notes');
+    const long = render.defaultSearchName({ ...SEARCH, q: 'x'.repeat(120) });
+    assert.equal(long.length, 80);
+    assert.ok(long.endsWith('…'));
+});
+
+test('saved search: the description says in plain words what it finds', () => {
+    assert.equal(render.describeSearch({ ...SEARCH, q: 'kafka retry', workspace: 'prompt-store' }),
+        'Answers matching “kafka retry” in prompt-store');
+    assert.equal(render.describeSearch({ ...SEARCH, mode: 'fuzzy', scope: 'response', sort: 'newest', model: 'gpt-5.1',
+        tags: ['kafka', 'retry'], from: '2026-11-01', to: '2026-11-30', starred: true }),
+        'Answers in every workspace: starred only, model gpt-5.1, tags kafka + retry, 2026-11-01 to 2026-11-30, '
+        + 'fuzzy, response only, newest first');
+    assert.equal(render.describeSearch({ ...SEARCH, view: 'notes', q: 'dlt', workspace: 'alpha', notebook: 'Kafka',
+        mode: 'regex', scope: 'response', model: 'x', starred: true }), 'Notes matching “dlt” in alpha › Kafka: regular expression');
+    assert.equal(render.describeSearch({ ...SEARCH, view: 'notes', from: '2026-11-01' }),
+        'Notes in every workspace: from 2026-11-01');
+});
+
+test('plural takes the plural form when it is not just an s', () => {
+    assert.equal(plural(1, 'saved search', 'saved searches'), '1 saved search');
+    assert.equal(plural(2, 'saved search', 'saved searches'), '2 saved searches');
+    assert.equal(plural(1200, 'note'), '1,200 notes');
+});
+
+test('import summary names saved searches only when some were added', () => {
+    assert.equal(render.importSummary({ promptsImported: 0, notesImported: 0, savedSearchesImported: 2, promptsSkipped: 3,
+        notesSkipped: 0, savedSearchesSkipped: 1 }), '0 prompts, 0 notes and 2 saved searches added, 4 already present');
+    assert.equal(render.importSummary({ promptsImported: 1, notesImported: 0, savedSearchesImported: 0, promptsSkipped: 0,
+        notesSkipped: 0, savedSearchesSkipped: 0 }), '1 prompt and 0 notes added');
+    assert.equal(render.importSummary({ promptsImported: 0, notesImported: 0, savedSearchesImported: 0, promptsSkipped: 0,
+        notesSkipped: 0, savedSearchesSkipped: 0, templatesImported: 3, templatesSkipped: 2 }),
+        '0 prompts, 0 notes and 3 templates added, 2 already present');
+});
+
+test('sidebar: "Code" shows the code of every workspace', () => {
+    assert.deepEqual(render.sidebarTarget({ view: 'prompts', starred: true }, { view: 'code', ws: '' }),
+        { view: 'code', workspaceId: null, notebookId: null, starred: false });
+});
+
+test('sidebar: a workspace picked in the code view shows its code; elsewhere its answers', () => {
+    assert.deepEqual(render.sidebarTarget({ view: 'code', starred: false }, { view: 'prompts', ws: '7' }),
+        { view: 'code', workspaceId: 7, notebookId: null, starred: false });
+    assert.equal(render.sidebarTarget({ view: 'prompts', starred: false }, { view: 'prompts', ws: '7' }).view, 'prompts');
+    // "All workspaces" and "Starred" leave the code view for answers
+    assert.equal(render.sidebarTarget({ view: 'code', starred: false }, { view: 'prompts', ws: '' }).view, 'prompts');
+    assert.deepEqual(render.sidebarTarget({ view: 'code', starred: false }, { view: 'prompts', ws: '', starred: '1' }),
+        { view: 'prompts', workspaceId: null, notebookId: null, starred: true });
+});
+
+test('code languages have their usual names', () => {
+    const { languageName } = render;
+    assert.equal(languageName('javascript'), 'JavaScript');
+    assert.equal(languageName('csharp'), 'C#');
+    assert.equal(languageName('text'), 'Plain text');
+    assert.equal(languageName(''), 'Plain text');
+    assert.equal(languageName('mermaid'), 'Mermaid'); // any other label, capitalised
+});
+
+test('the code result line says how many blocks, of which language, for which search', () => {
+    const { codeStats } = render;
+    assert.equal(codeStats({ total: 1, tookMs: 4 }), '1 code block · 4 ms');
+    assert.equal(codeStats({ total: 3, language: 'python', q: ' docker ', tookMs: 12 }),
+        '3 Python blocks matching “docker” · 12 ms');
+    assert.equal(codeStats({ total: 1, language: 'sql', tookMs: 2, pending: 1200 }),
+        '1 SQL block · 2 ms · still reading 1,200 older answers');
+    assert.equal(codeStats({ total: 0, language: 'shell', workspace: 'shop', q: 'kubectl', tookMs: 1 }),
+        '0 Shell blocks in shop matching “kubectl” · 1 ms');
+});
+
+test('code search marks each word or phrase as typed, never as a pattern', () => {
+    const { codePattern } = render;
+    assert.equal(codePattern('  '), null);
+    const marks = text => text.match(codePattern('a.b "run -d" (x)')) ?? [];
+    assert.deepEqual(marks('docker RUN -D a.b axb (x)'), ['RUN -D', 'a.b', '(x)']);
+});
+
+test('template fields: first-use order, one field per name, braces in code are not fields', () => {
+    const { templateFields } = render;
+    assert.deepEqual(templateFields('Review {{file}} for {{ Risk Level }} issues, then fix {{file}}.'),
+        [{ id: 'file', label: 'file' }, { id: 'risk_level', label: 'Risk Level' }]);
+    assert.deepEqual(templateFields('{{Target language}}, {{target-language}} and {{TARGET_LANGUAGE}}'),
+        [{ id: 'target_language', label: 'Target language' }]);
+    assert.deepEqual(templateFields('Traduis {{язык}} et {{日本語}} ({{1st item}}) {{भाषा चुनें}}').map(f => f.id),
+        ['язык', '日本語', '1st_item', 'भाषा_चुनें']);
+    const code = 'run: echo ${{ secrets.TOKEN }} ${{ matrix }}\n<p>{{{raw}}}</p> {{user.name}} {{ }} {{-}} '
+        + `{{\nname\n}} {{${'x'.repeat(41)}}} {{a|upper}}`;
+    assert.deepEqual(templateFields(code), []);
+    assert.deepEqual(templateFields(null), []);
+    assert.equal(templateFields(`{{${'x'.repeat(40)}}}`).length, 1);
+});
+
+test('filling a template replaces every spelling, keeps empty fields and inserts values as typed', () => {
+    const { fillTemplate } = render;
+    assert.equal(fillTemplate('Translate {{Text}} into {{ target language }}. Keep {{text}} short.',
+        { text: 'Hola', target_language: 'English' }), 'Translate Hola into English. Keep Hola short.');
+    assert.equal(fillTemplate('A {{x}} B {{ y }} C', { x: '' }), 'A {{x}} B {{ y }} C');
+    assert.equal(fillTemplate('{{a}} / {{b}}', { a: '{{b}}', b: '$1 \\n $& $' }), '{{b}} / $1 \\n $& $');
+    assert.equal(fillTemplate('a\r\n{{x}}  \r\n\t${{ y }}', { x: '1', y: '2' }), 'a\r\n1  \r\n\t${{ y }}');
+    // names that objects already have are fields like any other
+    assert.equal(fillTemplate('{{constructor}} {{ hasOwnProperty }}', {}), '{{constructor}} {{ hasOwnProperty }}');
+});
+
+test('"Save as template" suggests the first line of the prompt, cut at a word', () => {
+    const { defaultTemplateName } = render;
+    assert.equal(defaultTemplateName('\n\n  Explain   {{topic}}  simply\nmore'), 'Explain {{topic}} simply');
+    assert.equal(defaultTemplateName('Review this pull request for security issues and list every one with a fix'),
+        'Review this pull request for security issues and…');
+    assert.equal(defaultTemplateName('x'.repeat(70)), `${'x'.repeat(49)}…`);
+    assert.equal(defaultTemplateName(''), '');
+});
+
+// "Continue in a new chat": earlier questions and answers as one message to paste into any AI chat
+const SUM_UP = 'First, sum up in a few lines what this covers and where it got to: what was decided and what is still '
+    + 'open. Then wait for my next message.';
+const localIso = (day, hour, minute = 0) => new Date(2026, 11, day, hour, minute).toISOString();
+
+test('continue in a new chat: a conversation becomes one message, oldest first, each text verbatim', () => {
+    const { handoffText } = render;
+    const items = [
+        { kind: 'prompt', prompt: 'How do I retry in Kafka?', response: 'Use a `DefaultErrorHandler`.\r\n\nDone.',
+            model: 'claude-opus-5-5', source: 'claude-code-mcp', workspace: 'shop', createdAt: localIso(3, 14, 2) },
+        { kind: 'prompt', prompt: 'And <dead letters>?', response: '```java\nx < y && z\n```',
+            model: 'claude-opus-5-5', source: 'claude-code-mcp', workspace: 'shop', createdAt: localIso(3, 14, 10) },
+    ];
+    assert.equal(handoffText(items, { conversation: true }),
+        'Here is an earlier conversation of mine with an AI assistant: my questions and its answers, oldest first. '
+        + 'Read it so you have the context.\n\n'
+        + '<context workspace="shop" tool="claude-code-mcp">\n'
+        + '<question n="1" date="2026-12-03 14:02">\nHow do I retry in Kafka?\n</question>\n'
+        + '<answer n="1" model="claude-opus-5-5">\nUse a `DefaultErrorHandler`.\r\n\nDone.\n</answer>\n'
+        + '<question n="2" date="2026-12-03 14:10">\nAnd <dead letters>?\n</question>\n'
+        + '<answer n="2" model="claude-opus-5-5">\n```java\nx < y && z\n```\n</answer>\n'
+        + `</context>\n\n${SUM_UP}`);
+});
+
+test('continue in a new chat: the next message, one answer, a mixed selection and notes', () => {
+    const { handoffText } = render;
+    const one = { kind: 'prompt', prompt: 'Q', response: 'A', model: null, source: 'chatgpt-import', workspace: 'a',
+        createdAt: localIso(1, 9) };
+    assert.equal(handoffText([one], { next: '  Now add tests\nfor it\n' }),
+        'Here is a question I asked an AI assistant earlier, with its answer. Read it so you have the context.\n\n'
+        + '<context workspace="a" tool="chatgpt-import">\n<question n="1" date="2026-12-01 09:00">\nQ\n</question>\n'
+        + '<answer n="1">\nA\n</answer>\n</context>\n\n'
+        + 'With that as context, here is my next message:\n\nNow add tests\nfor it');
+    assert.ok(handoffText([one], { next: ' \n ' }).endsWith(`</context>\n\n${SUM_UP}`), 'blank counts as no message');
+    // several workspaces and tools: what differs goes on each question; no answer stored, no answer tag
+    const other = { kind: 'prompt', prompt: 'Q2', response: '', model: 'gpt-5', source: 'claude-code-mcp',
+        workspace: 'b "x" & <y>', createdAt: localIso(2, 9) };
+    assert.equal(handoffText([one, other]),
+        'Here are questions I asked AI assistants earlier, with their answers, oldest first. '
+        + 'Read them so you have the context.\n\n<context>\n'
+        + '<question n="1" date="2026-12-01 09:00" workspace="a" tool="chatgpt-import">\nQ\n</question>\n'
+        + '<answer n="1">\nA\n</answer>\n'
+        + '<question n="2" date="2026-12-02 09:00" workspace="b &quot;x&quot; &amp; &lt;y&gt;" tool="claude-code-mcp">\n'
+        + `Q2\n</question>\n</context>\n\n${SUM_UP}`);
+    // notes: one kept with its question is a question and an answer; one kept on its own is a note with its title
+    const notes = [
+        { kind: 'note', title: 'Retry', content: 'Use backoff.', sourcePrompt: 'How to retry?',
+            model: 'claude-opus-5-5', source: 'claude-code-mcp', workspace: 'a', createdAt: localIso(1, 9) },
+        { kind: 'note', title: 'Links\nand "more"', content: 'https://x', sourcePrompt: null, model: null,
+            source: 'chrome-extension', workspace: 'a', createdAt: localIso(1, 10) },
+    ];
+    assert.equal(handoffText(notes),
+        'Here are notes I kept from earlier AI chats, oldest first. Read them so you have the context.\n\n'
+        + '<context workspace="a">\n'
+        + '<question n="1" date="2026-12-01 09:00" tool="claude-code-mcp">\nHow to retry?\n</question>\n'
+        + '<answer n="1" model="claude-opus-5-5" title="Retry">\nUse backoff.\n</answer>\n'
+        + '<note n="2" date="2026-12-01 10:00" tool="chrome-extension" title="Links and &quot;more&quot;">\nhttps://x\n'
+        + `</note>\n</context>\n\n${SUM_UP}`);
+    assert.ok(handoffText([notes[1]]).startsWith('Here is a note I kept from an earlier AI chat. Read it so you have '
+        + 'the context.\n\n'));
+});
+
+test('continue in a new chat: long answers can be shortened at a line or word, code blocks stay closed', () => {
+    const { shortenAnswer, handoffText } = render;
+    assert.equal(shortenAnswer('short'), 'short');
+    assert.equal(shortenAnswer('x'.repeat(1800)), 'x'.repeat(1800), 'close to the limit: kept whole');
+    assert.equal(shortenAnswer(`${'a'.repeat(1000)}\n${'b'.repeat(1000)}`),
+        `${'a'.repeat(1000)}\n[… 1,001 more characters left out]`);
+    assert.equal(shortenAnswer('word '.repeat(400)), `${'word '.repeat(299)}word\n[… 501 more characters left out]`);
+    assert.equal(shortenAnswer('x'.repeat(2000)), `${'x'.repeat(1500)}\n[… 500 more characters left out]`);
+    assert.equal(shortenAnswer(`a${'😀'.repeat(1000)}`), `a${'😀'.repeat(749)}\n[… 502 more characters left out]`,
+        'never half a character');
+    const code = `Intro\n\`\`\`\`js\n${'let a = 1;\n'.repeat(300)}\`\`\`\`\nAfter`;
+    assert.ok(shortenAnswer(code).endsWith('let a = 1;\n````\n[… 1,826 more characters left out]'), 'fence closed');
+    assert.ok(shortenAnswer(`\`\`\`\n~~~\n${'z '.repeat(1500)}\n\`\`\``)
+        .endsWith('z\n```\n[… 1,513 more characters left out]'), '~~~ inside ``` is code, not a fence');
+    // answers and notes are shortened, questions never
+    const long = 'w '.repeat(2000);
+    const text = handoffText([{ kind: 'prompt', prompt: long, response: long, createdAt: localIso(1, 9) }],
+        { shorten: true });
+    assert.ok(text.includes(`<question n="1" date="2026-12-01 09:00">\n${long}\n</question>`));
+    assert.ok(text.includes('more characters left out]\n</answer>'));
+    assert.ok(handoffText([{ kind: 'note', title: 't', content: long }], { shorten: true })
+        .includes('more characters left out]\n</note>'));
+    assert.ok(handoffText([{ kind: 'prompt', prompt: 'q', response: long }]).includes(`${long}\n</answer>`));
+});
+
+test('continue in a new chat: a rough token count, and a size line that says when it gets long', () => {
+    const { tokenEstimate, handoffSize } = render;
+    assert.equal(tokenEstimate(''), 0);
+    assert.equal(tokenEstimate(null), 0);
+    assert.equal(tokenEstimate('abcd'.repeat(25)), 25, 'English and code: about 4 characters a token');
+    assert.equal(tokenEstimate('日本語한국'), 5, 'Chinese, Japanese, Korean: about a token a character');
+    assert.equal(tokenEstimate('привет'), 3, 'other scripts: about 2 characters a token');
+    assert.deepEqual(handoffSize('x'.repeat(12340), 5),
+        { line: '5 questions · 12,340 characters · about 3,100 tokens', long: false });
+    assert.deepEqual(handoffSize('x'.repeat(40), 1, 'note'),
+        { line: '1 note · 40 characters · about 10 tokens', long: false });
+    assert.deepEqual(handoffSize('x'.repeat(2300), 2), { line: '2 questions · 2,300 characters · about 580 tokens',
+        long: false });
+    assert.equal(handoffSize('x'.repeat(120000), 9).long, false, '30,000 tokens is still fine');
+    assert.equal(handoffSize('x'.repeat(120004), 9).long, true);
+});
+
+test('keys and passwords: the line above the list says what was found and what is still being checked', () => {
+    const { secretsHeadline } = render;
+    assert.equal(secretsHeadline({ total: 0, answers: 0, pending: 0 }),
+        'Nothing found. PromptBackup checks every chat it saves.');
+    assert.equal(secretsHeadline({ total: 1, answers: 1, pending: 0 }), 'Found 1 in 1 chat.');
+    assert.equal(secretsHeadline({ total: 3, answers: 2, pending: 0 }), 'Found 3 in 2 chats.');
+    assert.equal(secretsHeadline({ total: 3, answers: 2, pending: 1200 }),
+        'Found 3 in 2 chats. Still checking 1,200 older chats…');
+    assert.equal(secretsHeadline({ total: 0, answers: 0, pending: 1 }), 'Still checking 1 older chat…');
+    assert.equal(secretsHeadline({ total: 600, answers: 40, pending: 0 }, 500),
+        'Found 600 in 40 chats. The newest 500 are listed: blank those out to see the rest.');
+});
+
+test('keys and passwords: blanking out asks first, saying what the text becomes and that backups keep it', () => {
+    const { secretConfirm } = render;
+    const openai = { kind: 'openai-key', label: 'OpenAI API key', replacement: '[OpenAI API key removed]', promptId: 7 };
+    const password = { kind: 'password', label: 'Password', replacement: '[password removed]', promptId: 9 };
+    assert.equal(secretConfirm([openai]), 'Blank out this OpenAI API key? It becomes [OpenAI API key removed] in the '
+        + 'chat. This can’t be undone, and backup files saved before now still contain it.');
+    assert.equal(secretConfirm([password]), 'Blank out this password? It becomes [password removed] in the chat. '
+        + 'This can’t be undone, and backup files saved before now still contain it.');
+    assert.equal(secretConfirm([openai, password, { ...password, promptId: 7 }]), 'Blank out all 3 in 2 chats? Each '
+        + 'becomes a note like [OpenAI API key removed]. This can’t be undone, and backup files saved before now '
+        + 'still contain them.');
+});
+
+test('keys and passwords: what blanking out did, in a sentence', () => {
+    const { secretDone } = render;
+    assert.equal(secretDone({ removed: 1, answers: 1, skipped: 0 }), 'Blanked out 1 in 1 chat');
+    assert.equal(secretDone({ removed: 4, answers: 2, skipped: 0 }), 'Blanked out 4 in 2 chats');
+    assert.equal(secretDone({ removed: 4, answers: 2, skipped: 1 }),
+        'Blanked out 4 in 2 chats. 1 was skipped: its chat changed since it was checked, so it was checked again');
+    assert.equal(secretDone({ removed: 0, answers: 0, skipped: 2 }),
+        'Nothing blanked out: 2 were skipped because their chats changed since they were checked. They were '
+        + 'checked again');
+});
+
+test('nothing backed up yet: says how to connect the AI tools, with the MCP address as text', () => {
+    const { nothingBackedUpHtml } = render;
+    const html = nothingBackedUpHtml('http://localhost:18080');
+    assert.match(html, /<h3>Nothing backed up yet<\/h3>/);
+    assert.match(html, /open <strong>PromptBackup - Connect AI tools<\/strong> from the Start menu/);
+    assert.match(html, /<code>http:\/\/localhost:18080\/mcp<\/code>/);
+    assert.match(html, /data-suggest="add"/);
+    assert.ok(!html.includes('integrations/'), 'no folder of the source code');
+    assert.ok(!nothingBackedUpHtml('http://x"><img src=y>').includes('<img'), 'the address is text');
+});
+
+console.log(`\n${passed} passed`);

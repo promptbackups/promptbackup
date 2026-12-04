@@ -1,0 +1,43 @@
+<!doctype html>
+<!-- The Microsoft Store logos, drawn by make-art.mjs: #box = 1:1 box art (2160x2160), #poster = 2:3 poster art
+     (1440x2160). The mark is the app's (website/src/assets/favicon.svg) on a full-bleed square. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>PromptBackup Store art</title>
+<style>
+    @font-face {
+        font-family: Inter;
+        src: url("../../../website/src/assets/inter-latin-wght.woff2") format("woff2");
+        font-weight: 100 900;
+    }
+    html, body { margin: 0; height: 100%; overflow: hidden; }
+    body {
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        background: linear-gradient(135deg, #009688 0%, #00796b 45%, #004d40 100%);
+        font-family: Inter, "Segoe UI", sans-serif; color: #fff;
+    }
+    svg { display: block; }
+    body.box svg { width: 72vmin; height: 72vmin; }
+    body.poster svg { width: 62vw; height: 62vw; margin-top: -6vh; }
+    .wordmark { display: none; font-size: 11.5vw; letter-spacing: -0.02em; margin-top: 5vh; }
+    .wordmark b { font-weight: 800; }
+    .wordmark span { font-weight: 400; }
+    .tagline { display: none; font-size: 4.6vw; font-weight: 500; color: #b2dfdb; margin-top: 2.4vh; }
+    body.poster .wordmark, body.poster .tagline { display: block; }
+</style>
+</head>
+<body>
+<svg viewBox="6 6 52 52" role="img" aria-label="PromptBackup">
+    <path d="M31 8h19a6 6 0 0 1 6 6v9a6 6 0 0 1-6 6h-1v5l-6-5H31a6 6 0 0 1-6-6v-9a6 6 0 0 1 6-6Z" fill="#80cbc4"/>
+    <path d="M14 16h24a6 6 0 0 1 6 6v12a6 6 0 0 1-6 6H25l-8 6v-6h-3a6 6 0 0 1-6-6V22a6 6 0 0 1 6-6Z" fill="#fff"/>
+    <path d="M16.5 23.5l5 4.5-5 4.5M25 33h9" fill="none" stroke="#00796b" stroke-width="3.4" stroke-linecap="round"
+          stroke-linejoin="round"/>
+    <path d="M10 49.5v3.5a2 2 0 0 0 2 2h40a2 2 0 0 0 2-2v-3.5" fill="none" stroke="#b2dfdb" stroke-width="3"
+          stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+<div class="wordmark"><span>Prompt</span><b>Backup</b></div>
+<div class="tagline">Never lose an AI answer again.</div>
+<script>document.body.className = location.hash === '#poster' ? 'poster' : 'box';</script>
+</body>
+</html>

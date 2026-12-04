@@ -1,0 +1,231 @@
+package com.kvn.promptstore.setup;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * One-off tasks for installers, run with the app's own Java instead of starting the server:
+ *
+ * <pre>
+ * java -jar prompt-store.war setup integrations [--server http://localhost:18080] [--remove] [--all] [--log]
+ *                                               [--installer] [--home DIR] [--no-claude-mcp]
+ * java -jar prompt-store.war setup database --port 18432 --superuser postgres --superuser-password-file F
+ *                                           --user promptbackup --password-file F --database promptbackup [--host H]
+ * </pre>
+ *
+ * {@code integrations} connects Claude Code and GitHub Copilot of the current user ({@link Integrations}). Installers
+ * pass {@code --installer}: the install then records (per user) what it added, and {@code --remove --installer} removes
+ * only that - settings that were there before PromptBackup was installed stay. Without it, {@code --remove} removes all.
+ *
+ * {@code database} creates the app's role and database in the bundled PostgreSQL ({@link DatabaseSetup}). Passwords
+ * are read from files so they never appear on a command line. Exit code 0 on success.
+ */
+public final class SetupCli {
+
+    private static final Set<String> FLAGS = Set.of("--remove", "--all", "--no-claude-mcp", "--log", "--installer");
+    /** Per user: what an installer's {@code setup integrations --installer} added (one {@link Integrations.Item} a line). */
+    private static final String RECORD = "integrations-added.txt";
+
+    private SetupCli() {
+    }
+
+    public static boolean handles(String[] args) {
+        return args.length > 0 && "setup".equals(args[0]);
+    }
+
+    public static int run(String[] args, PrintStream out, PrintStream err) {
+        if (args.length < 2) {
+            err.println("Usage: setup integrations|database [options]  (see SetupCli)");
+            return 2;
+        }
+        try {
+            Map<String, String> o = options(args);
+            return switch (args[1]) {
+                case "integrations" -> integrations(o, out);
+                case "database" -> database(o, out);
+                default -> {
+                    err.println("Unknown setup task: " + args[1]);
+                    yield 2;
+                }
+            };
+        } catch (Exception e) {
+            err.println("Setup " + args[1] + " failed: " + e.getMessage());
+            return 1;
+        }
+    }
+
+    private static int integrations(Map<String, String> o, PrintStream out) throws IOException {
+        String sandbox = o.get("--home");
+        Path home = Path.of(sandbox != null ? sandbox : System.getProperty("user.home")).toAbsolutePath();
+        Path appData = sandbox != null ? home.resolve("AppData").resolve("Roaming") : env("APPDATA", home.resolve("AppData").resolve("Roaming"));
+        Path localAppData = sandbox != null ? home.resolve("AppData").resolve("Local") : env("LOCALAPPDATA", home.resolve("AppData").resolve("Local"));
+        Integrations integrations = new Integrations(home, appData, localAppData,
+                o.getOrDefault("--server", "http://localhost:18080"), o.containsKey("--all"),
+                !o.containsKey("--no-claude-mcp"), bridgeCommand(System.getProperty("java.home"),
+                        System.getProperty("java.class.path"), File.separatorChar == '\\'),
+                command -> exec(command, home));
+        boolean remove = o.containsKey("--remove");
+        boolean installer = o.containsKey("--installer");
+        Path record = localAppData.resolve("PromptBackup").resolve(RECORD);
+        Integrations.Report report;
+        Set<Integrations.Item> recorded = installer ? readRecord(record) : Set.of();
+        if (remove) {
+            report = installer ? integrations.remove(recorded) : integrations.remove();
+            Files.deleteIfExists(record);
+        } else {
+            report = integrations.install();
+            if (installer && !report.added().isEmpty()) { // kept across updates until the uninstall
+                Set<Integrations.Item> all = EnumSet.noneOf(Integrations.Item.class);
+                all.addAll(recorded);
+                all.addAll(report.added());
+                Files.createDirectories(record.getParent());
+                Files.write(record, all.stream().map(Enum::name).toList(), StandardCharsets.UTF_8);
+            }
+        }
+        List<String> lines = new ArrayList<>();
+        report.done().forEach(d -> lines.add("done: " + d));
+        report.todo().forEach(t -> lines.add("to do: " + t));
+        if (remove && installer && recorded.isEmpty()) {
+            lines.add("Claude Code / Copilot / Claude Desktop settings left alone: PromptBackup's install did not add "
+                    + "them (they were there before).");
+        } else if (!remove && report.tools().isEmpty()) {
+            lines.add("No Claude Code, VS Code, IntelliJ Copilot or Claude Desktop settings found for " + home
+                    + " - nothing to connect (run this again after installing one; --all sets them up anyway).");
+        } else if (report.done().isEmpty() && report.todo().isEmpty()) {
+            lines.add(remove ? "Nothing to remove." : "Everything was already set up (" + String.join(", ", report.tools()) + ").");
+        } else if (!remove) {
+            lines.add("Next: restart Claude Code / reload VS Code (Developer: Reload Window) / restart IntelliJ / quit "
+                    + "Claude Desktop (from its icon by the clock) and open it again.");
+        }
+        lines.forEach(out::println);
+        if (o.containsKey("--log")) { // the installer runs this hidden: keep the result where the user can find it
+            Path log = localAppData.resolve("PromptBackup").resolve("setup-integrations.log");
+            Files.createDirectories(log.getParent());
+            Files.writeString(log, "---- " + java.time.LocalDateTime.now().withNano(0) + (remove ? " remove" : " install")
+                    + "\n" + String.join("\n", lines) + "\n", StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE,
+                    java.nio.file.StandardOpenOption.APPEND);
+        }
+        return 0;
+    }
+
+    /**
+     * How Claude Desktop starts the stdio bridge: this Java and this app file ({@code java -jar <app> mcp-stdio}). Null
+     * when not run as {@code java -jar <existing .war/.jar>} (a build or an IDE has a class path instead).
+     */
+    static List<String> bridgeCommand(String javaHome, String classPath, boolean windows) {
+        if (javaHome == null || classPath == null || classPath.contains(File.pathSeparator)
+                || !classPath.matches("(?i).+\\.(war|jar)")) {
+            return null;
+        }
+        Path app = Path.of(classPath).toAbsolutePath();
+        if (!Files.isRegularFile(app)) {
+            return null;
+        }
+        Path java = Path.of(javaHome).resolve("bin").resolve(windows ? "java.exe" : "java");
+        return List.of(java.toString(), "-jar", app.toString(), StdioBridge.COMMAND);
+    }
+
+    /** The items an installer's install recorded; empty when there is no record (unknown names are skipped). */
+    private static Set<Integrations.Item> readRecord(Path record) throws IOException {
+        Set<Integrations.Item> items = EnumSet.noneOf(Integrations.Item.class);
+        if (Files.exists(record)) {
+            for (String line : Files.readAllLines(record, StandardCharsets.UTF_8)) {
+                try {
+                    items.add(Integrations.Item.valueOf(line.strip()));
+                } catch (IllegalArgumentException e) {
+                    // a name from another version: nothing of ours to remove for it
+                }
+            }
+        }
+        return items;
+    }
+
+    private static int database(Map<String, String> o, PrintStream out) throws Exception {
+        List<String> done = DatabaseSetup.run(o.getOrDefault("--host", "127.0.0.1"), Integer.parseInt(required(o, "--port")),
+                required(o, "--superuser"), secret(required(o, "--superuser-password-file")), required(o, "--user"),
+                secret(required(o, "--password-file")), required(o, "--database"));
+        done.forEach(d -> out.println("done: " + d));
+        return 0;
+    }
+
+    private static Map<String, String> options(String[] args) {
+        Map<String, String> o = new HashMap<>();
+        for (int i = 2; i < args.length; i++) {
+            String name = args[i];
+            if (FLAGS.contains(name)) {
+                o.put(name, "true");
+            } else if (name.startsWith("--") && i + 1 < args.length) {
+                o.put(name, args[++i]);
+            } else {
+                throw new IllegalArgumentException("Unexpected argument " + name);
+            }
+        }
+        return o;
+    }
+
+    private static String required(Map<String, String> o, String name) {
+        String value = o.get(name);
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException(name + " is required");
+        }
+        return value;
+    }
+
+    /** First line of a password file (UTF-8, BOM and line break ignored). */
+    private static String secret(String file) throws IOException {
+        String text = Files.readString(Path.of(file), StandardCharsets.UTF_8).replace("﻿", "");
+        int nl = text.indexOf('\n');
+        return (nl < 0 ? text : text.substring(0, nl)).strip();
+    }
+
+    private static Path env(String name, Path fallback) {
+        String value = System.getenv(name);
+        return value == null || value.isBlank() ? fallback : Path.of(value);
+    }
+
+    /**
+     * Runs {@code command} in the user's home folder: the {@code claude} CLI reads the MCP servers of the folder it
+     * runs in (a project's .mcp.json, local entries), which must not depend on where the installer was started.
+     */
+    private static Integrations.Commands.Result exec(List<String> command, Path home) throws IOException {
+        ProcessBuilder builder = new ProcessBuilder(new ArrayList<>(command)).redirectErrorStream(true);
+        if (Files.isDirectory(home)) {
+            builder.directory(home.toFile());
+        }
+        Process process = builder.start();
+        process.getOutputStream().close();
+        // read the output on its own thread: a command that never closes it must not block the time limit
+        java.util.concurrent.FutureTask<byte[]> output = new java.util.concurrent.FutureTask<>(
+                () -> process.getInputStream().readAllBytes());
+        Thread.ofPlatform().daemon().name("setup-command-output").start(output);
+        try {
+            if (!process.waitFor(90, TimeUnit.SECONDS)) {
+                process.descendants().forEach(ProcessHandle::destroyForcibly);
+                process.destroyForcibly();
+                return new Integrations.Commands.Result(124, "did not finish within 90 seconds and was stopped");
+            }
+            byte[] bytes;
+            try {
+                bytes = output.get(10, TimeUnit.SECONDS); // a child it started may still hold the output open
+            } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException e) {
+                bytes = new byte[0];
+            }
+            return new Integrations.Commands.Result(process.exitValue(), new String(bytes, StandardCharsets.UTF_8));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            process.destroyForcibly();
+            throw new IOException("interrupted", e);
+        }
+    }
+}

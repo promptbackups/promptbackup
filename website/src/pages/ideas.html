@@ -1,0 +1,51 @@
+<h1 id="title">Ideas for PromptBackup</h1>
+<p class="intro">What should PromptBackup do next? Suggest a feature, or vote for the ideas you want most. We read
+    every one.</p>
+
+<div class="ideas-bar">
+    <a class="button" id="signin-to-suggest" href="/signin?next=ideas" hidden>Sign in to suggest a feature</a>
+    <button class="button" type="button" id="suggest" hidden>Suggest a feature</button>
+    <div class="segmented" role="group" aria-label="Sort the ideas">
+        <button type="button" data-sort="votes" aria-pressed="true">Most votes</button>
+        <button type="button" data-sort="new" aria-pressed="false">Newest</button>
+    </div>
+</div>
+
+<div class="notice" id="unverified" hidden>
+    <p>Confirm your email address first: open the link we emailed to <strong id="unverified-email"></strong>, then
+        reload this page.</p>
+</div>
+
+<form class="idea-form" id="idea-form" hidden novalidate>
+    <h2>Suggest a feature</h2>
+    <label class="field">Your idea, in a few words
+        <input id="idea-title" name="title" type="text" maxlength="100" required
+               placeholder="For example: copy backups to OneDrive">
+    </label>
+    <label class="field">What would it help you do? (optional)
+        <textarea id="idea-details" name="details" rows="4" maxlength="2000"></textarea>
+    </label>
+    <p class="hint">Everyone can read your idea once we've checked it. We never show your email address.</p>
+    <div class="actions">
+        <button class="button" type="submit" id="send">Send idea</button>
+        <button class="text-button" type="button" id="cancel">Cancel</button>
+    </div>
+</form>
+
+<p class="status" id="status" role="status" aria-live="polite">Loading the ideas…</p>
+
+<ol class="ideas" id="ideas" aria-label="Ideas"></ol>
+
+<section class="ideas-group" id="done-group" hidden>
+    <h2>Done</h2>
+    <ol class="ideas" id="done-ideas"></ol>
+</section>
+<section class="ideas-group" id="declined-group" hidden>
+    <h2>Not planned</h2>
+    <ol class="ideas" id="declined-ideas"></ol>
+</section>
+
+<p class="fineprint">A problem or a question? <a href="/contact">Contact us</a> instead, so we can reply. The
+    <a href="/privacy">privacy policy</a> says what we keep.</p>
+<noscript><p class="status error">The ideas board needs JavaScript. Turn it on for this site, then reload the
+    page.</p></noscript>

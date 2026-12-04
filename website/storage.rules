@@ -1,0 +1,10 @@
+rules_version = '2';
+// The setup is downloaded only through short-lived signed links made by the `api` Cloud Function.
+// Nothing in the bucket is readable or writable through the Firebase SDKs.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

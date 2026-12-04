@@ -1,0 +1,87 @@
+<h1>Run PromptBackup in Docker</h1>
+<p class="intro">For Linux and macOS, or if you prefer containers. PromptBackup and its own PostgreSQL database run on
+    your computer, and only your computer can reach them. On Windows the <a href="/download">setup</a> is simpler: it
+    also connects your AI tools for you.</p>
+
+<h2>1. What you need</h2>
+<ul>
+    <li>Docker Desktop (Windows, macOS) or Docker Engine with the Compose plugin (Linux).</li>
+    <li>About 700 MB of disk space for the images, plus room for your saved answers.</li>
+    <li>An Intel, AMD or ARM computer, Macs with Apple silicon included.</li>
+</ul>
+
+<h2>2. Start PromptBackup</h2>
+<p>In an empty folder, download the Compose file and start it:</p>
+<pre><code>curl -fsSLO https://promptbackups.com/docker-compose.yml
+docker compose up -d</code></pre>
+<p>Then open <a href="http://localhost:18080">http://localhost:18080</a>. In Windows PowerShell, type
+    <code>curl.exe</code> instead of <code>curl</code>.</p>
+<p class="hint">Port 18080 already taken? Start it with <code>PROMPTBACKUP_PORT=18081 docker compose up -d</code>,
+    and use that port in the steps below.</p>
+
+<h2>3. Connect your AI tools</h2>
+<p class="hint">The commands below are for a macOS or Linux terminal, or Git Bash on Windows.</p>
+
+<h3>Claude Code</h3>
+<pre><code>claude mcp add --scope user --transport http prompt-backup http://localhost:18080/mcp
+curl -fsSL https://promptbackups.com/claude-instructions.md &gt;&gt; ~/.claude/CLAUDE.md</code></pre>
+<p>The first line connects PromptBackup for all your projects. The second adds the instructions to back up every
+    answer; run it once. Then restart Claude Code.</p>
+
+<h3>GitHub Copilot in VS Code</h3>
+<p>Run <strong>MCP: Open User Configuration</strong> from the command palette. It opens your <code>mcp.json</code>;
+    make it contain PromptBackup:</p>
+<pre><code>{
+  "servers": {
+    "prompt-backup": { "type": "http", "url": "http://localhost:18080/mcp" }
+  }
+}</code></pre>
+<p>If the file already lists other servers, add only the <code>"prompt-backup"</code> line inside
+    <code>"servers"</code>. Then add the instructions that ask Copilot to back up every answer:</p>
+<pre><code>mkdir -p ~/.copilot
+curl -fsSL https://promptbackups.com/copilot-instructions.md &gt;&gt; ~/.copilot/copilot-instructions.md</code></pre>
+<p>Reload VS Code (<strong>Developer: Reload Window</strong>) and use Copilot Chat in <strong>Agent</strong> mode,
+    where it can use PromptBackup's tools.</p>
+
+<h3>GitHub Copilot in IntelliJ and other JetBrains IDEs</h3>
+<p>Click the GitHub Copilot icon in the status bar, choose <strong>Edit settings</strong>, and under
+    <strong>MCP</strong> click <strong>Edit in mcp.json</strong>. Add the same <code>"prompt-backup"</code> entry
+    inside <code>"servers"</code>, as for VS Code.</p>
+<p>Then paste <a href="/copilot-instructions.md">the instructions</a> under <strong>Settings › Tools › GitHub Copilot ›
+    Customizations › Global</strong>, and use Copilot Chat in <strong>Agent</strong> mode.</p>
+
+<h3>GitHub Copilot CLI</h3>
+<p>In Copilot CLI, run <code>/mcp add</code>, name the server <code>prompt-backup</code>, choose
+    <strong>HTTP</strong> and enter <code>http://localhost:18080/mcp</code>. It reads the same
+    <code>~/.copilot/copilot-instructions.md</code> as VS Code, so add the instructions as shown above if you haven't
+    yet.</p>
+
+<h3>Claude Desktop</h3>
+<p>Open <strong>Settings › Developer › Edit Config</strong> and add PromptBackup to <code>mcpServers</code>:</p>
+<pre><code>"prompt-backup": {
+  "command": "docker",
+  "args": ["exec", "-i", "promptbackup-app-1",
+           "java", "-jar", "/app/prompt-store.war", "mcp-stdio"]
+}</code></pre>
+<p>Quit Claude Desktop and open it again. The first time Claude uses a PromptBackup tool, choose
+    <strong>Always allow</strong>. On macOS, if Claude can't find <code>docker</code>, write its full path instead,
+    such as <code>/usr/local/bin/docker</code>.</p>
+
+<h2>4. Your data</h2>
+<ul>
+    <li>Your saved answers are in the Docker volume <code>promptbackup_db</code>. Nightly backups are in
+        <code>promptbackup_backups</code>, and the app's <strong>Backup</strong> page lists them.</li>
+    <li>Update: <code>docker compose pull &amp;&amp; docker compose up -d</code>. Your data stays.</li>
+    <li>Stop: <code>docker compose down</code>. Adding <code>-v</code> also deletes your data.</li>
+</ul>
+
+<h2>The browser extension</h2>
+<p>The Chrome extension, which saves answers from ChatGPT, Gemini, Claude and other sites, comes with the Windows setup
+    for now. On the same computer it finds PromptBackup at <code>http://localhost:18080</code> on its own. From
+    PromptBackup 1.3.0 it can also save to one on another computer of your network: enter that address under
+    <strong>Server</strong> in its toolbar popup and click <strong>Save settings</strong>; Chrome asks once.</p>
+
+<p class="fineprint">The image is <a href="https://hub.docker.com/r/{{DOCKER_IMAGE}}">{{DOCKER_IMAGE}}</a> on Docker
+    Hub. It's free under the same <a href="/license">license</a> as the setup. Running a cluster? See
+    <a href="/kubernetes">Kubernetes</a>. Stuck? <a href="/contact">Contact
+    us</a>.</p>

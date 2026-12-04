@@ -1,0 +1,10 @@
+package com.kvn.promptstore.prompt;
+
+import java.time.Instant;
+import java.util.List;
+
+/** A stored exchange with full, verbatim text; {@code starredAt} is when it was starred (null = not starred). */
+public record PromptEntry(long id, long workspaceId, String workspace, String prompt, String response, String model,
+        String source, String conversationId, List<String> tags, Instant createdAt, Instant updatedAt,
+        Instant starredAt) {
+}

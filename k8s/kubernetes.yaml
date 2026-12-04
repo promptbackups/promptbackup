@@ -1,0 +1,157 @@
+# PromptBackup on Kubernetes, with its own PostgreSQL 17: https://promptbackups.com/kubernetes
+#
+#   1. Put the address people will type (a node's IP address or name) in PROMPTSTORE_ALLOWED_HOSTS below:
+#        sed -i 's/REPLACE-WITH-NODE-ADDRESS/192.168.1.43/' kubernetes.yaml
+#   2. kubectl apply -f kubernetes.yaml
+#   3. kubectl -n promptbackup create secret generic promptbackup-db --from-literal=DB_PASSWORD="$(openssl rand -base64 24)"
+#   4. Open http://<that address>:31880 (the AI tools use http://<that address>:31880/mcp)
+#
+# PromptBackup has no login: anyone who can reach it can read and change the saved chats. Keep it on a network you
+# trust. The two volumes use the cluster's default StorageClass.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: promptbackup
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: promptbackup-db
+  namespace: promptbackup
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 5Gi } }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: promptbackup-backups
+  namespace: promptbackup
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 2Gi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: promptbackup-db
+  namespace: promptbackup
+  labels: { app: promptbackup-db }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: promptbackup-db }
+  template:
+    metadata:
+      labels: { app: promptbackup-db }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - { name: POSTGRES_DB, value: promptbackup }
+            - { name: POSTGRES_USER, value: promptbackup }
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: promptbackup-db, key: DB_PASSWORD }
+            - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }   # a subfolder: some volumes have lost+found
+          ports:
+            - { containerPort: 5432 }
+          readinessProbe:
+            exec: { command: ["pg_isready", "-U", "promptbackup", "-d", "promptbackup"] }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: promptbackup-db }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: promptbackup-db
+  namespace: promptbackup
+spec:
+  selector: { app: promptbackup-db }
+  ports:
+    - { port: 5432, targetPort: 5432 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: promptbackup
+  namespace: promptbackup
+  labels: { app: promptbackup }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: promptbackup }
+  template:
+    metadata:
+      labels: { app: promptbackup }
+    spec:
+      initContainers:
+        - name: backups-owner        # the app runs as uid 999; a new volume may belong to root
+          image: busybox:1.37
+          command: ["sh", "-c", "chown 999:999 /data/backups"]
+          volumeMounts:
+            - { name: backups, mountPath: /data/backups }
+      containers:
+        - name: app
+          image: connctedkart/promptbackup:latest
+          ports:
+            - { name: http, containerPort: 18080 }
+          env:
+            - { name: DB_URL, value: "jdbc:postgresql://promptbackup-db:5432/promptbackup" }
+            - { name: DB_USERNAME, value: promptbackup }
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: promptbackup-db, key: DB_PASSWORD }
+            - { name: PROMPTSTORE_BACKUP_DIR, value: /data/backups }
+            # the address people type, besides the pod's own names (health checks, kubectl port-forward)
+            - { name: PROMPTSTORE_ALLOWED_HOSTS, value: "localhost,127.0.0.1,[::1],::1,REPLACE-WITH-NODE-ADDRESS" }
+          volumeMounts:
+            - { name: backups, mountPath: /data/backups }
+          # the app answers only requests addressed to an allowed host, so the checks say localhost
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+              httpHeaders: [{ name: Host, value: localhost }]
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+              httpHeaders: [{ name: Host, value: localhost }]
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            failureThreshold: 4
+          resources:
+            requests: { cpu: 100m, memory: 512Mi }
+            limits: { memory: 1Gi }
+          securityContext:
+            runAsUser: 999
+            runAsGroup: 999
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+      volumes:
+        - name: backups
+          persistentVolumeClaim: { claimName: promptbackup-backups }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: promptbackup
+  namespace: promptbackup
+spec:
+  type: NodePort
+  selector: { app: promptbackup }
+  ports:
+    - { name: http, port: 18080, targetPort: http, nodePort: 31880 }

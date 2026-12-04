@@ -1,0 +1,29 @@
+/* Only the small button lives in the page DOM; the save panel is inside a closed Shadow DOM. */
+.pb-save-wrap {
+    all: initial;
+    display: flex !important;
+    justify-content: flex-end;
+    margin: 6px 0 2px;
+}
+.pb-save-btn {
+    all: initial;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border: 1px solid #b7cfc8;
+    border-radius: 6px;
+    background: #fff;
+    color: #00796b;
+    font: 500 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    cursor: pointer;
+}
+.pb-save-btn::before {
+    content: "";
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    background: #00796b;
+}
+.pb-save-btn:hover { background: #eaf3f0; border-color: #00796b; }
+.pb-save-btn:focus-visible { outline: 2px solid #00897b; outline-offset: 2px; }

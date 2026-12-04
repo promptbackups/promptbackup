@@ -1,0 +1,41 @@
+# PromptBackup with its own PostgreSQL 17, reachable from this computer only (https://promptbackups.com/docker).
+#   docker compose up -d        in the folder with this file, then open http://localhost:18080
+# Port 18080 taken? PROMPTBACKUP_PORT=18081 docker compose up -d
+# Your data is in the volumes promptbackup_db (the database) and promptbackup_backups (the nightly backup files).
+name: promptbackup
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: promptbackup
+      POSTGRES_USER: promptbackup
+      # only the app reaches the database (it isn't published), but you can set your own
+      POSTGRES_PASSWORD: ${PROMPTBACKUP_DB_PASSWORD:-promptbackup}
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U promptbackup -d promptbackup"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  app:
+    image: ${PROMPTBACKUP_IMAGE:-promptbackup:latest}
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/promptbackup
+      DB_USERNAME: promptbackup
+      DB_PASSWORD: ${PROMPTBACKUP_DB_PASSWORD:-promptbackup}
+    ports:
+      - "127.0.0.1:${PROMPTBACKUP_PORT:-18080}:18080"
+    volumes:
+      - backups:/data/backups
+    restart: unless-stopped
+
+volumes:
+  db:
+  backups:

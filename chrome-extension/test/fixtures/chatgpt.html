@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>ChatGPT fixture</title>
+<link rel="stylesheet" href="../../content/content.css"></head>
+<body>
+<main>
+<article><div data-message-author-role="user" data-message-id="u1"><div class="whitespace-pre-wrap">How do I retry Kafka messages?
+With a DLT please.</div></div></article>
+<article><div data-message-author-role="assistant" data-message-id="a1"><div class="markdown prose"><h2>Use a DLT</h2>
+<p>Use <strong>@RetryableTopic</strong> 🚀 and <code>orders-dlt</code>:</p>
+<pre><div class="code-header"><span>java</span><button>Copy code</button></div><div><code class="language-java">@RetryableTopic(attempts = "4")
+public void listen(Order o) {}
+</code></div></pre>
+<table><thead><tr><th>Topic</th><th>Purpose</th></tr></thead><tbody><tr><td>orders</td><td>main</td></tr><tr><td>orders-dlt</td><td>dead letters</td></tr></tbody></table>
+<ul><li>one</li><li>two</li></ul></div></div></article>
+<article><div data-message-author-role="user"><div class="whitespace-pre-wrap">Second question</div></div></article>
+<article><div data-message-author-role="assistant"><div class="markdown"><p>Second answer</p></div>
+<div class="generated-image"><button><img alt="Generated cat" width="256" height="256"
+  src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="></button>
+<img alt="" width="256" height="256" style="filter: blur(8px)"
+  src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="></div></div></article>
+</main>
+<script src="chrome-stub.js"></script>
+<script src="../../vendor/turndown.js"></script>
+<script src="../../vendor/turndown-plugin-gfm.js"></script>
+<script src="../../content/adapters.js"></script>
+<script src="../../content/media.js"></script>
+<script src="../../content/content.js"></script>
+</body></html>

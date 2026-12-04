@@ -1,0 +1,40 @@
+# Claude Code / Copilot → Prompt Backup
+
+## One-time setup (all projects, Claude Code + VS Code + IntelliJ)
+
+```powershell
+mvn -q package -DskipTests                          # once: the setup task lives in the app
+node integrations/install-backup-integrations.mjs   # = java -jar target\prompt-store-*.war setup integrations --all
+```
+
+(On a PC installed with `PromptBackup-Setup.exe` the wizard does this; see [installer](../../installer/README.md).)
+It is idempotent, keeps a `.bak` of every file it changes, and `--remove` undoes it:
+
+| Tool | MCP server | Instructions (back up every turn, notes on request, recall) |
+|------|------------|--------------------------------------------------------------|
+| Claude Code — CLI, IntelliJ plugin, VS Code | `prompt-backup` for all projects (`claude mcp add --scope user`); its tools pre-approved in `~/.claude/settings.json` (`mcp__prompt-backup`) | `~/.claude/CLAUDE.md` ← [`CLAUDE.md`](CLAUDE.md) |
+| GitHub Copilot in VS Code | `%APPDATA%\Code\User\mcp.json` | `~/.copilot/copilot-instructions.md` (Agent mode) |
+| GitHub Copilot in IntelliJ | `%LOCALAPPDATA%\github-copilot\intellij\mcp.json` | `%LOCALAPPDATA%\github-copilot\intellij\global-copilot-instructions.md` |
+
+It also removes the PromptBackup Stop hook that earlier versions installed (`~/.promptbackup/promptbackup-hook.mjs`
+and its entry in `~/.claude/settings.json`).
+
+Then restart Claude Code, reload VS Code (*Developer: Reload Window*) and restart IntelliJ. In VS Code / IntelliJ,
+start the `prompt-backup` server when asked and use **Agent** mode (tools are only offered there).
+
+## How backup works
+
+- Each turn Claude calls `backup_prompt` once with your message and its complete answer, verbatim, then shows that answer;
+  workspace = the project folder name, source `claude-code-mcp`. Identical exchanges are deduplicated.
+- The instructions live in `CLAUDE.md`, which Claude Code reads at session start — changes apply to new sessions.
+- PromptBackup down? The call fails, Claude says once that PromptBackup is offline and carries on; that turn is not
+  backed up.
+
+One project only, without the installer: copy [`.mcp.json`](.mcp.json) to the project root, append
+[`CLAUDE.md`](CLAUDE.md) to its `CLAUDE.md`, and merge [`settings.json`](settings.json) (tool approvals) into its
+`.claude/settings.json`.
+
+## Check it
+
+Ask Claude anything, then open http://localhost:18080 — the exchange appears under the project's workspace. Say
+"save that as a note" and it appears under **My Notes**.

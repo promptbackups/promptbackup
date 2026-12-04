@@ -1,0 +1,63 @@
+package com.kvn.promptstore.backup;
+
+import java.time.Instant;
+import java.util.List;
+
+/**
+ * The {@value #FORMAT} format, version {@value #VERSION}: every workspace, notebook, prompt and note with its
+ * timestamps, plus (since version 2) every stored attachment with its bytes (base64); text is exported verbatim. Ids
+ * are the exporting database's and only link records inside the file, except attachment ids: those are the SHA-256 of
+ * the bytes, the same in every database, so note Markdown that shows an attachment needs no rewriting. Version 1
+ * files (no attachments) are still read. Prompts may carry {@code starredAt} (when someone starred them), and the file
+ * may carry {@code savedSearches} and {@code templates}; these were added later without a new version: older apps
+ * ignore them, and files without them import unstarred and without saved searches or templates.
+ */
+public record BackupDocument(String format, Integer version, Instant exportedAt, List<WorkspaceRow> workspaces,
+        List<NotebookRow> notebooks, List<PromptRow> prompts, List<NoteRow> notes, List<AttachmentRow> attachments,
+        List<SavedSearchRow> savedSearches, List<TemplateRow> templates) {
+
+    public static final String FORMAT = "promptbackup-export";
+    public static final int VERSION = 2;
+
+    public record WorkspaceRow(long id, String name, String description, String path, Instant createdAt) {
+    }
+
+    public record NotebookRow(long id, long workspaceId, String name, Instant createdAt) {
+    }
+
+    public record PromptRow(long id, long workspaceId, String prompt, String response, String model, String source,
+            String conversationId, List<String> tags, Instant createdAt, Instant updatedAt, List<String> autoTags,
+            Short taggedVersion, Instant starredAt) {
+    }
+
+    public record NoteRow(long id, long workspaceId, long notebookId, String title, String content, List<String> tags,
+            String source, String model, Long sourcePromptId, String sourcePrompt, Instant createdAt, Instant updatedAt,
+            List<String> autoTags, Short taggedVersion) {
+    }
+
+    public record AttachmentRow(String id, String contentType, String filename, String sourceUrl, Instant createdAt,
+            byte[] data) {
+    }
+
+    /**
+     * A saved search with the search box's values ({@code view} prompts or notes, dates yyyy-MM-dd). Its workspace and
+     * notebook ids link to rows of the file; null means every workspace or every notebook.
+     */
+    public record SavedSearchRow(long id, String name, String view, Long workspaceId, Long notebookId, String q,
+            String mode, String scope, String sort, String model, List<String> tags, String from, String to,
+            Boolean starred, Instant createdAt) {
+    }
+
+    /** A prompt template, its text verbatim. */
+    public record TemplateRow(long id, String name, String body, Instant createdAt, Instant updatedAt) {
+    }
+
+    /**
+     * What an import added and what it found already present (a saved search: one with the same name; a template: one
+     * with the same slash command).
+     */
+    public record ImportResult(int workspacesCreated, int notebooksCreated, int promptsImported, int promptsSkipped,
+            int notesImported, int notesSkipped, int attachmentsImported, int attachmentsSkipped,
+            int savedSearchesImported, int savedSearchesSkipped, int templatesImported, int templatesSkipped) {
+    }
+}

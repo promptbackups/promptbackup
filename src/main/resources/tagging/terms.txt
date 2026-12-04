@@ -1,0 +1,234 @@
+# Tag dictionary for com.kvn.promptstore.tagging.TagExtractor.
+#
+#   tag: alias, alias, =Alias
+#
+# The tag is what gets stored (lower-case, words joined by "-"). Aliases are matched as whole words, case-insensitive;
+# an alias starting with "=" matches only with exactly that case (for words that are also plain English: "Rust",
+# "Spring", "React"). Text is split into words at anything but letters, digits, "+" and "#", so "node.js" is the two
+# words "node js", "c#" and "c++" stay one word, and "spring-boot" reads as "spring boot". Aliases are split the same way.
+# The longest alias wins where several overlap ("spring boot" before "Spring"). Changing this file: bump
+# Tagging.VERSION so saved items get re-tagged.
+
+# ---------------------------------------------------------------- languages
+java: java, jdk, jvm
+kotlin: kotlin
+scala: scala
+groovy: groovy
+python: python, python3
+javascript: javascript, js, ecmascript
+typescript: typescript
+go: golang, goroutine, goroutines
+rust: =Rust, rustc, rustlang
+c-sharp: c#, csharp
+cpp: c++, cpp
+php: php
+ruby: ruby
+ruby-on-rails: ruby on rails, =Rails
+swift: =Swift
+swiftui: swiftui
+dart: =Dart
+flutter: flutter
+sql: sql
+bash: bash, zsh, shell script
+powershell: powershell, pwsh
+html: html, html5
+css: css, scss, sass
+r-lang: =R language, rstudio
+
+# ---------------------------------------------------------------- JVM frameworks and tools
+spring-boot: spring boot, springboot
+spring: =Spring, spring framework
+spring-security: spring security
+spring-ai: spring ai
+spring-data: spring data
+spring-cloud: spring cloud
+spring-batch: spring batch
+hibernate: hibernate
+jpa: jpa, jakarta persistence
+quarkus: quarkus
+micronaut: micronaut
+junit: junit, junit5
+mockito: mockito
+testcontainers: testcontainers
+maven: maven, mvn, pom xml
+gradle: gradle
+lombok: lombok
+jackson: =Jackson, jackson databind
+
+# ---------------------------------------------------------------- web and JavaScript
+react: =React, reactjs, react js, react hooks
+react-native: react native
+next-js: next js, nextjs
+vue: vue, vuejs, vue js
+nuxt: nuxt
+angular: angular, angularjs
+svelte: svelte, sveltekit
+node-js: node js, nodejs, =Node
+express: express js, expressjs
+nestjs: nestjs, nest js
+jquery: jquery
+tailwind: tailwind, tailwindcss
+vite: vite
+webpack: webpack
+npm: npm
+pnpm: pnpm
+jest: =Jest
+vitest: vitest
+playwright: playwright
+cypress: =Cypress
+selenium: selenium
+chrome-extension: chrome extension, chrome extensions, manifest v3
+websocket: websocket, websockets
+pwa: pwa, progressive web app
+
+# ---------------------------------------------------------------- Python and data science
+django: django
+flask: =Flask
+fastapi: fastapi
+pandas: pandas
+numpy: numpy
+pytorch: pytorch
+tensorflow: tensorflow
+scikit-learn: scikit learn, sklearn
+jupyter: jupyter, ipynb
+pytest: pytest
+
+# ---------------------------------------------------------------- .NET and others
+dotnet: dotnet, =NET, asp net, aspnet, asp net core
+laravel: laravel
+symfony: symfony
+
+# ---------------------------------------------------------------- APIs and protocols
+rest-api: rest api, rest apis, restful, rest endpoint, rest endpoints
+graphql: graphql
+grpc: grpc, protobuf
+openapi: openapi, swagger
+oauth: oauth, oauth2
+jwt: jwt
+saml: saml
+http: http, https
+json: json
+yaml: yaml, yml
+xml: xml
+csv: csv
+regex: regex, regexp, regular expression, regular expressions
+
+# ---------------------------------------------------------------- databases and data
+postgres: postgres, postgresql, psql
+mysql: mysql
+mariadb: mariadb
+sqlite: sqlite
+oracle-db: oracle db, oracle database, =Oracle
+sql-server: sql server, mssql, t sql
+mongodb: mongodb, mongo
+redis: redis
+cassandra: cassandra
+elasticsearch: elasticsearch, elastic search
+opensearch: opensearch
+dynamodb: dynamodb
+firestore: firestore
+neo4j: neo4j
+clickhouse: clickhouse
+snowflake: =Snowflake
+bigquery: bigquery
+supabase: supabase
+pgvector: pgvector
+vector-database: vector database, vector databases, vector db, vector store
+full-text-search: full text search, tsvector
+flyway: flyway
+liquibase: liquibase
+kafka: kafka
+rabbitmq: rabbitmq, rabbit mq
+spark: =Spark, apache spark, pyspark
+flink: flink
+airflow: airflow
+dbt: =dbt
+delta-lake: delta lake
+iceberg: apache iceberg, =Iceberg
+hadoop: hadoop
+etl: etl, data pipeline, data pipelines
+
+# ---------------------------------------------------------------- cloud and operations
+aws: aws, amazon web services
+s3: s3
+aws-lambda: aws lambda
+ec2: ec2
+azure: azure
+gcp: gcp, google cloud
+firebase: firebase
+cloud-run: cloud run
+vercel: vercel
+netlify: netlify
+cloudflare: cloudflare
+heroku: heroku
+docker: docker, dockerfile, docker compose
+kubernetes: kubernetes, k8s, kubectl
+helm: =Helm, helm chart, helm charts
+terraform: terraform
+ansible: ansible
+nginx: nginx
+linux: linux, ubuntu, debian, centos
+windows: =Windows, windows service
+macos: macos, mac os
+github-actions: github actions
+jenkins: jenkins
+ci-cd: ci cd, continuous integration, continuous delivery
+git: =Git, git commit, git rebase, git merge, git branch, git push
+github: github
+gitlab: gitlab
+bitbucket: bitbucket
+prometheus: prometheus
+grafana: grafana
+opentelemetry: opentelemetry, otel
+
+# ---------------------------------------------------------------- AI
+claude-code: claude code
+claude: claude, anthropic
+chatgpt: chatgpt
+openai: openai, gpt 4, gpt 4o, gpt 5
+gemini: =Gemini
+copilot: copilot, github copilot
+llm: llm, llms, large language model, large language models
+mcp: mcp, model context protocol
+rag: =RAG, retrieval augmented generation
+embeddings: embedding, embeddings
+prompt-engineering: prompt engineering, system prompt
+ai-agents: ai agent, ai agents, agentic
+fine-tuning: fine tuning, fine tune, finetuning
+ollama: ollama
+huggingface: hugging face, huggingface
+langchain: langchain
+llamaindex: llamaindex, llama index
+machine-learning: machine learning, =ML
+deep-learning: deep learning, neural network, neural networks
+
+# ---------------------------------------------------------------- topics
+retry: retry, retries, retrying, backoff
+caching: cache, caching
+testing: unit test, unit tests, integration test, integration tests, tdd, test coverage
+performance: performance, latency, throughput
+security: security, vulnerability, vulnerabilities, xss, csrf, sql injection
+authentication: authentication, authn, login, sign in, single sign on, sso
+authorization: authorization, rbac, permissions
+concurrency: concurrency, multithreading, race condition, deadlock, thread pool
+async: async, asynchronous
+microservices: microservice, microservices
+architecture: architecture, design pattern, design patterns
+database-migration: database migration, schema migration
+logging: logging
+monitoring: monitoring, observability
+debugging: debugging, stack trace, stacktrace
+deployment: deployment, deploying
+refactoring: refactor, refactoring
+error-handling: error handling, exception handling
+accessibility: accessibility, a11y, wcag
+seo: seo
+encryption: encryption, encrypted, decryption
+timezones: timezone, timezones, time zone, time zones
+code-review: code review, pull request, pull requests
+installer: installer, inno setup, msi
+code-signing: code signing, signtool
+payments: payment gateway, payments, stripe, razorpay, paypal
+email: smtp, email template, email templates
+pdf: pdf
+excel: excel, xlsx, spreadsheet

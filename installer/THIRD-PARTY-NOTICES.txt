@@ -1,0 +1,67 @@
+PromptBackup is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later
+version (LICENSE.txt). Its source code: https://github.com/promptbackups/promptbackup
+
+PromptBackup includes the third-party software listed below. Each part keeps its own license; nothing here limits
+the rights those licenses give you. The full license texts are in the "licenses" folder next to this file:
+
+  licenses\texts        the standard texts: Apache-2.0, MIT, MIT-0, BSD-2-Clause, BSD-3-Clause, EPL-2.0,
+                        LGPL-2.1-or-later, OFL-1.1
+  licenses\components   the license files of the parts below, with their copyright notices
+  licenses\java         THIRD-PARTY.txt (every library inside prompt-store.war, its version and license) and, per
+                        library, the LICENSE and NOTICE files that library ships
+
+
+1. Eclipse Temurin JRE 21.0.13.1+2 (folder jre)
+   Java runtime by the Eclipse Adoptium project, https://adoptium.net
+   License: GNU General Public License v2 with the Classpath Exception; see jre\legal and jre\NOTICE.
+   It includes the Microsoft Visual C++ runtime DLLs (vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll),
+   redistributable under the Microsoft Visual Studio license terms; copies sit next to PostgreSQL in pgsql\bin.
+
+2. PostgreSQL 17.12 (folder pgsql)
+   https://www.postgresql.org - Windows server binaries built by EnterpriseDB, repackaged by io.zonky.test.postgres
+   (https://github.com/zonkyio/embedded-postgres-binaries).
+   License: The PostgreSQL License - licenses\components\PostgreSQL-17.12-COPYRIGHT.txt
+   Libraries in pgsql\bin:
+     ICU 67.1 (icu*.dll)                    Unicode / ICU license    licenses\components\ICU-67.1-LICENSE.txt
+     OpenSSL 3.5.9 (libssl, libcrypto)      Apache-2.0               licenses\components\OpenSSL-3.5.9-LICENSE.txt
+     curl 8.23.0 (libcurl.dll)              curl license             licenses\components\curl-8.23.0-COPYING.txt
+     libxml2 2.15.4 (libxml2.dll)           MIT                      licenses\components\libxml2-2.15.4-Copyright.txt
+     libxslt (libxslt.dll)                  MIT                      licenses\components\libxslt-Copyright.txt
+     zlib 1.4 (zlib1.dll)                   zlib license             licenses\components\zlib-LICENSE.txt
+     Zstandard 1.5.7 (libzstd.dll)          BSD-3-Clause             licenses\components\zstd-1.5.7-LICENSE.txt
+     LZ4 1.11.1 (liblz4.dll)                BSD-2-Clause             licenses\components\lz4-1.11.1-LICENSE.txt
+     GNU libiconv 1.15 (libiconv-2.dll)     LGPL-2.1-or-later        licenses\texts\LGPL-2.1-or-later.txt
+     GNU gettext 0.19.8 libintl (libintl-9.dll)  LGPL-2.1-or-later   licenses\texts\LGPL-2.1-or-later.txt
+   The two LGPL libraries are separate DLLs that PostgreSQL loads at run time: you may replace them with versions
+   you build yourself. See "Source code offer" below.
+
+3. WinSW 2.12.0 (service\PromptBackup.exe)
+   Windows service wrapper, https://github.com/winsw/winsw - MIT License,
+   licenses\components\WinSW-2.12.0-LICENSE.txt
+
+4. prompt-store.war (the PromptBackup app)
+   Contains the Java libraries listed in licenses\java\THIRD-PARTY.txt, among them Spring Framework, Spring Boot,
+   Spring AI, Apache Tomcat, Jackson, Flyway, HikariCP, Micrometer and Reactor (Apache-2.0); the MCP Java SDK, SLF4J,
+   JTokkit and webjars-locator-lite (MIT); Reactive Streams (MIT-0); the PostgreSQL JDBC driver and HdrHistogram
+   (BSD-2-Clause); ANTLR 3, ANTLR 4 and StringTemplate 4 (BSD-3-Clause); Logback and Jakarta Annotations (EPL-2.0,
+   chosen from their dual licenses); and the Inter font (SIL Open Font License 1.1).
+   Copyright notices of libraries that ship none inside their jar: licenses\components (ANTLR3, ANTLR4,
+   StringTemplate4, JTokkit, MCP-Java-SDK, reactive-streams, webjars-locator-lite).
+   Source code of the EPL-2.0 libraries: https://github.com/qos-ch/logback (Logback 1.6.6) and
+   https://github.com/jakartaee/common-annotations-api (Jakarta Annotations 3.0.0); every library's sources are
+   also published on Maven Central next to its jar.
+
+5. chrome-extension
+   Includes Turndown 7.2.5 and turndown-plugin-gfm 1.0.2 (MIT, see chrome-extension\vendor\*.LICENSE).
+
+6. The setup program
+   Built with Inno Setup, Copyright (C) 1997-2026 Jordan Russell and Martijn Laan, https://jrsoftware.org
+
+
+Source code offer (LGPL)
+   For at least three years from the date you received PromptBackup, we will give anyone who asks a
+   complete copy of the source code of GNU libiconv 1.15 and GNU gettext 0.19.8 (libintl) as they are included in
+   PromptBackup, for no more than the cost of sending it. Ask through the contact page, https://promptbackups.com/contact.
+   The GNU project publishes these releases at https://ftp.gnu.org/gnu/libiconv/libiconv-1.15.tar.gz and
+   https://ftp.gnu.org/gnu/gettext/gettext-0.19.8.tar.xz.

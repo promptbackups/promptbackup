@@ -1,0 +1,64 @@
+{
+  "manifest_version": 3,
+  "name": "PromptBackup Notes",
+  "version": "1.3.0",
+  "description": "Save AI answers (with their images, videos and sources) or selected text as notes in PromptBackup on your computer or local network.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArq/D6rr18aMB7vA6zlwqLIuAawWF4HWzLBYKx3EBaRzA+C8SKtymKLcZIqGqVqaBAcludQd4wOaIGCdL07E5K07mu7UfrLUB6mRoFovLZnaRyay5SKl6QSilDzAwbm92qKkSrNt8o/EKJyQ/lC4pXov5bRduTzdzNj7O34Fc5Y4kJYHPIxBQc93mEIWclnOzS9oukJgz/2pZpT/zpXAvfhNtzcGTH8zIZZMw/lAQthtVm1QxI+trtkjcPQgXgfJeGHagiHv5Y1TdEAbR18Ux0TlyI4P81hQbWnpipydaxYbRmaKAPoJb2GqVvWxmQ7STzW4R5l2bH2AeDBWH6eXOrwIDAQAB",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "PromptBackup notes",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "activeTab",
+    "contextMenus",
+    "storage",
+    "notifications"
+  ],
+  "host_permissions": [
+    "http://localhost/*",
+    "http://127.0.0.1/*",
+    "http://[::1]/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://gemini.google.com/*",
+        "https://claude.ai/*",
+        "https://copilot.microsoft.com/*",
+        "https://www.perplexity.ai/*",
+        "https://perplexity.ai/*"
+      ],
+      "js": [
+        "vendor/turndown.js",
+        "vendor/turndown-plugin-gfm.js",
+        "content/adapters.js",
+        "content/media.js",
+        "content/content.js"
+      ],
+      "css": [
+        "content/content.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

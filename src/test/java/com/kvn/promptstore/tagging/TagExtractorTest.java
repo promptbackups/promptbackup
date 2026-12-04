@@ -1,0 +1,99 @@
+package com.kvn.promptstore.tagging;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class TagExtractorTest {
+
+    private final TagExtractor extractor = new TagExtractor();
+
+    @Test
+    void picksTheTechnologiesAndTopicOfAChat() {
+        List<String> tags = extractor.extract(
+                "How do I retry a failed Kafka message without blocking the rest of the partition?",
+                """
+                Send it to a retry topic and let a delayed consumer try again. With Spring Boot and Spring Kafka:
+
+                ```java
+                @RetryableTopic(attempts = "4", backoff = @Backoff(delay = 1000))
+                @KafkaListener(topics = "orders")
+                void onOrder(Order order) { payments.charge(order); }
+                ```
+                The retries go to orders-retry-0 and so on; Spring Boot wires the topics for you.""", 4);
+        assertThat(tags).containsExactlyInAnyOrder("kafka", "retry", "spring-boot");
+    }
+
+    @Test
+    void theLongestSpellingWinsAndAllSpellingsMeetInOneTag() {
+        assertThat(extractor.extract("Spring Boot or springboot or spring-boot?", "", 4)).containsExactly("spring-boot");
+        assertThat(extractor.extract("Node.js vs NodeJS", "", 4)).containsExactly("node-js");
+        assertThat(extractor.extract("Is C# faster than C++?", "", 4)).containsExactly("c-sharp", "cpp");
+        assertThat(extractor.extract("postgres or PostgreSQL, both with psql", "", 4)).containsExactly("postgres");
+    }
+
+    @Test
+    void everydayWordsOnlyMatchWhenWrittenAsTheProductName() {
+        assertThat(extractor.extract("How should I react when we go to the spring fair?", "", 4)).isEmpty();
+        assertThat(extractor.extract("React hooks or Spring for this?", "", 4)).containsExactly("react", "spring");
+        assertThat(extractor.extract("Write it in Rust or golang", "", 4)).containsExactly("rust", "go");
+    }
+
+    @Test
+    void theAnswerAloneMustMentionATagTwice() {
+        assertThat(extractor.extract("How do I cache this lookup?", "You could use Redis.", 4))
+                .containsExactly("caching");
+        assertThat(extractor.extract("How do I cache this lookup?", "Use Redis. Redis keeps it in memory.", 4))
+                .containsExactly("caching", "redis");
+    }
+
+    @Test
+    void thePromptWeighsMoreThanTheAnswer() {
+        List<String> tags = extractor.extract("Docker question", "kubernetes kubernetes kubernetes", 4);
+        assertThat(tags).containsExactly("docker", "kubernetes");
+    }
+
+    @Test
+    void outsideTheDictionaryRecurringWordsOfThePromptBecomeTags() {
+        List<String> tags = extractor.extract(
+                "What does the heart line mean in palmistry? Is palmistry reliable?",
+                "In palmistry the heart line runs below the fingers. Palmistry readers link it to feelings.", 4);
+        assertThat(tags).startsWith("palmistry").doesNotContain("what", "does", "the", "mean", "is");
+    }
+
+    @Test
+    void theAnswerCountsForAKeywordWrittenBothAsSingularAndPluralInThePrompt() {
+        // "invoice"/"invoices" merge into one keyword; the answer's "invoices" must count for it too
+        List<String> tags = extractor.extract("budget budget, invoice or invoices?",
+                "Invoices first: invoices, invoices and invoices again.", 1);
+        assertThat(tags).containsExactly("invoice");
+    }
+
+    @Test
+    void keywordsAreNeitherEverydayWordsNorNumbers() {
+        assertThat(extractor.extract("Please help, please help, 2026 2026 2026, thanks thanks", "", 4)).isEmpty();
+    }
+
+    @Test
+    void keywordsOnlyFillUpWhenTheDictionaryFoundLittle() {
+        List<String> tags = extractor.extract("Kafka, Redis and Postgres for invoices, invoices, invoices", "", 4);
+        assertThat(tags).containsExactly("kafka", "redis", "postgres");
+    }
+
+    @Test
+    void respectsTheLimitAndEmptyInput() {
+        assertThat(extractor.extract("Java, Kotlin, Scala, Groovy and Python", "", 2)).hasSize(2);
+        assertThat(extractor.extract(null, null, 4)).isEmpty();
+        assertThat(extractor.extract("Java", "", 0)).isEmpty();
+    }
+
+    @Test
+    void aBadDictionaryLineFailsLoudly() {
+        assertThatThrownBy(() -> new TagExtractor("no colon here", ""))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("no colon here");
+        assertThatThrownBy(() -> new TagExtractor("x: one two three four", ""))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("1-3 words");
+    }
+}

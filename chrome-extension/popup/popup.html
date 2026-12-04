@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>PromptBackup</title>
+    <link rel="stylesheet" href="popup.css">
+    <script type="module" src="popup.js"></script>
+</head>
+<body>
+<header>
+    <img src="../icons/icon32.png" alt="" width="20" height="20">
+    <span>PromptBackup notes</span>
+</header>
+<main>
+    <div class="status" id="status">Checking server…</div>
+    <div class="page" id="page"></div>
+
+    <form id="settings">
+        <label for="serverUrl">Server</label>
+        <input id="serverUrl" type="text" spellcheck="false" placeholder="http://localhost:18080">
+        <div class="row">
+            <div>
+                <label for="workspace">Default workspace</label>
+                <input id="workspace" type="text" maxlength="255">
+            </div>
+            <div>
+                <label for="notebook">Default notebook</label>
+                <input id="notebook" type="text" maxlength="255">
+            </div>
+        </div>
+        <label for="tags">Extra tags</label>
+        <input id="tags" type="text" placeholder="comma separated, added to every note">
+        <div class="actions">
+            <span id="saved" class="saved" role="status"></span>
+            <button type="submit">Save settings</button>
+        </div>
+    </form>
+    <section class="access">
+        <label class="check"><input id="otherSites" type="checkbox"> Copy files from other sites</label>
+        <p id="otherSitesNote" class="note">Answers often show images and videos stored on other websites. To keep copies
+            of them in your notes, Chrome asks once to let PromptBackup read those sites. It does so only when you
+            click <b>Save note</b>. Without this, those files stay links.</p>
+    </section>
+    <p class="hint">Click <b>Save note</b> under an answer on ChatGPT, Gemini, Claude, Copilot or Perplexity, or
+        right-click selected text on any page → <b>Save selection to PromptBackup</b>.</p>
+    <a id="open" href="#" target="_blank" rel="noopener">Open PromptBackup notes</a>
+</main>
+</body>
+</html>

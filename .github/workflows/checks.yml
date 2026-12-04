@@ -1,0 +1,80 @@
+# Every push and pull request: the server, UI and extension tests, the website's API tests on the Firebase
+# emulators, and on Windows the installer checks and an (unsigned) setup.
+name: Checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: App, UI and extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Server tests (PostgreSQL in a container)
+        run: mvn -B -q test
+      - name: UI checks
+        run: node scripts/test-markdown.js
+      - name: Chrome extension tests
+        run: node --test chrome-extension/test/*.test.mjs
+
+  website:
+    name: Website
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install
+        run: |
+          npm install -g firebase-tools
+          npm ci --prefix website
+          npm ci --prefix website/functions
+      - name: Build for the emulators (with a stand-in setup file)
+        run: |
+          mkdir -p installer/dist
+          head -c 4096 /dev/urandom > installer/dist/PromptBackup-Setup-0.0.0.exe
+          node website/build.mjs --emulators
+      - name: API tests on the Firebase emulators
+        working-directory: website
+        run: npm test
+
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Installer script checks
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\test\installer-scripts.tests.ps1
+      - name: Inno Setup
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+      - name: Build the setup (unsigned)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup
+          path: installer/dist/*.exe
+          retention-days: 14

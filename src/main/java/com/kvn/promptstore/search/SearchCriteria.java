@@ -1,0 +1,55 @@
+package com.kvn.promptstore.search;
+
+import java.time.Instant;
+import java.util.List;
+import com.kvn.promptstore.support.Text;
+
+/**
+ * Normalised search request (defaults applied, page size clamped to 1..200, tags normalised). {@code starred}: only
+ * starred items (prompts; notes have no stars).
+ */
+public record SearchCriteria(String q, SearchMode mode, SearchScope scope, SortOrder sort, Long workspaceId, String model,
+        List<String> tags, Instant from, Instant to, int page, int size, boolean starred) {
+
+    public static final int DEFAULT_SIZE = 20;
+    public static final int MAX_SIZE = 200;
+    /** Longer search text is almost certainly a pasted document; a distinctive phrase finds the item. */
+    public static final int MAX_QUERY = 2_000;
+
+    public SearchCriteria {
+        q = q == null ? "" : q;
+        if (q.length() > MAX_QUERY) {
+            throw new com.kvn.promptstore.web.BadRequestException("The search text is too long (" + q.length()
+                    + " characters): use at most " + MAX_QUERY + ". A distinctive phrase is enough to find an item.");
+        }
+        if (from != null && to != null && from.isAfter(to)) {
+            throw new com.kvn.promptstore.web.BadRequestException(
+                    "The start date (from) is after the end date (to): swap them to search that period");
+        }
+        mode = mode == null ? SearchMode.FULLTEXT : mode;
+        scope = scope == null ? SearchScope.ALL : scope;
+        sort = sort == null ? SortOrder.AUTO : sort;
+        model = model == null || model.isBlank() ? null : model.strip();
+        tags = Text.normalizeTags(tags);
+        page = Math.max(0, page);
+        size = size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
+    }
+
+    /** Criteria without the starred filter. */
+    public SearchCriteria(String q, SearchMode mode, SearchScope scope, SortOrder sort, Long workspaceId, String model,
+            List<String> tags, Instant from, Instant to, int page, int size) {
+        this(q, mode, scope, sort, workspaceId, model, tags, from, to, page, size, false);
+    }
+
+    /** Builds criteria from raw request strings; invalid mode/scope/sort/dates raise a 400. */
+    public static SearchCriteria fromRequest(String q, String mode, String scope, String sort, Long workspaceId,
+            String model, List<String> tags, String from, String to, Integer page, Integer size, Boolean starred) {
+        return new SearchCriteria(q, SearchMode.from(mode), SearchScope.from(scope), SortOrder.from(sort), workspaceId,
+                model, tags, DateRange.parseFrom(from), DateRange.parseTo(to), page == null ? 0 : page,
+                size == null ? DEFAULT_SIZE : size, Boolean.TRUE.equals(starred));
+    }
+
+    public long offset() {
+        return (long) page * size;
+    }
+}

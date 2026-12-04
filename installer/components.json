@@ -1,0 +1,24 @@
+{
+  "_comment": "Third-party parts bundled into PromptBackup-Setup.exe, pinned by version and SHA-256 (build.ps1 refuses anything else). Update: change version, url and sha256 together.",
+  "jre": {
+    "name": "Eclipse Temurin JRE 21 (x64, Windows)",
+    "version": "21.0.13.1+2",
+    "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_windows_hotspot_21.0.13.1_2.zip",
+    "sha256": "e15ee1e54a5a3b38027a09cedfa87bc3348d7dd3ce50866dd3d9671d7fffc6c1",
+    "license": "GPLv2 with the Classpath Exception (see jre\\legal and jre\\NOTICE)"
+  },
+  "postgresql": {
+    "name": "PostgreSQL 17 server binaries for Windows x64 (io.zonky.test.postgres repackaging of the EDB build)",
+    "version": "17.12.0",
+    "maven": "io.zonky.test.postgres:embedded-postgres-binaries-windows-amd64:17.12.0",
+    "sha256": "bebadbe868ed53adb1c12033a381e41005915205ea9fedaa2349f5467fa7016b",
+    "license": "PostgreSQL License; bundled libraries (ICU, OpenSSL, libxml2, zlib, ...) under their own licenses"
+  },
+  "winsw": {
+    "name": "WinSW service wrapper",
+    "version": "2.12.0",
+    "url": "https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW.NET461.exe",
+    "sha256": "B5066B7BBDFBA1293E5D15CDA3CAAEA88FBEAB35BD5B38C41C913D492AADFC4F",
+    "license": "MIT"
+  }
+}

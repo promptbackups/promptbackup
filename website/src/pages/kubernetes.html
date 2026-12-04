@@ -1,0 +1,80 @@
+<h1>Run PromptBackup on Kubernetes</h1>
+<p class="intro">For a home lab or a small team: one PromptBackup on your cluster, shared by several computers on your
+    network. It runs with its own PostgreSQL 17, and your saved chats stay on your network.</p>
+
+<div class="notice">
+    <p>PromptBackup has no login: anyone who can reach it can read and change the saved chats. Run it only on a
+        network you trust.</p>
+</div>
+
+<h2>1. What you need</h2>
+<ul>
+    <li>A Kubernetes cluster and <code>kubectl</code> access to it.</li>
+    <li>A default StorageClass for two volumes: 5 GB for the database and 2 GB for the nightly backups.</li>
+    <li>Intel, AMD or ARM nodes: the image is built for both.</li>
+</ul>
+
+<h2>2. Deploy it</h2>
+<p>Download the manifest, and put in the address people will type: a node's IP address or name.</p>
+<pre><code>curl -fsSLO https://promptbackups.com/kubernetes.yaml
+sed -i 's/REPLACE-WITH-NODE-ADDRESS/192.168.1.43/' kubernetes.yaml</code></pre>
+<p>Apply it, and give the database a random password that nobody needs to know:</p>
+<pre><code>kubectl apply -f kubernetes.yaml
+kubectl -n promptbackup create secret generic promptbackup-db \
+  --from-literal=DB_PASSWORD="$(openssl rand -base64 24)"
+kubectl -n promptbackup rollout status deploy/promptbackup</code></pre>
+<p>Then open <code>http://192.168.1.43:31880</code>, with your node's address. Your AI tools connect to
+    <code>http://192.168.1.43:31880/mcp</code>.</p>
+<p class="hint">On macOS, <code>sed</code> needs <code>sed -i ''</code>. Port 31880 taken? Change
+    <code>nodePort</code> in the file. Already run PostgreSQL 17? Remove the <code>promptbackup-db</code> parts and point
+    <code>DB_URL</code> and <code>DB_USERNAME</code> at your database.</p>
+
+<h2>3. Connect your AI tools</h2>
+<p class="hint">On each computer, with your node's address instead of 192.168.1.43. The commands are for a macOS or
+    Linux terminal, or Git Bash on Windows.</p>
+
+<h3>Claude Code</h3>
+<pre><code>claude mcp add --scope user --transport http prompt-backup http://192.168.1.43:31880/mcp
+curl -fsSL https://promptbackups.com/claude-instructions.md &gt;&gt; ~/.claude/CLAUDE.md</code></pre>
+<p>The first line connects PromptBackup for all your projects. The second adds the instructions to back up every
+    answer; run it once. Then restart Claude Code.</p>
+
+<h3>GitHub Copilot</h3>
+<p>In VS Code, run <strong>MCP: Open User Configuration</strong> and add PromptBackup to <code>servers</code>:</p>
+<pre><code>"prompt-backup": { "type": "http", "url": "http://192.168.1.43:31880/mcp" }</code></pre>
+<p>Then add <a href="/copilot-instructions.md">the instructions</a> and use Copilot Chat in <strong>Agent</strong>
+    mode. For IntelliJ and the Copilot CLI, follow <a href="/docker">the Docker page</a> with this address.</p>
+
+<h3>Claude Desktop</h3>
+<p>Claude Desktop starts PromptBackup's bridge inside the pod, so the computer needs <code>kubectl</code> with access to
+    the cluster. Open <strong>Settings › Developer › Edit Config</strong> and add to <code>mcpServers</code>:</p>
+<pre><code>"prompt-backup": {
+  "command": "kubectl",
+  "args": ["-n", "promptbackup", "exec", "-i", "deploy/promptbackup", "-c", "app", "--",
+           "java", "-jar", "/app/prompt-store.war", "mcp-stdio"]
+}</code></pre>
+<p>Quit Claude Desktop and open it again. The first time Claude uses a PromptBackup tool, choose
+    <strong>Always allow</strong>.</p>
+
+<h3>Chrome extension</h3>
+<p>From version 1.3, the extension can save to a server on your network: enter
+    <code>http://192.168.1.43:31880</code> under <strong>Server</strong> in its toolbar popup and click
+    <strong>Save settings</strong>; Chrome asks once to let it reach that address. The extension comes with the
+    Windows setup, version 1.3 from PromptBackup 1.3.0.</p>
+
+<h2>4. Your data</h2>
+<ul>
+    <li>Your saved chats are in the volume <code>promptbackup-db</code>. The nightly backups are in
+        <code>promptbackup-backups</code>, and the app's <strong>Backup</strong> page lists them.</li>
+    <li>Update: <code>kubectl -n promptbackup set image deploy/promptbackup app=connctedkart/promptbackup:&lt;version&gt;</code>,
+        with a version from Docker Hub. Your data stays.</li>
+    <li>Only for one computer, not the whole network: use
+        <code>kubectl -n promptbackup port-forward svc/promptbackup 18080:18080</code> and
+        <code>http://localhost:18080</code>.</li>
+    <li>Remove: <code>kubectl delete namespace promptbackup</code> also deletes the volumes with your data, so export
+        it first on the <strong>Backup</strong> page.</li>
+</ul>
+
+<p class="fineprint">The image is <a href="https://hub.docker.com/r/{{DOCKER_IMAGE}}">{{DOCKER_IMAGE}}</a> on Docker
+    Hub. Just one computer? <a href="/docker">Run it with Docker Compose</a>. Stuck? <a href="/contact">Contact
+    us</a>.</p>

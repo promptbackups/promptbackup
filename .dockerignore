@@ -1,0 +1,5 @@
+# docker/Dockerfile needs only the release build of the app and the license texts
+*
+!target/prompt-store-*.war
+!LICENSE
+!installer/THIRD-PARTY-NOTICES.txt

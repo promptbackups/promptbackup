@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Media fixture (Claude markup)</title>
+<link rel="stylesheet" href="../../content/content.css">
+<style>.bar { fill: #00897b; } .axis { stroke: #333; stroke-width: 2px; } .chip { color: #555; }</style></head>
+<body>
+<!-- Every kind of media and reference the Save note button copies; open over http (python -m http.server) and click
+     "Save note" → "Save note"; window.__pbUploads and the last pb:save-answer message in window.__pbMessages show the
+     result. -->
+<div data-testid="user-message"><p>Show me a chart, a clip and your sources</p></div>
+<div class="turn">
+  <div class="font-claude-response">
+    <p>Here is the chart <img alt="🚀" width="16" height="16"
+      src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="></p>
+    <p><img id="inline-img" alt="Sales chart" width="240" height="120"
+      src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="></p>
+    <p><a href="https://source.example/full"><img alt="Remote photo" width="200" height="100"
+      src="https://cdn.example/photos/Remote%20Photo.jpg?w=200"></a></p>
+    <p><img alt="Expired" width="200" height="100" src="https://cdn.example/expired.png"></p>
+    <video width="320" height="180" aria-label="Demo clip" src="data:video/mp4;base64,AAAAGGZ0eXBpc29tAAACAGlzb21pc28y"></video>
+    <canvas id="chart" width="200" height="100"></canvas>
+    <svg width="300" height="150" viewBox="0 0 300 150"><title>Bar diagram</title>
+      <line class="axis" x1="10" y1="140" x2="290" y2="140"/><rect class="bar" x="30" y="40" width="60" height="100"/></svg>
+    <iframe title="Kafka talk" width="320" height="180" src="https://www.youtube.com/embed/dQw4w9WgXcQ?si=abc"></iframe>
+    <p>Retries are covered in the docs
+      <button class="citation"><a href="https://docs.example/kafka/retries"><img alt="favicon" width="16" height="16"
+        src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==">docs.example</a></button>
+      and <span class="chip" data-url="https://chip.example/dlt">chip.example</span>.
+      <button>Copy<svg width="16" height="16"><rect width="16" height="16"/></svg></button></p>
+  </div>
+  <div class="sources"><a href="https://source-one.example/a">Source one</a> <a href="https://claude.ai/settings">Settings</a></div>
+</div>
+<script>
+  const ctx = document.getElementById('chart').getContext('2d');
+  ctx.fillStyle = '#00796b';
+  ctx.fillRect(20, 20, 60, 70);
+</script>
+<script src="chrome-stub.js"></script>
+<script>window.__pbFailUrls = ['https://cdn.example/expired.png'];</script>
+<script src="../../vendor/turndown.js"></script>
+<script src="../../vendor/turndown-plugin-gfm.js"></script>
+<script src="../../content/adapters.js"></script>
+<script src="../../content/media.js"></script>
+<script src="../../content/content.js"></script>
+</body></html>

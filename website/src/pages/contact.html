@@ -1,0 +1,36 @@
+<h1 id="title">Contact us</h1>
+<p class="intro" id="intro">A question, a problem with the download or install, or anything else: write it here and
+    we'll reply by email. Please don't send your prompts or notes unless they're needed to fix a problem.</p>
+
+<form id="contact-form" novalidate>
+    <label class="field">Your email address
+        <input id="email" name="email" type="email" autocomplete="email" maxlength="254" required>
+    </label>
+    <fieldset class="choices">
+        <legend>What is it about?</legend>
+        <label class="check"><input type="radio" name="topic" value="problem"> A problem with the download or install</label>
+        <label class="check"><input type="radio" name="topic" value="question"> A question</label>
+        <label class="check"><input type="radio" name="topic" value="other"> Something else</label>
+    </fieldset>
+    <label class="field">Your message
+        <textarea id="message" name="message" rows="7" maxlength="5000" required></textarea>
+    </label>
+    <div class="trap" aria-hidden="true">
+        <label>Leave this empty <input id="pb-trap" name="pb_trap" type="text" tabindex="-1" autocomplete="off"></label>
+    </div>
+    <button class="button wide" type="submit" id="send">Send message</button>
+</form>
+
+<div id="sent" hidden>
+    <p class="intro">Your message has arrived. We'll reply to <strong id="sent-email"></strong>.</p>
+    <div class="actions">
+        <a class="button quiet" href="/">Back to PromptBackup</a>
+        <button class="text-button" type="button" id="another">Write another message</button>
+    </div>
+</div>
+
+<p class="status" id="status" role="status" aria-live="polite"></p>
+<p class="fineprint">Using PromptBackup already? <a href="/feedback">Rate it</a>. The <a href="/privacy">privacy
+    policy</a> says what we keep and for how long.</p>
+<noscript><p class="status error">The contact form needs JavaScript. Turn it on for this site, then reload the
+    page.</p></noscript>

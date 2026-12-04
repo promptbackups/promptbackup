@@ -1,0 +1,316 @@
+package com.kvn.promptstore.backup;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import com.kvn.promptstore.attachment.AttachmentService;
+import com.kvn.promptstore.backup.BackupDocument.AttachmentRow;
+import com.kvn.promptstore.backup.BackupDocument.ImportResult;
+import com.kvn.promptstore.backup.BackupDocument.NoteRow;
+import com.kvn.promptstore.backup.BackupDocument.NotebookRow;
+import com.kvn.promptstore.backup.BackupDocument.PromptRow;
+import com.kvn.promptstore.backup.BackupDocument.SavedSearchRow;
+import com.kvn.promptstore.backup.BackupDocument.TemplateRow;
+import com.kvn.promptstore.backup.BackupDocument.WorkspaceRow;
+import com.kvn.promptstore.notebook.Notebook;
+import com.kvn.promptstore.notebook.NotebookService;
+import com.kvn.promptstore.prompt.PromptService;
+import com.kvn.promptstore.savedsearch.SavedSearchRequest;
+import com.kvn.promptstore.savedsearch.SavedSearchService;
+import com.kvn.promptstore.support.AdvisoryLocks;
+import com.kvn.promptstore.support.Text;
+import com.kvn.promptstore.tagging.Tagging;
+import com.kvn.promptstore.template.TemplateRequest;
+import com.kvn.promptstore.template.TemplateService;
+import com.kvn.promptstore.web.BadRequestException;
+import com.kvn.promptstore.workspace.Workspace;
+import com.kvn.promptstore.workspace.WorkspaceService;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Full export (one consistent snapshot) and merge restore: workspaces and notebooks are matched by name, prompts are
+ * deduplicated by content like every backup, notes are skipped when the same notebook already has a note with the
+ * same title and content, and a note's source prompt is re-linked to the prompt's new id. Attachments are matched by
+ * their id (the SHA-256 of the bytes). A saved search is added unless one with its name exists, a prompt template
+ * unless one has its slash command. Nothing is ever deleted.
+ */
+@Service
+public class BackupService {
+
+    private static final int MAX_NOTE_TITLE = 500;
+
+    private final BackupRepository repository;
+    private final WorkspaceService workspaces;
+    private final NotebookService notebooks;
+    private final AttachmentService attachments;
+    private final SavedSearchService savedSearches;
+    private final TemplateService templates;
+    private final AdvisoryLocks locks;
+    private final JsonMapper json;
+    private final TransactionTemplate snapshot;
+
+    BackupService(BackupRepository repository, WorkspaceService workspaces, NotebookService notebooks,
+            AttachmentService attachments, SavedSearchService savedSearches, TemplateService templates,
+            AdvisoryLocks locks, JsonMapper json, PlatformTransactionManager transactionManager) {
+        this.repository = repository;
+        this.workspaces = workspaces;
+        this.notebooks = notebooks;
+        this.attachments = attachments;
+        this.savedSearches = savedSearches;
+        this.templates = templates;
+        this.locks = locks;
+        this.json = json.rebuild().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
+        this.snapshot = new TransactionTemplate(transactionManager);
+        this.snapshot.setReadOnly(true);
+        this.snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+    }
+
+    public BackupDocument export() {
+        return snapshot.execute(status -> new BackupDocument(BackupDocument.FORMAT, BackupDocument.VERSION,
+                Instant.now(), repository.workspaces(), repository.notebooks(), repository.prompts(),
+                repository.notes(), repository.attachments(), repository.savedSearches(), repository.templates()));
+    }
+
+    public void writeGzip(OutputStream out) throws IOException {
+        BackupDocument doc = export();
+        try (GZIPOutputStream gz = new GZIPOutputStream(out)) {
+            json.writeValue(gz, doc);
+        }
+    }
+
+    public byte[] exportGzip() {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try {
+            writeGzip(bytes);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return bytes.toByteArray();
+    }
+
+    /**
+     * Which of a restored item's tags were automatic, as the export says: only tags the item still has, and a
+     * tagged_version of 0 (tag again) when the export predates automatic tags or the values make no sense.
+     */
+    static PromptRow withTagState(PromptRow p, List<String> auto, Short version) {
+        TagState s = tagState(p.tags(), auto, version);
+        return new PromptRow(p.id(), p.workspaceId(), p.prompt(), p.response(), p.model(), p.source(), p.conversationId(),
+                p.tags(), p.createdAt(), p.updatedAt(), s.auto(), s.version(), p.starredAt());
+    }
+
+    static NoteRow withTagState(NoteRow n, List<String> auto, Short version) {
+        TagState s = tagState(n.tags(), auto, version);
+        return new NoteRow(n.id(), n.workspaceId(), n.notebookId(), n.title(), n.content(), n.tags(), n.source(),
+                n.model(), n.sourcePromptId(), n.sourcePrompt(), n.createdAt(), n.updatedAt(), s.auto(), s.version());
+    }
+
+    private record TagState(List<String> auto, short version) {
+    }
+
+    private static TagState tagState(List<String> tags, List<String> auto, Short version) {
+        if (version == null || version <= 0) {
+            return new TagState(List.of(), (short) 0);
+        }
+        if (version == Tagging.CHOSEN) {
+            return new TagState(List.of(), Tagging.CHOSEN);
+        }
+        List<String> kept = Text.normalizeTags(auto).stream().filter(tags::contains).toList();
+        return new TagState(kept, version);
+    }
+
+    /** Parses an export, gzip-compressed or plain JSON; anything else is a 400. */
+    public BackupDocument parse(byte[] body) {
+        if (body == null || body.length == 0) {
+            throw new BadRequestException("The file is empty");
+        }
+        BackupDocument doc;
+        try {
+            byte[] raw = body.length > 2 && (body[0] & 0xff) == 0x1f && (body[1] & 0xff) == 0x8b
+                    ? new GZIPInputStream(new ByteArrayInputStream(body)).readAllBytes() : body;
+            doc = json.readValue(raw, BackupDocument.class);
+        } catch (JacksonException e) {
+            throw new BadRequestException("This file is not a PromptBackup export: it is not valid JSON"
+                    + (e.getLocation() == null || e.getLocation().getLineNr() <= 0 ? ""
+                            : " (line " + e.getLocation().getLineNr() + ", column " + e.getLocation().getColumnNr() + ")")
+                    + ". Choose a .json.gz or .json file that PromptBackup exported.");
+        } catch (IOException e) {
+            throw new BadRequestException("This file is not a PromptBackup export: its compressed (gzip) data is damaged. "
+                    + "Choose a .json.gz or .json file that PromptBackup exported.");
+        }
+        if (doc == null || !BackupDocument.FORMAT.equals(doc.format())) {
+            throw new BadRequestException("This file is not a PromptBackup export (its format is \""
+                    + (doc == null ? null : doc.format()) + "\", expected \"" + BackupDocument.FORMAT + "\")");
+        }
+        if (doc.version() == null || doc.version() < 1 || doc.version() > BackupDocument.VERSION) {
+            throw new BadRequestException("Unsupported PromptBackup export version " + doc.version()
+                    + " (this server reads versions 1 to " + BackupDocument.VERSION + ")");
+        }
+        return doc;
+    }
+
+    @Transactional
+    public ImportResult importDocument(BackupDocument doc) {
+        List<WorkspaceRow> wsRows = doc.workspaces() == null ? List.of() : doc.workspaces();
+        // same global lock order as bulk imports: all workspace names first, sorted
+        wsRows.stream().map(w -> workspaces.lockKey(null, w.name())).distinct().sorted().forEach(locks::lock);
+
+        int workspacesCreated = 0;
+        Map<Long, Workspace> wsById = new HashMap<>();
+        for (WorkspaceRow w : wsRows) {
+            boolean existed = workspaces.findByName(w.name()).isPresent();
+            Workspace ws = workspaces.resolve(null, w.name(), w.path());
+            repository.fillWorkspaceDetailsIfMissing(ws.id(), blankToNull(w.description()), blankToNull(w.path()));
+            workspacesCreated += existed ? 0 : 1;
+            wsById.put(w.id(), ws);
+        }
+
+        int notebooksCreated = 0;
+        Map<Long, Notebook> nbById = new HashMap<>();
+        for (NotebookRow nb : nullSafe(doc.notebooks())) {
+            Workspace ws = workspace(wsById, nb.workspaceId(), "notebook " + nb.id());
+            boolean existed = notebooks.findInWorkspace(ws.id(), nb.name()).isPresent();
+            nbById.put(nb.id(), notebooks.resolveInWorkspace(ws, nb.name()));
+            notebooksCreated += existed ? 0 : 1;
+        }
+
+        int promptsImported = 0;
+        int promptsSkipped = 0;
+        Map<Long, Long> promptIds = new HashMap<>();
+        for (PromptRow p : nullSafe(doc.prompts())) {
+            if (p.prompt() == null || p.prompt().isBlank()) {
+                throw new BadRequestException("Prompt " + p.id() + " in the export has no prompt text");
+            }
+            Workspace ws = workspace(wsById, p.workspaceId(), "prompt " + p.id());
+            String response = p.response() == null ? "" : p.response();
+            String hash = Text.sha256(p.prompt(), response);
+            locks.lock("prompt:" + ws.id() + ":" + hash);
+            PromptRow clean = new PromptRow(p.id(), p.workspaceId(), p.prompt(), response,
+                    Text.meta(p.model(), PromptService.MAX_MODEL), Text.meta(p.source(), PromptService.MAX_SOURCE),
+                    Text.meta(p.conversationId(), PromptService.MAX_CONVERSATION), Text.normalizeTags(p.tags()),
+                    p.createdAt(), p.updatedAt(), null, null, p.starredAt());
+            clean = withTagState(clean, p.autoTags(), p.taggedVersion());
+            var inserted = repository.insertPrompt(ws.id(), clean, hash);
+            if (inserted.isPresent()) {
+                promptsImported++;
+                promptIds.put(p.id(), inserted.get());
+            } else {
+                promptsSkipped++;
+                repository.findPrompt(ws.id(), hash).ifPresent(id -> {
+                    promptIds.put(p.id(), id);
+                    if (p.starredAt() != null) {
+                        repository.addStar(id, p.starredAt());
+                    }
+                });
+            }
+        }
+
+        int notesImported = 0;
+        int notesSkipped = 0;
+        for (NoteRow n : nullSafe(doc.notes())) {
+            Workspace ws = workspace(wsById, n.workspaceId(), "note " + n.id());
+            Notebook nb = nbById.get(n.notebookId());
+            if (nb == null || nb.workspaceId() != ws.id()) {
+                nb = notebooks.resolveInWorkspace(ws, NotebookService.DEFAULT_NAME);
+            }
+            String title = n.title() == null || n.title().isBlank()
+                    ? Text.deriveTitle(n.sourcePrompt(), n.content()) : Text.truncate(n.title(), MAX_NOTE_TITLE);
+            String content = n.content() == null ? "" : n.content();
+            if (repository.noteExists(nb.id(), title, content)) {
+                notesSkipped++;
+                continue;
+            }
+            NoteRow clean = new NoteRow(n.id(), n.workspaceId(), n.notebookId(), title, content,
+                    Text.normalizeTags(n.tags()), Text.meta(n.source(), PromptService.MAX_SOURCE),
+                    Text.meta(n.model(), PromptService.MAX_MODEL), n.sourcePromptId(), n.sourcePrompt(), n.createdAt(),
+                    n.updatedAt(), null, null);
+            clean = withTagState(clean, n.autoTags(), n.taggedVersion());
+            repository.insertNote(ws.id(), nb.id(), clean,
+                    n.sourcePromptId() == null ? null : promptIds.get(n.sourcePromptId()));
+            notesImported++;
+        }
+        int attachmentsImported = 0;
+        int attachmentsSkipped = 0;
+        for (AttachmentRow a : nullSafe(doc.attachments())) {
+            if (attachments.restore(a.id(), a.contentType(), a.filename(), a.sourceUrl(), a.createdAt(), a.data())) {
+                attachmentsImported++;
+            } else {
+                attachmentsSkipped++;
+            }
+        }
+        int savedSearchesImported = 0;
+        int savedSearchesSkipped = 0;
+        for (SavedSearchRow s : nullSafe(doc.savedSearches())) {
+            Long workspaceId = s.workspaceId() == null ? null
+                    : workspace(wsById, s.workspaceId(), "saved search " + s.id()).id();
+            Long notebookId = null;
+            if (s.notebookId() != null) {
+                Notebook nb = nbById.get(s.notebookId());
+                if (nb == null) {
+                    throw new BadRequestException("The export's saved search " + s.id() + " refers to notebook "
+                            + s.notebookId() + ", which is not in the file");
+                }
+                notebookId = nb.id();
+            }
+            boolean added = savedSearches.restore(new SavedSearchRequest(s.name(), s.view(), workspaceId, notebookId,
+                    s.q(), s.mode(), s.scope(), s.sort(), s.model(), s.tags(), s.from(), s.to(), s.starred()),
+                    s.createdAt());
+            if (added) {
+                savedSearchesImported++;
+            } else {
+                savedSearchesSkipped++;
+            }
+        }
+        int templatesImported = 0;
+        int templatesSkipped = 0;
+        for (TemplateRow t : nullSafe(doc.templates())) {
+            if (templates.restore(new TemplateRequest(t.name(), t.body()), t.createdAt(), t.updatedAt())) {
+                templatesImported++;
+            } else {
+                templatesSkipped++;
+            }
+        }
+        return new ImportResult(workspacesCreated, notebooksCreated, promptsImported, promptsSkipped, notesImported,
+                notesSkipped, attachmentsImported, attachmentsSkipped, savedSearchesImported, savedSearchesSkipped,
+                templatesImported, templatesSkipped);
+    }
+
+    private static Workspace workspace(Map<Long, Workspace> wsById, long id, String what) {
+        Workspace ws = wsById.get(id);
+        if (ws == null) {
+            throw new BadRequestException("The export's " + what + " refers to workspace " + id
+                    + ", which is not in the file");
+        }
+        return ws;
+    }
+
+    private static <T> List<T> nullSafe(List<T> list) {
+        return list == null ? List.of() : list;
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s;
+    }
+
+    private static String firstLine(String message) {
+        if (message == null) {
+            return "unreadable";
+        }
+        int nl = message.indexOf('\n');
+        return nl < 0 ? message : message.substring(0, nl);
+    }
+}

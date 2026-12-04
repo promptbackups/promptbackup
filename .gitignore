@@ -1,0 +1,67 @@
+HELP.md
+target/
+.mvn/wrapper/maven-wrapper.jar
+!**/src/main/**/target/
+!**/src/test/**/target/
+
+### STS ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+
+### IntelliJ IDEA ###
+.idea
+*.iws
+*.iml
+*.ipr
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+build/
+!**/src/main/**/build/
+!**/src/test/**/build/
+
+### VS Code ###
+.vscode/
+
+### Local secrets / agent scratch ###
+.env
+# a maintainer's own cluster setup (not part of the public code)
+src/main/resources/application-k8s.properties
+k8s/promptbackup.yaml
+.superpowers/
+
+### Keep the shareable Copilot config ###
+!integrations/copilot/.vscode/
+
+### Downloaded by windows-service/install.ps1 (hash-checked) ###
+windows-service/*.exe
+
+### Backups written by a dev run (the service writes to %ProgramData%\PromptBackup\backups) ###
+backups/
+
+### Installer build output and download cache (installer/build is covered by build/) ###
+installer/.cache/
+installer/dist/
+
+### Python bytecode (scripts/*.py smoke tests) ###
+__pycache__/
+*.pyc
+
+### Website (website/): build output, dependencies, Firebase emulator files ###
+website/dist/
+website/node_modules/
+website/functions/node_modules/
+website/functions/release.json
+website/functions/.env
+website/functions/.env.local
+website/.firebase/
+website/*-debug.log

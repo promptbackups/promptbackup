@@ -1,0 +1,325 @@
+package com.kvn.promptstore.prompt;
+
+import com.kvn.promptstore.code.CodeService;
+import com.kvn.promptstore.secret.SecretService;
+import com.kvn.promptstore.tagging.Tagging;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import com.kvn.promptstore.search.PageDto;
+import com.kvn.promptstore.search.PageResult;
+import com.kvn.promptstore.search.SearchCriteria;
+import com.kvn.promptstore.search.SearchMode;
+import com.kvn.promptstore.search.SearchScope;
+import com.kvn.promptstore.search.SearchTarget;
+import com.kvn.promptstore.search.Snippets;
+import com.kvn.promptstore.search.SortOrder;
+import com.kvn.promptstore.search.TextSearchSql;
+import com.kvn.promptstore.support.AdvisoryLocks;
+import com.kvn.promptstore.support.Text;
+import com.kvn.promptstore.web.BadRequestException;
+import com.kvn.promptstore.web.ConflictException;
+import com.kvn.promptstore.web.NotFoundException;
+import com.kvn.promptstore.workspace.Workspace;
+import com.kvn.promptstore.workspace.WorkspaceService;
+
+/**
+ * Stores exchanges verbatim (prompt/response are never trimmed or normalised) and deduplicates identical
+ * prompt+response pairs per workspace. Metadata is trimmed and truncated (model 128, source 64, conversation 255).
+ */
+@Service
+public class PromptService {
+
+    public static final int PROMPT_PREVIEW = 300;
+    public static final int RESPONSE_PREVIEW = 700;
+    public static final int MAX_MODEL = 128;
+    public static final int MAX_SOURCE = 64;
+    public static final int MAX_CONVERSATION = 255;
+    public static final String DEFAULT_SOURCE = "manual";
+
+    /** Total time allowed for building one page of window snippets. */
+    static final long SNIPPET_BUDGET_NANOS = 300_000_000L;
+
+    private final PromptRepository repository;
+    private final WorkspaceService workspaces;
+    private final AdvisoryLocks locks;
+    private final Tagging tagging;
+    private final CodeService code;
+    private final SecretService secrets;
+    private final TransactionTemplate readOnly;
+
+    PromptService(PromptRepository repository, WorkspaceService workspaces, AdvisoryLocks locks,
+            PlatformTransactionManager transactionManager, Tagging tagging, CodeService code, SecretService secrets) {
+        this.repository = repository;
+        this.workspaces = workspaces;
+        this.locks = locks;
+        this.tagging = tagging;
+        this.code = code;
+        this.secrets = secrets;
+        this.readOnly = new TransactionTemplate(transactionManager);
+        this.readOnly.setReadOnly(true);
+    }
+
+    @Transactional
+    public BackupResult backup(PromptInput in) {
+        return backup(in, DEFAULT_SOURCE);
+    }
+
+    /**
+     * Saves the exchange; an identical prompt+response already in the workspace is reported as a duplicate.
+     * Concurrent identical calls serialise on advisory locks (workspace name, then content identity) and converge
+     * on one row; the unique constraint with {@code ON CONFLICT DO NOTHING} remains the final guard.
+     */
+    @Transactional
+    public BackupResult backup(PromptInput in, String defaultSource) {
+        validate(in, "");
+        Workspace ws = workspaces.resolve(in.workspaceId(), in.workspace(), in.workspacePath());
+        String response = in.response() == null ? "" : in.response();
+        String hash = Text.sha256(in.prompt(), response);
+        locks.lock("prompt:" + ws.id() + ":" + hash);
+        String source = Optional.ofNullable(Text.meta(in.source(), MAX_SOURCE)).orElse(defaultSource);
+
+        // the given tags plus tags worked out from the prompt and answer (on this PC)
+        Tagging.Tags tags = tagging.forNew(in.tags(), in.prompt(), response);
+        Optional<Long> inserted = repository.insertIfAbsent(ws.id(), in.prompt(), response,
+                Text.meta(in.model(), MAX_MODEL), source, Text.meta(in.conversationId(), MAX_CONVERSATION),
+                tags, hash, in.capturedAt());
+        if (inserted.isPresent()) {
+            code.index(inserted.get(), response); // the code library, in the same transaction
+            secrets.index(inserted.get(), in.prompt(), response); // keys and passwords pasted into it
+            return BackupResult.created(inserted.get(), ws.id(), ws.name());
+        }
+        long existing = repository.findIdByHash(ws.id(), hash).orElseThrow();
+        return BackupResult.duplicate(existing, ws.id(), ws.name());
+    }
+
+    /** Validates every item first (errors name the index), then stores all of them in one transaction. */
+    @Transactional
+    public BulkImportResult bulkImport(List<PromptInput> items) {
+        if (items == null || items.isEmpty()) {
+            throw new BadRequestException("Nothing to import: the list of prompts (items) is empty");
+        }
+        for (int i = 0; i < items.size(); i++) {
+            PromptInput item = items.get(i);
+            validate(item, "items[" + i + "].");
+            if (item.workspaceId() != null && workspaces.findById(item.workspaceId()).isEmpty()) {
+                throw new BadRequestException("items[" + i + "]: workspace #" + item.workspaceId() + " doesn't exist");
+            }
+        }
+        // Lock every workspace, then every content identity, in one global order before touching rows: two batches
+        // naming the same workspaces in a different order would otherwise deadlock on the advisory locks.
+        items.stream().map(in -> workspaces.lockKey(in.workspaceId(), in.workspace())).distinct().sorted()
+                .forEach(locks::lock);
+        items.stream().map(in -> {
+            Workspace ws = workspaces.resolve(in.workspaceId(), in.workspace(), in.workspacePath());
+            return "prompt:" + ws.id() + ":" + Text.sha256(in.prompt(), in.response() == null ? "" : in.response());
+        }).distinct().sorted().forEach(locks::lock);
+        List<BackupResult> results = new ArrayList<>();
+        for (PromptInput item : items) {
+            results.add(backup(item, DEFAULT_SOURCE));
+        }
+        long duplicates = results.stream().filter(BackupResult::duplicate).count();
+        return new BulkImportResult(items.size(), (int) (items.size() - duplicates), (int) duplicates, results);
+    }
+
+    /** The tags someone chose for a prompt, without the ones added automatically. */
+    public List<String> chosenTags(long id) {
+        return repository.tagState(id).chosen();
+    }
+
+    public PromptEntry get(long id) {
+        return repository.findById(id).orElseThrow(() -> notFound(id));
+    }
+
+    public static final int RELATED_MAX = 20;
+
+    /** Earlier answers to similar questions, most alike first ({@code limit} 1..20). */
+    public List<PromptSummary> related(long id, int limit) {
+        if (!repository.exists(id)) {
+            throw notFound(id);
+        }
+        return readOnly.execute(status -> repository.related(id, Math.max(1, Math.min(limit, RELATED_MAX))));
+    }
+
+    /** The thread the exchange belongs to, in the order it was asked (see {@link ThreadView}). */
+    public ThreadView thread(long id) {
+        PromptRepository.ThreadSeed seed = repository.threadSeed(id).orElseThrow(() -> notFound(id));
+        boolean conversation = seed.conversationId() != null;
+        List<PromptRepository.ThreadRow> rows = readOnly.execute(status -> conversation
+                ? repository.conversation(id, seed.workspaceId(), seed.conversationId())
+                : repository.session(id, seed.workspaceId(), seed.source(), seed.createdAt()));
+        int total = rows.isEmpty() ? 1 : rows.getFirst().total();
+        int position = rows.stream().filter(r -> r.item().id() == id).findFirst()
+                .map(PromptRepository.ThreadRow::position).orElse(1);
+        String kind = total < 2 ? "single" : conversation ? "conversation" : "session";
+        return new ThreadView(kind, seed.conversationId(), position, total,
+                rows.stream().map(PromptRepository.ThreadRow::item).toList());
+    }
+
+    /** Stars the exchange so it shows in the Starred view; starring again keeps the first time. Not an edit. */
+    @Transactional
+    public java.time.Instant star(long id) {
+        return repository.star(id).orElseThrow(() -> notFound(id));
+    }
+
+    /** Removes the star; removing it again is fine. */
+    @Transactional
+    public void unstar(long id) {
+        if (!repository.unstar(id)) {
+            throw notFound(id);
+        }
+    }
+
+    private static NotFoundException notFound(long id) {
+        return new NotFoundException("Prompt #" + id + " doesn't exist; it may have been deleted");
+    }
+
+    /**
+     * Partial update: null fields keep their current value; provided prompt must not be blank. Moving workspace or
+     * editing text recomputes the identity; a clash with another row is a 409.
+     */
+    @Transactional
+    public PromptEntry update(long id, PromptInput in) {
+        PromptEntry current = get(id);
+        if (in.prompt() != null && in.prompt().isBlank()) {
+            throw new BadRequestException("prompt must not be blank");
+        }
+        Text.requireNoNul(in.prompt(), "prompt");
+        Text.requireNoNul(in.response(), "response");
+        Workspace ws = in.workspaceId() != null || (in.workspace() != null && !in.workspace().isBlank())
+                ? workspaces.resolve(in.workspaceId(), in.workspace(), in.workspacePath())
+                : workspaces.get(current.workspaceId());
+        String prompt = in.prompt() != null ? in.prompt() : current.prompt();
+        String response = in.response() != null ? in.response() : current.response();
+        String model = in.model() != null ? Text.meta(in.model(), MAX_MODEL) : current.model();
+        String source = in.source() != null
+                ? Optional.ofNullable(Text.meta(in.source(), MAX_SOURCE)).orElse(current.source()) : current.source();
+        String conversationId = in.conversationId() != null
+                ? Text.meta(in.conversationId(), MAX_CONVERSATION) : current.conversationId();
+        // changed tags are the caller's own from now on; otherwise redo the automatic part for the new text
+        Tagging.Tags tags = tagging.forEdit(in.tags(), repository.tagState(id), prompt, response);
+        String hash = Text.sha256(prompt, response);
+        locks.lock("prompt:" + ws.id() + ":" + hash);
+        if (repository.findIdByHash(ws.id(), hash).filter(other -> other != id).isPresent()) {
+            throw duplicateIn(ws);
+        }
+        try {
+            repository.update(id, ws.id(), prompt, response, model, source, conversationId, tags, hash);
+        } catch (DuplicateKeyException e) {
+            throw duplicateIn(ws);
+        }
+        code.index(id, response);
+        secrets.index(id, prompt, response);
+        return get(id);
+    }
+
+    @Transactional
+    public void delete(long id) {
+        if (repository.delete(id) == 0) {
+            throw notFound(id);
+        }
+    }
+
+    /**
+     * Tags up to {@code limit} prompts that the current tag extractor hasn't seen (saved before it existed, restored
+     * from a backup, or saved by an older version). Keeps their chosen tags; leaves updated_at alone.
+     *
+     * @return how many prompts were looked at
+     */
+    @Transactional
+    public int tagUntagged(int limit) {
+        List<PromptRepository.Untagged> rows = repository.untagged(Tagging.VERSION, limit);
+        for (PromptRepository.Untagged row : rows) {
+            repository.retag(row.id(), tagging.redo(row.tags(), row.autoTags(), row.prompt(), row.response()),
+                    Tagging.VERSION);
+        }
+        return rows.size();
+    }
+
+    /** Ignores null, duplicate and unknown ids; returns how many rows were actually deleted. */
+    @Transactional
+    public int bulkDelete(List<Long> ids) {
+        List<Long> clean = ids == null ? List.of() : ids.stream().filter(Objects::nonNull).distinct().toList();
+        return clean.isEmpty() ? 0 : repository.deleteAll(clean);
+    }
+
+    /** Plain listing, newest first. */
+    public PageDto<PromptSummary> list(Long workspaceId, int page, int size) {
+        return PageDto.of(search(new SearchCriteria(null, SearchMode.FULLTEXT, SearchScope.ALL, SortOrder.NEWEST,
+                workspaceId, null, null, null, null, page, size)));
+    }
+
+    /**
+     * Counts and fetches the page in one read-only transaction, then — after the connection is back in the pool —
+     * builds window snippets under a shared time budget (user regexes can backtrack catastrophically; a slow snippet
+     * falls back to the plain head instead of pinning a connection that backups need).
+     */
+    public PageResult<PromptSummary> search(SearchCriteria criteria) {
+        long start = System.nanoTime();
+        TextSearchSql.Parts parts = TextSearchSql.build(SearchTarget.PROMPTS, criteria, repository::tsQueryIsEmpty);
+        Page page = readOnly.execute(status -> {
+            if (criteria.mode() == SearchMode.FUZZY) {
+                repository.useFuzzyThreshold();
+            }
+            long total = repository.count(parts);
+            return new Page(total, total == 0 || criteria.offset() >= total ? List.of()
+                    : repository.search(parts, criteria.sort(), criteria.size(), criteria.offset()));
+        });
+        List<PromptSummary> items = page.rows();
+        if (parts.snippets() == TextSearchSql.SnippetKind.WINDOW) {
+            long deadline = System.nanoTime() + SNIPPET_BUDGET_NANOS;
+            items = items.stream().map(p -> p.withSnippets(
+                    p.promptSnippet() == null ? null
+                            : Snippets.window(p.promptSnippet(), parts.pattern(), Snippets.PROMPT_WIDTH, deadline),
+                    p.responseSnippet() == null ? null
+                            : Snippets.window(p.responseSnippet(), parts.pattern(), Snippets.RESPONSE_WIDTH, deadline)))
+                    .toList();
+        }
+        long tookMs = (System.nanoTime() - start) / 1_000_000;
+        return new PageResult<>(items, page.total(), criteria.page(), criteria.size(), tookMs);
+    }
+
+    private record Page(long total, List<PromptSummary> rows) {
+    }
+
+    public Facets facets(Long workspaceId) {
+        return new Facets(repository.models(workspaceId), repository.tagCounts(workspaceId));
+    }
+
+    private static void validate(PromptInput in, String prefix) {
+        if (in == null) {
+            throw new BadRequestException(prefix.isEmpty() ? "The request has no content: send the prompt as JSON"
+                    : where(prefix) + "the entry is empty");
+        }
+        if (in.prompt() == null || in.prompt().isBlank()) {
+            throw new BadRequestException(where(prefix) + (prefix.isEmpty() ? "The" : "the")
+                    + " prompt text is empty, so there is nothing to back up (prompt is required)");
+        }
+        Text.requireNoNul(in.prompt(), prefix + "prompt");
+        Text.requireNoNul(in.response(), prefix + "response");
+        if (in.workspace() != null && !in.workspace().isBlank()
+                && in.workspace().strip().length() > WorkspaceService.MAX_NAME) {
+            throw new BadRequestException(where(prefix) + (prefix.isEmpty() ? "The" : "the")
+                    + " workspace name is too long: use at most " + WorkspaceService.MAX_NAME + " characters");
+        }
+    }
+
+    /** "items[1]: " for an item of a bulk import, "" for a single prompt. */
+    private static String where(String prefix) {
+        return prefix.isEmpty() ? "" : prefix.replaceAll("\\.$", "") + ": ";
+    }
+
+    private static ConflictException duplicateIn(Workspace ws) {
+        return new ConflictException("An identical prompt and response already exists in workspace \"" + ws.name() + "\"");
+    }
+
+    /** Result of {@code POST /api/prompts/bulk}. */
+    public record BulkImportResult(int received, int created, int duplicates, List<BackupResult> results) {
+    }
+}

@@ -1,0 +1,392 @@
+package com.kvn.promptstore.prompt;
+
+import java.sql.Array;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.OffsetDateTime;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+import com.kvn.promptstore.search.SearchScope;
+import com.kvn.promptstore.search.Snippets;
+import com.kvn.promptstore.search.SortOrder;
+import com.kvn.promptstore.search.TextSearchSql;
+import com.kvn.promptstore.support.Text;
+import com.kvn.promptstore.tagging.TagExtractor;
+import com.kvn.promptstore.tagging.Tagging;
+
+@Repository
+class PromptRepository {
+
+    static final String SELECT_FULL = """
+            select p.id, p.workspace_id, w.name as workspace, p.prompt, p.response, p.model, p.source,
+                   p.conversation_id, p.tags, p.created_at, p.updated_at, p.starred_at
+            from prompt_entry p join workspace w on w.id = p.workspace_id
+            """;
+
+    private final JdbcClient jdbc;
+
+    PromptRepository(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    /** Inserts the exchange unless the same content already exists in the workspace; returns the new id if inserted. */
+    Optional<Long> insertIfAbsent(long workspaceId, String prompt, String response, String model, String source,
+            String conversationId, Tagging.Tags tags, String hash, java.time.Instant capturedAt) {
+        java.time.OffsetDateTime created = capturedAt == null ? null : capturedAt.atOffset(java.time.ZoneOffset.UTC);
+        return jdbc.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, model, source, conversation_id, tags,
+                                         auto_tags, tagged_version, content_hash, created_at, updated_at)
+                values (?, ?, ?, ?, ?, ?, ?::text[], ?::text[], ?, ?, coalesce(cast(? as timestamptz), now()),
+                        coalesce(cast(? as timestamptz), now()))
+                on conflict (workspace_id, content_hash) do nothing
+                returning id""")
+                .params(workspaceId, prompt, response, model, source, conversationId, array(tags.all()),
+                        array(tags.auto()), tags.version(), hash, created, created)
+                .query(Long.class).optional();
+    }
+
+    Optional<Long> findIdByHash(long workspaceId, String hash) {
+        return jdbc.sql("select id from prompt_entry where workspace_id = ? and content_hash = ?")
+                .params(workspaceId, hash).query(Long.class).optional();
+    }
+
+    Optional<PromptEntry> findById(long id) {
+        return jdbc.sql(SELECT_FULL + " where p.id = ?").param(id).query(PromptRepository::mapEntry).optional();
+    }
+
+    int update(long id, long workspaceId, String prompt, String response, String model, String source,
+            String conversationId, Tagging.Tags tags, String hash) {
+        return jdbc.sql("""
+                update prompt_entry
+                set workspace_id = ?, prompt = ?, response = ?, model = ?, source = ?, conversation_id = ?,
+                    tags = ?::text[], auto_tags = ?::text[], tagged_version = ?, content_hash = ?, updated_at = now()
+                where id = ?""")
+                .params(workspaceId, prompt, response, model, source, conversationId, array(tags.all()),
+                        array(tags.auto()), tags.version(), hash, id)
+                .update();
+    }
+
+    /** What the row says about its tags: all of them, the automatic part, and who set them. */
+    Tagging.State tagState(long id) {
+        return jdbc.sql("select tags, auto_tags, tagged_version from prompt_entry where id = ?").param(id)
+                .query((rs, n) -> new Tagging.State(array(rs, "tags"), array(rs, "auto_tags"),
+                        rs.getShort("tagged_version")))
+                .single();
+    }
+
+    /** A prompt still to be tagged by the current extractor (the backfill). */
+    record Untagged(long id, String prompt, String response, List<String> tags, List<String> autoTags) {
+    }
+
+    List<Untagged> untagged(short version, int limit) {
+        return jdbc.sql("""
+                select id, left(prompt, ?) as prompt, left(response, ?) as response, tags, auto_tags from prompt_entry
+                where tagged_version < ? order by id limit ?""")
+                // only what the extractor reads: rows can hold megabytes
+                .params(TagExtractor.MAX_CHARS, TagExtractor.MAX_CHARS, version, limit)
+                .query((rs, n) -> new Untagged(rs.getLong("id"), rs.getString("prompt"), rs.getString("response"),
+                        array(rs, "tags"), array(rs, "auto_tags")))
+                .list();
+    }
+
+    /** Stores backfilled tags unless the row was tagged meanwhile (for example by a person editing it). */
+    int retag(long id, Tagging.Tags tags, short version) {
+        return jdbc.sql("""
+                update prompt_entry set tags = ?::text[], auto_tags = ?::text[], tagged_version = ?
+                where id = ? and tagged_version < ?""")
+                .params(array(tags.all()), array(tags.auto()), version, id, version).update();
+    }
+
+    private static String[] array(List<String> values) {
+        return values.toArray(String[]::new);
+    }
+
+    private static List<String> array(ResultSet rs, String column) throws SQLException {
+        Array array = rs.getArray(column);
+        return array == null ? List.of() : List.of((String[]) array.getArray());
+    }
+
+    boolean exists(long id) {
+        return jdbc.sql("select exists(select 1 from prompt_entry where id = ?)").param(id).query(Boolean.class).single();
+    }
+
+    /**
+     * Earlier answers to similar questions. Up to 12 distinctive words of the question (its longest stems, plain
+     * letters and digits only, so they can be quoted safely; from the start of the answer as well when the question
+     * has fewer than 3), then other prompts containing at least two of them (or the only one), most shared words
+     * first. The search index finds the candidates; only the best 100 by rank are counted word by word. The rest of
+     * the same conversation is left out: the thread shows it.
+     */
+    List<PromptSummary> related(long id, int limit) {
+        String sql = """
+                with src as (
+                    select prompt, response, workspace_id, conversation_id from prompt_entry where id = :id
+                ), prompt_words as (
+                    select distinct w.lexeme from src, unnest(to_tsvector('english', left(src.prompt, 4000))) w
+                    where w.lexeme ~ '^[[:alnum:]]{3,60}$' and w.lexeme !~ '^[0-9]+$'
+                ), answer_words as (
+                    select distinct w.lexeme from src, unnest(to_tsvector('english', left(src.response, 2000))) w
+                    where w.lexeme ~ '^[[:alnum:]]{3,60}$' and w.lexeme !~ '^[0-9]+$'
+                      and (select count(*) from prompt_words) < 3
+                ), terms as (
+                    select lexeme from (select lexeme from prompt_words union select lexeme from answer_words) t
+                    order by length(lexeme) desc, lexeme
+                    limit 12
+                ), q as (
+                    select string_agg(quote_literal(lexeme), ' | ')::tsquery as query, count(*) as n from terms
+                ), candidates as (
+                    select p.id, ts_rank(p.prompt_tsv, q.query) as rank
+                    from prompt_entry p cross join q
+                    where q.n > 0 and p.id <> :id and p.prompt_tsv @@ q.query
+                      and not exists (select 1 from src where src.conversation_id = p.conversation_id
+                                                          and src.workspace_id = p.workspace_id)
+                    order by rank desc, p.id desc
+                    limit 100
+                ), scored as (
+                    select c.id, c.rank,
+                           (select count(*) from terms t where p.prompt_tsv @@ quote_literal(t.lexeme)::tsquery) as shared
+                    from candidates c join prompt_entry p on p.id = c.id
+                )
+                select p.id, p.workspace_id, w.name as workspace,
+                       left(p.prompt, %d) as prompt_head, length(p.prompt) as prompt_len,
+                       left(p.response, %d) as response_head, length(p.response) as response_len,
+                       p.model, p.source, p.tags, p.created_at, p.updated_at, p.starred_at,
+                       s.shared::float8 / q.n as score, null as prompt_snippet, null as response_snippet
+                from scored s join prompt_entry p on p.id = s.id join workspace w on w.id = p.workspace_id cross join q
+                where s.shared >= least(2, q.n)
+                order by s.shared desc, s.rank desc, p.created_at desc
+                limit :limit""".formatted(PromptService.PROMPT_PREVIEW + 1, PromptService.RESPONSE_PREVIEW + 1);
+        return jdbc.sql(sql).param("id", id).param("limit", limit).query((rs, row) -> mapSummary(rs)).list();
+    }
+
+    /** Exchanges returned on each side of the open one in a thread. */
+    static final int THREAD_REACH = 250;
+    static final int THREAD_PREVIEW = 160;
+
+    /** What an exchange's thread is worked out from: its workspace, conversation id, AI tool and time. */
+    record ThreadSeed(long workspaceId, String conversationId, String source, OffsetDateTime createdAt) {
+    }
+
+    /** One exchange of a thread with its 1-based position and the thread's size. */
+    record ThreadRow(ThreadView.Item item, int position, int total) {
+    }
+
+    Optional<ThreadSeed> threadSeed(long id) {
+        return jdbc.sql("select workspace_id, conversation_id, source, created_at from prompt_entry where id = ?")
+                .param(id)
+                .query((rs, n) -> new ThreadSeed(rs.getLong("workspace_id"), rs.getString("conversation_id"),
+                        rs.getString("source"), rs.getObject("created_at", OffsetDateTime.class)))
+                .optional();
+    }
+
+    /** The exchanges with the same conversation id in the workspace. */
+    List<ThreadRow> conversation(long id, long workspaceId, String conversationId) {
+        return threadRows("""
+                select p.id, p.created_at, left(p.prompt, 400) as head, p.model, p.starred_at
+                from prompt_entry p
+                where p.workspace_id = :ws and p.conversation_id = :conversation""",
+                Map.of("ws", workspaceId, "conversation", conversationId), id);
+    }
+
+    /**
+     * The session of an exchange without a conversation id: the same AI tool in the same workspace, each exchange
+     * less than an hour after the one before, looked for within a day on either side.
+     */
+    List<ThreadRow> session(long id, long workspaceId, String source, OffsetDateTime at) {
+        return threadRows("""
+                with nearby as (
+                    select p.id, p.created_at, left(p.prompt, 400) as head, p.model, p.starred_at
+                    from prompt_entry p
+                    where p.workspace_id = :ws and p.conversation_id is null
+                      and coalesce(p.source, '') = coalesce(cast(:source as text), '')
+                      and p.created_at between :from and :to
+                ), marked as (
+                    select n.*, case when n.created_at - lag(n.created_at) over (order by n.created_at, n.id)
+                                          > interval '60 minutes' then 1 else 0 end as starts
+                    from nearby n
+                ), numbered as (
+                    select m.*, sum(m.starts) over (order by m.created_at, m.id) as session from marked m
+                )
+                select id, created_at, head, model, starred_at from numbered
+                where session = (select session from numbered where id = :self)""",
+                Map.of("ws", workspaceId, "source", source == null ? "" : source, "from", at.minusHours(24),
+                        "to", at.plusHours(24)),
+                id);
+    }
+
+    private List<ThreadRow> threadRows(String rows, Map<String, Object> params, long id) {
+        String sql = """
+                with thread as (
+                    %s
+                ), ordered as (
+                    select t.*, row_number() over (order by t.created_at, t.id) as pos, count(*) over () as total
+                    from thread t
+                ), mine as (
+                    select pos from ordered where id = :self
+                )
+                select o.* from ordered o, mine
+                where o.pos between mine.pos - %d and mine.pos + %d
+                order by o.pos""".formatted(rows, THREAD_REACH, THREAD_REACH);
+        Map<String, Object> all = new HashMap<>(params);
+        all.put("self", id);
+        return jdbc.sql(sql).params(all)
+                .query((rs, n) -> new ThreadRow(new ThreadView.Item(rs.getLong("id"), instant(rs, "created_at"),
+                        Text.preview(rs.getString("head"), THREAD_PREVIEW), rs.getString("model"),
+                        optionalInstant(rs, "starred_at")), rs.getInt("pos"), rs.getInt("total")))
+                .list();
+    }
+
+    /** Stars the exchange, keeping the first time if it already was one; empty when it doesn't exist. Not an edit. */
+    Optional<java.time.Instant> star(long id) {
+        return jdbc.sql("update prompt_entry set starred_at = coalesce(starred_at, now()) where id = ? returning starred_at")
+                .param(id).query((rs, n) -> instant(rs, "starred_at")).optional();
+    }
+
+    /** Removes the star; false when the exchange doesn't exist. */
+    boolean unstar(long id) {
+        return jdbc.sql("update prompt_entry set starred_at = null where id = ?").param(id).update() == 1;
+    }
+
+    int delete(long id) {
+        return jdbc.sql("delete from prompt_entry where id = ?").param(id).update();
+    }
+
+    int deleteAll(List<Long> ids) {
+        return jdbc.sql("delete from prompt_entry where id = any(?::bigint[])").param(ids.toArray(Long[]::new)).update();
+    }
+
+    List<String> models(Long workspaceId) {
+        String where = workspaceId == null ? "" : " and workspace_id = ?";
+        var spec = jdbc.sql("select distinct model from prompt_entry where model is not null" + where + " order by model");
+        return (workspaceId == null ? spec : spec.param(workspaceId)).query(String.class).list();
+    }
+
+    List<Facets.TagCount> tagCounts(Long workspaceId) {
+        String where = workspaceId == null ? "" : " where p.workspace_id = ?";
+        var spec = jdbc.sql("select t.tag, count(*) as n from prompt_entry p cross join unnest(p.tags) as t(tag)" + where
+                + " group by t.tag order by n desc, t.tag limit " + TAG_FACET_LIMIT);
+        return (workspaceId == null ? spec : spec.param(workspaceId))
+                .query((rs, row) -> new Facets.TagCount(rs.getString("tag"), rs.getLong("n"))).list();
+    }
+
+    static final int TAG_FACET_LIMIT = 200;
+
+    /** True when the tsquery has no lexemes (stop words / punctuation only); errors count as empty → substring fallback. */
+    boolean tsQueryIsEmpty(String function, String text) {
+        String sql = switch (function) {
+            case "websearch_to_tsquery" -> "select numnode(websearch_to_tsquery('english', ?)) = 0";
+            case "to_tsquery" -> "select numnode(to_tsquery('english', ?)) = 0";
+            default -> throw new IllegalArgumentException(function);
+        };
+        try {
+            return jdbc.sql(sql).param(text).query(Boolean.class).single();
+        } catch (DataAccessException e) {
+            return true;
+        }
+    }
+
+    void useFuzzyThreshold() {
+        jdbc.sql("select set_config('pg_trgm.word_similarity_threshold', ?, true)")
+                .param(TextSearchSql.FUZZY_THRESHOLD).query(String.class).single();
+    }
+
+    long count(TextSearchSql.Parts parts) {
+        try {
+            return jdbc.sql("select count(*) from prompt_entry p where " + parts.where())
+                    .params(parts.params()).query(Long.class).single();
+        } catch (DataAccessException e) {
+            throw TextSearchSql.translate(e);
+        }
+    }
+
+    /**
+     * Page of results. Ids and scores are chosen first (CTE) so snippet work — ts_headline or the Java window over at
+     * most the first {@value Snippets#SCAN_CAP} chars — only happens for the rows on the page.
+     */
+    List<PromptSummary> search(TextSearchSql.Parts parts, SortOrder sort, int limit, long offset) {
+        boolean wantPrompt = parts.scope() != SearchScope.RESPONSE;
+        boolean wantResponse = parts.scope() != SearchScope.PROMPT;
+        String promptSnippet = "null";
+        String responseSnippet = "null";
+        Map<String, Object> params = new HashMap<>(parts.params());
+        switch (parts.snippets()) {
+            case HEADLINE -> {
+                String headline = "ts_headline('english', left(%s, " + Snippets.SCAN_CAP + "), " + parts.tsquery()
+                        + ", :hlopts)";
+                promptSnippet = wantPrompt ? headline.formatted("p.prompt") : "null";
+                responseSnippet = wantResponse ? headline.formatted("p.response") : "null";
+                params.put("hlopts", TextSearchSql.HEADLINE_OPTIONS);
+            }
+            case WINDOW -> {
+                promptSnippet = wantPrompt ? "left(p.prompt, " + Snippets.SCAN_CAP + ")" : "null";
+                responseSnippet = wantResponse ? "left(p.response, " + Snippets.SCAN_CAP + ")" : "null";
+            }
+            case NONE -> {
+            }
+        }
+        String sql = """
+                with page as (
+                    select p.id, %s as score
+                    from prompt_entry p
+                    where %s
+                    order by %s
+                    limit :limit offset :offset
+                )
+                select p.id, p.workspace_id, w.name as workspace,
+                       left(p.prompt, %d) as prompt_head, length(p.prompt) as prompt_len,
+                       left(p.response, %d) as response_head, length(p.response) as response_len,
+                       p.model, p.source, p.tags, p.created_at, p.updated_at, p.starred_at, page.score as score,
+                       %s as prompt_snippet, %s as response_snippet
+                from page join prompt_entry p on p.id = page.id join workspace w on w.id = p.workspace_id
+                order by %s""".formatted(parts.scoreExpression(), parts.where(), parts.orderBy(sort),
+                PromptService.PROMPT_PREVIEW + 1, PromptService.RESPONSE_PREVIEW + 1, promptSnippet, responseSnippet,
+                parts.orderBy(sort));
+        params.put("limit", limit);
+        params.put("offset", offset);
+        try {
+            return jdbc.sql(sql).params(params).query((rs, row) -> mapSummary(rs)).list();
+        } catch (DataAccessException e) {
+            throw TextSearchSql.translate(e);
+        }
+    }
+
+    private static PromptSummary mapSummary(ResultSet rs) throws SQLException {
+        double rawScore = rs.getDouble("score");
+        Double score = rs.wasNull() ? null : rawScore;
+        // WINDOW mode: these hold the raw scan text; PromptService builds the windows after the connection is released
+        String promptSnippet = rs.getString("prompt_snippet");
+        String responseSnippet = rs.getString("response_snippet");
+        return new PromptSummary(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("workspace"),
+                Text.preview(rs.getString("prompt_head"), PromptService.PROMPT_PREVIEW),
+                Text.preview(rs.getString("response_head"), PromptService.RESPONSE_PREVIEW),
+                rs.getInt("prompt_len"), rs.getInt("response_len"), rs.getString("model"), rs.getString("source"),
+                tags(rs), instant(rs, "created_at"), instant(rs, "updated_at"), score, promptSnippet, responseSnippet,
+                optionalInstant(rs, "starred_at"));
+    }
+
+    static PromptEntry mapEntry(ResultSet rs, int row) throws SQLException {
+        return new PromptEntry(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("workspace"),
+                rs.getString("prompt"), rs.getString("response"), rs.getString("model"), rs.getString("source"),
+                rs.getString("conversation_id"), tags(rs), instant(rs, "created_at"), instant(rs, "updated_at"),
+                optionalInstant(rs, "starred_at"));
+    }
+
+    static List<String> tags(ResultSet rs) throws SQLException {
+        Array array = rs.getArray("tags");
+        return array == null ? List.of() : List.of((String[]) array.getArray());
+    }
+
+    static java.time.Instant instant(ResultSet rs, String column) throws SQLException {
+        return rs.getObject(column, OffsetDateTime.class).toInstant();
+    }
+
+    static java.time.Instant optionalInstant(ResultSet rs, String column) throws SQLException {
+        OffsetDateTime value = rs.getObject(column, OffsetDateTime.class);
+        return value == null ? null : value.toInstant();
+    }
+}

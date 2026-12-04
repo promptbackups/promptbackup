@@ -1,0 +1,40 @@
+<h1 id="title">Getting your download</h1>
+<p class="status" id="status" role="status" aria-live="polite">Making your download link…</p>
+
+<div id="ready" hidden>
+    <p class="intro">PromptBackup {{VERSION}} for Windows 10 and 11 (64-bit), {{SIZE_MB}} MB. If it doesn't start,
+        <a id="link" href="#">download it here</a>. The link works for 5 minutes.</p>
+    <h2>Next</h2>
+    <ol class="next-steps">
+        <li>Open <code>{{FILE_NAME}}</code>. Windows asks for permission, because PromptBackup installs two
+            background services that start with Windows.</li>
+        <li>Leave <strong>Connect Claude Code, GitHub Copilot and Claude Desktop</strong> ticked, then restart them.</li>
+        <li>Add the Chrome extension. <a href="/#install">The install steps</a> show how.</li>
+    </ol>
+    <p>Once you've used it for a while, <a href="/feedback">rate PromptBackup</a>. Missing something?
+        <a href="/ideas">Suggest a feature</a>. Stuck? <a href="/contact">Contact us</a>.</p>
+    <p id="updates" hidden>Want an email when a new version is out? <a href="/signin?next=account">Sign in or create
+        a free account</a>, then tick the box on your account page.</p>
+    <p class="fineprint">To check the file, run <code>Get-FileHash .\{{FILE_NAME}}</code> in PowerShell. It must
+        show:</p>
+    <p class="hash"><code>{{SHA256}}</code></p>
+</div>
+
+<div id="busy" hidden>
+    <p class="intro">PromptBackup has been downloaded a lot today, so for now the download needs a free account.
+        Sign in with Google or your email address to download it.</p>
+    <div class="actions">
+        <a class="button" href="/signin?next=download">Sign in to download</a>
+    </div>
+</div>
+
+<div id="unverified" hidden>
+    <p class="intro">We emailed a link to <strong id="unverified-email"></strong> when you created your account.
+        Open it to confirm the address, then come back to this page. No email? Look in your spam folder.</p>
+    <div class="actions">
+        <button class="button" type="button" id="verified">I've confirmed it</button>
+        <button class="button quiet" type="button" id="resend">Send the email again</button>
+    </div>
+</div>
+<noscript><p class="status error">The download needs JavaScript. Turn it on for this site, then reload the
+    page.</p></noscript>

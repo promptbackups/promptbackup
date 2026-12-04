@@ -1,0 +1,706 @@
+package com.kvn.promptstore.setup;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Connects PromptBackup to the current user's AI tools, for every project: the {@code prompt-backup} MCP server plus
+ * the instructions to back up every answer (and save notes on request).
+ * <ul>
+ * <li>Claude Code (CLI, VS Code and JetBrains plugins): MCP server for all projects ({@code claude mcp add --scope user},
+ * or {@code ~/.claude.json} when the CLI is not on the PATH), instructions in {@code ~/.claude/CLAUDE.md}, tools
+ * pre-approved in {@code ~/.claude/settings.json}; the Stop hook of early versions is removed.</li>
+ * <li>GitHub Copilot in VS Code: {@code %APPDATA%/Code/User/mcp.json} + {@code ~/.copilot/copilot-instructions.md}.</li>
+ * <li>GitHub Copilot in IntelliJ: {@code %LOCALAPPDATA%/github-copilot/intellij/mcp.json} +
+ * {@code global-copilot-instructions.md}.</li>
+ * <li>Claude Desktop: {@code mcpServers.prompt-backup} in {@code claude_desktop_config.json}, which starts the app's
+ * own stdio bridge ({@link StdioBridge}; Claude Desktop only starts programs). The file lives in
+ * {@code %APPDATA%/Claude} (classic installer), {@code %LOCALAPPDATA%/Claude-Data/<package>} (Microsoft Store app) or,
+ * for older Store versions, {@code %LOCALAPPDATA%/Packages/Claude_<id>/LocalCache/Roaming/Claude}. Its instructions
+ * live in the Claude account, so the setup can't write them: the MCP server's own instructions ask for the backups.</li>
+ * </ul>
+ * Only tools that look installed are touched (unless {@code all}). Idempotent; every changed file is first copied to
+ * {@code *.bak}; a settings file with comments is never rewritten (the step is reported for doing by hand).
+ * {@link #remove()} undoes it; {@link #remove(Set)} undoes only some {@link Item}s (what an install reported as
+ * {@link Report#added()}).
+ */
+final class Integrations {
+
+    /** What the setup can add, each removable on its own. */
+    enum Item {
+        CLAUDE_PERMISSION, CLAUDE_INSTRUCTIONS, CLAUDE_MCP, VSCODE_MCP, VSCODE_INSTRUCTIONS, INTELLIJ_MCP,
+        INTELLIJ_INSTRUCTIONS, CLAUDE_DESKTOP_MCP
+    }
+
+    static final String DESKTOP_CONFIG = "claude_desktop_config.json";
+
+    static final String MARK = "<!-- prompt-backup -->";
+    static final String SERVER = "prompt-backup";
+    static final String PERMISSION = "mcp__prompt-backup";
+    private static final Pattern SECTION = Pattern.compile(Pattern.quote(MARK) + "[\\s\\S]*?" + Pattern.quote(MARK) + "\\n?");
+    /** "claude mcp get" also reports a project's .mcp.json or a local entry; only the user-scope one serves every project. */
+    private static final Pattern USER_SCOPE = Pattern.compile("(?im)^\\s*Scope:\\s*User\\b");
+    private static final Pattern CLI_URL = Pattern.compile("(?im)^\\s*URL:\\s*(\\S+)");
+    private static final Pattern CLI_COMMAND = Pattern.compile("(?im)^\\s*Command:\\s*(.+?)\\s*$");
+    private static final Pattern CLI_ARGS = Pattern.compile("(?im)^\\s*Args:\\s*(.*?)\\s*$");
+    private static final Set<String> LOOPBACK = Set.of("localhost", "127.0.0.1", "[::1]", "::1");
+    private static final List<String> OLD_HOOK_FILES = List.of("promptbackup-hook.mjs", "claude-code-hook.json",
+            "claude-code-hook.log");
+
+    /** Runs a command line; exit code 9009 (cmd.exe) or an IOException means "not installed". */
+    interface Commands {
+        Result run(List<String> command) throws IOException;
+
+        record Result(int exitCode, String output) {
+        }
+    }
+
+    private final Path home;
+    private final Path appData;
+    private final Path localAppData;
+    private final String server;
+    private final boolean all;
+    private final boolean claudeMcp;
+    private final List<String> bridge;
+    private final Commands commands;
+    private final List<String> done = new ArrayList<>();
+    private final List<String> todo = new ArrayList<>();
+    private final Set<Item> added = EnumSet.noneOf(Item.class);
+
+    /**
+     * @param bridge how Claude Desktop starts the stdio bridge (java, -jar, the app file, mcp-stdio), without
+     *               {@code --server}; null when the setup doesn't run from an installed app (Claude Desktop is then a
+     *               to-do)
+     */
+    Integrations(Path home, Path appData, Path localAppData, String server, boolean all, boolean claudeMcp,
+            List<String> bridge, Commands commands) {
+        this.home = home;
+        this.appData = appData;
+        this.localAppData = localAppData;
+        this.server = server.replaceAll("/+$", "");
+        this.all = all;
+        this.claudeMcp = claudeMcp;
+        this.bridge = bridge == null ? null : List.copyOf(bridge);
+        this.commands = commands;
+    }
+
+    /**
+     * What was changed ("done"), what the user has to do by hand ("todo"), the tools found, and which items did not
+     * exist before and were added now ("added"; an item that was there and only got updated is not in it).
+     */
+    record Report(List<String> done, List<String> todo, List<String> tools, Set<Item> added) {
+    }
+
+    // ------------------------------------------------------------------------------------------------ install
+
+    Report install() {
+        List<String> tools = new ArrayList<>();
+        if (all || Files.exists(home.resolve(".claude")) || Files.exists(home.resolve(".claude.json"))) {
+            tools.add("Claude Code");
+            installClaudeCode();
+        }
+        if (all || Files.isDirectory(appData.resolve("Code").resolve("User"))) {
+            tools.add("VS Code");
+            mcpEntry(vsCodeMcp(), "servers", ordered("type", "http", "url", server + "/mcp"),
+                    "VS Code: prompt-backup added to the user MCP config", "VS Code", Item.VSCODE_MCP);
+            if (upsertSection(home.resolve(".copilot").resolve("copilot-instructions.md"), copilotInstructions(),
+                    Item.VSCODE_INSTRUCTIONS)) {
+                done.add("VS Code: backup instructions added to ~/.copilot/copilot-instructions.md");
+            }
+        }
+        if (all || Files.isDirectory(localAppData.resolve("github-copilot"))) {
+            tools.add("IntelliJ Copilot");
+            mcpEntry(intellijDir().resolve("mcp.json"), "servers", ordered("type", "http", "url", server + "/mcp"),
+                    "IntelliJ Copilot: prompt-backup added to github-copilot/intellij/mcp.json", "IntelliJ Copilot",
+                    Item.INTELLIJ_MCP);
+            if (upsertSection(intellijDir().resolve("global-copilot-instructions.md"), copilotInstructions(),
+                    Item.INTELLIJ_INSTRUCTIONS)) {
+                done.add("IntelliJ Copilot: backup instructions added to global-copilot-instructions.md");
+            }
+        }
+        List<Path> desktop = claudeDesktopConfigs();
+        if (!desktop.isEmpty()) {
+            tools.add("Claude Desktop");
+            installClaudeDesktop(desktop);
+        }
+        return new Report(List.copyOf(done), List.copyOf(todo), List.copyOf(tools), Set.copyOf(added));
+    }
+
+    private void installClaudeCode() {
+        boolean[] removedHook = {false};
+        boolean[] approved = {false};
+        if (mergeJson(home.resolve(".claude").resolve("settings.json"), s -> {
+            removedHook[0] = removeOldHook(s);
+            Map<String, Object> permissions = object(s, "permissions");
+            List<Object> allow = list(permissions, "allow");
+            if (!allow.contains(PERMISSION)) {
+                allow.add(PERMISSION);
+                approved[0] = true;
+            }
+            return s;
+        }, null, "allow \"" + PERMISSION + "\" in permissions.allow of")) {
+            if (removedHook[0]) {
+                done.add("Claude Code: old PromptBackup Stop hook removed from ~/.claude/settings.json");
+            }
+            if (approved[0]) {
+                done.add("Claude Code: prompt-backup tools pre-approved in ~/.claude/settings.json");
+                added.add(Item.CLAUDE_PERMISSION);
+            }
+        }
+        removeOldHookFiles();
+        if (upsertSection(home.resolve(".claude").resolve("CLAUDE.md"), claudeInstructions(), Item.CLAUDE_INSTRUCTIONS)) {
+            done.add("Claude Code: backup + notes instructions written to ~/.claude/CLAUDE.md");
+        }
+        if (claudeMcp) {
+            addClaudeMcpServer();
+        }
+    }
+
+    private void addClaudeMcpServer() {
+        String url = server + "/mcp";
+        Commands.Result get = claude("mcp", "get", SERVER);
+        boolean moved = false;
+        if (get != null && get.exitCode() == 0 && USER_SCOPE.matcher(get.output()).find()) {
+            String other = elsewhere(get.output());
+            if (other != null) {
+                done.add(kept("Claude Code", other));
+                return;
+            }
+            if (get.output().contains(url) && !get.output().contains("Type: sse")) {
+                return; // already configured (streamable HTTP at this address)
+            }
+            claude("mcp", "remove", "--scope", "user", SERVER); // another address (port) or the older SSE transport
+            moved = true;
+        }
+        if (get != null) {
+            Commands.Result add = claude("mcp", "add", "--scope", "user", "--transport", "http", SERVER, url);
+            if (add != null && add.exitCode() == 0) {
+                done.add(moved ? "Claude Code: MCP server prompt-backup now points at " + url
+                        : "Claude Code: MCP server prompt-backup added for all projects");
+                if (!moved) {
+                    added.add(Item.CLAUDE_MCP);
+                }
+                return;
+            }
+        }
+        // no CLI on the PATH (e.g. only the VS Code / JetBrains plugin): the user-level servers live in ~/.claude.json
+        Path state = home.resolve(".claude.json");
+        if (Files.exists(state)) {
+            mcpEntry(state, "mcpServers", ordered("type", "http", "url", url),
+                    "Claude Code: MCP server prompt-backup added for all projects (~/.claude.json)", "Claude Code",
+                    Item.CLAUDE_MCP);
+        } else {
+            todo.add("Claude Code: run  claude mcp add --scope user --transport http " + SERVER + " " + url);
+        }
+    }
+
+    private void installClaudeDesktop(List<Path> configs) {
+        if (bridge == null) {
+            todo.add("Claude Desktop: add prompt-backup to " + DESKTOP_CONFIG + " (mcpServers: command <PromptBackup>\\jre\\"
+                    + "bin\\java.exe, args -jar <PromptBackup>\\prompt-store.war " + StdioBridge.COMMAND + " --server "
+                    + server + ") - run the setup from the installed PromptBackup to do it for you");
+            return;
+        }
+        List<Object> args = new ArrayList<>(bridge.subList(1, bridge.size()));
+        args.addAll(List.of("--server", server));
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("command", bridge.get(0));
+        entry.put("args", args);
+        for (Path config : configs) {
+            boolean[] existed = {false};
+            String[] other = {null};
+            if (mergeJson(config, s -> {
+                Map<String, Object> servers = object(s, "mcpServers");
+                if ((other[0] = elsewhere(servers.get(SERVER))) != null) {
+                    return s; // it reaches another computer: the person's choice
+                }
+                existed[0] = servers.containsKey(SERVER);
+                servers.put(SERVER, new LinkedHashMap<>(entry)); // whole: an older url or mcp-remote entry must not linger
+                return s;
+            }, null, "add prompt-backup (command " + bridge.get(0) + ") to mcpServers in")) {
+                done.add(existed[0] ? "Claude Desktop: prompt-backup now starts PromptBackup's own bridge to " + server
+                        : "Claude Desktop: prompt-backup added to " + DESKTOP_CONFIG);
+                if (!existed[0]) {
+                    added.add(Item.CLAUDE_DESKTOP_MCP);
+                }
+            } else if (other[0] != null) {
+                done.add(kept("Claude Desktop", other[0]));
+            }
+        }
+    }
+
+    /**
+     * Where an existing prompt-backup entry leads ("reaches ...", "starts ..."), or null when it reaches the PromptBackup
+     * on this computer: an address on this computer (any port), or PromptBackup's own bridge or mcp-remote aimed at one.
+     * Only those may the setup point at this installation; an entry that reaches another computer (a PromptBackup on
+     * the network, a cluster through kubectl) is the person's choice, and updates leave it alone.
+     */
+    static String elsewhere(Object entry) {
+        if (!(entry instanceof Map<?, ?> map)) {
+            return null;
+        }
+        if (map.get("url") instanceof String url) {
+            return onThisPc(url) ? null : "reaches " + url + ", another computer";
+        }
+        if (map.get("command") instanceof String command) {
+            List<String> args = map.get("args") instanceof List<?> list
+                    ? list.stream().map(String::valueOf).toList() : List.of();
+            return elsewhere(command, args);
+        }
+        return null;
+    }
+
+    private static String elsewhere(String command, List<String> args) {
+        String program = command.replace('\\', '/');
+        program = program.substring(program.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
+        String target = null;
+        if (args.contains("mcp-remote")) {
+            target = args.stream().filter(a -> a.startsWith("http://") || a.startsWith("https://")).findFirst()
+                    .orElse(null);
+        } else if (program.matches("javaw?(\\.exe)?") && args.contains(StdioBridge.COMMAND)) {
+            int at = args.indexOf("--server");
+            target = at >= 0 && at + 1 < args.size() ? args.get(at + 1) : null;
+        } else {
+            return "starts " + command + ", not PromptBackup on this computer";
+        }
+        return target == null || onThisPc(target) ? null : "reaches " + target + ", another computer";
+    }
+
+    /** {@link #elsewhere(Object)} for what {@code claude mcp get} prints. */
+    private static String elsewhere(String cliOutput) {
+        Matcher url = CLI_URL.matcher(cliOutput);
+        if (url.find()) {
+            return onThisPc(url.group(1)) ? null : "reaches " + url.group(1) + ", another computer";
+        }
+        Matcher command = CLI_COMMAND.matcher(cliOutput);
+        if (command.find()) {
+            Matcher args = CLI_ARGS.matcher(cliOutput);
+            return elsewhere(command.group(1),
+                    args.find() && !args.group(1).isBlank() ? List.of(args.group(1).split("\\s+")) : List.of());
+        }
+        return null;
+    }
+
+    private static boolean onThisPc(String url) {
+        try {
+            String host = URI.create(url.strip()).getHost();
+            return host != null && LOOPBACK.contains(host.toLowerCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static String kept(String tool, String where) {
+        return tool + ": prompt-backup kept as it is: it " + where;
+    }
+
+    /**
+     * Every Claude Desktop settings file of this user: in each folder where a Claude Desktop keeps its settings (the
+     * file is created there if it's missing), plus an older Store app's folder only where the file already exists
+     * (newer versions moved out of it and leave only a marker behind).
+     */
+    private List<Path> claudeDesktopConfigs() {
+        List<Path> configs = new ArrayList<>();
+        if (Files.isDirectory(appData.resolve("Claude"))) {
+            configs.add(appData.resolve("Claude").resolve(DESKTOP_CONFIG));
+        }
+        configs.addAll(children(localAppData.resolve("Claude-Data"), "claude_").stream()
+                .map(dir -> dir.resolve(DESKTOP_CONFIG)).toList());
+        for (Path pkg : children(localAppData.resolve("Packages"), "Claude_")) {
+            Path config = pkg.resolve("LocalCache").resolve("Roaming").resolve("Claude").resolve(DESKTOP_CONFIG);
+            if (Files.exists(config)) {
+                configs.add(config);
+            }
+        }
+        if (all && configs.isEmpty()) {
+            configs.add(appData.resolve("Claude").resolve(DESKTOP_CONFIG));
+        }
+        return configs;
+    }
+
+    /** The folders in {@code dir} whose names start with {@code prefix} (ignoring case), sorted; none if it's missing. */
+    private static List<Path> children(Path dir, String prefix) {
+        if (!Files.isDirectory(dir)) {
+            return List.of();
+        }
+        try (var list = Files.list(dir)) {
+            return list.filter(Files::isDirectory)
+                    .filter(p -> p.getFileName().toString().toLowerCase().startsWith(prefix.toLowerCase()))
+                    .sorted().toList();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------ remove
+
+    /** Removes everything the setup can add. */
+    Report remove() {
+        return remove(EnumSet.allOf(Item.class));
+    }
+
+    /** Removes only {@code items} (e.g. what an installer's install added); the rest stays as it is. */
+    Report remove(Set<Item> items) {
+        if (items.contains(Item.CLAUDE_PERMISSION)) {
+            mergeJson(home.resolve(".claude").resolve("settings.json"), s -> {
+                if (s.get("permissions") instanceof Map<?, ?> p && p.get("allow") instanceof List<?> allow) {
+                    allow.remove(PERMISSION);
+                }
+                removeOldHook(s);
+                return s;
+            }, "Claude Code: prompt-backup tools no longer pre-approved", null);
+        }
+        if (items.contains(Item.CLAUDE_INSTRUCTIONS) && removeSection(home.resolve(".claude").resolve("CLAUDE.md"))) {
+            done.add("Claude Code: instructions removed from ~/.claude/CLAUDE.md");
+        }
+        if (items.contains(Item.CLAUDE_MCP)) {
+            if (claudeMcp) {
+                Commands.Result removed = claude("mcp", "remove", "--scope", "user", SERVER);
+                if (removed != null && removed.exitCode() == 0) {
+                    done.add("Claude Code: MCP server prompt-backup removed");
+                }
+            }
+            mergeJson(home.resolve(".claude.json"), s -> {
+                if (s.get("mcpServers") instanceof Map<?, ?> m) {
+                    m.remove(SERVER);
+                }
+                return s;
+            }, "Claude Code: prompt-backup removed from ~/.claude.json", null);
+        }
+        if (items.contains(Item.VSCODE_MCP)) {
+            mergeJson(vsCodeMcp(), s -> {
+                if (s.get("servers") instanceof Map<?, ?> m) {
+                    m.remove(SERVER);
+                }
+                return s;
+            }, "VS Code: prompt-backup removed from the user MCP config", null);
+        }
+        if (items.contains(Item.VSCODE_INSTRUCTIONS)
+                && removeSection(home.resolve(".copilot").resolve("copilot-instructions.md"))) {
+            done.add("VS Code: backup instructions removed");
+        }
+        if (items.contains(Item.INTELLIJ_MCP)) {
+            mergeJson(intellijDir().resolve("mcp.json"), s -> {
+                if (s.get("servers") instanceof Map<?, ?> m) {
+                    m.remove(SERVER);
+                }
+                return s;
+            }, "IntelliJ Copilot: prompt-backup removed from mcp.json", null);
+        }
+        if (items.contains(Item.CLAUDE_DESKTOP_MCP)) {
+            for (Path config : claudeDesktopConfigs()) {
+                if (Files.exists(config)) {
+                    mergeJson(config, s -> {
+                        if (s.get("mcpServers") instanceof Map<?, ?> m) {
+                            m.remove(SERVER);
+                        }
+                        return s;
+                    }, "Claude Desktop: prompt-backup removed from " + DESKTOP_CONFIG, null);
+                }
+            }
+        }
+        if (items.contains(Item.INTELLIJ_INSTRUCTIONS)
+                && removeSection(intellijDir().resolve("global-copilot-instructions.md"))) {
+            done.add("IntelliJ Copilot: backup instructions removed");
+        }
+        return new Report(List.copyOf(done), List.copyOf(todo), List.of(), Set.of());
+    }
+
+    // ------------------------------------------------------------------------------------------------ helpers
+
+    private Path vsCodeMcp() {
+        return appData.resolve("Code").resolve("User").resolve("mcp.json");
+    }
+
+    private Path intellijDir() {
+        return localAppData.resolve("github-copilot").resolve("intellij");
+    }
+
+    /** {@code claude <args>}; null when the CLI is not installed (or cannot be run). */
+    private Commands.Result claude(String... args) {
+        List<String> command = new ArrayList<>();
+        if (System.getProperty("os.name", "").toLowerCase().startsWith("windows")) {
+            command.addAll(List.of("cmd.exe", "/d", "/c"));
+        }
+        command.add("claude");
+        command.addAll(List.of(args));
+        try {
+            Commands.Result result = commands.run(command);
+            return result.exitCode() == 9009 ? null : result;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /** Removes the Stop hook that early versions installed; true if one was there. */
+    @SuppressWarnings("unchecked")
+    private static boolean removeOldHook(Map<String, Object> settings) {
+        if (!(settings.get("hooks") instanceof Map<?, ?> hooksRaw)
+                || !(hooksRaw.get("Stop") instanceof List<?> stopRaw)) {
+            return false;
+        }
+        Map<String, Object> hooks = (Map<String, Object>) hooksRaw;
+        boolean removed = false;
+        List<Object> kept = new ArrayList<>();
+        for (Object group : stopRaw) {
+            if (group instanceof Map<?, ?> g && g.get("hooks") instanceof List<?> list
+                    && list.stream().anyMatch(Integrations::isOldHook)) {
+                removed = true;
+                List<Object> rest = list.stream().filter(h -> !isOldHook(h)).map(h -> (Object) h).toList();
+                if (!rest.isEmpty()) {
+                    Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) g);
+                    copy.put("hooks", new ArrayList<>(rest));
+                    kept.add(copy);
+                }
+            } else {
+                kept.add(group);
+            }
+        }
+        if (!removed) {
+            return false;
+        }
+        if (kept.isEmpty()) {
+            hooks.remove("Stop");
+        } else {
+            hooks.put("Stop", kept);
+        }
+        if (hooks.isEmpty()) {
+            settings.remove("hooks");
+        }
+        return true;
+    }
+
+    private static boolean isOldHook(Object hook) {
+        return hook instanceof Map<?, ?> h && String.valueOf(h.get("command")).contains("promptbackup-hook.mjs");
+    }
+
+    private void removeOldHookFiles() {
+        Path dir = home.resolve(".promptbackup");
+        boolean any = false;
+        for (String name : OLD_HOOK_FILES) {
+            try {
+                any |= Files.deleteIfExists(dir.resolve(name));
+            } catch (IOException e) {
+                todo.add("Claude Code: delete " + dir.resolve(name) + " (" + e.getMessage() + ")");
+            }
+        }
+        if (any) {
+            try {
+                Files.deleteIfExists(dir); // only when nothing else is left in it
+            } catch (IOException e) {
+                // other files: keep the folder
+            }
+            done.add("Claude Code: old hook files removed from ~/.promptbackup");
+        }
+    }
+
+    /**
+     * Reads {@code file} (missing or blank = {}), applies {@code update} and writes the result when it changed. A
+     * file with comments is left alone and {@code manualStep} (if given) is reported as a to-do; true when written.
+     */
+    private boolean mergeJson(Path file, UnaryOperator<Map<String, Object>> update, String doneMessage,
+            String manualStep) {
+        String text = read(file);
+        Map<String, Object> before;
+        Map<String, Object> after;
+        try {
+            before = asObject(text, file);
+            after = update.apply(asObject(text, file));
+        } catch (Json.Unwritable e) {
+            if (manualStep != null) {
+                todo.add(manualStep + " " + file + " by hand (" + e.getMessage() + ", so it was not rewritten)");
+            }
+            return false;
+        } catch (IllegalArgumentException e) {
+            todo.add(file + " is " + e.getMessage() + " - fix it, then run the setup again");
+            return false;
+        }
+        if (before.equals(after) || (text == null && after.isEmpty())) {
+            return false;
+        }
+        writeWithBackup(file, Json.write(after));
+        if (doneMessage != null) {
+            done.add(doneMessage);
+        }
+        return true;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asObject(String text, Path file) {
+        if (text == null || text.isBlank()) {
+            return new LinkedHashMap<>();
+        }
+        Object value = Json.parse(text);
+        if (!(value instanceof Map<?, ?> map)) {
+            throw new IllegalArgumentException("not a JSON object");
+        }
+        return (Map<String, Object>) map;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> object(Map<String, Object> parent, String key) {
+        Object value = parent.get(key);
+        if (value instanceof Map<?, ?> map) {
+            return (Map<String, Object>) map;
+        }
+        Map<String, Object> created = new LinkedHashMap<>();
+        parent.put(key, created);
+        return created;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> list(Map<String, Object> parent, String key) {
+        Object value = parent.get(key);
+        if (value instanceof List<?> list) {
+            return (List<Object>) list;
+        }
+        List<Object> created = new ArrayList<>();
+        parent.put(key, created);
+        return created;
+    }
+
+    /**
+     * Makes {@code <section>.prompt-backup} in an MCP config file match {@code entry} (streamable HTTP at the current
+     * address): added when missing; an existing entry keeps its other settings (e.g. headers) and gets entry's type and
+     * url (the app moved to another port, or the entry used the older SSE endpoint). An entry that reaches another
+     * computer stays as it is ({@link #elsewhere(Object)}).
+     */
+    private void mcpEntry(Path file, String section, Map<String, Object> entry, String addedMessage, String tool,
+            Item item) {
+        boolean[] existed = {false};
+        String[] other = {null};
+        if (mergeJson(file, s -> {
+            if (s.get(section) instanceof Map<?, ?> servers && (other[0] = elsewhere(servers.get(SERVER))) != null) {
+                return s; // it reaches another computer: the person's choice
+            }
+            existed[0] = pointAt(object(s, section), SERVER, entry);
+            return s;
+        }, null, "point the prompt-backup server at " + entry.get("url") + " in")) {
+            done.add(existed[0] ? tool + ": prompt-backup now points at " + entry.get("url") : addedMessage);
+            if (!existed[0]) {
+                added.add(item);
+            }
+        } else if (other[0] != null) {
+            done.add(kept(tool, other[0]));
+        }
+    }
+
+    /** Puts {@code entry} under {@code key}, or its fields into an existing entry; true when one existed. */
+    @SuppressWarnings("unchecked")
+    private static boolean pointAt(Map<String, Object> servers, String key, Map<String, Object> entry) {
+        if (!(servers.get(key) instanceof Map<?, ?> current)) {
+            servers.put(key, entry);
+            return false;
+        }
+        ((Map<String, Object>) current).putAll(entry);
+        return true;
+    }
+
+    private static Map<String, Object> ordered(String... keyValues) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        for (int i = 0; i < keyValues.length; i += 2) {
+            map.put(keyValues[i], keyValues[i + 1]);
+        }
+        return map;
+    }
+
+    /** Appends (or replaces) the marked prompt-backup section of a Markdown instructions file; true when written. */
+    private boolean upsertSection(Path file, String section, Item item) {
+        String block = MARK + "\n" + section.strip() + "\n" + MARK + "\n";
+        String current = read(file);
+        boolean existed = current != null && SECTION.matcher(current).find();
+        String next;
+        if (existed) {
+            next = SECTION.matcher(current).replaceFirst(Matcher.quoteReplacement(block));
+        } else {
+            next = (current == null || current.isEmpty() ? "" : current.stripTrailing() + "\n\n") + block;
+        }
+        boolean written = writeWithBackup(file, next);
+        if (written && !existed) {
+            added.add(item);
+        }
+        return written;
+    }
+
+    private boolean removeSection(Path file) {
+        String current = read(file);
+        if (current == null || !SECTION.matcher(current).find()) {
+            return false;
+        }
+        String next = SECTION.matcher(current).replaceFirst("").stripTrailing();
+        try {
+            if (next.isEmpty()) {
+                Files.copy(file, file.resolveSibling(file.getFileName() + ".bak"), StandardCopyOption.REPLACE_EXISTING);
+                Files.delete(file);
+                return true;
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return writeWithBackup(file, next + "\n");
+    }
+
+    private static String read(Path file) {
+        try {
+            return Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8) : null;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** Writes UTF-8 when the content differs; the previous version is kept as {@code <file>.bak}. */
+    private static boolean writeWithBackup(Path file, String content) {
+        try {
+            if (Files.exists(file)) {
+                if (Files.readString(file, StandardCharsets.UTF_8).equals(content)) {
+                    return false;
+                }
+                Files.copy(file, file.resolveSibling(file.getFileName() + ".bak"), StandardCopyOption.REPLACE_EXISTING);
+            } else {
+                Files.createDirectories(file.toAbsolutePath().getParent());
+            }
+            Files.writeString(file, content, StandardCharsets.UTF_8);
+            return true;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** Claude Code instructions: integrations/claude-code/CLAUDE.md, copied into the app at build time. */
+    static String claudeInstructions() {
+        return resource("/integrations/claude-code/CLAUDE.md");
+    }
+
+    /** Copilot instructions: mcp/copilot-instructions-template.md with its own heading. */
+    static String copilotInstructions() {
+        return resource("/integrations/mcp/copilot-instructions-template.md")
+                .replaceFirst("^# [^\\n]*\\n", Matcher.quoteReplacement("# Prompt Backup (MCP server `prompt-backup`)\n"));
+    }
+
+    private static String resource(String name) {
+        try (InputStream in = Integrations.class.getResourceAsStream(name)) {
+            if (in == null) {
+                throw new IllegalStateException("Missing resource " + name + " (build with mvn package)");
+            }
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}

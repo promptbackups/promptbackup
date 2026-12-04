@@ -1,0 +1,106 @@
+<div class="admin-head">
+    <div>
+        <h1 id="title">Admin</h1>
+        <p class="intro" id="range">promptbackups.com</p>
+    </div>
+    <div class="filters" id="filters" hidden>
+        <div class="segmented" role="group" aria-label="Period">
+            <button type="button" data-days="7" aria-pressed="false">7 days</button>
+            <button type="button" data-days="30" aria-pressed="true">30 days</button>
+            <button type="button" data-days="90" aria-pressed="false">90 days</button>
+        </div>
+        <button type="button" class="text-button" id="refresh">Refresh</button>
+    </div>
+</div>
+<p class="status" id="status" role="status" aria-live="polite">Loading…</p>
+
+<div id="dashboard" hidden>
+    <section class="tiles" aria-label="This period">
+        <div class="tile"><p class="tile-label">Page views</p><p class="tile-value" id="t-views"></p></div>
+        <div class="tile"><p class="tile-label">New accounts</p><p class="tile-value" id="t-signups"></p></div>
+        <div class="tile"><p class="tile-label">Downloads</p><p class="tile-value" id="t-downloads"></p><p class="tile-note" id="t-without"></p></div>
+        <div class="tile"><p class="tile-label">Accounts that downloaded</p><p class="tile-value" id="t-downloaders"></p></div>
+    </section>
+    <section class="tiles quiet-tiles" aria-label="All time">
+        <div class="tile"><p class="tile-label">Accounts, all time</p><p class="tile-value" id="t-accounts"></p><p class="tile-note" id="t-verified"></p></div>
+        <div class="tile"><p class="tile-label">Downloads, all time</p><p class="tile-value" id="t-dl-all"></p></div>
+        <div class="tile"><p class="tile-label">Accounts that downloaded, all time</p><p class="tile-value" id="t-dlers-all"></p></div>
+        <div class="tile"><p class="tile-label">Want update emails</p><p class="tile-value" id="t-updates"></p></div>
+    </section>
+    <section class="tiles quiet-tiles" aria-label="Messages and ratings, all time">
+        <a class="tile tile-link" href="#messages"><p class="tile-label">Open messages</p><p class="tile-value" id="t-open"></p></a>
+        <a class="tile tile-link" href="#feedback"><p class="tile-label">Average rating</p><p class="tile-value" id="t-rating"></p><p class="tile-note" id="t-ratings"></p></a>
+        <a class="tile tile-link" href="#ideas"><p class="tile-label">Ideas waiting for you</p><p class="tile-value" id="t-ideas-waiting"></p><p class="tile-note" id="t-ideas-total"></p></a>
+    </section>
+
+    <section class="card chart-card">
+        <h2>Page views per day</h2>
+        <div class="chart" id="c-views"></div>
+        <details class="table-view"><summary>Show as a table</summary><div id="tv-views"></div></details>
+    </section>
+
+    <div class="card-row">
+        <section class="card chart-card">
+            <h2>Downloads per day</h2>
+            <div class="chart" id="c-downloads"></div>
+            <details class="table-view"><summary>Show as a table</summary><div id="tv-downloads"></div></details>
+        </section>
+        <section class="card chart-card">
+            <h2>New accounts per day</h2>
+            <div class="chart" id="c-signups"></div>
+            <details class="table-view"><summary>Show as a table</summary><div id="tv-signups"></div></details>
+        </section>
+    </div>
+
+    <section class="card">
+        <h2>From visit to download</h2>
+        <p class="hint">Page views of the home and download pages, then downloads, in this period.</p>
+        <div class="funnel" id="funnel"></div>
+    </section>
+
+    <div class="card-row">
+        <section class="card"><h2>Pages</h2><div id="t-pages"></div></section>
+        <section class="card"><h2>Sites that linked here</h2><div id="t-referrers"></div></section>
+    </div>
+    <div class="card-row">
+        <section class="card"><h2>Versions downloaded</h2><div id="t-versions"></div></section>
+        <section class="card"><h2>How people sign in</h2><div id="t-methods"></div></section>
+    </div>
+
+    <section class="card">
+        <div class="card-head">
+            <h2>Accounts</h2>
+            <label class="check small"><input type="checkbox" id="only-downloaders"> Only accounts that downloaded</label>
+        </div>
+        <div class="table-scroll" id="t-users"></div>
+    </section>
+
+    <section class="card" id="messages">
+        <div class="card-head">
+            <h2>Messages</h2>
+            <label class="check small"><input type="checkbox" id="show-done"> Show done</label>
+        </div>
+        <p class="hint">From the contact form, newest first. Reply opens your email program.</p>
+        <div id="t-messages"></div>
+    </section>
+
+    <section class="card" id="ideas">
+        <h2>Ideas</h2>
+        <p class="hint">From the <a href="/ideas">ideas board</a>. New ideas wait here until you approve them; then
+            everyone sees them, without the email address. Your own ideas go up straight away.</p>
+        <div id="t-ideas"></div>
+    </section>
+
+    <section class="card" id="feedback">
+        <h2>Ratings</h2>
+        <p class="hint" id="rating-summary"></p>
+        <div class="funnel" id="t-stars"></div>
+        <div class="table-scroll" id="t-feedback"></div>
+    </section>
+</div>
+
+<div id="denied" hidden>
+    <p class="intro">This page is for the site admin. You're signed in as <strong id="denied-email"></strong>.</p>
+    <div class="actions"><button class="button quiet" type="button" id="signout">Sign out</button><a href="/">Back to PromptBackup</a></div>
+</div>
+<noscript><p class="status error">The admin page needs JavaScript.</p></noscript>

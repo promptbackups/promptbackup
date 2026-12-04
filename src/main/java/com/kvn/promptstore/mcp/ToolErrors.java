@@ -1,0 +1,53 @@
+package com.kvn.promptstore.mcp;
+
+import com.kvn.promptstore.web.BadRequestException;
+import com.kvn.promptstore.web.ConflictException;
+import com.kvn.promptstore.web.DatabaseUnavailableException;
+import com.kvn.promptstore.web.ErrorText;
+import com.kvn.promptstore.web.NotFoundException;
+import java.util.function.Supplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Gives AI tools the same plain sentences the page shows: the MCP server reports a failed tool call with the
+ * exception's message, so a database outage or a bug must not reach the agent as a JDBC or stack-trace message.
+ */
+final class ToolErrors {
+
+    private static final Logger log = LoggerFactory.getLogger(ToolErrors.class);
+
+    private ToolErrors() {
+    }
+
+    /** A failed tool call: its message is what the agent (and through it, the person) reads. */
+    static final class ToolFailure extends RuntimeException {
+
+        ToolFailure(String message) {
+            super(message, null, false, false);
+        }
+    }
+
+    static String plain(String tool, Supplier<String> body) {
+        try {
+            return body.get();
+        } catch (BadRequestException | NotFoundException | ConflictException | DatabaseUnavailableException e) {
+            throw e; // already written for people
+        } catch (RuntimeException e) {
+            if (ErrorText.databaseUnreachable(e)) {
+                log.warn("MCP {}: database unavailable: {}", tool, rootMessage(e));
+                throw new ToolFailure(ErrorText.DATABASE_DOWN);
+            }
+            log.error("MCP {} failed", tool, e);
+            throw new ToolFailure(ErrorText.UNEXPECTED);
+        }
+    }
+
+    private static String rootMessage(Throwable e) {
+        Throwable t = e;
+        while (t.getCause() != null) {
+            t = t.getCause();
+        }
+        return t.getMessage();
+    }
+}

@@ -1,0 +1,314 @@
+package com.kvn.promptstore.mcp;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.springframework.ai.mcp.annotation.McpTool;
+import org.springframework.ai.mcp.annotation.McpToolParam;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.json.JsonMapper;
+import com.kvn.promptstore.code.CodePage;
+import com.kvn.promptstore.code.CodeQuery;
+import com.kvn.promptstore.code.CodeService;
+import com.kvn.promptstore.note.NoteInput;
+import com.kvn.promptstore.note.NoteService;
+import com.kvn.promptstore.notebook.Notebook;
+import com.kvn.promptstore.notebook.NotebookService;
+import com.kvn.promptstore.note.NoteSummary;
+import com.kvn.promptstore.prompt.BackupResult;
+import com.kvn.promptstore.prompt.PromptInput;
+import com.kvn.promptstore.prompt.PromptService;
+import com.kvn.promptstore.prompt.PromptSummary;
+import com.kvn.promptstore.search.PageResult;
+import com.kvn.promptstore.search.SearchCriteria;
+import com.kvn.promptstore.search.SearchMode;
+import com.kvn.promptstore.search.SearchScope;
+import com.kvn.promptstore.search.SortOrder;
+import com.kvn.promptstore.workspace.Workspace;
+import com.kvn.promptstore.workspace.WorkspaceService;
+
+/**
+ * MCP tools served at {@code /mcp} (server "prompt-backup"). Deliberately no delete tools: deletion is UI/API only.
+ * Results are compact JSON text so agents can read them cheaply.
+ */
+@Component
+public class PromptBackupTools {
+
+    private static final int DEFAULT_LIMIT = 10;
+    private static final int MAX_LIMIT = 200;
+
+    private final PromptService prompts;
+    private final NoteService notes;
+    private final WorkspaceService workspaces;
+    private final NotebookService notebooks;
+    private final CodeService code;
+    private final JsonMapper json;
+
+    PromptBackupTools(PromptService prompts, NoteService notes, WorkspaceService workspaces, NotebookService notebooks,
+            CodeService code, JsonMapper json) {
+        this.prompts = prompts;
+        this.notes = notes;
+        this.workspaces = workspaces;
+        this.notebooks = notebooks;
+        this.code = code;
+        this.json = json;
+    }
+
+    @McpTool(name = "backup_prompt", title = "Back up prompt and response",
+            description = """
+                    Back up one chat exchange verbatim. Call this exactly once after EVERY final answer you give: \
+                    pass the user's message as `prompt` and your complete final answer as `response`, both copied \
+                    character-for-character (no summarising, no truncation). `workspace` is the project root folder \
+                    name (created automatically). Re-sending an identical exchange is harmless (deduplicated).""",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = false, destructiveHint = false, idempotentHint = true,
+                    openWorldHint = false))
+    public String backupPrompt(
+            @McpToolParam(description = "Workspace / project name, e.g. the repository folder name") String workspace,
+            @McpToolParam(description = "The user's prompt, verbatim") String prompt,
+            @McpToolParam(description = "Your complete final response, verbatim (markdown kept as-is)") String response,
+            @McpToolParam(required = false, description = "Model id that produced the response, e.g. claude-opus-5-5")
+            String model,
+            @McpToolParam(required = false, description = "Client id, e.g. claude-code-mcp or copilot-mcp") String source,
+            @McpToolParam(required = false, description = "Optional short topic tags, e.g. [\"kafka\", \"retry\"]")
+            List<String> tags,
+            @McpToolParam(required = false, description = "Optional chat/session id to group exchanges")
+            String conversationId,
+            @McpToolParam(required = false, description = "Absolute path of the workspace root folder, if known")
+            String workspacePath) {
+        return ToolErrors.plain("backupPrompt", () -> {
+            BackupResult result = prompts.backup(new PromptInput(workspace, null, prompt, response, model, source, tags,
+                    conversationId, null, workspacePath), "mcp");
+            return result.duplicate()
+                    ? "Already backed up as #" + result.id() + " in workspace \"" + result.workspace() + "\" (duplicate ignored)."
+                    : "Backed up as #" + result.id() + " in workspace \"" + result.workspace() + "\".";
+        });
+    }
+
+    @McpTool(name = "search_prompts", title = "Search backed-up prompts",
+            description = """
+                    Search earlier backed-up prompts and responses. Full-text syntax: words, "exact phrase", -exclude, \
+                    OR, ^literal for verbatim code tokens (e.g. ^@Transactional). Returns previews; use get_prompt for \
+                    the full text.""",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
+                    openWorldHint = false))
+    public String searchPrompts(
+            @McpToolParam(description = "Search text") String query,
+            @McpToolParam(required = false, description = "Limit to this workspace name") String workspace,
+            @McpToolParam(required = false, description = "fulltext (default), fuzzy, exact or regex") String mode,
+            @McpToolParam(required = false, description = "all (default), prompt or response") String scope,
+            @McpToolParam(required = false, description = "Max results, default 10, max 200") Integer limit,
+            @McpToolParam(required = false, description = "true: only answers the user starred") Boolean starred) {
+        return ToolErrors.plain("searchPrompts", () -> {
+            Optional<Long> workspaceId = workspaceFilter(workspace);
+            if (workspaceId.isEmpty()) {
+                return emptyResult();
+            }
+            PageResult<PromptSummary> page = prompts.search(new SearchCriteria(query, SearchMode.from(mode),
+                    SearchScope.from(scope), SortOrder.AUTO, workspaceId.get() < 0 ? null : workspaceId.get(), null, null,
+                    null, null, 0, limit(limit), Boolean.TRUE.equals(starred)));
+            return json.writeValueAsString(Map.of("total", page.total(), "items", page.items().stream().map(p -> compact(
+                    "id", p.id(), "workspace", p.workspace(), "createdAt", p.createdAt().toString(), "model", p.model(),
+                    "prompt", p.promptSnippet() != null ? p.promptSnippet() : p.promptPreview(),
+                    "response", p.responseSnippet() != null ? p.responseSnippet() : p.responsePreview(),
+                    "tags", p.tags(), "starred", p.starredAt() != null ? Boolean.TRUE : null)).toList()));
+        });
+    }
+
+    @McpTool(name = "search_code", title = "Search code from earlier answers",
+            description = """
+                    Find code blocks in backed-up answers, newest first: every word of the query must appear in the                     code, ignoring case ("a phrase" in quotes; no other syntax, so -flags and % are code). Returns the                     code exactly, its language and the answer it came from (get_prompt for the whole answer). Use it to                     reuse code from earlier work instead of writing it again.""",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
+                    openWorldHint = false))
+    public String searchCode(
+            @McpToolParam(required = false, description = "Words or \"a phrase\" that must appear in the code")
+            String query,
+            @McpToolParam(required = false, description = "Language, e.g. python, shell, sql, java, yaml") String language,
+            @McpToolParam(required = false, description = "Limit to this workspace name") String workspace,
+            @McpToolParam(required = false, description = "Max results, default 10, max 50") Integer limit) {
+        return ToolErrors.plain("searchCode", () -> {
+            Optional<Long> workspaceId = workspaceFilter(workspace);
+            if (workspaceId.isEmpty()) {
+                return emptyResult();
+            }
+            CodePage page = code.search(CodeQuery.of(query, language, workspaceId.get() < 0 ? null : workspaceId.get(),
+                    false, null, null, 0, Math.min(limit(limit), 50)));
+            return json.writeValueAsString(Map.of("total", page.total(), "items", page.items().stream().map(c -> compact(
+                    "promptId", c.promptId(), "language", c.language(), "lines", c.lines(), "workspace", c.workspace(),
+                    "createdAt", c.createdAt().toString(), "question", c.question(), "code", c.code(),
+                    "truncated", c.truncated() ? Boolean.TRUE : null)).toList()));
+        });
+    }
+
+    @McpTool(name = "star_prompt", title = "Star a backed-up answer",
+            description = """
+                    Star a backed-up exchange so the user finds it again in one click (the Starred view in \
+                    PromptBackup), or remove the star with starred=false. Use it when the user asks to star, pin or \
+                    favourite an answer; the id comes from backup_prompt ("Backed up as #12") or search_prompts.""",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = false, destructiveHint = false, idempotentHint = true,
+                    openWorldHint = false))
+    public String starPrompt(
+            @McpToolParam(description = "Prompt entry id (from backup_prompt or search_prompts)") long id,
+            @McpToolParam(required = false, description = "false removes the star; default true") Boolean starred) {
+        return ToolErrors.plain("starPrompt", () -> {
+            if (Boolean.FALSE.equals(starred)) {
+                prompts.unstar(id);
+                return "Removed the star from #" + id + ".";
+            }
+            prompts.star(id);
+            return "Starred #" + id + ": it's in the Starred view in PromptBackup.";
+        });
+    }
+
+    @McpTool(name = "list_notebooks", title = "List notebooks",
+            description = """
+                    List notebooks with their note counts — of one workspace (by name) or of all workspaces. Use it to \
+                    reuse an existing notebook name when saving a note. An unknown workspace returns none.""",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
+                    openWorldHint = false))
+    public String listNotebooks(
+            @McpToolParam(required = false, description = "Workspace name; omit for all workspaces") String workspace) {
+        return ToolErrors.plain("listNotebooks", () -> {
+            List<Notebook> found;
+            if (workspace == null || workspace.isBlank()) {
+                found = notebooks.list(null);
+            } else {
+                found = workspaces.findByName(workspace).map(ws -> notebooks.list(ws.id())).orElse(List.of());
+            }
+            return json.writeValueAsString(found.stream().map(nb -> Map.of("id", nb.id(), "workspace", nb.workspace(),
+                    "name", nb.name(), "noteCount", nb.noteCount())).toList());
+        });
+    }
+
+    /** Ordered map that leaves out null values (so agents never see the string "null"). */
+    private static Map<String, Object> compact(Object... keyValues) {
+        Map<String, Object> map = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < keyValues.length; i += 2) {
+            if (keyValues[i + 1] != null) {
+                map.put((String) keyValues[i], keyValues[i + 1]);
+            }
+        }
+        return map;
+    }
+
+    @McpTool(name = "get_prompt", title = "Get a backed-up exchange",
+            description = "Return the full, verbatim prompt and response of a backed-up exchange by id.",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
+                    openWorldHint = false))
+    public String getPrompt(@McpToolParam(description = "Prompt entry id (from search_prompts)") long id) {
+        return ToolErrors.plain("getPrompt", () -> {
+            return json.writeValueAsString(prompts.get(id));
+        });
+    }
+
+    @McpTool(name = "list_workspaces", title = "List workspaces",
+            description = "List workspaces (projects) with their number of backed-up prompts and notes.",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
+                    openWorldHint = false))
+    public String listWorkspaces() {
+        return ToolErrors.plain("listWorkspaces", () -> {
+            List<Workspace> all = workspaces.list();
+            return json.writeValueAsString(all.stream().map(w -> Map.of("id", w.id(), "name", w.name(),
+                    "promptCount", w.promptCount(), "noteCount", w.noteCount())).toList());
+        });
+    }
+
+    @McpTool(name = "save_note", title = "Save a note",
+            description = """
+                    Save a durable note in a workspace notebook ("My Notes › General" by default): facts worth \
+                    remembering, e.g. where code lives, decisions, commands. Only use when the user explicitly asks \
+                    to save, keep or note something.""",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = false, destructiveHint = false, idempotentHint = false,
+                    openWorldHint = false))
+    public String saveNote(
+            @McpToolParam(description = "Workspace / project name") String workspace,
+            @McpToolParam(required = false, description = "Short title (derived from the content when blank)")
+            String title,
+            @McpToolParam(description = "Note content (markdown), stored verbatim") String content,
+            @McpToolParam(required = false, description = "Notebook name, default General") String notebook,
+            @McpToolParam(required = false, description = "Optional tags") List<String> tags,
+            @McpToolParam(required = false, description = "The user's question that produced this knowledge, verbatim")
+            String sourcePrompt,
+            @McpToolParam(required = false, description = "Model id that produced the content") String model) {
+        return ToolErrors.plain("saveNote", () -> {
+            var note = notes.create(new NoteInput(workspace, null, notebook, null, title, content, tags, null, model, null,
+                    sourcePrompt), "mcp");
+            return savedNote(note);
+        });
+    }
+
+    @McpTool(name = "promote_prompt_to_note", title = "Save a backed-up answer as a note",
+            description = """
+                    Save a backed-up exchange as a note: the response becomes the note content and the prompt is kept \
+                    as its source. Only use when the user explicitly asks to keep or note an earlier answer.""",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = false, destructiveHint = false, idempotentHint = false,
+                    openWorldHint = false))
+    public String promotePromptToNote(
+            @McpToolParam(description = "Prompt entry id (from backup_prompt or search_prompts)") long id,
+            @McpToolParam(required = false, description = "Notebook name, default General") String notebook,
+            @McpToolParam(required = false, description = "Title (derived from the prompt when blank)") String title,
+            @McpToolParam(required = false, description = "Replacement tags (default: the prompt's tags)")
+            List<String> tags,
+            @McpToolParam(required = false, description = "Keep the prompt text as the note's source (default true)")
+            Boolean includePrompt) {
+        return ToolErrors.plain("promotePromptToNote", () -> {
+            return savedNote(notes.promote(id, new NoteService.PromoteRequest(null, notebook, title, tags, includePrompt)));
+        });
+    }
+
+    @McpTool(name = "search_notes", title = "Search notes",
+            description = """
+                    Search saved notes (title, content and tags) with the same syntax as search_prompts. Without a \
+                    query, lists the most recently updated notes. All given tags must match.""",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
+                    openWorldHint = false))
+    public String searchNotes(
+            @McpToolParam(required = false, description = "Search text; omit to list the newest notes") String query,
+            @McpToolParam(required = false, description = "Limit to this workspace name") String workspace,
+            @McpToolParam(required = false, description = "Limit to this notebook name") String notebook,
+            @McpToolParam(required = false, description = "Only notes having all these tags") List<String> tags,
+            @McpToolParam(required = false, description = "Max results, default 10, max 200") Integer limit,
+            @McpToolParam(required = false, description = "Page number, default 0") Integer page) {
+        return ToolErrors.plain("searchNotes", () -> {
+            Optional<Long> workspaceId = workspaceFilter(workspace);
+            if (workspaceId.isEmpty()) {
+                return emptyResult();
+            }
+            PageResult<NoteSummary> found = notes.search(new SearchCriteria(query, SearchMode.FULLTEXT, SearchScope.ALL,
+                    SortOrder.AUTO, workspaceId.get() < 0 ? null : workspaceId.get(), null, tags, null, null,
+                    page == null ? 0 : page, limit(limit)), null, notebook);
+            return json.writeValueAsString(Map.of("total", found.total(), "items", found.items().stream().map(n -> compact(
+                    "id", n.id(), "workspace", n.workspace(), "notebook", n.notebook(), "title", n.title(),
+                    "content", n.contentPreview(), "updatedAt", n.updatedAt().toString())).toList()));
+        });
+    }
+
+    private static String savedNote(com.kvn.promptstore.note.Note note) {
+        return "Saved note #" + note.id() + " in workspace \"" + note.workspace() + "\" › \"" + note.notebook() + "\".";
+    }
+
+    @McpTool(name = "get_note", title = "Get a note",
+            description = "Return a saved note in full by id.",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
+                    openWorldHint = false))
+    public String getNote(@McpToolParam(description = "Note id (from search_notes)") long id) {
+        return ToolErrors.plain("getNote", () -> {
+            return json.writeValueAsString(notes.get(id));
+        });
+    }
+
+    /** -1 = no filter; empty = a named workspace that does not exist (so nothing can match). */
+    private Optional<Long> workspaceFilter(String workspace) {
+        if (workspace == null || workspace.isBlank()) {
+            return Optional.of(-1L);
+        }
+        return workspaces.findByName(workspace).map(Workspace::id);
+    }
+
+    private String emptyResult() {
+        return json.writeValueAsString(Map.of("total", 0, "items", List.of()));
+    }
+
+    private static int limit(Integer limit) {
+        return limit == null || limit <= 0 ? DEFAULT_LIMIT : Math.min(limit, MAX_LIMIT);
+    }
+}

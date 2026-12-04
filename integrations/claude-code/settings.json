@@ -1,0 +1,19 @@
+{
+  "enabledMcpjsonServers": [
+    "prompt-backup"
+  ],
+  "permissions": {
+    "allow": [
+      "mcp__prompt-backup__backup_prompt",
+      "mcp__prompt-backup__search_prompts",
+      "mcp__prompt-backup__get_prompt",
+      "mcp__prompt-backup__list_workspaces",
+      "mcp__prompt-backup__save_note",
+      "mcp__prompt-backup__search_notes",
+      "mcp__prompt-backup__get_note",
+      "mcp__prompt-backup__list_notebooks",
+      "mcp__prompt-backup__promote_prompt_to_note",
+      "mcp__prompt-backup__star_prompt"
+    ]
+  }
+}

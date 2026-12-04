@@ -1,0 +1,182 @@
+package com.kvn.promptstore.backup;
+
+import java.sql.Array;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+import com.kvn.promptstore.backup.BackupDocument.AttachmentRow;
+import com.kvn.promptstore.backup.BackupDocument.NoteRow;
+import com.kvn.promptstore.backup.BackupDocument.NotebookRow;
+import com.kvn.promptstore.backup.BackupDocument.PromptRow;
+import com.kvn.promptstore.backup.BackupDocument.SavedSearchRow;
+import com.kvn.promptstore.backup.BackupDocument.TemplateRow;
+import com.kvn.promptstore.backup.BackupDocument.WorkspaceRow;
+
+/** Raw table access for export and import (timestamps and text are carried over unchanged). */
+@Repository
+class BackupRepository {
+
+    private final JdbcClient jdbc;
+
+    BackupRepository(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    List<WorkspaceRow> workspaces() {
+        return jdbc.sql("select id, name, description, path, created_at from workspace order by id")
+                .query((rs, n) -> new WorkspaceRow(rs.getLong("id"), rs.getString("name"), rs.getString("description"),
+                        rs.getString("path"), instant(rs, "created_at")))
+                .list();
+    }
+
+    List<NotebookRow> notebooks() {
+        return jdbc.sql("select id, workspace_id, name, created_at from notebook order by id")
+                .query((rs, n) -> new NotebookRow(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("name"),
+                        instant(rs, "created_at")))
+                .list();
+    }
+
+    List<PromptRow> prompts() {
+        return jdbc.sql("""
+                select id, workspace_id, prompt, response, model, source, conversation_id, tags, created_at, updated_at,
+                       auto_tags, tagged_version, starred_at
+                from prompt_entry order by id""")
+                .query((rs, n) -> new PromptRow(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("prompt"),
+                        rs.getString("response"), rs.getString("model"), rs.getString("source"),
+                        rs.getString("conversation_id"), tags(rs), instant(rs, "created_at"), instant(rs, "updated_at"),
+                        strings(rs, "auto_tags"), rs.getShort("tagged_version"), instant(rs, "starred_at")))
+                .list();
+    }
+
+    List<NoteRow> notes() {
+        return jdbc.sql("""
+                select id, workspace_id, notebook_id, title, content, tags, source, model, source_prompt_id,
+                       source_prompt, created_at, updated_at, auto_tags, tagged_version
+                from note order by id""")
+                .query((rs, n) -> {
+                    long sourcePromptId = rs.getLong("source_prompt_id");
+                    Long sourceId = rs.wasNull() ? null : sourcePromptId;
+                    return new NoteRow(rs.getLong("id"), rs.getLong("workspace_id"), rs.getLong("notebook_id"),
+                            rs.getString("title"), rs.getString("content"), tags(rs), rs.getString("source"),
+                            rs.getString("model"), sourceId, rs.getString("source_prompt"), instant(rs, "created_at"),
+                            instant(rs, "updated_at"), strings(rs, "auto_tags"), rs.getShort("tagged_version"));
+                })
+                .list();
+    }
+
+    List<AttachmentRow> attachments() {
+        return jdbc.sql("""
+                select sha256, content_type, filename, source_url, created_at, data
+                from attachment order by created_at, sha256""")
+                .query((rs, n) -> new AttachmentRow(rs.getString("sha256"), rs.getString("content_type"),
+                        rs.getString("filename"), rs.getString("source_url"), instant(rs, "created_at"),
+                        rs.getBytes("data")))
+                .list();
+    }
+
+    void fillWorkspaceDetailsIfMissing(long id, String description, String path) {
+        jdbc.sql("""
+                update workspace set description = coalesce(nullif(description, ''), ?),
+                                     path = coalesce(nullif(path, ''), ?)
+                where id = ?""").params(description, path, id).update();
+    }
+
+    /** Inserts unless the workspace already holds this exact prompt+response; returns the new id. */
+    Optional<Long> insertPrompt(long workspaceId, PromptRow p, String hash) {
+        return jdbc.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, model, source, conversation_id, tags,
+                                         content_hash, created_at, updated_at, auto_tags, tagged_version, starred_at)
+                values (?, ?, ?, ?, coalesce(?, 'manual'), ?, ?::text[], ?, coalesce(cast(? as timestamptz), now()),
+                        coalesce(cast(? as timestamptz), now()), ?::text[], ?, cast(? as timestamptz))
+                on conflict (workspace_id, content_hash) do nothing
+                returning id""")
+                .params(workspaceId, p.prompt(), p.response() == null ? "" : p.response(), p.model(), p.source(),
+                        p.conversationId(), array(p.tags()), hash, odt(p.createdAt()), odt(p.updatedAt()),
+                        array(p.autoTags()), p.taggedVersion() == null ? 0 : p.taggedVersion(), odt(p.starredAt()))
+                .query(Long.class).optional();
+    }
+
+    /** An imported star for an answer that was already here: added when it has none, never removed. */
+    void addStar(long id, Instant starredAt) {
+        jdbc.sql("update prompt_entry set starred_at = ? where id = ? and starred_at is null")
+                .params(odt(starredAt), id).update();
+    }
+
+    Optional<Long> findPrompt(long workspaceId, String hash) {
+        return jdbc.sql("select id from prompt_entry where workspace_id = ? and content_hash = ?")
+                .params(workspaceId, hash).query(Long.class).optional();
+    }
+
+    boolean noteExists(long notebookId, String title, String content) {
+        return jdbc.sql("select exists(select 1 from note where notebook_id = ? and title = ? and content = ?)")
+                .params(notebookId, title, content).query(Boolean.class).single();
+    }
+
+    void insertNote(long workspaceId, long notebookId, NoteRow n, Long sourcePromptId) {
+        jdbc.sql("""
+                insert into note(workspace_id, notebook_id, title, content, tags, source, model, source_prompt_id,
+                                 source_prompt, created_at, updated_at, auto_tags, tagged_version)
+                values (?, ?, ?, ?, ?::text[], coalesce(?, 'manual'), ?, ?, ?, coalesce(cast(? as timestamptz), now()),
+                        coalesce(cast(? as timestamptz), now()), ?::text[], ?)""")
+                .params(workspaceId, notebookId, n.title(), n.content() == null ? "" : n.content(), array(n.tags()),
+                        n.source(), n.model(), sourcePromptId, n.sourcePrompt(), odt(n.createdAt()), odt(n.updatedAt()),
+                        array(n.autoTags()), n.taggedVersion() == null ? 0 : n.taggedVersion())
+                .update();
+    }
+
+    List<TemplateRow> templates() {
+        return jdbc.sql("select id, name, body, created_at, updated_at from prompt_template order by id")
+                .query((rs, n) -> new TemplateRow(rs.getLong("id"), rs.getString("name"), rs.getString("body"),
+                        instant(rs, "created_at"), instant(rs, "updated_at")))
+                .list();
+    }
+
+    List<SavedSearchRow> savedSearches() {
+        return jdbc.sql("""
+                select id, name, target, workspace_id, notebook_id, q, mode, scope, sort, model, tags, date_from, date_to,
+                       starred, created_at
+                from saved_search order by id""")
+                .query((rs, n) -> new SavedSearchRow(rs.getLong("id"), rs.getString("name"), rs.getString("target"),
+                        rs.getObject("workspace_id", Long.class), rs.getObject("notebook_id", Long.class),
+                        rs.getString("q"), rs.getString("mode"), rs.getString("scope"), rs.getString("sort"),
+                        rs.getString("model"), strings(rs, "tags"), day(rs, "date_from"), day(rs, "date_to"),
+                        rs.getBoolean("starred"), instant(rs, "created_at")))
+                .list();
+    }
+
+    private static String day(ResultSet rs, String column) throws SQLException {
+        java.time.LocalDate day = rs.getObject(column, java.time.LocalDate.class);
+        return day == null ? null : day.toString();
+    }
+
+    private static String[] array(List<String> tags) {
+        return tags == null ? new String[0] : tags.toArray(String[]::new);
+    }
+
+    private static OffsetDateTime odt(Instant instant) {
+        return instant == null ? null : instant.atOffset(ZoneOffset.UTC);
+    }
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        Timestamp ts = rs.getTimestamp(column);
+        return ts == null ? null : ts.toInstant();
+    }
+
+    private static List<String> strings(ResultSet rs, String column) throws SQLException {
+        Array array = rs.getArray(column);
+        return array == null ? List.of() : List.of((String[]) array.getArray());
+    }
+
+    private static List<String> tags(ResultSet rs) throws SQLException {
+        Array array = rs.getArray("tags");
+        return array == null ? List.of() : Arrays.asList((String[]) array.getArray());
+    }
+}

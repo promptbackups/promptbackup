@@ -1,0 +1,36 @@
+<!doctype html>
+<!-- The link-preview image (src/assets/social-card.png, 1200x630): node website/scripts/social-card.mjs -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+    @font-face { font-family: "Inter"; src: url("../src/assets/inter-latin-wght.woff2") format("woff2"); font-weight: 100 900; }
+    html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; }
+    body {
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 64px 72px 56px;
+        font-family: "Inter", sans-serif;
+        color: #e3f2ef;
+        background: radial-gradient(ellipse 55% 90% at 92% 100%, rgba(43, 179, 163, 0.28), transparent 70%), #051c18;
+    }
+    .brand { display: flex; align-items: center; gap: 18px; font-size: 40px; letter-spacing: -0.01em; }
+    .brand img { width: 64px; height: 64px; }
+    .brand b { font-weight: 800; }
+    h1 { margin: 0; max-width: 15ch; font-size: 84px; line-height: 1.02; font-weight: 800; letter-spacing: -0.035em; color: #f4fbfa; }
+    p { margin: 22px 0 0; max-width: 30em; font-size: 30px; line-height: 1.4; color: #95bdb6; }
+    .foot { display: flex; justify-content: space-between; align-items: baseline; font-size: 26px; color: #95bdb6; }
+    .foot strong { color: #6fe0d0; font-weight: 650; }
+</style>
+</head>
+<body>
+    <div class="brand"><img src="../src/assets/favicon.svg" alt=""><span>Prompt<b>Backup</b></span></div>
+    <div>
+        <h1>Never lose an AI answer again.</h1>
+        <p>Every Claude Code and GitHub Copilot answer, saved on your own PC and easy to search.</p>
+    </div>
+    <div class="foot"><span>Free for Windows 10 and 11</span><strong>promptbackups.com</strong></div>
+</body>
+</html>

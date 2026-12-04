@@ -1,0 +1,105 @@
+package com.kvn.promptstore.setup;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * {@code setup integrations --installer}: an uninstall takes away only what its install added, never settings that were
+ * there before (in a sandbox home, without the real claude CLI).
+ */
+class SetupCliTest {
+
+    @TempDir
+    Path home;
+
+    private String run(String... extra) {
+        List<String> args = new ArrayList<>(List.of("setup", "integrations", "--home", home.toString(), "--no-claude-mcp"));
+        args.addAll(List.of(extra));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int code = SetupCli.run(args.toArray(String[]::new), new PrintStream(out, true, StandardCharsets.UTF_8), System.err);
+        assertThat(code).isZero();
+        return out.toString(StandardCharsets.UTF_8);
+    }
+
+    private String read(String relative) throws IOException {
+        return Files.readString(home.resolve(relative), StandardCharsets.UTF_8);
+    }
+
+    private Path record() {
+        return home.resolve("AppData/Local/PromptBackup/integrations-added.txt");
+    }
+
+    @Test
+    void anInstallerUninstallRemovesOnlyWhatItsInstallAdded() throws IOException {
+        Files.createDirectories(home.resolve(".claude"));
+        run(); // Claude Code connected by hand before PromptBackup was installed: nothing recorded
+        assertThat(record()).doesNotExist();
+        Files.createDirectories(home.resolve("AppData/Roaming/Code/User")); // then VS Code arrives
+
+        run("--installer"); // the installer adds VS Code only
+        assertThat(Files.readAllLines(record())).containsExactlyInAnyOrder("VSCODE_MCP", "VSCODE_INSTRUCTIONS");
+        run("--installer"); // an update adds nothing and keeps the record
+        assertThat(Files.readAllLines(record())).containsExactlyInAnyOrder("VSCODE_MCP", "VSCODE_INSTRUCTIONS");
+
+        String removed = run("--installer", "--remove");
+
+        assertThat(removed).contains("VS Code: prompt-backup removed").doesNotContain("Claude Code");
+        assertThat(read("AppData/Roaming/Code/User/mcp.json")).doesNotContain("prompt-backup");
+        assertThat(home.resolve(".copilot/copilot-instructions.md")).doesNotExist();
+        assertThat(read(".claude/settings.json")).contains(Integrations.PERMISSION);
+        assertThat(read(".claude/CLAUDE.md")).contains(Integrations.MARK);
+        assertThat(record()).doesNotExist();
+    }
+
+    @Test
+    void settingsThatWereThereBeforeAreLeftAlone() throws IOException {
+        Files.createDirectories(home.resolve(".claude"));
+        Files.createDirectories(home.resolve("AppData/Roaming/Code/User"));
+        run(); // everything connected before PromptBackup was installed
+        String claudeMd = read(".claude/CLAUDE.md");
+
+        assertThat(run("--installer")).contains("Everything was already set up");
+        assertThat(record()).doesNotExist();
+        String removed = run("--installer", "--remove");
+
+        assertThat(removed).contains("left alone");
+        assertThat(read(".claude/CLAUDE.md")).isEqualTo(claudeMd);
+        assertThat(read(".claude/settings.json")).contains(Integrations.PERMISSION);
+        assertThat(read("AppData/Roaming/Code/User/mcp.json")).contains("prompt-backup");
+    }
+
+    @Test
+    void aRemoveByHandStillRemovesEverything() throws IOException {
+        Files.createDirectories(home.resolve(".claude"));
+        run();
+
+        run("--remove");
+
+        assertThat(read(".claude/settings.json")).doesNotContain(Integrations.PERMISSION);
+        assertThat(home.resolve(".claude/CLAUDE.md")).doesNotExist();
+    }
+
+    @Test
+    void claudeDesktopStartsTheBridgeWithTheAppsOwnJavaAndAppFile() throws IOException {
+        Path app = Files.createFile(home.resolve("prompt-store.war"));
+        Path javaHome = home.resolve("jre");
+
+        assertThat(SetupCli.bridgeCommand(javaHome.toString(), app.toString(), true))
+                .containsExactly(javaHome.resolve("bin").resolve("java.exe").toString(), "-jar", app.toString(), "mcp-stdio");
+        assertThat(SetupCli.bridgeCommand(javaHome.toString(), app.toString(), false).get(0))
+                .isEqualTo(javaHome.resolve("bin").resolve("java").toString());
+        // run from a build or an IDE (a class path, not the app file): no command to give Claude Desktop
+        assertThat(SetupCli.bridgeCommand(javaHome.toString(), "target/classes" + java.io.File.pathSeparator + app, true)).isNull();
+        assertThat(SetupCli.bridgeCommand(javaHome.toString(), home.resolve("missing.war").toString(), true)).isNull();
+    }
+}

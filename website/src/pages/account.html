@@ -1,0 +1,49 @@
+<h1 id="title">Your account</h1>
+<p class="status" id="status" role="status" aria-live="polite">Loading your account…</p>
+
+<div id="details" hidden>
+    <dl class="facts account-facts">
+        <div><dt>Email address</dt><dd id="email"></dd></div>
+        <div><dt>Signs in with</dt><dd id="method"></dd></div>
+        <div><dt>Role</dt><dd id="role"></dd></div>
+        <div><dt>Member since</dt><dd id="since"></dd></div>
+        <div><dt>Downloads while signed in</dt><dd id="count"></dd></div>
+    </dl>
+
+    <div class="notice" id="unverified" hidden>
+        <p>Confirm your email address to get update emails, rate PromptBackup and suggest features: open the link
+            we emailed you.</p>
+        <button class="text-button" type="button" id="resend">Send the email again</button>
+    </div>
+
+    <a class="button" href="/download">Download PromptBackup</a>
+    <p><a href="/feedback">Rate PromptBackup</a>, <a href="/ideas">suggest a feature</a> or <a href="/contact">contact us</a>.</p>
+    <p id="admin-link" hidden><a href="/admin">Open the admin page</a></p>
+
+    <h2>Emails from us</h2>
+    <label class="check"><input type="checkbox" id="updates"> Email me when a new version of PromptBackup is out</label>
+    <p class="hint">You can untick it at any time.</p>
+    <p class="status" id="updates-status" role="status" aria-live="polite"></p>
+
+    <h2>Sign out or delete your account</h2>
+    <div class="actions">
+        <button class="button quiet" type="button" id="signout">Sign out</button>
+        <button class="text-button danger-text" type="button" id="delete">Delete my account</button>
+    </div>
+    <div class="confirm" id="confirm-delete" hidden>
+        <p><strong>Delete your account?</strong> This removes your account and email address from
+            promptbackups.com. PromptBackup on your PC keeps working, and your saved chats aren't affected.</p>
+        <div class="actions">
+            <button class="button danger" type="button" id="delete-yes">Delete my account</button>
+            <button class="button quiet" type="button" id="delete-no">Keep my account</button>
+        </div>
+        <p class="status" id="delete-status" role="status" aria-live="polite"></p>
+    </div>
+</div>
+
+<div id="deleted" hidden>
+    <p class="intro">We've removed your account and your email address. Thanks for using PromptBackup.</p>
+    <a class="back" href="/">Back to PromptBackup</a>
+</div>
+<noscript><p class="status error">Your account page needs JavaScript. Turn it on for this site, then reload the
+    page.</p></noscript>

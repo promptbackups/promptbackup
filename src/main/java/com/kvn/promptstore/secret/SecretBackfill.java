@@ -1,0 +1,53 @@
+package com.kvn.promptstore.secret;
+
+import com.kvn.promptstore.database.DatabaseStatus;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.dao.DataAccessException;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+/**
+ * Checks the chats saved before the "Keys and passwords" check existed, restored from a backup, or checked by an older
+ * {@link Secrets#VERSION}: batches for up to 3 seconds, then a pause, once the database is ready. When nothing is left,
+ * each run is one indexed query that finds no rows.
+ */
+@Component
+@ConditionalOnProperty(name = "promptstore.secrets.backfill", havingValue = "true", matchIfMissing = true)
+class SecretBackfill {
+
+    private static final Logger log = LoggerFactory.getLogger(SecretBackfill.class);
+    static final int BATCH = 200;
+    private static final long BUDGET_NANOS = 3_000_000_000L;
+
+    private final DatabaseStatus status;
+    private final SecretService secrets;
+
+    SecretBackfill(DatabaseStatus status, SecretService secrets) {
+        this.status = status;
+        this.secrets = secrets;
+    }
+
+    @Scheduled(initialDelayString = "${promptstore.secrets.backfill-initial-delay-ms:12000}",
+            fixedDelayString = "${promptstore.secrets.backfill-delay-ms:5000}")
+    void run() {
+        if (!status.ready()) {
+            return;
+        }
+        long start = System.nanoTime();
+        int read = 0;
+        try {
+            int batch;
+            do {
+                batch = secrets.indexPending(BATCH);
+                read += batch;
+            } while (batch == BATCH && System.nanoTime() - start < BUDGET_NANOS);
+        } catch (DataAccessException e) {
+            log.warn("Checking chats for keys and passwords paused, will retry: {}", e.getMostSpecificCause().getMessage());
+        }
+        if (read > 0) {
+            log.info("Checked {} chats for keys and passwords", read);
+        }
+    }
+}

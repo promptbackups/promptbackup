@@ -1,0 +1,187 @@
+# PromptBackup
+
+Automatic, verbatim backup of AI-chat prompts and responses (GitHub Copilot Chat, Claude Code) per project/workspace,
+stored in PostgreSQL with powerful search, curated notes in notebooks, and a web UI. Everything stays on your own
+computer. The Windows setup is at https://promptbackups.com.
+
+PromptBackup is free software under the [GNU General Public License, version 3 or later](LICENSE). Contributions are
+welcome ([CONTRIBUTING.md](CONTRIBUTING.md)); report security problems privately ([SECURITY.md](SECURITY.md)).
+
+- **UI** — http://localhost:18080 (search, filters, saved searches, a code library of every code block in the answers,
+  prompt templates (a prompt you reuse, with `{{fields}}` to fill in and copy; also a slash command in AI tools),
+  **Continue in new chat** (an answer's whole conversation, or the selected answers or notes, as one message to paste
+  into a new chat in any AI tool: pick the questions, shorten long answers, add your next message),
+  **Keys and passwords** (API keys, tokens, private keys and passwords pasted into your chats, found on this PC and
+  blanked out on request: the value becomes a note like `[OpenAI API key removed]`; or marked "not a secret", with Undo),
+  open/edit/delete, bulk delete, notebooks, save-to-notes,
+  **Export PDF** from any prompt/note dialog or **Export selected** for several items — uses the browser's
+  "Save as PDF", so formatting, emoji and any language come out exactly as in the app)
+- **MCP server** `prompt-backup` — streamable HTTP (stateless) at `http://localhost:18080/mcp`, and SSE at
+  `http://localhost:18080/sse` (+ `/mcp/message`)
+- **REST API** — `http://localhost:18080/api/...`; **Actuator** — `/actuator/health`, `/actuator/info`
+
+## Run
+
+Requirements: Java 21, Maven and a PostgreSQL 17 database. Without settings the app uses the database the Windows
+installer sets up (`127.0.0.1:18432`, database and user `promptbackup`).
+
+```bash
+# once: put the database settings in an untracked .env in the directory you start the app from (the project root)
+printf 'DB_URL=jdbc:postgresql://<host>:<port>/<database>\nDB_USERNAME=...\nDB_PASSWORD=...\n' > .env
+mvn spring-boot:run            # or: mvn package && java -jar target/prompt-store-<version>.war
+```
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` | `jdbc:postgresql://127.0.0.1:18432/promptbackup` / `promptbackup` / – | datasource (`.env` is read from the working directory) |
+| `PORT` | `18080` | HTTP port (8080 is taken on this machine) |
+| `SERVER_ADDRESS` | `127.0.0.1` | bind address — loopback only, the app has no authentication |
+| `PROMPTSTORE_ALLOWED_HOSTS` | `localhost,127.0.0.1,[::1],::1` | browser `Origin` / `Host` values accepted (others get 403) |
+| `UI_DIR` | `file:src/main/resources/static/` | UI served from source first, so edits show on refresh |
+
+Flyway creates/updates the schema on startup. `docker compose up -d` starts an optional isolated `postgres:16`
+(`promptbackup`/`promptbackup` on `127.0.0.1:5432`, override with `PROMPT_BACKUP_DB_PORT`).
+
+## Install on another PC (no Java, no database needed)
+
+`installer\build.ps1` builds **`PromptBackup-Setup-<version>.exe`**: one wizard that installs the app with its own
+Java runtime and its own PostgreSQL 17 as Windows services (http://localhost:18080, starts with Windows), connects
+Claude Code and GitHub Copilot (VS Code, IntelliJ) of the installing user, and ships the Chrome extension. Busy ports
+can be changed on a Ports page. Updates keep the data and the ports; uninstalling asks before deleting the data. See
+[installer](installer/README.md).
+
+## Run as a Windows service / save notes from the browser
+
+- **Windows service** — `powershell -ExecutionPolicy Bypass -File windows-service\install.ps1` (UAC prompt); starts at
+  boot, restarts on failure. See [windows-service](windows-service/README.md).
+- **Backups** — every night at 02:30 the app writes a gzip JSON export (all workspaces, notebooks, prompts, notes and
+  stored images/videos) to its `backups` folder. Nothing is deleted automatically: backups stay until you delete them
+  in **Backup & restore** (sidebar), which also backs up now, downloads an export, and restores a backup or an uploaded
+  export (a merge: nothing is deleted, duplicates are skipped).
+- **Database outages** — the app starts and keeps serving the UI while PostgreSQL is unreachable; the API and MCP
+  answer `503 Database unavailable`, the UI shows a banner, and migrations retry every 15 s until it is back.
+- **Chrome extension** — load `chrome-extension` unpacked: a **Save note** button on ChatGPT, Gemini, Claude.ai,
+  Copilot and Perplexity answers, plus right-click **Save selection to PromptBackup** on any page. A saved answer keeps
+  copies of its images, videos, charts and diagrams (stored in PromptBackup and shown inside the note) and lists its
+  sources. See [chrome-extension](chrome-extension/README.md).
+
+## Automatic backup — one-time setup
+
+`node integrations/install-backup-integrations.mjs` (after `mvn package`; it runs the app's
+`setup integrations` task) sets up Claude Code for every project (CLI, IntelliJ plugin,
+VS Code: user-level MCP server, `~/.claude/CLAUDE.md` instructions, pre-approved tools) and GitHub Copilot in VS Code
+and IntelliJ (MCP server + instructions): each answer is backed up with `backup_prompt`, plus "save this as a note"
+everywhere. Details: [integrations/claude-code](integrations/claude-code/README.md).
+
+## Automatic backup (MCP)
+
+| Client | Files | Guide |
+|--------|-------|-------|
+| Claude Code | `.mcp.json`, `CLAUDE.md`, `settings.json` (tool approvals) | [integrations/claude-code](integrations/claude-code/README.md) |
+| Copilot Chat (VS Code) | `.vscode/mcp.json`, `.github/copilot-instructions.md` | [integrations/copilot](integrations/copilot/README.md) |
+
+The instruction files tell the agent to call `backup_prompt` after every answer with the prompt and its full answer
+verbatim (identical exchanges are deduplicated per workspace), to save notes only when asked, and to use the search
+tools for recall. Eleven tools: `backup_prompt`, `search_prompts`, `get_prompt`, `list_workspaces`, `list_notebooks`,
+`save_note`, `search_notes`, `get_note`, `promote_prompt_to_note`, `star_prompt`, `search_code` (code blocks of earlier
+answers, exactly, so an agent can reuse them) — no delete tools (deleting is UI/API
+only). Every prompt template is also an MCP prompt, which AI tools offer as a slash command (Claude Code:
+`/mcp__prompt-backup__<name>`, e.g. `/mcp__prompt-backup__security-review src/App.java`); its `{{fields}}` are the
+prompt's arguments, and a field left out keeps its placeholder. `/sse` clients hear when the list changes; `/mcp`
+clients see changes when they next connect.
+Every client is set up with streamable HTTP (`"type": "http"`, `http://localhost:18080/mcp`; stateless, so connections
+survive app restarts); the setup also switches older SSE entries over. SSE (`/sse`) stays available only for clients
+without streamable HTTP.
+
+This repository already contains a root `.mcp.json` and `CLAUDE.md`, so Claude Code sessions here back themselves up.
+
+## Search
+
+| Mode | What it does |
+|------|--------------|
+| **Full-text** (default) | English stemming; weights prompt A, tags B, response C, model D. Plain words are prefix terms (`kaf boot` → `kaf:* & boot:*`); `"exact phrase"`, `-exclude` and `OR` switch to web-search syntax; `^literal` must appear verbatim (e.g. `^@Transactional`), `-^literal` must not. Queries with no searchable words (`++`, `the`) fall back to substring matching. Highlighted snippets via `ts_headline`. |
+| **Fuzzy** | Substring or `word_similarity ≥ 0.3` (typos: `kafak` finds `kafka`); prompt hits score ×1.2 |
+| **Exact** | Case-insensitive substring (`%` and `_` literal); prompt hits score 2, response-only 1 |
+| **Regex** | PostgreSQL POSIX regex, case-insensitive, validated first; scored like exact |
+
+Scope (`scope`/`field`): prompt + response / prompt / response. Filters: workspace, model, tags (all must match,
+`tags=a,b` or repeated `tag=`), date range (`from`/`to`, whole days inclusive). Sort: auto, relevance, newest, oldest.
+Snippets: `promptSnippet` / `responseSnippet` with `[[HL]]…[[/HL]]` markers (windows of 220 / 420 chars outside
+full-text). Page size 1–200.
+
+Example: `kafka retry "dead letter" -spring ^@Transactional`
+
+## REST API
+
+| Method | Path | Notes |
+|--------|------|-------|
+| GET | `/api/workspaces`, `/api/workspaces/{id}` | alphabetical, with `promptCount`, `noteCount`, `starredCount`, `path` |
+| POST / PUT / DELETE | `/api/workspaces[/{id}]` | `{name, description, path}` (name ≤255, unique ignoring case); delete cascades |
+| POST | `/api/prompts` | `{workspace or workspaceId, workspacePath, prompt, response, model, source, tags, conversationId, capturedAt}` → 201 `Backed up` / 200 `Already backed up` |
+| POST | `/api/prompts/bulk` | `{items:[…]}` — all validated first, atomic → `{received, created, duplicates, results}` |
+| GET | `/api/prompts` | `workspaceId, page, size` → Spring-Page JSON, newest first |
+| GET / PUT / DELETE | `/api/prompts/{id}` | PUT is partial (null = keep) |
+| POST | `/api/prompts/{id}/promote` | `{notebookId or notebook, title, tags, includePrompt}` → 201 note |
+| PUT / DELETE | `/api/prompts/{id}/star` | star (starring again keeps the first time) → `{id, starredAt}` / remove the star → 204; not an edit |
+| GET | `/api/prompts/{id}/related` | `limit` (1..20, default 5) → earlier answers to similar questions, most shared distinctive words first; the same conversation is left out |
+| GET | `/api/prompts/{id}/thread` | → `{kind, conversationId, position, total, items}`: the exchange's conversation (same `conversationId` in the workspace) or, without one, its session (same `source`, < 1 hour apart), in the order asked; `single` when alone |
+| POST | `/api/prompts/bulk-delete` | `{ids:[…]}` → `{deleted}` |
+| GET | `/api/prompts/search` | `q, mode, scope/field, sort, workspaceId, model, tags/tag, from, to, starred, page, size` → `{items, total, page, size, tookMs}` |
+| GET | `/api/prompts/facets` | `workspaceId` → models + tag counts (≤200) |
+| GET | `/api/code` | `q` (words or "phrases" that must all appear in the code, ignoring case; nothing else is special), `language` (a name or label: `py` = `python`), `workspaceId, starred, from, to, page, size` (≤100) → `{items, total, page, size, tookMs, languages, pending}`: the fenced code blocks of the answers, newest answer first; `languages` counts blocks per language without the language filter; `pending` = answers not read yet (saved before 1.7.0 or restored; read in the background); code over 20,000 characters is cut at a line end (`truncated`) |
+| GET | `/api/code/{id}` | → `{id, promptId, position, language, code, lines}`: the whole block, exactly as in the answer |
+| GET / POST | `/api/saved-searches` | sorted by name / `{name, view (prompts or notes), workspaceId, notebookId, q, mode, scope, sort, model, tags, from, to, starred}` → 201; values as in a search, dates `yyyy-MM-dd`; name ≤255, unique ignoring case (`409`); at most 200; a notes search keeps its notebook and drops scope, model and starred |
+| GET / POST | `/api/templates` | sorted by name / `{name, body}` → 201 `{id, name, command, body, fields: [{id, label}], createdAt, updatedAt}`: a prompt to reuse, kept verbatim; `{{field}}` = 1-40 letters, digits, spaces, `-` or `_` (spellings like `{{Target language}}` and `{{target-language}}` are one field, id `target_language`; `${{ x }}`, `{{{x}}}` and `{{a.b}}` stay text); `command` = the name in lowercase words joined by `-` (the slash command; unique, `409`); name ≤80, text ≤50,000 characters, ≤20 fields, at most 200 templates |
+| GET / PUT / DELETE | `/api/templates/{id}` | one template / `{name, body}` edits / delete → 204 |
+| GET | `/api/secrets` | `workspaceId` → `{items, total, answers, pending}`: keys, tokens and passwords found in the saved chats, newest chat first (at most 500): `{id, promptId, field (prompt or response), kind, label, replacement, hint, length, before, after, question, workspaceId, workspace, createdAt, model, source}`. Never the value itself: `hint` shows a few of its characters (first 4 and last 4 of a long one), `before`/`after` the text around it on its line and `question` the question's first line, every secret in them masked as `•••`. Found when a chat is saved or edited; `pending` = chats not checked yet (saved before 1.8.0 or restored; checked in the background). Values marked "not a secret" are left out |
+| GET | `/api/secrets/summary` | → `{count, answers, pending}` (the sidebar count) |
+| POST | `/api/secrets/redact` | `{ids}` (1-500) → `{removed, answers, skipped}`: each value becomes a note like `[OpenAI API key removed]`, the rest of the text stays byte for byte; each chat is changed as an edit. A finding whose text changed since it was checked is skipped and the chat checked again. Backup files made before keep the old text |
+| POST / DELETE | `/api/secrets/{id}/ignore` | "Not a secret": the value (by its SHA-256) is no longer listed in any chat → `{removed}` (in how many places it was found) / undo → `{restored}` |
+| PUT / DELETE | `/api/saved-searches/{id}` | `{name}` renames (the search stays as saved) / delete → 204. A saved search goes away with its workspace or notebook |
+| GET / POST | `/api/notebooks` | `?workspaceId` (with `noteCount`) / `{workspaceId or workspace, name}` |
+| GET / PUT / DELETE | `/api/notebooks/{id}` | rename keeps the workspace; delete cascades notes |
+| POST | `/api/notes` | `{notebookId or notebook (+ workspace/workspaceId), title, content, tags, sourcePromptId, sourcePrompt}` — blank title is derived |
+| GET / PUT / DELETE | `/api/notes/{id}` | PUT is partial; move with `notebookId` or `notebook` (+ `workspaceId`) |
+| POST | `/api/notes/bulk-delete` | `{ids:[…]}` → `{deleted}` |
+| GET | `/api/notes/search` | prompt-search params + `notebookId`, `notebook`; full-text OR substring over title/content/tags |
+| GET | `/api/notes/facets` | `workspaceId` → tag counts (≤100) |
+| POST | `/api/attachments` | raw image/video/audio body, its type as `Content-Type`, `?filename=&sourceUrl=` → 201 (200 if already stored) `{id, url, contentType, filename, size, sourceUrl, createdAt}`; `id` = SHA-256 of the bytes; ≤100 MB (`promptstore.attachments.max-bytes`), other types `415` |
+| GET | `/api/attachments/{id}[/{name}]` | the file (range requests for video), served sandboxed (`Content-Security-Policy: sandbox`, `nosniff`). Notes show it with `![alt](/api/attachments/{id}/{name})`; files no note or prompt mentions are deleted nightly at 03:15 once 24 h old |
+| GET | `/api/backup/export` | gzip JSON download (`promptbackup-export` v2: everything, attachments base64, saved searches; v1 files still import) |
+| POST | `/api/backup/import` | body = an export (`.json.gz` or `.json`) → merge restore `{workspacesCreated, notebooksCreated, promptsImported, promptsSkipped, notesImported, notesSkipped, attachmentsImported, attachmentsSkipped, savedSearchesImported, savedSearchesSkipped}`; a saved search whose name is taken is skipped |
+| POST | `/api/backup/run` | write a backup file now → 201 `{name, size, createdAt}` |
+| GET | `/api/backup/files`, `/api/backup/files/{name}` | backup folder, schedule, files (newest first) / download one |
+| POST | `/api/backup/files/{name}/restore` | merge restore from a backup file |
+
+Errors are RFC 9457 problem details (`400` invalid input/regex or text with a NUL character, `403` foreign origin/host,
+`404` missing, `409` duplicate, `413` attachment too large, `415` not an image/video/audio file, `503` database unavailable, `500` database error — details in the server log).
+
+## Develop and verify
+
+```bash
+powershell -ExecutionPolicy Bypass -File scripts\check-all.ps1   # everything below in one go, with a summary
+mvn test                                   # Testcontainers postgres:17-alpine — Docker must be running
+node scripts/test-markdown.js              # UI rendering helpers (snippet markers are HTML-safe)
+python scripts/test-roundtrip.py           # against a running instance (default http://localhost:18080)
+python scripts/test-workspace-notes.py
+python scripts/mcp-smoke-test.py           # /mcp and /sse handshakes, 8 tools, origin guard
+```
+
+The scripts create their own workspaces and delete them afterwards. Layout: `workspace`, `prompt`, `notebook`, `note`,
+`search` (query parser, SQL builder, snippets), `mcp` (tools + SSE server), `web` (errors, origin guard); schema in
+`src/main/resources/db/migration`; UI in `src/main/resources/static`.
+
+## License
+
+Copyright (C) 2026 The PromptBackup authors
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with this program ([LICENSE](LICENSE)). If
+not, see <https://www.gnu.org/licenses/>. The parts PromptBackup bundles keep their own licenses:
+[installer/THIRD-PARTY-NOTICES.txt](installer/THIRD-PARTY-NOTICES.txt).

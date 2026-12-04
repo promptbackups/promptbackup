@@ -1,0 +1,301 @@
+package com.kvn.promptstore.secret;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import com.kvn.promptstore.support.Text;
+
+/**
+ * Finds keys, tokens and passwords pasted into a chat, on this PC: the well-known shapes of API keys (OpenAI,
+ * Anthropic, AWS, GitHub, Google, Slack, Stripe...), private key blocks, login tokens, passwords in connection strings
+ * and {@code PASSWORD=...} / {@code "api_key": "..."} lines. It leaves alone what is plainly a placeholder or a
+ * documentation example ({@code your-api-key}, {@code ${DB_PASSWORD}}, {@code AKIA...EXAMPLE}) and its own
+ * {@code [... removed]} notes, so a value it blanked out is never found again.
+ *
+ * <p>Positions count UTF-16 code units, as Java and JavaScript do. Every pattern is bounded and possessive, so a text
+ * of any size is read in one pass. Change {@link #VERSION} whenever what it finds changes: the background job then
+ * checks every saved exchange again.
+ */
+public final class Secrets {
+
+    /** The detector's version: exchanges checked by an older one are checked again in the background. */
+    public static final short VERSION = 1;
+
+    /** How much text the list shows on each side of a value (code units). */
+    static final int AROUND = 50;
+
+    /** What stands in for another secret inside the text shown around a value. */
+    static final String MASK = "•••";
+
+    /** A value found in a text: its kind (see {@link #label}) and where it is ({@code end} exclusive). */
+    public record Finding(String kind, int start, int end) {
+    }
+
+    /** The text on each side of a value, on its line, other secrets masked; "…" where it was cut. */
+    public record Around(String before, String after) {
+    }
+
+    private static final Map<String, String> LABELS = Map.ofEntries(
+            Map.entry("private-key", "Private key"),
+            Map.entry("aws-access-key", "AWS access key"),
+            Map.entry("aws-secret-key", "AWS secret key"),
+            Map.entry("github-token", "GitHub token"),
+            Map.entry("gitlab-token", "GitLab token"),
+            Map.entry("anthropic-key", "Anthropic API key"),
+            Map.entry("openai-key", "OpenAI API key"),
+            Map.entry("google-api-key", "Google API key"),
+            Map.entry("slack-webhook", "Slack webhook"),
+            Map.entry("slack-token", "Slack token"),
+            Map.entry("stripe-key", "Stripe key"),
+            Map.entry("huggingface-token", "Hugging Face token"),
+            Map.entry("npm-token", "npm token"),
+            Map.entry("sendgrid-key", "SendGrid key"),
+            Map.entry("azure-key", "Azure storage key"),
+            Map.entry("jwt", "Login token (JWT)"),
+            Map.entry("bearer-token", "Bearer token"),
+            Map.entry("basic-auth", "Login (Basic auth)"),
+            Map.entry("api-key", "API key"),
+            Map.entry("connection-password", "Password in a connection string"),
+            Map.entry("password", "Password"),
+            Map.entry("secret", "Secret value"));
+
+    /** A pattern and which of its groups is the value (0 = all of it). */
+    private record Rule(String kind, Pattern pattern, int group) {
+    }
+
+    private static Rule rule(String kind, String regex, int group) {
+        return new Rule(kind, Pattern.compile(regex), group);
+    }
+
+    /** The names a line like {@code DB_PASSWORD=...} or {@code "client_secret": "..."} ends its key with. */
+    private static final String KEY_NAME =
+            "(password|passwd|pwd|secret|token|api_?key|apikey|access_?key|private_?key|auth_?key|client_?secret|secret_?key)";
+
+    /** In order: a value two rules find counts once, as the earlier (more specific) kind. */
+    private static final List<Rule> RULES = List.of(
+            rule("aws-access-key", "\\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}+(?![0-9A-Za-z])", 0),
+            rule("aws-secret-key", "(?i)\\baws_?secret_?access_?key[\"']?[ \\t]*[:=][ \\t]*[\"']?([A-Za-z0-9/+=]{40}+)"
+                    + "(?![A-Za-z0-9/+=])", 1),
+            rule("github-token", "\\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,255}+|github_pat_[A-Za-z0-9_]{60,255}+)"
+                    + "(?![A-Za-z0-9_])", 0),
+            rule("gitlab-token", "\\bglpat-[A-Za-z0-9_-]{20,64}+(?![A-Za-z0-9_-])", 0),
+            rule("anthropic-key", "\\bsk-ant-[A-Za-z0-9_-]{32,300}+(?![A-Za-z0-9_-])", 0),
+            rule("openai-key", "\\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,300}+(?![A-Za-z0-9_-])"
+                    + "|[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}(?![A-Za-z0-9]))", 0),
+            rule("google-api-key", "\\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])", 0),
+            rule("slack-webhook", "https://hooks\\.slack\\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]{20,300}+", 0),
+            rule("slack-token", "\\bxox[abposr]-[A-Za-z0-9-]{10,200}+(?![A-Za-z0-9-])", 0),
+            rule("stripe-key", "\\b(?:sk|rk)_live_[A-Za-z0-9]{16,200}+(?![A-Za-z0-9])", 0),
+            rule("huggingface-token", "\\bhf_[A-Za-z0-9]{30,100}+(?![A-Za-z0-9])", 0),
+            rule("npm-token", "\\bnpm_[A-Za-z0-9]{36}(?![A-Za-z0-9])", 0),
+            rule("sendgrid-key", "\\bSG\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])", 0),
+            rule("azure-key", "(?i)\\b(?:AccountKey|SharedAccessKey)=([A-Za-z0-9+/]{30,100}+={0,2})", 1),
+            rule("jwt", "\\beyJ[A-Za-z0-9_-]{10,2000}+\\.eyJ[A-Za-z0-9_-]{10,4000}+\\.[A-Za-z0-9_-]{10,2000}+", 0),
+            rule("bearer-token", "(?i)\\bauthorization:[ \\t]*bearer[ \\t]+([A-Za-z0-9._~+/=-]{20,500}+)", 1),
+            rule("basic-auth", "(?i)\\bauthorization:[ \\t]*basic[ \\t]+([A-Za-z0-9+/]{8,500}+={0,2})", 1),
+            rule("api-key", "\\bsk-[A-Za-z0-9]{32,200}+(?![A-Za-z0-9_-])", 0),
+            rule("connection-password", "(?i)\\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\\+srv)?|rediss?|amqps?|mssql"
+                    + "|sqlserver|s?ftp|smtps?|https?|ldaps?)://[^\\s:/@'\"<>]{1,100}+:([^\\s@/'\"<>]{1,200}+)@", 1),
+            rule("connection-password", "(?i)[?&;](?:password|pwd|pass)=([^&\\s;'\"<>]{4,200}+)", 1),
+            // KEY=value on a line of its own (.env, shell, YAML): the key's name ends with a secret's name
+            rule("password|secret", "(?im)^[ \\t]*(?:export[ \\t]+|set[ \\t]+|\\$env:)?[A-Za-z0-9_.-]*?" + KEY_NAME
+                    + "\\d*[ \\t]*[=:][ \\t]*([\"']?)([^\\s\"'`#]{8,200}+)\\2[ \\t]*(?:#.*)?$", 3),
+            // "key": "value" or key = 'value' anywhere (JSON, code)
+            rule("password|secret", "(?i)" + KEY_NAME + "\\d*[\"']?[ \\t]*(?:=|:|=>|:=)[ \\t]*([\"'])([^\"'\\s]{8,200}+)\\2",
+                    3));
+
+    private static final Pattern PRIVATE_KEY_HEADER =
+            Pattern.compile("-----BEGIN ((?:[A-Z0-9]+ )*)PRIVATE KEY( BLOCK)?-----");
+    private static final int PRIVATE_KEY_MAX = 20_000;
+
+    /** Words and marks that make a value a placeholder or a documentation example, not someone's real secret. */
+    private static final Pattern PLACEHOLDER = Pattern.compile(
+            "(?i)example|your|placeholder|dummy|sample|redacted|removed|changeme|change_me|xxxx|\\*\\*\\*|\\.\\.\\.|…"
+                    + "|<|>|\\$\\{|\\{\\{|_here|-here");
+
+    /** The well-known example token of jwt.io, in many tutorials. */
+    private static final String JWT_IO_EXAMPLE = "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIi";
+
+    private static final Set<String> PLACEHOLDER_PASSWORDS =
+            Set.of("password", "pass", "passwd", "pwd", "pw", "secret", "changeme", "mypassword", "yourpassword");
+
+    private Secrets() {
+    }
+
+    /** Every secret in the text, in the order they appear; never two for the same characters. */
+    public static List<Finding> find(String text) {
+        if (text == null || text.length() < 8) {
+            return List.of();
+        }
+        List<Finding> found = new ArrayList<>(privateKeys(text));
+        for (Rule rule : RULES) {
+            Matcher m = rule.pattern().matcher(text);
+            while (m.find()) {
+                int start = m.start(rule.group());
+                int end = m.end(rule.group());
+                String value = text.substring(start, end);
+                String kind = rule.kind().equals("password|secret")
+                        ? (m.group(1).toLowerCase(Locale.ROOT).matches(".*(pass|pwd).*") ? "password" : "secret")
+                        : rule.kind();
+                if (looksReal(kind, value) && found.stream().noneMatch(f -> f.start() < end && start < f.end())) {
+                    found.add(new Finding(kind, start, end));
+                }
+            }
+        }
+        found.sort(Comparator.comparingInt(Finding::start));
+        return Collections.unmodifiableList(found);
+    }
+
+    /** {@code -----BEGIN ... PRIVATE KEY-----} blocks with a real body, read in one pass over the text. */
+    private static List<Finding> privateKeys(String text) {
+        if (!text.contains("PRIVATE KEY-----")) {
+            return List.of();
+        }
+        List<Integer> ends = new ArrayList<>();
+        for (int at = text.indexOf("-----END "); at >= 0; at = text.indexOf("-----END ", at + 1)) {
+            ends.add(at);
+        }
+        List<Finding> found = new ArrayList<>();
+        Matcher header = PRIVATE_KEY_HEADER.matcher(text);
+        int from = 0;
+        while (from < text.length() && header.find(from)) {
+            int bodyStart = header.end();
+            from = bodyStart;
+            String endMarker = "-----END " + header.group(1) + "PRIVATE KEY" + (header.group(2) == null ? "" : " BLOCK")
+                    + "-----";
+            int i = Collections.binarySearch(ends, bodyStart);
+            int next = i >= 0 ? i : -i - 1;
+            if (next >= ends.size()) {
+                break;
+            }
+            int endAt = ends.get(next);
+            String body = text.substring(bodyStart, endAt);
+            if (endAt - bodyStart <= PRIVATE_KEY_MAX && text.startsWith(endMarker, endAt)
+                    && body.replaceAll("[^A-Za-z0-9+/=]", "").length() >= 64 && !PLACEHOLDER.matcher(body).find()) {
+                found.add(new Finding("private-key", header.start(), endAt + endMarker.length()));
+                from = endAt + endMarker.length();
+            }
+        }
+        return found;
+    }
+
+    private static boolean looksReal(String kind, String value) {
+        if (PLACEHOLDER.matcher(value).find() || value.contains(JWT_IO_EXAMPLE)
+                || value.chars().distinct().count() < 5) {
+            return false;
+        }
+        boolean typed = kind.equals("password") || kind.equals("secret") || kind.equals("connection-password");
+        if (!typed) {
+            return true;
+        }
+        if ("$%<[{(@*/~.".indexOf(value.charAt(0)) >= 0 || value.matches("[A-Za-z]:\\\\.*") || value.contains("://")
+                || PLACEHOLDER_PASSWORDS.contains(value.toLowerCase(Locale.ROOT))) {
+            return false;
+        }
+        if (kind.equals("connection-password")) {
+            return true;
+        }
+        if (value.chars().allMatch(Character::isDigit)) {
+            return false;
+        }
+        boolean letter = value.chars().anyMatch(Character::isLetter);
+        boolean other = value.chars().anyMatch(c -> !Character.isLetter(c));
+        return value.length() >= 20 || (letter && other);
+    }
+
+    /** What the check calls this kind of secret, in plain words. */
+    public static String label(String kind) {
+        return LABELS.getOrDefault(kind, "Secret value");
+    }
+
+    /** The note a blanked-out value becomes, e.g. {@code [OpenAI API key removed]}; never found again. */
+    public static String replacement(String kind) {
+        return switch (kind) {
+            case "password", "connection-password" -> "[password removed]";
+            case "secret" -> "[secret removed]";
+            case "basic-auth" -> "[login removed]";
+            default -> "[" + label(kind) + " removed]";
+        };
+    }
+
+    /**
+     * A few characters to tell values apart, never the value: the first 4 and last 4 of a long one, the first 2 of a
+     * short one, nothing of one under 8 characters. A private key shows its type.
+     */
+    public static String hint(String kind, String value) {
+        if (kind.equals("private-key")) {
+            Matcher m = PRIVATE_KEY_HEADER.matcher(value);
+            String type = m.lookingAt() ? m.group(1).trim() : "";
+            return type.isEmpty() ? "Private key" : type + " private key";
+        }
+        int length = value.codePointCount(0, value.length());
+        if (length >= 16) {
+            return firstCodePoints(value, 4) + "…" + lastCodePoints(value, 4);
+        }
+        return length >= 8 ? firstCodePoints(value, 2) + "…" : "…";
+    }
+
+    private static String firstCodePoints(String s, int n) {
+        return s.substring(0, s.offsetByCodePoints(0, n));
+    }
+
+    private static String lastCodePoints(String s, int n) {
+        return s.substring(s.offsetByCodePoints(s.length(), -n));
+    }
+
+    /** SHA-256 of the value, to remember "not a secret" without keeping the value. */
+    public static String fingerprint(String value) {
+        return Text.sha256(value);
+    }
+
+    /** The text around {@code f} on its line (at most {@link #AROUND} code units a side), other secrets masked. */
+    public static Around around(String text, List<Finding> all, Finding f) {
+        int lineStart = f.start() == 0 ? 0 : text.lastIndexOf('\n', f.start() - 1) + 1;
+        int from = Math.max(lineStart, f.start() - AROUND);
+        if (from > lineStart && Character.isLowSurrogate(text.charAt(from))) {
+            from++;
+        }
+        int lineEnd = text.indexOf('\n', f.end());
+        if (lineEnd < 0) {
+            lineEnd = text.length();
+        }
+        int to = Math.min(lineEnd, f.end() + AROUND);
+        if (to < lineEnd && Character.isLowSurrogate(text.charAt(to))) {
+            to--;
+        }
+        String before = (from > lineStart ? "…" : "") + masked(text, all, f, from, f.start());
+        String after = masked(text, all, f, f.end(), to);
+        if (to == lineEnd && after.endsWith("\r")) {
+            after = after.substring(0, after.length() - 1);
+        }
+        return new Around(before, to < lineEnd ? after + "…" : after);
+    }
+
+    /** {@code text} from {@code from} to {@code to} with every finding in it masked. */
+    static String masked(String text, List<Finding> all, int from, int to) {
+        return masked(text, all, null, from, to);
+    }
+
+    private static String masked(String text, List<Finding> all, Finding self, int from, int to) {
+        StringBuilder b = new StringBuilder();
+        int at = from;
+        for (Finding g : all) {
+            if (g.equals(self) || g.end() <= at || g.start() >= to) {
+                continue;
+            }
+            b.append(text, at, Math.max(at, g.start()));
+            b.append(MASK);
+            at = Math.min(g.end(), to);
+        }
+        if (at < to) {
+            b.append(text, at, to);
+        }
+        return b.toString();
+    }
+}

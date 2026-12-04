@@ -1,0 +1,154 @@
+package com.kvn.promptstore.workspace;
+
+import java.util.List;
+import java.util.Optional;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import com.kvn.promptstore.support.AdvisoryLocks;
+import com.kvn.promptstore.web.BadRequestException;
+import com.kvn.promptstore.web.ConflictException;
+import com.kvn.promptstore.web.NotFoundException;
+
+/**
+ * Workspace names are trimmed, at most 255 characters (rejected, never truncated) and unique case-insensitively
+ * ("Prompt-Store" == "prompt-store"). Unnamed backups land in the {@value #DEFAULT_NAME} workspace.
+ */
+@Service
+public class WorkspaceService {
+
+    public static final String DEFAULT_NAME = "default";
+    public static final int MAX_NAME = 255;
+
+    private final WorkspaceRepository repository;
+    private final AdvisoryLocks locks;
+
+    WorkspaceService(WorkspaceRepository repository, AdvisoryLocks locks) {
+        this.repository = repository;
+        this.locks = locks;
+    }
+
+    public List<Workspace> list() {
+        return repository.findAll();
+    }
+
+    public Workspace get(long id) {
+        return repository.findById(id).orElseThrow(() -> new NotFoundException("Workspace #" + id + " doesn't exist; it may have been deleted"));
+    }
+
+    public Optional<Workspace> findById(long id) {
+        return repository.findById(id);
+    }
+
+    /**
+     * The advisory-lock key {@link #resolve} takes for this id or name. Names are lowered by PostgreSQL, exactly like
+     * the {@code lower(name)} unique index, so names the database treats as equal always share one lock.
+     */
+    public String lockKey(Long id, String name) {
+        if (id != null) {
+            return "workspace:id:" + id;
+        }
+        String clean = name == null || name.isBlank() ? DEFAULT_NAME : requireName(name);
+        return locks.lowerKey("workspace:name:", clean);
+    }
+
+    public Optional<Workspace> findByName(String name) {
+        return name == null || name.isBlank() ? Optional.empty() : repository.findByName(name.strip());
+    }
+
+    /** Returns the workspace with this name, creating it on first use (used by automatic backups). */
+    @Transactional
+    public Workspace findOrCreate(String name) {
+        return resolve(null, name, null);
+    }
+
+    /**
+     * Resolves by id when given, otherwise by trimmed case-insensitive name (default {@value #DEFAULT_NAME}),
+     * auto-creating it under an advisory lock. A non-blank {@code path} fills a workspace that has none.
+     */
+    @Transactional
+    public Workspace resolve(Long id, String name, String path) {
+        String cleanPath = path == null || path.isBlank() ? null : path.strip();
+        locks.lock(lockKey(id, name));
+        if (id != null) {
+            return fillPath(get(id), cleanPath);
+        }
+        String clean = name == null || name.isBlank() ? DEFAULT_NAME : requireName(name);
+        Optional<Workspace> existing = repository.findByName(clean);
+        if (existing.isPresent()) {
+            return fillPath(existing.get(), cleanPath);
+        }
+        // A writer that skipped the advisory lock may create the same name concurrently: the insert then waits for
+        // it and does nothing, and the re-read (a new statement) sees the committed row.
+        return repository.insertIfAbsent(clean, cleanPath).map(this::get)
+                .or(() -> repository.findByName(clean).map(ws -> fillPath(ws, cleanPath)))
+                .orElseThrow(() -> new IllegalStateException("workspace '" + clean + "' vanished during creation"));
+    }
+
+    @Transactional
+    public Workspace create(String name, String description, String path) {
+        String clean = requireName(name);
+        locks.lock(lockKey(null, clean));
+        if (repository.findByName(clean).isPresent()) {
+            throw alreadyExists(clean);
+        }
+        try {
+            return get(repository.insert(clean, blankToNull(description), blankToNull(path)));
+        } catch (DuplicateKeyException e) {
+            throw alreadyExists(clean);
+        }
+    }
+
+    @Transactional
+    public Workspace update(long id, String name, String description, String path) {
+        String clean = requireName(name);
+        locks.lock(lockKey(id, null));
+        locks.lock(lockKey(null, clean));
+        get(id);
+        if (repository.findByName(clean).filter(other -> other.id() != id).isPresent()) {
+            throw alreadyExists(clean);
+        }
+        try {
+            // path: null keeps the current one, blank clears it
+            repository.update(id, clean, blankToNull(description), path == null ? null : path.strip());
+        } catch (DuplicateKeyException e) {
+            throw alreadyExists(clean);
+        }
+        return get(id);
+    }
+
+    @Transactional
+    public void delete(long id) {
+        if (repository.delete(id) == 0) {
+            throw new NotFoundException("Workspace #" + id + " doesn't exist; it may have been deleted");
+        }
+    }
+
+    private Workspace fillPath(Workspace ws, String path) {
+        if (path != null && (ws.path() == null || ws.path().isBlank())) {
+            repository.fillPathIfMissing(ws.id(), path);
+            return get(ws.id());
+        }
+        return ws;
+    }
+
+    private static ConflictException alreadyExists(String name) {
+        return new ConflictException("Workspace \"" + name + "\" already exists");
+    }
+
+    /** Trimmed, non-blank, at most 255 characters — rejected (never truncated) otherwise. */
+    public static String requireName(String name) {
+        if (name == null || name.isBlank()) {
+            throw new BadRequestException("The workspace needs a name");
+        }
+        String clean = name.strip();
+        if (clean.length() > MAX_NAME) {
+            throw new BadRequestException("The workspace name is too long: use at most " + MAX_NAME + " characters");
+        }
+        return clean;
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s.strip();
+    }
+}

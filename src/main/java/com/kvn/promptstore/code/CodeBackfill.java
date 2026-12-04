@@ -1,0 +1,53 @@
+package com.kvn.promptstore.code;
+
+import com.kvn.promptstore.database.DatabaseStatus;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.dao.DataAccessException;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+/**
+ * Reads the code blocks of answers saved before the code library existed, restored from a backup, or read by an older
+ * {@link CodeBlocks#VERSION}: batches for up to 3 seconds, then a pause, once the database is ready. When nothing is
+ * left, each run is one indexed query that finds no rows.
+ */
+@Component
+@ConditionalOnProperty(name = "promptstore.code.backfill", havingValue = "true", matchIfMissing = true)
+class CodeBackfill {
+
+    private static final Logger log = LoggerFactory.getLogger(CodeBackfill.class);
+    static final int BATCH = 200;
+    private static final long BUDGET_NANOS = 3_000_000_000L;
+
+    private final DatabaseStatus status;
+    private final CodeService code;
+
+    CodeBackfill(DatabaseStatus status, CodeService code) {
+        this.status = status;
+        this.code = code;
+    }
+
+    @Scheduled(initialDelayString = "${promptstore.code.backfill-initial-delay-ms:10000}",
+            fixedDelayString = "${promptstore.code.backfill-delay-ms:5000}")
+    void run() {
+        if (!status.ready()) {
+            return;
+        }
+        long start = System.nanoTime();
+        int read = 0;
+        try {
+            int batch;
+            do {
+                batch = code.indexPending(BATCH);
+                read += batch;
+            } while (batch == BATCH && System.nanoTime() - start < BUDGET_NANOS);
+        } catch (DataAccessException e) {
+            log.warn("Reading answers for the code library paused, will retry: {}", e.getMostSpecificCause().getMessage());
+        }
+        if (read > 0) {
+            log.info("Read {} answers for the code library", read);
+        }
+    }
+}

@@ -1,0 +1,256 @@
+package com.kvn.promptstore.secret;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.List;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import com.kvn.promptstore.support.Text;
+
+/**
+ * Keys and passwords pasted into a chat: what the check finds (and exactly where), what it leaves alone (placeholders,
+ * documentation examples, its own "removed" notes), and how much of a value it ever shows.
+ */
+class SecretsTest {
+
+    private static final String MIXED = "q7Lm2Xv9Rt4Kp8Hz3Nw6Bc1Fy5Jd0Gs";
+    private static final String UPPER = "Q7LM2XV9RT4KP8HZ3NW6BC1FY5JD0GS";
+    private static final String HEX = "3f9a0c7e1b5d8246";
+
+    /**
+     * A made-up value of the given length from {@code pool}: the same characters every run and never a real key, so
+     * this file holds nothing that looks like a leaked key to a scanner.
+     */
+    static String made(String pool, int length) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; b.length() < length; i++) {
+            b.append(pool.charAt((i * 7 + 3) % pool.length()));
+        }
+        return b.toString();
+    }
+
+    static String made(int length) {
+        return made(MIXED, length);
+    }
+
+    private static String privateKey() {
+        StringBuilder b = new StringBuilder("-----BEGIN RSA PRIVATE KEY-----\n");
+        for (int i = 0; i < 5; i++) {
+            b.append(made(64)).append('\n');
+        }
+        return b.append("-----END RSA PRIVATE KEY-----").toString();
+    }
+
+    /** kind, a text, the value in it that must be found. */
+    static Stream<Arguments> secrets() {
+        String aws = "AKIA" + made(UPPER, 16);
+        String awsSecret = made(40);
+        String github = "ghp_" + made(36);
+        String githubPat = "github_pat_" + made(82);
+        String gitlab = "glpat-" + made(20);
+        String anthropic = "sk-ant-api03-" + made(93);
+        String openai = "sk-proj-" + made(100);
+        String google = "AIza" + made(35);
+        String slack = "xoxb-1234567890-" + made(24);
+        String webhook = "https://hooks.slack.com/services/T" + made(UPPER, 8) + "/B" + made(UPPER, 10) + "/" + made(24);
+        String stripe = "sk_live_" + made(24);
+        String hugging = "hf_" + made(34);
+        String npm = "npm_" + made(36);
+        String sendgrid = "SG." + made(22) + "." + made(43);
+        String jwt = "eyJ" + made(20) + ".eyJ" + made(30) + "." + made(43);
+        String bearer = made(40);
+        String basic = made(24) + "==";
+        String azure = made(86) + "==";
+        String generic = "sk-" + made(HEX, 32);
+        String dbPassword = "Tr0ub4dor-" + made(8);
+        String jdbcPassword = made(12);
+        String envPassword = "Qz7" + made(9);
+        String yamlPassword = made(12);
+        String jsonSecret = made(24);
+        String envToken = made(20);
+        String key = privateKey();
+        return Stream.of(
+                Arguments.of("aws-access-key", "aws configure set aws_access_key_id " + aws, aws),
+                Arguments.of("aws-secret-key", "aws_secret_access_key = " + awsSecret, awsSecret),
+                Arguments.of("github-token", "git clone https://" + github + "@github.com/me/app.git", github),
+                Arguments.of("github-token", "token: " + githubPat, githubPat),
+                Arguments.of("gitlab-token", "use " + gitlab + " for the registry", gitlab),
+                Arguments.of("anthropic-key", "export ANTHROPIC_API_KEY=" + anthropic, anthropic),
+                Arguments.of("openai-key", "OPENAI_API_KEY=\"" + openai + "\"", openai),
+                Arguments.of("google-api-key", "maps?key=" + google + "&q=x", google),
+                Arguments.of("slack-token", "SLACK_BOT=" + slack, slack),
+                Arguments.of("slack-webhook", "curl -X POST " + webhook + " -d '{}'", webhook),
+                Arguments.of("stripe-key", "Stripe.apiKey = \"" + stripe + "\";", stripe),
+                Arguments.of("huggingface-token", "login(" + hugging + ")", hugging),
+                Arguments.of("npm-token", "//registry.npmjs.org/:_authToken=" + npm, npm),
+                Arguments.of("sendgrid-key", "key " + sendgrid, sendgrid),
+                Arguments.of("jwt", "cookie session=" + jwt + "; Path=/", jwt),
+                Arguments.of("bearer-token", "curl -H \"Authorization: Bearer " + bearer + "\" https://api.internal/v1", bearer),
+                Arguments.of("basic-auth", "Authorization: Basic " + basic, basic),
+                Arguments.of("azure-key", "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=" + azure
+                        + ";EndpointSuffix=core.windows.net", azure),
+                Arguments.of("private-key", "My key:\n" + key + "\nthanks", key),
+                Arguments.of("api-key", "Send the key " + generic + " in the header", generic),
+                Arguments.of("connection-password", "DATABASE_URL=postgres://app:" + dbPassword + "@db.internal:5432/app",
+                        dbPassword),
+                Arguments.of("connection-password", "jdbc:postgresql://db:5432/app?user=app&password=" + jdbcPassword,
+                        jdbcPassword),
+                Arguments.of("password", "MYSQL_ROOT_PASSWORD=" + envPassword, envPassword),
+                Arguments.of("password", "db:\n  password: " + yamlPassword + "\n  port: 5432", yamlPassword),
+                Arguments.of("secret", "{\"client_secret\": \"" + jsonSecret + "\"}", jsonSecret),
+                Arguments.of("secret", "GITHUB_TOKEN=" + envToken, envToken));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("secrets")
+    void findsTheValueExactlyWhereItIs(String kind, String text, String value) {
+        List<Secrets.Finding> found = Secrets.find(text);
+        assertThat(found).hasSize(1);
+        Secrets.Finding f = found.getFirst();
+        assertThat(f.kind()).isEqualTo(kind);
+        assertThat(text.substring(f.start(), f.end())).isEqualTo(value);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("secrets")
+    void itsOwnRemovedNoteIsNeverFoundAgain(String kind, String text, String value) {
+        String blanked = text.replace(value, Secrets.replacement(kind));
+        assertThat(Secrets.find(blanked)).isEmpty();
+        assertThat(Secrets.replacement(kind)).startsWith("[").endsWith(" removed]");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "OPENAI_API_KEY=sk-proj-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "OPENAI_API_KEY=your-api-key-here",
+            "OPENAI_API_KEY=sk-...",
+            "DB_PASSWORD=${DB_PASSWORD}",
+            "DB_PASSWORD=$(cat /run/secrets/db)",
+            "password: <your password>",
+            "api_key = \"YOUR_API_KEY\"",
+            "AWS key AKIAIOSFODNN7EXAMPLE",
+            "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "postgres://user:password@localhost:5432/db",
+            "postgres://app:${PGPASSWORD}@db/app",
+            "mongodb://admin:<password>@cluster0.mongodb.net",
+            "TOKENIZER=cl100k_base",
+            "MAX_TOKENS=100000000",
+            "PASSWORD_RESET_URL=https://app.internal/reset",
+            "PWD=/home/me/projects/app",
+            "token = \"Bearer \" + jwt",
+            "password = os.environ[\"DB_PASSWORD\"]",
+            "\"password\": \"required\"",
+            "api_key = \"string\"",
+            "SECRET_KEY=aaaaaaaaaaaaaaaaaaaaaaaa",
+            "Authorization: Bearer $TOKEN",
+            "Authorization: Bearer <token>",
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ"
+                    + ".SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+            "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC...\n-----END PRIVATE KEY-----",
+            "pip install scikit-learn  # sk-learn",
+            "the task-sk-12 is done",
+            "DB_PASSWORD=[password removed]",
+            "No secrets here, only words and code: `let total = items.length;`"})
+    void leavesPlaceholdersExamplesAndOrdinaryTextAlone(String text) {
+        assertThat(Secrets.find(text)).isEmpty();
+    }
+
+    @Test
+    void aValueFoundByTwoRulesCountsOnceAsTheMostSpecificKind() {
+        String openai = "sk-proj-" + made(100);
+        List<Secrets.Finding> found = Secrets.find("export OPENAI_API_KEY=" + openai);
+        assertThat(found).extracting(Secrets.Finding::kind).containsExactly("openai-key");
+    }
+
+    @Test
+    void findsEverySecretInTheOrderTheyAppear() {
+        String github = "ghp_" + made(36);
+        String password = "Qz7" + made(9);
+        String text = "DB_PASSWORD=" + password + "\nand later " + github + " too, and " + github + " again";
+        List<Secrets.Finding> found = Secrets.find(text);
+        assertThat(found).extracting(Secrets.Finding::kind).containsExactly("password", "github-token", "github-token");
+        assertThat(found).extracting(f -> text.substring(f.start(), f.end())).containsExactly(password, github, github);
+    }
+
+    @Test
+    void positionsCountAsJavaScriptDoes() {
+        String github = "ghp_" + made(36);
+        String text = "🙂 é 漢字 " + github;
+        Secrets.Finding f = Secrets.find(text).getFirst();
+        assertThat(f.start()).isEqualTo(text.indexOf(github)); // UTF-16 code units: the emoji counts 2
+        assertThat(text.substring(f.start(), f.end())).isEqualTo(github);
+    }
+
+    @Test
+    void theHintShowsAFewCharactersNeverTheValue() {
+        String openai = "sk-proj-" + made(100);
+        assertThat(Secrets.hint("openai-key", openai)).isEqualTo("sk-p…" + openai.substring(openai.length() - 4));
+        assertThat(Secrets.hint("password", "Qz7abc9x1")).isEqualTo("Qz…");
+        assertThat(Secrets.hint("connection-password", "s3cr3t")).isEqualTo("…");
+        assertThat(Secrets.hint("private-key", privateKey())).isEqualTo("RSA private key");
+        assertThat(Secrets.hint("private-key", "-----BEGIN PRIVATE KEY-----\n" + made(64) + "\n-----END PRIVATE KEY-----"))
+                .isEqualTo("Private key");
+    }
+
+    @Test
+    void theFingerprintIsTheSha256OfTheValue() {
+        assertThat(Secrets.fingerprint("abc")).isEqualTo(Text.sha256("abc"))
+                .isEqualTo("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    @Test
+    void everyKindHasAPlainLabel() {
+        secrets().map(a -> (String) a.get()[0]).distinct().forEach(kind ->
+                assertThat(Secrets.label(kind)).isNotBlank().doesNotContain("-"));
+        assertThat(Secrets.label("openai-key")).isEqualTo("OpenAI API key");
+        assertThat(Secrets.label("connection-password")).isEqualTo("Password in a connection string");
+    }
+
+    @Test
+    void theTextAroundAValueStaysOnItsLineWithOtherSecretsMasked() {
+        String github = "ghp_" + made(36);
+        String other = "glpat-" + made(20);
+        String text = "first line\nclone with " + github + " or " + other + " today\nnext line";
+        List<Secrets.Finding> found = Secrets.find(text);
+        Secrets.Around around = Secrets.around(text, found, found.getFirst());
+        assertThat(around.before()).isEqualTo("clone with ");
+        assertThat(around.after()).isEqualTo(" or ••• today");
+
+        String longLine = "x".repeat(200) + " " + github + " " + "y".repeat(200);
+        Secrets.Finding f = Secrets.find(longLine).getFirst();
+        Secrets.Around cut = Secrets.around(longLine, List.of(f), f);
+        assertThat(cut.before()).isEqualTo("…" + "x".repeat(Secrets.AROUND - 1) + " ");
+        assertThat(cut.after()).isEqualTo(" " + "y".repeat(Secrets.AROUND - 1) + "…");
+        // glued to other letters it is part of a longer word, not a token
+        assertThat(Secrets.find("x" + github)).isEmpty();
+    }
+
+    @Test
+    void theTextAroundNeverSplitsACharacter() {
+        String github = "ghp_" + made(36);
+        // 50 emoji are 100 code units: with the space, the window would start in the middle of one
+        String text = "🙂".repeat(Secrets.AROUND) + " " + github;
+        Secrets.Finding f = Secrets.find(text).getFirst();
+        String before = Secrets.around(text, List.of(f), f).before();
+        assertThat(before.codePoints().noneMatch(c -> c >= 0xD800 && c <= 0xDFFF)).isTrue();
+        assertThat(before).startsWith("…🙂").endsWith("🙂 ");
+    }
+
+    @Test
+    void largeTextsAreCheckedQuickly() {
+        String hostile = ("-----BEGIN RSA PRIVATE KEY-----\n" + made(60) + "\n").repeat(2_000)
+                + ("PASSWORD=" + "a1".repeat(150) + " \n").repeat(3_000)
+                + "eyJ".repeat(100_000) + " "
+                + ("sk-" + "x".repeat(300) + " ").repeat(1_000)
+                + ("postgres://u:" + "p".repeat(300) + " ").repeat(1_000);
+        long start = System.nanoTime();
+        Secrets.find(hostile);
+        long millis = (System.nanoTime() - start) / 1_000_000;
+        assertThat(hostile.length()).isGreaterThan(1_500_000);
+        assertThat(millis).as("checking %,d characters", hostile.length()).isLessThan(3_000);
+    }
+}

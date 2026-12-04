@@ -1,0 +1,102 @@
+package com.kvn.promptstore;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.Map;
+import java.util.TreeMap;
+import javax.sql.DataSource;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/**
+ * Updating PromptBackup keeps every conversation: a database written by 1.3.0 (schema V6, what that setup created and
+ * what the setup keeps in %ProgramData%\PromptBackup) migrates to the newest schema with every workspace, notebook,
+ * note, prompt and attachment unchanged, byte for byte. The new columns start empty (nothing starred) and the old rows
+ * take part in what's new: imported chats become threads, and stars and related answers work on them.
+ */
+class UpgradeKeepsDataTest extends ApiTestSupport {
+
+    /** The last schema version 1.3.0 shipped. */
+    private static final String RELEASED_1_3 = "6";
+
+    /** Every column a 1.3.0 database has, per table: what an update must not change. */
+    private static final Map<String, String> OLD_COLUMNS = Map.of(
+            "workspace", "select id, name, description, path, created_at from workspace",
+            "notebook", "select id, workspace_id, name, created_at from notebook",
+            "note", """
+                    select id, workspace_id, notebook_id, title, content, tags, source, model, source_prompt_id,
+                           source_prompt, created_at, updated_at, auto_tags, tagged_version from note""",
+            "prompt_entry", """
+                    select id, workspace_id, prompt, response, model, source, conversation_id, tags, content_hash,
+                           created_at, updated_at, auto_tags, tagged_version from prompt_entry""",
+            "attachment", "select sha256, content_type, filename, size_bytes, source_url, data, created_at from attachment");
+
+    @Autowired
+    PostgreSQLContainer postgres;
+
+    private DataSource freshDatabase(String name) {
+        jdbc.sql("DROP DATABASE IF EXISTS " + name).update();
+        jdbc.sql("CREATE DATABASE " + name).update();
+        String url = postgres.getJdbcUrl().replaceFirst("/[^/?]+(\\?|$)", "/" + name + "$1");
+        return new DriverManagerDataSource(url, postgres.getUsername(), postgres.getPassword());
+    }
+
+    private static Map<String, String> fingerprints(JdbcClient db) {
+        Map<String, String> out = new TreeMap<>();
+        OLD_COLUMNS.forEach((table, select) -> out.put(table, db.sql("""
+                select count(*) || ' rows, md5 ' || md5(coalesce(string_agg(t::text, '|' order by t::text), ''))
+                from (%s) t""".formatted(select)).query(String.class).single()));
+        return out;
+    }
+
+    @Test
+    void aDatabaseWrittenBy13KeepsEveryRowByteForByteWhenUpdated() {
+        DataSource ds = freshDatabase("upgrade13");
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(RELEASED_1_3).load().migrate();
+        JdbcClient db = JdbcClient.create(ds);
+        long ws = db.sql("insert into workspace(name, description, path) values ('prompt-store', 'mine', 'C:/code/ps') returning id")
+                .query(Long.class).single();
+        long nb = db.sql("insert into notebook(workspace_id, name) values (?, 'Kafka') returning id").param(ws)
+                .query(Long.class).single();
+        long first = db.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, model, source, conversation_id, tags, content_hash,
+                                         created_at, updated_at, auto_tags, tagged_version)
+                values (?, 'How do I retry a Kafka consumer?', '  Use a retry topic.\r\n```java\r\nint x = 1;\r\n```\r\n  ',
+                        'gpt-5.1', 'chatgpt-import', 'chat-42', '{kafka,retry}', 'h1', '2026-11-20T10:00:00Z',
+                        '2026-11-20T10:00:00Z', '{retry}', 3) returning id""").param(ws).query(Long.class).single();
+        db.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, model, source, conversation_id, content_hash,
+                                         created_at, updated_at)
+                values (?, 'And with a delay? naïve 🚀', 'Add a backoff.', 'gpt-5.1', 'chatgpt-import', 'chat-42', 'h2',
+                        '2026-11-20T10:05:00Z', '2026-11-20T10:05:00Z')""").param(ws).update();
+        db.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, model, source, content_hash, created_at, updated_at)
+                values (?, 'Kafka consumer retry with exponential backoff', 'Use @RetryableTopic.', 'claude-opus-5-5',
+                        'claude-code-mcp', 'h3', '2026-11-21T09:00:00Z', '2026-11-21T09:00:00Z')""").param(ws).update();
+        db.sql("""
+                insert into note(workspace_id, notebook_id, title, content, tags, source, model, source_prompt_id,
+                                 source_prompt)
+                values (?, ?, 'Retry', 'kept\r\nverbatim  ', '{kafka}', 'manual', 'gpt-5.1', ?, 'How do I retry?')""")
+                .params(ws, nb, first).update();
+        db.sql("""
+                insert into attachment(sha256, content_type, filename, size_bytes, data)
+                values (repeat('a', 64), 'image/png', 'diagram.png', 3, '\\x010203')""").update();
+        Map<String, String> before = fingerprints(db);
+
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+
+        assertThat(fingerprints(db)).isEqualTo(before);
+        assertThat(db.sql("select count(*) from prompt_entry where starred_at is not null").query(Long.class).single())
+                .isZero();
+        // the old rows take part in what's new: starring, and the conversation index for threads
+        assertThat(db.sql("update prompt_entry set starred_at = now() where id = ?").param(first).update()).isEqualTo(1);
+        assertThat(db.sql("select count(*) from pg_indexes where indexname = 'ix_prompt_entry_conversation'")
+                .query(Long.class).single()).isEqualTo(1);
+        assertThat(db.sql("select count(*) from prompt_entry where workspace_id = ? and conversation_id = 'chat-42'")
+                .param(ws).query(Long.class).single()).isEqualTo(2);
+    }
+}
