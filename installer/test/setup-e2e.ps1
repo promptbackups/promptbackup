@@ -80,9 +80,10 @@ foreach ($service in $app, $db) {
 }
 Assert (@((Get-Service PromptBackup).ServicesDependedOn | ForEach-Object Name) -contains 'PromptBackupDB') 'the app does not wait for the database'
 $failure = (& sc.exe qfailure PromptBackup) -join "`n"
-Assert ($failure -match 'RESTART -- Delay = 10000') "no restart after a failure: $failure"
+Assert ($failure -match 'RESTART\s+--\s+Delay\s+=\s+10000') "no restart after a failure: $failure"
 $flag = (& sc.exe qfailureflag PromptBackup) -join "`n"
-Assert ($flag -match 'FAILURE_ACTIONS_ON_NONCRASH_FAILURES: TRUE') "a stop with an error is not a failure: $flag"
+# sc.exe prints "FAILURE_ACTIONS_ON_NONCRASH_FAILURES:  TRUE" (two spaces)
+Assert ($flag -match 'FAILURE_ACTIONS_ON_NONCRASH_FAILURES:\s*TRUE') "a stop with an error is not a failure: $flag"
 Pass 'both services run as LocalService and start with Windows; the app runs the service host, after the database, restarts after a failure'
 
 # ---------------------------------------------------------------------- 3. the app answers
