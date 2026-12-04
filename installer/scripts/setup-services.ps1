@@ -12,8 +12,10 @@
                  plus any settings a person adds below it, which updates keep (app-env.ps1)
       logs\      setup.log, the app's and the database's logs
       backups\   nightly exports
-    Both services run as NT AUTHORITY\LocalService, start automatically and the app restarts on failure. Re-running is
-    safe: an existing database is kept (its app password is re-applied from .env), the services are re-registered.
+    Both services run as NT AUTHORITY\LocalService and start automatically: the database through PostgreSQL's own
+    pg_ctl, the app through the service host service\PromptBackup.exe (built from installer\service), which Windows
+    restarts after a failure. Re-running is safe: an existing database is kept (its app password is re-applied from
+    .env), the services are set up again.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File setup-services.ps1 -AppDir "C:\Program Files\PromptBackup"
@@ -42,7 +44,7 @@ $Users = '*S-1-5-32-545'
 $java = Join-Path $AppDir 'jre\bin\java.exe'
 $war = Join-Path $AppDir 'prompt-store.war'
 $pgBin = Join-Path $AppDir 'pgsql\bin'
-$winsw = Join-Path $AppDir 'service\PromptBackup.exe'
+$serviceHost = Join-Path $AppDir 'service\PromptBackup.exe' # runs the app as a service (installer\service)
 $pgData = Join-Path $DataDir 'pgdata'
 $secrets = Join-Path $DataDir 'secrets'
 $logs = Join-Path $DataDir 'logs'
@@ -121,14 +123,14 @@ Start-Transcript -Path (Join-Path $logs 'setup.log') -Append -Force | Out-Null
 $exitCode = 0
 try {
     Write-Host "PromptBackup setup $(Get-Date -Format s): program $AppDir, data $DataDir, ports $Port / $DbPort"
-    foreach ($required in $java, $war, (Join-Path $pgBin 'initdb.exe'), (Join-Path $pgBin 'pg_ctl.exe'), $winsw) {
+    foreach ($required in $java, $war, (Join-Path $pgBin 'initdb.exe'), (Join-Path $pgBin 'pg_ctl.exe'), $serviceHost) {
         if (-not (Test-Path $required)) { throw "Missing $required - the installation is incomplete" }
     }
 
-    # A PromptBackup service of another kind (e.g. a developer install from the source tree) cannot be taken over.
+    # A PromptBackup service of another installation (e.g. one run from a source folder) cannot be taken over.
     $existing = Get-CimInstance Win32_Service -Filter "Name='$AppService'" -ErrorAction SilentlyContinue
-    if ($existing -and $existing.PathName -notlike "*$winsw*") {
-        throw "A different PromptBackup service is already installed ($($existing.PathName)). Remove it first (windows-service\uninstall.ps1 in its source folder), then run this setup again."
+    if ($existing -and $existing.PathName -notlike "*$serviceHost*") {
+        throw "A different PromptBackup service is already installed ($($existing.PathName)). Remove it first (as administrator: sc.exe delete $AppService), then run this setup again."
     }
 
     Stop-IfRunning $AppService
@@ -217,24 +219,19 @@ try {
     Write-Utf8 $envFile (Get-AppEnv $currentEnv ([ordered]@{
         DB_URL = "jdbc:postgresql://127.0.0.1:$DbPort/$DbName"; DB_USERNAME = $DbUser; DB_PASSWORD = $appPassword }))
 
-    # ------------------------------------------------------------------ the app service (WinSW)
+    # ------------------------------------------------------------------ the app service (service\PromptBackup.exe)
+    # The service host reads what to run and where to log from the XML file next to it (installer\service). How
+    # Windows runs it is set here: it starts with Windows after the database service, and when it stops with an error
+    # (the app exited on its own) Windows starts it again after 10 s, 30 s, then 60 s, counting afresh after an hour.
     Assert-PortFree $Port 'PromptBackup'
     $xml = @"
 <service>
   <id>$AppService</id>
-  <name>$AppService</name>
-  <description>PromptBackup: backs up AI chat prompts and answers, notes and search. UI http://localhost:$Port, MCP /mcp and /sse.</description>
   <executable>$([Security.SecurityElement]::Escape($java))</executable>
   <arguments>-Xms64m -Xmx512m -jar "$([Security.SecurityElement]::Escape($war))"</arguments>
   <workingdirectory>$([Security.SecurityElement]::Escape($DataDir))</workingdirectory>
   <env name="PORT" value="$Port"/>
   <env name="UI_DIR" value="classpath:/static/"/>
-  <depend>$DbService</depend>
-  <startmode>Automatic</startmode>
-  <onfailure action="restart" delay="10 sec"/>
-  <onfailure action="restart" delay="30 sec"/>
-  <onfailure action="restart" delay="60 sec"/>
-  <resetfailure>1 hour</resetfailure>
   <stoptimeout>15 sec</stoptimeout>
   <logpath>$([Security.SecurityElement]::Escape($logs))</logpath>
   <log mode="roll-by-size">
@@ -243,14 +240,26 @@ try {
   </log>
 </service>
 "@
-    Write-Utf8 ([IO.Path]::ChangeExtension($winsw, '.xml')) $xml
+    Write-Utf8 ([IO.Path]::ChangeExtension($serviceHost, '.xml')) $xml
+    $description = "PromptBackup app: http://localhost:$Port (needs $DbService)."
     if (Get-Service -Name $AppService -ErrorAction SilentlyContinue) {
-        Invoke-Native 'WinSW uninstall' { & $winsw uninstall } -AllowFailure | Out-Null
-        Start-Sleep -Seconds 2
+        # an update (also of an older version, whose service ran another host): the program, start mode and dependency
+        $env:PB_SVC = $AppService
+        $env:PB_EXE = $serviceHost
+        $env:PB_DEP = $DbService
+        Invoke-Native "sc config $AppService" {
+            sc.exe --% config %PB_SVC% binPath= "\"%PB_EXE%\"" start= auto depend= %PB_DEP%
+        } | Out-Null
+    } else {
+        Write-Host "Registering service $AppService"
+        New-Service -Name $AppService -BinaryPathName "`"$serviceHost`"" -DisplayName $AppService -StartupType Automatic -DependsOn $DbService -Description $description | Out-Null
     }
-    Write-Host "Registering service $AppService"
-    Invoke-Native 'WinSW install' { & $winsw install } | Out-Null
-    Set-ServiceAccount $AppService $AppService "PromptBackup app: http://localhost:$Port (needs $DbService)."
+    Invoke-Native "sc failure $AppService" {
+        sc.exe failure $AppService reset= 3600 actions= restart/10000/restart/30000/restart/60000
+    } | Out-Null
+    # a stop with an error code counts as a failure, not only a crash: that is how the host reports the app's exit
+    Invoke-Native "sc failureflag $AppService" { sc.exe failureflag $AppService 1 } | Out-Null
+    Set-ServiceAccount $AppService $AppService $description
     Start-Service -Name $AppService
 
     Write-Host "Waiting for http://127.0.0.1:$Port/actuator/health (the first start creates the tables)"

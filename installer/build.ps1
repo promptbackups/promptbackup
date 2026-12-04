@@ -5,14 +5,15 @@
 .DESCRIPTION
     1. mvn package (skip with -SkipBuild) -> target\prompt-store-*.war
     2. Collects the pinned third-party parts (components.json; downloads cached in installer\.cache, every file
-       checked against its SHA-256): Temurin JRE 21, PostgreSQL 17 server binaries (from Maven Central), WinSW.
+       checked against its SHA-256): Temurin JRE 21, PostgreSQL 17 server binaries (from Maven Central). The service
+       host, service\PromptBackup.exe, is compiled from installer\service with the C# compiler that comes with Windows.
     3. Assembles installer\build\payload: jre\, pgsql\ (plus the C++ runtime DLLs it needs, taken from the JRE),
        prompt-store.war, service\PromptBackup.exe, scripts\, chrome-extension\, icon, LICENSE.txt, notices, licenses\
        (the build stops when a bundled library's license text or copyright notice is missing).
     4. Compiles PromptBackup.iss with Inno Setup 6 (ISCC.exe). Without Inno Setup it stops after step 3
        (-PayloadOnly does that on purpose).
     With -CertThumbprint every file of ours that Windows runs is signed (signtool, SHA-256, RFC 3161 timestamp):
-    service\PromptBackup.exe (WinSW) before step 4, the setup and the uninstaller by ISCC. Everything else in the
+    service\PromptBackup.exe (the service host) before step 4, the setup and the uninstaller by ISCC. Everything else in the
     payload is already signed by its maker (Eclipse Adoptium, EnterpriseDB, Microsoft); PowerShell scripts need no
     signature for Smart App Control.
 
@@ -183,11 +184,23 @@ foreach ($dll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
     Copy-Item $source $pgBin
 }
 
-Write-Host "== WinSW $($components.winsw.version)"
-$winsw = Get-Verified $components.winsw.url $components.winsw.sha256 "WinSW-$($components.winsw.version).exe"
-Copy-Item $winsw (Join-Path $payload 'service\PromptBackup.exe')
-# the only program in the payload its maker did not sign (Smart App Control would block it)
-if ($signing) { Invoke-Sign (Join-Path $payload 'service\PromptBackup.exe') }
+Write-Host '== Service host: service\PromptBackup.exe from installer\service\PromptBackupService.cs'
+# the .NET Framework 4.8 that comes with Windows 10 and 11 brings its C# compiler (C# 5): no SDK to install
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path $csc)) { throw "The C# compiler that comes with Windows is missing ($csc): install the .NET Framework 4.8" }
+$numeric = if ($Version -match '^(\d+)\.(\d+)\.(\d+)') { "$($Matches[1]).$($Matches[2]).$($Matches[3]).0" } else { '0.0.0.0' }
+$hostVersion = Join-Path $build 'ServiceHostVersion.cs'
+[IO.File]::WriteAllLines($hostVersion, [string[]]@(
+    "[assembly: System.Reflection.AssemblyVersion(`"$numeric`")]",
+    "[assembly: System.Reflection.AssemblyFileVersion(`"$numeric`")]",
+    "[assembly: System.Reflection.AssemblyInformationalVersion(`"$Version`")]"))
+$serviceHost = Join-Path $payload 'service\PromptBackup.exe'
+Invoke-Checked 'csc (service host)' {
+    & $csc /nologo /target:exe /optimize+ /warnaserror+ "/out:$serviceHost" /reference:System.ServiceProcess.dll `
+        /reference:System.Xml.Linq.dll (Join-Path $here 'service\PromptBackupService.cs') $hostVersion
+}
+# ours, so it is signed with the project's certificate like the setup (the Microsoft Store wants every program signed)
+if ($signing) { Invoke-Sign $serviceHost }
 
 Write-Host '== app, scripts, Chrome extension, icon, notices'
 Copy-Item $war.FullName (Join-Path $payload 'prompt-store.war')

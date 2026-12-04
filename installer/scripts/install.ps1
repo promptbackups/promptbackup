@@ -6,8 +6,8 @@
 .DESCRIPTION
     Run it from the payload: installer\build\payload\scripts\install.ps1 (installer\build.ps1 -PayloadOnly makes it),
     or any copy of that folder. Asks for administrator rights (one UAC prompt). Steps:
-      1. refuses a PromptBackup installed with the setup (update that with a newer setup) and a developer service
-         (windows-service\install.ps1) - before anything is changed
+      1. refuses a PromptBackup installed with the setup (update that with a newer setup) and a service of another
+         installation - before anything is changed
       2. ports: -Port / -DbPort, else the ones this installation used before, else 18080 / 18432; a busy port that
          was not given is replaced by the next free one (scripts\ports.ps1, as in the setup)
       3. an update: stops this installation's services; copies the files to -AppDir
@@ -97,7 +97,7 @@ function Install-Elevated {
     }
     $existing = Get-CimInstance Win32_Service -Filter "Name='$AppService'" -ErrorAction SilentlyContinue
     if ($existing -and $existing.PathName -notlike "*$AppDir\service\PromptBackup.exe*") {
-        throw "A different PromptBackup service is already installed ($($existing.PathName)). Remove it first (windows-service\uninstall.ps1 in its source folder), then run this again. Nothing was changed."
+        throw "A different PromptBackup service is already installed ($($existing.PathName)). Remove it first (as administrator: sc.exe delete $AppService), then run this again. Nothing was changed."
     }
 
     # 2. ports: given, else this installation's earlier ones, else the defaults

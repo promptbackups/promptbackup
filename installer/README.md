@@ -45,8 +45,8 @@ With **Smart App Control** on (Windows 11) there is no "Run anyway": an unsigned
 Integrity blocks its `.tmp` engine; event log `Microsoft-Windows-CodeIntegrity/Operational`, ID 3077). Only a signed
 release runs there (see below).
 
-If PromptBackup is already installed as a service from a source checkout (`windows-service\install.ps1`), remove that
-first (`windows-service\uninstall.ps1`); the setup refuses to take it over and stops before copying anything.
+If a PromptBackup service of another installation exists (for example one run from a source folder), remove it first
+(as administrator: `sc.exe delete PromptBackup`); the setup refuses to take it over and stops before copying anything.
 
 ### Without the setup (.exe)
 
@@ -84,7 +84,10 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1 -PayloadOnly # stop
 
 Third-party parts are pinned by version and SHA-256 in [`components.json`](components.json) (the build refuses a file
 whose checksum differs): Temurin JRE 21, PostgreSQL 17 server binaries (`io.zonky.test.postgres` repackaging of the
-EnterpriseDB build, from Maven Central), WinSW 2.12. PostgreSQL gets the Visual C++ runtime DLLs it needs from the JRE.
+EnterpriseDB build, from Maven Central). PostgreSQL gets the Visual C++ runtime DLLs it needs from the JRE. The app runs
+as a service through `service\PromptBackup.exe`, a small host compiled from [`service`](service) by the build (with the
+C# compiler that comes with Windows): it starts Java, keeps its output in size-rolled logs, stops it with Ctrl+C so the
+app shuts down cleanly, and lets Windows restart the service when the app exits on its own.
 Licenses: [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt) and the `licenses` folder, both installed next to the
 app. `licenses\texts` and `licenses\components` come from [`installer/licenses`](licenses) (texts from the SPDX
 license list and each project's own license file at the bundled version); `licenses\java` is made by the build: the
@@ -105,7 +108,7 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Release -CertThumb
 - **Code signing:** the certificate must be in the Windows certificate store (`CurrentUser\My` or `LocalMachine\My`).
   A USB token's or a CA cloud signer's certificate appears there once its software is installed. The build needs
   `signtool.exe` from the Windows SDK ("Signing Tools for Desktop Apps"; or `-SignTool <path>`).
-- **What gets signed:** `service\PromptBackup.exe` (WinSW, the only unsigned program in the payload), the uninstaller
+- **What gets signed:** `service\PromptBackup.exe` (the service host, built from this repository), the uninstaller
   and the setup, all with SHA-256 and an RFC 3161 timestamp (`-TimestampUrl`, default DigiCert). The build checks each
   signature, and with `-Release` that every `.exe`/`.dll` in the payload has a valid signature of its own, as the
   Microsoft Store requires (`signatures.ps1`).

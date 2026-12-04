@@ -1,5 +1,6 @@
 # Every push and pull request: the server, UI and extension tests, the website's API tests on the Firebase
-# emulators, and on Windows the installer checks and an (unsigned) setup.
+# emulators, and on Windows the installer and service host checks, an (unsigned) setup, and a silent install,
+# run and uninstall of it.
 name: Checks
 
 on:
@@ -68,11 +69,17 @@ jobs:
           cache: maven
       - name: Installer script checks
         run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\test\installer-scripts.tests.ps1
+      - name: Service host checks
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\test\service-host.tests.ps1
       - name: Inno Setup
         run: |
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
       - name: Build the setup (unsigned)
         run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\build.ps1
+      # a real, silent install as the Microsoft Store does it, the services, a clean stop, a restart after a crash
+      # and a silent uninstall: only here, as it needs administrator rights and a machine without Smart App Control
+      - name: Install, run and uninstall the setup
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer\test\setup-e2e.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: setup

@@ -12,7 +12,7 @@ permission, which Microsoft says it won't approve in most cases.)
 | --- | --- |
 | A Partner Center account (free for individuals) | The maintainer creates it: https://storedeveloper.microsoft.com (a Microsoft account, then an ID and selfie check) |
 | The name "PromptBackup" | Reserved in Partner Center right after the account: Apps and games > New product > MSI or EXE app |
-| The setup **and every program file in it** signed by a certificate authority in the Microsoft Trusted Root Program | Needs a code-signing certificate (individuals outside the US and Canada can't use Microsoft's Artifact Signing). `installer\build.ps1 -Release -CertThumbprint <thumbprint>` signs ours (the setup, its uninstaller, WinSW) and stops if any `.exe`/`.dll` in the payload has no valid signature of its own (`installer\signatures.ps1`); the JRE, PostgreSQL and the runtime DLLs come signed by their makers |
+| The setup **and every program file in it** signed by a certificate authority in the Microsoft Trusted Root Program | Needs a code-signing certificate (individuals outside the US and Canada can't use Microsoft's Artifact Signing). `installer\build.ps1 -Release -CertThumbprint <thumbprint>` signs ours (the setup, its uninstaller, the service host) and stops if any `.exe`/`.dll` in the payload has no valid signature of its own (`installer\signatures.ps1`); the JRE, PostgreSQL and the runtime DLLs come signed by their makers |
 | The license texts without `[PLACEHOLDERS]` | The setup shows the GNU GPL v3 (`LICENSE`). `THIRD-PARTY-NOTICES.txt` and the website link the source code, https://github.com/promptbackups/promptbackup |
 | A fixed HTTPS link per version, whose file never changes | `STORE_RELEASES` in `website/build.mjs` (version → SHA-256): the build copies those setups to `https://promptbackups.com/releases/PromptBackup-Setup-<version>.exe` and stops if a file differs from its pinned SHA-256 (`website/releases.mjs`). No download limit there (the Store downloads on every install); robots.txt keeps it out of search |
 | A silent install (no window except UAC), offline | `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""` |
@@ -86,7 +86,7 @@ on their own PC and makes them searchable. No account is needed and nothing is s
 
 NT services (declared): the setup installs two Windows services that are part of this product and are removed by its
 uninstaller:
-1. PromptBackup (WinSW running the bundled Java app as LocalService): the app's local web page and MCP server on
+1. PromptBackup (our own service host, service\PromptBackup.exe, running the bundled Java app as LocalService): the app's local web page and MCP server on
    http://localhost:18080 (loopback only). AI tools save each answer to it in the background, also when no browser is
    open.
 2. PromptBackupDB (the bundled PostgreSQL 17 as LocalService, 127.0.0.1:18432 only): the database with the chats.

@@ -277,6 +277,28 @@ try {
         Assert ($text -match "\. \(Join-Path \`$here 'signatures\.ps1'\)") 'build.ps1 does not load signatures.ps1'
         Assert ($text -match 'Find-UnsignedFiles \$payload') 'build.ps1 does not check the payload'
     }
+
+    # ------------------------------------------------------------------ the service host (it replaced WinSW)
+    # Its behaviour: installer\test\service-host.tests.ps1; as a real Windows service: installer\test\setup-e2e.ps1.
+    Check 'build.ps1: service\PromptBackup.exe is compiled from installer\service, nothing is downloaded for it' {
+        $text = [IO.File]::ReadAllText((Join-Path $installer 'build.ps1'))
+        Assert ($text -match "Join-Path \`$here 'service\\PromptBackupService\.cs'") 'the host is not compiled from installer\service'
+        Assert ($text -notmatch '(?i)winsw') 'build.ps1 still mentions WinSW'
+        $components = Get-Content (Join-Path $installer 'components.json') -Raw | ConvertFrom-Json
+        Assert (-not $components.PSObject.Properties['winsw']) 'components.json still pins WinSW'
+    }
+    Check 'setup-services.ps1: the app service starts with Windows after the database and restarts after a failure' {
+        $text = [IO.File]::ReadAllText((Join-Path $scripts 'setup-services.ps1'))
+        Assert ($text -notmatch '(?i)winsw') 'setup-services.ps1 still uses WinSW'
+        Assert ($text -match 'New-Service [^\r\n]*-StartupType Automatic -DependsOn \$DbService') 'not registered to start automatically after the database'
+        Assert ($text -match 'start= auto depend= %PB_DEP%') 'an update does not set the start mode and the dependency again'
+        Assert ($text -match 'sc\.exe failure \$AppService reset= 3600 actions= restart/10000/restart/30000/restart/60000') 'no restarts after a failure'
+        Assert ($text -match 'sc\.exe failureflag \$AppService 1') 'a stop with an error would not count as a failure'
+    }
+    Check 'WinSW is gone: no license file for it, the notices do not list it' {
+        Assert (-not (Test-Path (Join-Path $installer 'licenses\components\WinSW-2.12.0-LICENSE.txt'))) 'WinSW license file'
+        Assert ([IO.File]::ReadAllText((Join-Path $installer 'THIRD-PARTY-NOTICES.txt')) -notmatch '(?i)winsw') 'the notices list WinSW'
+    }
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

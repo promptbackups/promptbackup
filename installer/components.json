@@ -13,12 +13,5 @@
     "maven": "io.zonky.test.postgres:embedded-postgres-binaries-windows-amd64:17.12.0",
     "sha256": "bebadbe868ed53adb1c12033a381e41005915205ea9fedaa2349f5467fa7016b",
     "license": "PostgreSQL License; bundled libraries (ICU, OpenSSL, libxml2, zlib, ...) under their own licenses"
-  },
-  "winsw": {
-    "name": "WinSW service wrapper",
-    "version": "2.12.0",
-    "url": "https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW.NET461.exe",
-    "sha256": "B5066B7BBDFBA1293E5D15CDA3CAAEA88FBEAB35BD5B38C41C913D492AADFC4F",
-    "license": "MIT"
   }
 }

@@ -270,7 +270,7 @@ begin
   if RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Services\PromptBackup', 'ImagePath', ImagePath)
       and (Pos(Lowercase(AddBackslash(WizardDirValue) + 'service\PromptBackup.exe'), Lowercase(ImagePath)) = 0) then
     Result := 'A different PromptBackup service is already installed (' + ImagePath + ').' + #13#10#13#10
-      + 'Remove it first (windows-service\uninstall.ps1 in its source folder), then run this setup again. '
+      + 'Remove it first (as administrator: sc.exe delete PromptBackup), then run this setup again. '
       + 'Nothing was changed.';
 end;
 

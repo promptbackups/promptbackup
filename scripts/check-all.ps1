@@ -6,6 +6,7 @@
     2. UI checks (node scripts/test-markdown.js)
     3. Chrome extension tests (node --test chrome-extension/test/*.test.mjs)
     4. Installer script checks (installer\test\installer-scripts.tests.ps1: port decisions, postgresql.conf rewrite)
+       and service host checks (installer\test\service-host.tests.ps1: the program that runs the app as a service)
     5. Smoke tests against a running server (skipped when -Url does not answer /actuator/health).
        They create and delete their own uniquely named test data.
     Exit code 0 only when every check that ran passed.
@@ -50,6 +51,7 @@ try {
     Invoke-Check 'UI checks' { node scripts/test-markdown.js }
     Invoke-Check 'Chrome extension tests' { node --test chrome-extension/test/common.test.mjs chrome-extension/test/media.test.mjs }
     Invoke-Check 'Installer script checks' { powershell -NoProfile -ExecutionPolicy Bypass -File installer/test/installer-scripts.tests.ps1 }
+    Invoke-Check 'Service host checks' { powershell -NoProfile -ExecutionPolicy Bypass -File installer/test/service-host.tests.ps1 }
 
     $up = $false
     try {

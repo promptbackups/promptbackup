@@ -36,9 +36,8 @@ the rights those licenses give you. The full license texts are in the "licenses"
    The two LGPL libraries are separate DLLs that PostgreSQL loads at run time: you may replace them with versions
    you build yourself. See "Source code offer" below.
 
-3. WinSW 2.12.0 (service\PromptBackup.exe)
-   Windows service wrapper, https://github.com/winsw/winsw - MIT License,
-   licenses\components\WinSW-2.12.0-LICENSE.txt
+3. The service host (service\PromptBackup.exe)
+   Part of PromptBackup itself (GPL-3.0-or-later), built from installer\service in its source code.
 
 4. prompt-store.war (the PromptBackup app)
    Contains the Java libraries listed in licenses\java\THIRD-PARTY.txt, among them Spring Framework, Spring Boot,

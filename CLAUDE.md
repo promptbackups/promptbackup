@@ -28,7 +28,9 @@ static UI at http://localhost:18080 (loopback only). Free software under GPL-3.0
   after changing what the detector finds).
 - Windows installer for other PCs (bundled JRE + PostgreSQL, two services): `installer/` — `installer\build.ps1`
   builds `installer\dist\PromptBackup-Setup-<version>.exe` (needs Inno Setup 6); pinned parts in
-  `installer/components.json`. Updates must keep everything: data and settings live in `%ProgramData%\PromptBackup`,
+  `installer/components.json`. The app service runs through our own host, `installer/service` (C# 5, compiled by
+  build.ps1 with the compiler that comes with Windows; `installer\test\service-host.tests.ps1`, and on GitHub
+  `installer\test\setup-e2e.ps1` installs the setup silently and checks the real service). Updates must keep everything: data and settings live in `%ProgramData%\PromptBackup`,
   migrations only add, the setup rewrites only its own lines of `.env` and re-points only AI-tool connections that
   reach this computer (`UpgradeKeepsDataTest`, `IntegrationsTest`, `installer\test\installer-scripts.tests.ps1`).
   Microsoft Store: `docs/store/microsoft-store.md`.

@@ -52,8 +52,8 @@ can be changed on a Ports page. Updates keep the data and the ports; uninstallin
 
 ## Run as a Windows service / save notes from the browser
 
-- **Windows service** — `powershell -ExecutionPolicy Bypass -File windows-service\install.ps1` (UAC prompt); starts at
-  boot, restarts on failure. See [windows-service](windows-service/README.md).
+- **Windows service** — the Windows setup installs PromptBackup as a service that starts with Windows and restarts
+  after a failure; from a build without the setup: `installer\scripts\install.ps1` (see [installer](installer/README.md)).
 - **Backups** — every night at 02:30 the app writes a gzip JSON export (all workspaces, notebooks, prompts, notes and
   stored images/videos) to its `backups` folder. Nothing is deleted automatically: backups stay until you delete them
   in **Backup & restore** (sidebar), which also backs up now, downloads an export, and restores a backup or an uploaded
