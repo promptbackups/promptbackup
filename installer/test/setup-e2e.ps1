@@ -2,16 +2,20 @@
     End-to-end check of the Windows setup on a clean machine, run by GitHub Actions (.github/workflows/checks.yml: it
     has administrator rights and no Smart App Control). Not for a developer's PC: it installs PromptBackup for real, the
     way the Microsoft Store does, and uninstalls it again.
+      0. with -Previous (an older setup): that version is installed first, and a chat and a setting of a person's own
+         are saved in it; step 1 then installs this setup over it, an update as people get one
       1. silent install (/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="") ends with exit code 0
       2. both services run as LocalService and start with Windows; the app's service runs service\PromptBackup.exe,
          depends on the database and has restart-after-failure actions that also count a stop with an error
-      3. the app answers on http://127.0.0.1:18080
+      3. the app answers on http://127.0.0.1:18080; after an update the chat (byte for byte) and the setting are still
+         there, and the app's service runs this version's service host (1.9.0 and older ran WinSW)
       4. stopping the service lets the app shut down cleanly (no forced end); it starts again
       5. when the app dies, Windows restarts the service and the app answers again
       6. silent uninstall removes both services and the program files; the data stays
     powershell -ExecutionPolicy Bypass -File installer\test\setup-e2e.ps1 [-Setup <PromptBackup-Setup-x.exe>]
+        [-Previous <an older PromptBackup-Setup-x.exe>]
 #>
-param([string]$Setup = '')
+param([string]$Setup = '', [string]$Previous = '')
 $ErrorActionPreference = 'Stop'
 $installer = Split-Path $PSScriptRoot -Parent
 if (-not $Setup) {
@@ -21,12 +25,15 @@ if (-not $Setup) {
 $appDir = Join-Path $env:ProgramFiles 'PromptBackup'
 $dataDir = Join-Path $env:ProgramData 'PromptBackup'
 $logs = Join-Path $dataDir 'logs'
+$envFile = Join-Path $dataDir '.env'
 $setupLog = Join-Path $env:TEMP 'PromptBackup-e2e-setup.log'
-$health = 'http://127.0.0.1:18080/actuator/health'
+$previousLog = Join-Path $env:TEMP 'PromptBackup-e2e-previous-setup.log'
+$base = 'http://127.0.0.1:18080'
+$health = "$base/actuator/health"
 
 function Pass([string]$What) { Write-Host "ok - $What" }
 function Show-Logs {
-    foreach ($file in @($setupLog) + @(Get-ChildItem $logs -File -ErrorAction SilentlyContinue | ForEach-Object FullName)) {
+    foreach ($file in @($previousLog, $setupLog) + @(Get-ChildItem $logs -File -ErrorAction SilentlyContinue | ForEach-Object FullName)) {
         if (Test-Path $file) {
             Write-Host "---- $file"
             Get-Content $file -Tail 40 | ForEach-Object { Write-Host "  $_" }
@@ -52,6 +59,16 @@ function Wait-Healthy([int]$Seconds) {
     return $false
 }
 function Get-AppService { Get-CimInstance Win32_Service -Filter "Name='PromptBackup'" }
+# JSON in and out as UTF-8 bytes (Windows PowerShell 5.1 would read an answer without a charset as Latin-1)
+function Invoke-Api([string]$Method, [string]$Path, $Body = $null) {
+    $request = @{ Uri = "$base$Path"; Method = $Method; UseBasicParsing = $true; TimeoutSec = 30 }
+    if ($null -ne $Body) {
+        $request.ContentType = 'application/json; charset=utf-8'
+        $request.Body = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Compress))
+    }
+    $answer = Invoke-WebRequest @request
+    return [Text.Encoding]::UTF8.GetString($answer.RawContentStream.ToArray()) | ConvertFrom-Json
+}
 function Read-Log([string]$Name) {
     $file = Join-Path $logs $Name
     if (-not (Test-Path $file)) { return '' }
@@ -62,11 +79,27 @@ function Read-Log([string]$Name) {
 Assert ([bool]$Setup -and (Test-Path $Setup)) "no setup to check ($Setup)"
 Write-Host "Checking $Setup"
 
+# ---------------------------------------------------------------------- 0. an older version first (-Previous)
+$keptSetting = 'E2E_KEPT=a setting of my own'
+if ($Previous) {
+    Assert (Test-Path $Previous) "no older setup to update from ($Previous)"
+    Write-Host "Updating from $Previous"
+    $older = Start-Process -FilePath $Previous -Wait -PassThru -ArgumentList @(
+        '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=""', "/LOG=`"$previousLog`"")
+    Assert ($older.ExitCode -eq 0) "the older version's silent install ended with exit code $($older.ExitCode)"
+    Assert (Wait-Healthy 180) 'the older version did not answer within 3 minutes'
+    $keptText = "caf$([char]0xE9) $([char]::ConvertFromUtf32(0x1F600)) kept through an update"
+    $kept = Invoke-Api Post '/api/prompts' @{ workspace = 'e2e-update'; prompt = $keptText; response = "answer: $keptText" }
+    Assert ([bool]$kept.id) 'the older version did not save the chat'
+    [IO.File]::AppendAllText($envFile, "`r`n$keptSetting`r`n")
+    Pass "the older version ($((Get-Item $Previous).Name)) runs; a chat and a setting of a person's own saved in it"
+}
+
 # ---------------------------------------------------------------------- 1. silent install
 $install = Start-Process -FilePath $Setup -Wait -PassThru -ArgumentList @(
     '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=""', "/LOG=`"$setupLog`"")
 Assert ($install.ExitCode -eq 0) "the silent install ended with exit code $($install.ExitCode)"
-Pass 'silent install, exit code 0'
+Pass $(if ($Previous) { 'silent update over the older version, exit code 0' } else { 'silent install, exit code 0' })
 
 # ---------------------------------------------------------------------- 2. the services
 $app = Get-AppService
@@ -91,6 +124,14 @@ Assert (Wait-Healthy 180) 'the app did not answer within 3 minutes'
 $page = Invoke-WebRequest -Uri 'http://127.0.0.1:18080/' -UseBasicParsing -TimeoutSec 10
 Assert ($page.StatusCode -eq 200 -and $page.Content -match 'Prompt') "the start page answered $($page.StatusCode)"
 Pass 'the app answers: health UP, start page 200'
+if ($Previous) {
+    $again = Invoke-Api Get "/api/prompts/$($kept.id)"
+    Assert ($again.prompt -ceq $keptText -and $again.response -ceq "answer: $keptText") "the chat saved before the update came back as: $($again.prompt)"
+    Assert (@(Get-Content $envFile) -contains $keptSetting) 'the update dropped a setting of a person''s own from .env'
+    $hostInfo = (Get-Item (Join-Path $appDir 'service\PromptBackup.exe')).VersionInfo
+    Assert ($hostInfo.ProductName -eq 'PromptBackup') "the app's service still runs $($hostInfo.ProductName) $($hostInfo.FileVersion)"
+    Pass "the update kept the chat (byte for byte) and the setting; the service runs PromptBackup's own host $($hostInfo.FileVersion)"
+}
 
 # ---------------------------------------------------------------------- 4. a clean stop, and a start
 $watch = [Diagnostics.Stopwatch]::StartNew()
