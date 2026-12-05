@@ -69,12 +69,16 @@ mark { background: var(--mark); color: #1d1a05; border-radius: 3px; padding: 0 2
 .brand:hover { color: var(--text); }
 .wordmark { font-size: 1.25rem; font-weight: 400; letter-spacing: -0.01em; }
 .wordmark b { font-weight: 800; }
-.top nav { display: flex; align-items: center; gap: clamp(14px, 2.2vw, 26px); font-size: 0.93rem; }
+.top nav { display: flex; align-items: center; gap: clamp(14px, 1.9vw, 26px); font-size: 0.93rem; }
 .top nav a { color: var(--muted); text-decoration: none; }
 .top nav a:hover { color: var(--text); }
 .top nav .nav-download { color: var(--on-teal); background: var(--teal); font-weight: 650; border-radius: 8px; padding: 7px 14px; }
 .top nav .nav-download:hover { background: var(--teal-bright); color: var(--on-teal); }
 .top nav .nav-admin { color: var(--teal-bright); font-weight: 600; }
+/* the code on GitHub: an outlined companion to the Download button */
+.top nav .nav-source { display: inline-flex; align-items: center; gap: 7px; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 11px; white-space: nowrap; }
+.top nav .nav-source:hover { color: #ffffff; border-color: var(--teal); }
+.nav-source svg { flex: none; }
 
 /* profile icon and its menu (signed in) */
 .profile { position: relative; }
@@ -572,9 +576,18 @@ a.tile-link:focus-visible { outline: 3px solid var(--teal); outline-offset: 2px;
     .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .card-row { grid-template-columns: minmax(0, 1fr); }
 }
+@media (max-width: 1040px) {
+    /* the home page's jumps to its own sections no longer fit beside the rest; the page scrolls to them */
+    .top nav > a[href^="#"] { display: none; }
+}
+@media (max-width: 760px) {
+    /* the GitHub mark alone; screen readers still read "Open source on GitHub" */
+    .nav-source .nav-source-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .top nav .nav-source { padding: 7px; }
+}
 @media (max-width: 620px) {
     body { font-size: 16px; }
-    .top nav > a:not(.nav-download):not(.nav-account):not(.nav-admin) { display: none; }
+    .top nav > a:not(.nav-download):not(.nav-account):not(.nav-admin):not(.nav-source) { display: none; }
     .steps { grid-template-columns: minmax(0, 1fr); }
     .spec div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
     .foot-row { flex-direction: column; }
@@ -582,8 +595,12 @@ a.tile-link:focus-visible { outline: 3px solid var(--teal); outline-offset: 2px;
     .term-body { font-size: 0.76rem; }
     .f-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
+@media (max-width: 480px) {
+    /* the logo alone (its link is named "PromptBackup home"), so the GitHub mark fits beside Download and Sign in */
+    .brand .wordmark { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 @media (prefers-reduced-motion: no-preference) {
-    .button, .top nav a, .google { transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease; }
+    .button, .top nav a, .google { transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease; }
     .caret { animation: blink 1.1s steps(1) infinite; }
 }
 @keyframes blink { 50% { opacity: 0; } }
