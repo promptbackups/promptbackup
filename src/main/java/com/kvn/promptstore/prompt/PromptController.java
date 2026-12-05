@@ -81,6 +81,16 @@ class PromptController {
         return service.related(id, limit);
     }
 
+    /**
+     * Every saved answer to the same question as this chat, it too, oldest first: a retry, the same question in another
+     * AI tool, or one asked again later. The same question has the same characters besides white space, whatever their
+     * case; a short one ("continue") lists the chat alone.
+     */
+    @GetMapping("/{id}/answers")
+    SameQuestion answers(@PathVariable long id) {
+        return service.sameQuestion(id);
+    }
+
     /** Stars the exchange (starring again keeps the first time); returns when it was starred. */
     @PutMapping("/{id}/star")
     StarState star(@PathVariable long id) {

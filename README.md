@@ -23,6 +23,10 @@ privately ([SECURITY.md](SECURITY.md)).
   **Move** chats to another workspace (**Move selected**, or **Move** in an open chat or `M`, for the chat alone or with
   its whole conversation; the workspaces where similar chats are come first; a chat whose same question and answer are
   already there stays where it is; **Undo**, or `Ctrl+Z`, right after),
+  **Compare** answers side by side (an open chat says "Asked 3 times" when its question has other answers: a retry,
+  the same question in another AI tool, or asked again later; **Compare answers**, or `C`, puts two of them next to
+  each other with the words only one of them has marked, and `N` and `P` go through the differences; **Compare** in the
+  list does the same for any two selected chats),
   notebooks, save-to-notes,
   **Export** from any prompt/note dialog (an answer's whole conversation, or the answer alone) or **Export selected**
   for several items: a **Markdown file** (.md) for Obsidian, Notion or any editor — YAML properties (title, dates,
@@ -175,6 +179,7 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | POST | `/api/prompts/{id}/promote` | `{notebookId or notebook, title, tags, includePrompt}` → 201 note |
 | PUT / DELETE | `/api/prompts/{id}/star` | star (starring again keeps the first time) → `{id, starredAt}` / remove the star → 204; not an edit |
 | GET | `/api/prompts/{id}/related` | `limit` (1..20, default 5) → earlier answers to similar questions, most shared distinctive words first; the same conversation is left out |
+| GET | `/api/prompts/{id}/answers` | → `{total, answers: [{id, workspaceId, workspace, model, source, createdAt, starredAt}]}`: every answer to the same question (the same characters besides white space, whatever their case), this chat too, oldest first: a retry, the same question in another AI tool, or one asked again later; a question of fewer than 16 such characters (`continue`) lists the chat alone; at most the newest 50, the chat itself always among them |
 | GET | `/api/prompts/{id}/thread` | → `{kind, conversationId, position, total, items}`: the exchange's conversation (same `conversationId` in the workspace) or, without one, its session (same `source`, < 1 hour apart), in the order asked; `single` when alone |
 | POST | `/api/prompts/bulk-delete` | `{ids:[…]}` → `{deleted}`: the chats move to Recently deleted |
 | POST | `/api/prompts/move` | `{ids:[…] (≤1,000), workspaceId or workspace (a name: made on first use), wholeThread}` → `{workspaceId, workspace, moved: [{id, from}], alreadyThere, duplicates, missing}`: the chats change workspace and nothing else (id, times, star, tags, highlights, code and notes stay with them); `wholeThread: true` takes each with the rest of its conversation (or session), however long (≤10,000); a chat whose same question and answer are already in that workspace stays where it is (`duplicates`; of several such twins moved at once, the oldest goes); `from` is where each came from, to move it back |

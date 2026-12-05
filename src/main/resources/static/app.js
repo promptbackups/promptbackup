@@ -308,6 +308,7 @@ const api = {
     getPrompt: id => request('GET', `/api/prompts/${id}`),
     relatedPrompts: id => request('GET', `/api/prompts/${id}/related?limit=5`),
     promptThread: id => request('GET', `/api/prompts/${id}/thread`),
+    sameQuestion: id => request('GET', `/api/prompts/${id}/answers`),
     createPrompt: body => request('POST', '/api/prompts', body),
     updatePrompt: (id, body) => request('PUT', `/api/prompts/${id}`, body),
     deletePrompt: id => request('DELETE', `/api/prompts/${id}`),
@@ -687,7 +688,7 @@ const el = typeof document === 'undefined' ? {} : {
     starred: $('#starred-filter'), starredLabel: $('#starred-label'),
     stats: $('#result-stats'), bulk: $('#bulk-controls'), selectPage: $('#select-page'),
     deleteSelected: $('#delete-selected'), exportSelected: $('#export-selected'), results: $('#results'),
-    continueSelected: $('#continue-selected'), moveSelected: $('#move-selected'),
+    continueSelected: $('#continue-selected'), moveSelected: $('#move-selected'), compareSelected: $('#compare-selected'),
     pager: $('#pager'),
     modal: $('#modal'), modalBox: $('#modal'), modalTitle: $('#modal-title'), modalBody: $('#modal-body'),
     modalFoot: $('#modal-foot'), modalClose: $('#modal-close'), modalFull: $('#modal-full'), toasts: $('#toasts'),
@@ -844,6 +845,7 @@ function syncControls() {
     el.filters.hidden = marked;
     el.bulk.hidden = code || marked;
     el.moveSelected.hidden = notes; // notes stay in their notebooks
+    el.compareSelected.hidden = notes; // answers only
     el.addBtn.textContent = notes ? '+ Note' : '+ Add';
 }
 
@@ -2909,6 +2911,9 @@ function updateBulk() {
         : 'Continue in new chat';
     el.moveSelected.disabled = count === 0;
     el.moveSelected.querySelector('.label').textContent = count ? `Move selected (${count})` : 'Move selected';
+    el.compareSelected.disabled = count !== 2;
+    el.compareSelected.title = count === 2 ? 'See the two selected answers side by side, with the differences marked'
+        : 'Select two chats to see their answers side by side';
     const onPage = state.result?.items.length ?? 0;
     el.selectPage.checked = onPage > 0 && count === onPage;
 }
@@ -3094,6 +3099,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
         <p class="hl-tip"${totalHighlights() > 0 ? ' hidden' : ''}>Select words in the question or the answer to
             highlight them and add a note; they all come together under <b>Highlights</b>.</p>
         <nav class="thread" aria-label="Conversation" hidden></nav>
+        <p class="asked" hidden></p>
         <div class="section-label">Prompt <span><button class="text-btn" data-raw>Raw</button>
             <button class="text-btn" data-copy="prompt">Copy</button>
             <button class="text-btn" data-template title="Keep this prompt to reuse, with {{fields}} for the parts that change">Save as template</button></span></div>
@@ -3196,6 +3202,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
     if (code) revealCode(responseBox, code);
     if (highlightId) revealHighlight(highlightId);
     showThread(entry.id, body.querySelector('.thread'));
+    showAsked(entry, body.querySelector('.asked'));
     showRelated(entry.id, body.querySelector('.related'));
 }
 
@@ -3571,6 +3578,452 @@ async function undoMove(result) {
     if (!el.modal.open && (!document.activeElement || document.activeElement === document.body)) {
         el.results.querySelector(`.card[data-id="${Number(result.moved[0].id)}"] button[data-act="open"]`)?.focus();
     }
+}
+
+// ---------------------------------------------------------------- compare answers
+
+/** Steps the word-by-word comparison may take (a tenth of a second or so): beyond, there are too many differences. */
+const COMPARE_BUDGET = 12_000_000;
+/** Words and marks compared at most (both answers together); longer ones are shown side by side without marks. */
+const COMPARE_MAX_TOKENS = 400_000;
+/** The differences are marked from the start when at least this share of the words is the same; below, it is noise. */
+const COMPARE_MARK_FROM = 0.25;
+const CJK_LETTERS = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}`;
+/** One word, one letter of Chinese or Japanese (written without spaces between words), or one other mark. */
+const COMPARE_TOKEN = new RegExp(
+    String.raw`[${CJK_LETTERS}]|(?:(?![${CJK_LETTERS}])[\p{L}\p{M}\p{N}_])+|[^\s\p{L}\p{M}\p{N}_]`, 'gu');
+const RUN_SAME = 0;
+const RUN_A = -1;
+const RUN_B = 1;
+
+/** What the same question is, as the server tells it: its characters besides white space, whatever their case. */
+function questionKey(text) {
+    return (text ?? '').replace(/\s+/g, '').toLowerCase();
+}
+
+/** The words and marks of a text as ids (the same word, the same id), with where each starts and ends. */
+function compareTokens(text, ids) {
+    const codes = [];
+    const starts = [];
+    const ends = [];
+    let words = 0;
+    for (const m of text.matchAll(COMPARE_TOKEN)) {
+        let id = ids.get(m[0]);
+        if (id === undefined) ids.set(m[0], id = ids.size);
+        codes.push(id);
+        starts.push(m.index);
+        ends.push(m.index + m[0].length);
+        if (/[\p{L}\p{N}]/u.test(m[0])) words++;
+    }
+    return { codes: Int32Array.from(codes), starts, ends, words };
+}
+
+/** Adds a run [kind, count] to runs, joined to the last one when it is of the same kind. */
+function pushRun(runs, kind, count) {
+    if (!count) return;
+    const last = runs[runs.length - 1];
+    if (last && last[0] === kind) last[1] += count;
+    else runs.push([kind, count]);
+}
+
+/**
+ * The fewest differences between two lists of word ids, as runs [kind, count]: RUN_SAME (in both), RUN_A (only in a)
+ * and RUN_B (only in b). What both start and end with is set aside first; the rest goes to bisectCodes.
+ */
+function diffCodes(a, b, budget) {
+    let start = 0;
+    while (start < a.length && start < b.length && a[start] === b[start]) start++;
+    let end = 0;
+    while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+    const runs = [];
+    pushRun(runs, RUN_SAME, start);
+    const midA = a.subarray(start, a.length - end);
+    const midB = b.subarray(start, b.length - end);
+    if (!midA.length || !midB.length) {
+        pushRun(runs, RUN_A, midA.length);
+        pushRun(runs, RUN_B, midB.length);
+    } else {
+        for (const [kind, count] of bisectCodes(midA, midB, budget)) pushRun(runs, kind, count);
+    }
+    pushRun(runs, RUN_SAME, end);
+    return runs;
+}
+
+/**
+ * Myers' O(ND) difference: paths from both ends until they meet, then each half on its own (little memory, as in
+ * diff-match-patch). When budget.steps runs out, budget.out is set and what is left counts as different.
+ */
+function bisectCodes(a, b, budget) {
+    const n = a.length;
+    const m = b.length;
+    const maxD = Math.ceil((n + m) / 2);
+    const offset = maxD + 1;
+    const size = 2 * maxD + 3;
+    const v1 = new Int32Array(size).fill(-1);
+    const v2 = new Int32Array(size).fill(-1);
+    v1[offset + 1] = 0;
+    v2[offset + 1] = 0;
+    const delta = n - m;
+    const front = delta % 2 !== 0; // which of the two paths can meet the other first
+    let k1start = 0;
+    let k1end = 0;
+    let k2start = 0;
+    let k2end = 0;
+    for (let d = 0; d < maxD; d++) {
+        if (budget.steps <= 0) {
+            budget.out = true;
+            break;
+        }
+        for (let k1 = -d + k1start; k1 <= d - k1end; k1 += 2) {
+            const i = offset + k1;
+            let x1 = k1 === -d || (k1 !== d && v1[i - 1] < v1[i + 1]) ? v1[i + 1] : v1[i - 1] + 1;
+            let y1 = x1 - k1;
+            const from = x1;
+            while (x1 < n && y1 < m && a[x1] === b[y1]) {
+                x1++;
+                y1++;
+            }
+            budget.steps -= 1 + x1 - from;
+            v1[i] = x1;
+            if (x1 > n) {
+                k1end += 2; // off the right edge
+            } else if (y1 > m) {
+                k1start += 2; // off the bottom
+            } else if (front) {
+                const j = offset + delta - k1;
+                if (j >= 0 && j < size && v2[j] !== -1 && x1 >= n - v2[j]) return splitCodes(a, b, x1, y1, budget);
+            }
+        }
+        for (let k2 = -d + k2start; k2 <= d - k2end; k2 += 2) {
+            const i = offset + k2;
+            let x2 = k2 === -d || (k2 !== d && v2[i - 1] < v2[i + 1]) ? v2[i + 1] : v2[i - 1] + 1;
+            let y2 = x2 - k2;
+            const from = x2;
+            while (x2 < n && y2 < m && a[n - x2 - 1] === b[m - y2 - 1]) {
+                x2++;
+                y2++;
+            }
+            budget.steps -= 1 + x2 - from;
+            v2[i] = x2;
+            if (x2 > n) {
+                k2end += 2;
+            } else if (y2 > m) {
+                k2start += 2;
+            } else if (!front) {
+                const j = offset + delta - k2;
+                if (j >= 0 && j < size && v1[j] !== -1 && v1[j] >= n - x2) {
+                    return splitCodes(a, b, v1[j], v1[j] - (j - offset), budget);
+                }
+            }
+        }
+    }
+    return [[RUN_A, n], [RUN_B, m]];
+}
+
+/** Both halves of a split at (x, y), each compared on its own. */
+function splitCodes(a, b, x, y, budget) {
+    if ((x <= 0 && y <= 0) || (x >= a.length && y >= b.length)) { // no progress: never expected, never endless
+        budget.out = true;
+        return [[RUN_A, a.length], [RUN_B, b.length]];
+    }
+    const runs = diffCodes(a.subarray(0, x), b.subarray(0, y), budget);
+    for (const [kind, count] of diffCodes(a.subarray(x), b.subarray(y), budget)) pushRun(runs, kind, count);
+    return runs;
+}
+
+/** Adds [start, end) to the ranges of text, joined to the last one when only white space lies between them. */
+function addRange(ranges, text, start, end) {
+    const last = ranges[ranges.length - 1];
+    if (last && !text.slice(last[1], start).trim()) last[1] = end;
+    else ranges.push([start, end]);
+}
+
+/**
+ * Where two texts differ, word by word: { a, b } are the [start, end) ranges of what only a and only b have (white
+ * space around them left out), {@code same} the share of the words both have (0..1), {@code words} how many words
+ * each has. White space and line breaks are never a difference. Texts with too many differences to finish within the
+ * budget, or too long to start ({@code tooLong}), come back with {@code complete: false} and no marks.
+ */
+function compareTexts(a, b, { budget = COMPARE_BUDGET } = {}) {
+    const ids = new Map();
+    const ta = compareTokens(a, ids);
+    const tb = compareTokens(b, ids);
+    const words = { a: ta.words, b: tb.words };
+    const total = ta.codes.length + tb.codes.length;
+    const steps = { steps: budget, out: false };
+    const tooLong = total > COMPARE_MAX_TOKENS;
+    const runs = tooLong ? null : diffCodes(ta.codes, tb.codes, steps);
+    if (!runs || steps.out) return { a: [], b: [], same: null, words, complete: false, tooLong };
+    const result = { a: [], b: [], same: 1, words, complete: true, tooLong };
+    let i = 0;
+    let j = 0;
+    let shared = 0;
+    for (const [kind, count] of runs) {
+        if (kind === RUN_SAME) {
+            i += count;
+            j += count;
+            shared += count;
+        } else if (kind === RUN_A) {
+            addRange(result.a, a, ta.starts[i], ta.ends[i + count - 1]);
+            i += count;
+        } else {
+            addRange(result.b, b, tb.starts[j], tb.ends[j + count - 1]);
+            j += count;
+        }
+    }
+    result.same = total ? 2 * shared / total : 1;
+    return result;
+}
+
+/** The line above two compared answers, and whether their differences are marked from the start (or can be at all). */
+function compareView({ same, complete, tooLong = false }) {
+    if (!complete) {
+        return { summary: tooLong ? 'Too long to mark word by word' : 'Too many differences to mark word by word',
+            mark: false, canMark: false };
+    }
+    if (same === 1) return { summary: 'Word for word the same', mark: false, canMark: false };
+    if (same === 0) return { summary: 'No words in common', mark: false, canMark: false };
+    const percent = Math.min(99, Math.max(1, Math.round(same * 100)));
+    return { summary: `${percent}% of the words are the same`, mark: same >= COMPARE_MARK_FROM, canMark: true };
+}
+
+/** "Asked 3 times · gpt-5, claude-opus-5-5": a question with other answers (see GET /answers); null when it has none. */
+function askedLine(found) {
+    if (!found || found.total < 2) return null;
+    const asked = found.total === 2 ? 'Asked twice' : `Asked ${found.total.toLocaleString('en-US')} times`;
+    const models = [...new Set(found.answers.map(answer => answer.model).filter(Boolean))];
+    if (models.length < 2) return asked;
+    return `${asked} · ${models.slice(0, 3).join(', ')}${models.length > 3 ? ` and ${models.length - 3} more` : ''}`;
+}
+
+/**
+ * "Asked 3 times · gpt-5, claude-opus-5-5 [Compare answers]" in the open chat when its question has other answers: a
+ * retry, the same question in another AI tool, or asked again later. Loaded after the chat shows; left out when there
+ * are none or they can't be loaded.
+ */
+async function showAsked(entry, strip) {
+    let found;
+    try {
+        found = await api.sameQuestion(entry.id);
+    } catch {
+        return;
+    }
+    const line = askedLine(found);
+    if (!line || !strip.isConnected) return;
+    const text = document.createElement('span');
+    text.className = 'asked-text';
+    text.textContent = line;
+    strip.replaceChildren(text, button('Compare answers', 'btn btn-outline btn-sm compare-btn',
+        () => compareAnswers(entry.id, found), { 'aria-keyshortcuts': 'C',
+            title: 'See the answers to this question side by side, with the differences marked (C)' }));
+    strip.hidden = false;
+}
+
+/** Compare from an open chat: with the answer saved just before it (else just after); the others are a pick away. */
+function compareAnswers(id, found) {
+    const at = found.answers.findIndex(answer => answer.id === id);
+    const others = found.answers.filter(answer => answer.id !== id);
+    const other = (at > 0 ? found.answers[at - 1] : found.answers[at + 1]) ?? others[0];
+    if (other) openCompare({ ids: [id, other.id], anchor: id, choices: others, back: () => openPrompt(id) });
+}
+
+/** Compare of the two selected chats. */
+function compareSelected() {
+    if (state.selected.size === 2) openCompare({ ids: [...state.selected] });
+}
+
+/**
+ * Wraps the shown text ranges of box ([start, end), in order, apart) in marks from make(), one per text node a range
+ * touches, in one pass; returns the marks of each range.
+ */
+function markRanges(box, ranges, make) {
+    const groups = ranges.map(() => []);
+    let r = 0;
+    for (const { node, start: at } of shownParts(box).parts) {
+        const length = node.nodeValue.length;
+        while (r < ranges.length && ranges[r][1] <= at) r++;
+        if (r === ranges.length) break;
+        const pieces = [];
+        for (let i = r; i < ranges.length && ranges[i][0] < at + length; i++) {
+            const from = Math.max(ranges[i][0] - at, 0);
+            const to = Math.min(ranges[i][1] - at, length);
+            if (from < to) pieces.push([i, from, to]);
+        }
+        const parent = node.parentElement;
+        const layout = parent === box || LAYOUT_PARENTS.has(parent?.tagName);
+        let rest = node; // the part of the node before the pieces marked so far (they go from the end backwards)
+        for (const [i, from, to] of pieces.reverse()) {
+            if (layout && !rest.nodeValue.slice(from, to).trim()) continue;
+            if (to < rest.nodeValue.length) rest.splitText(to);
+            const piece = from > 0 ? rest.splitText(from) : rest;
+            const mark = make();
+            piece.replaceWith(mark);
+            mark.append(piece);
+            groups[i].unshift(mark);
+        }
+    }
+    return groups;
+}
+
+/**
+ * Two answers side by side, the earlier on the left: who answered and when, the question once when it is the same
+ * (else each above its answer), and the words only one of them has marked ("Mark the differences"; Previous and Next,
+ * or P and N, go through them). Open, Copy and Star for each. {@code anchor}: the chat it was opened from ("This
+ * chat"); {@code choices}: the other answers to its question, one of which is compared with it.
+ */
+async function openCompare({ ids, anchor = null, choices = [], back = null }) {
+    let entries;
+    try {
+        entries = await Promise.all(ids.map(id => api.getPrompt(id)));
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    entries.sort((x, y) => new Date(x.createdAt) - new Date(y.createdAt) || x.id - y.id);
+    const oneQuestion = questionKey(entries[0].prompt) === questionKey(entries[1].prompt);
+    const nth = i => (i ? 'later' : 'earlier');
+    const other = entries.find(entry => entry.id !== anchor);
+    const body = fragment(`
+        <div class="compare">
+            ${oneQuestion ? '<div class="section-label">Question</div><div class="prompt-full md compare-question"></div>' : ''}
+            <div class="compare-choice"></div>
+            <div class="compare-bar">
+                <label class="check-label"><input type="checkbox" name="mark"> Mark the differences</label>
+                <span class="compare-summary"></span>
+                <span class="compare-steps" hidden>
+                    <button type="button" class="btn btn-outline btn-sm" data-step="-1" aria-keyshortcuts="P"
+                        title="The difference before (P)">‹ Previous</button>
+                    <span class="compare-pos" aria-live="polite"></span>
+                    <button type="button" class="btn btn-outline btn-sm" data-step="1" aria-keyshortcuts="N"
+                        title="The next difference (N)">Next ›</button>
+                </span>
+            </div>
+            <div class="compare-cols">${entries.map((entry, i) => `
+                <section class="compare-col" aria-label="${escapeHtml(`The ${nth(i)} answer: ${
+                    [entry.model, formatDate(entry.createdAt)].filter(Boolean).join(', ')}`)}">
+                    <header class="compare-head">
+                        <div class="compare-who">${escapeHtml(entry.model || 'Model not saved')}${entry.source
+                            ? ` <span class="muted">· ${escapeHtml(entry.source)}</span>` : ''}${entry.id === anchor
+                            ? ' <span class="compare-this">This chat</span>' : ''}</div>
+                        <div class="card-meta">${meta(formatDate(entry.createdAt), entry.workspace)}<span class="compare-words"></span></div>
+                        <div class="compare-actions"></div>
+                    </header>
+                    ${oneQuestion ? '' : '<div class="section-label">Question</div><div class="prompt-full md compare-text"></div>'}
+                    <div class="section-label">Answer</div>
+                    <div class="compare-answer md compare-text"></div>
+                </section>`).join('')}
+            </div>
+        </div>`);
+    const cols = [...body.querySelectorAll('.compare-col')];
+    const boxes = cols.map(col => ({ prompt: col.querySelector('.prompt-full'), response: col.querySelector('.compare-answer') }));
+    if (anchor !== null && choices.length > 1) { // which other answer to the same question
+        const pick = document.createElement('select');
+        pick.className = 'compare-pick';
+        pick.name = 'compare-with';
+        for (const choice of choices) {
+            const option = document.createElement('option');
+            option.value = choice.id;
+            option.textContent = [formatDate(choice.createdAt), choice.model, choice.source, choice.workspace]
+                .filter(Boolean).join(' · ');
+            option.selected = choice.id === other.id;
+            pick.append(option);
+        }
+        pick.addEventListener('change', async () => {
+            await openCompare({ ids: [anchor, Number(pick.value)], anchor, choices, back });
+            el.modalBody.querySelector('.compare-pick')?.focus();
+        });
+        body.querySelector('.compare-choice').append(formRow('Compare this chat with', pick));
+    }
+    cols.forEach((col, i) => {
+        const entry = entries[i];
+        const actions = col.querySelector('.compare-actions');
+        actions.append(
+            button('Open', 'btn btn-outline btn-sm', () => openPrompt(entry.id, { focusTitle: true }),
+                { 'aria-label': `Open the ${nth(i)} chat` }),
+            button('Copy', 'btn btn-outline btn-sm', () => navigator.clipboard.writeText(entry.response ?? '')
+                .then(() => toast('Answer copied')), { 'aria-label': `Copy the ${nth(i)} answer` }),
+            button(entry.starredAt ? 'Starred' : 'Star', 'btn btn-outline btn-sm star-btn',
+                e => setStar(entry.id, e.currentTarget.getAttribute('aria-pressed') !== 'true', entry.workspaceId),
+                { 'aria-pressed': String(entry.starredAt != null), 'data-id': entry.id,
+                    title: entry.starredAt ? STAR_TITLE.on : STAR_TITLE.off }, 'star'));
+    });
+
+    const fields = oneQuestion ? ['response'] : ['prompt', 'response'];
+    const show = (box, text) => {
+        box.innerHTML = text ? markdown(text) : '<span class="muted">No answer stored</span>';
+        addCopyButtons(box, () => toast('Code copied'));
+    };
+    if (oneQuestion) show(body.querySelector('.compare-question'), entries[0].prompt);
+    const results = {};
+    const toggle = body.querySelector('[name="mark"]');
+    const summary = body.querySelector('.compare-summary');
+    const stepsBar = body.querySelector('.compare-steps');
+    const pos = body.querySelector('.compare-pos');
+    const [prev, next] = stepsBar.querySelectorAll('[data-step]');
+    let at = -1;
+    const stops = () => [...body.querySelectorAll('mark.diff-stop')].map(mark => ({ mark, r: mark.getBoundingClientRect() }))
+        .sort((x, y) => x.r.top - y.r.top || x.r.left - y.r.left).map(x => x.mark);
+    const render = mark => {
+        for (const field of fields) {
+            boxes.forEach((box, i) => show(box[field], entries[i][field]));
+            results[field] ??= compareTexts(entries[0][field] ? shownText(boxes[0][field]) : '',
+                entries[1][field] ? shownText(boxes[1][field]) : '');
+            if (!mark || !results[field].complete) continue;
+            ['a', 'b'].forEach((side, i) => {
+                const groups = markRanges(boxes[i][field], results[field][side], () => {
+                    const m = document.createElement('mark');
+                    m.className = 'diff';
+                    return m;
+                });
+                groups.forEach((group, g) => {
+                    if (!group.length) return;
+                    group.forEach(m => { m.dataset.diff = `${field}-${side}-${g}`; });
+                    group[0].classList.add('diff-stop');
+                    group[0].tabIndex = -1;
+                    group[0].setAttribute('aria-description',
+                        `Only in the ${nth(i)} ${field === 'prompt' ? 'question' : 'answer'}`);
+                });
+            });
+        }
+        const count = body.querySelectorAll('mark.diff-stop').length;
+        at = -1;
+        stepsBar.hidden = count === 0;
+        pos.textContent = count ? plural(count, 'difference') : '';
+        prev.disabled = true;
+        next.disabled = count === 0;
+    };
+    const go = delta => {
+        const list = stops();
+        if (!list.length) return;
+        at = Math.max(0, Math.min(list.length - 1, at + delta));
+        const target = list[at];
+        body.querySelectorAll('mark.diff-current').forEach(m => m.classList.remove('diff-current'));
+        body.querySelectorAll(`mark[data-diff="${target.dataset.diff}"]`).forEach(m => m.classList.add('diff-current'));
+        target.scrollIntoView({ block: 'center' });
+        const words = [...body.querySelectorAll(`mark[data-diff="${target.dataset.diff}"]`)].map(m => m.textContent).join('');
+        pos.innerHTML = `${at + 1} of ${list.length}<span class="sr-only">: ${escapeHtml(
+            target.getAttribute('aria-description'))}, “${escapeHtml(cutAtWord(words.replace(/\s+/g, ' ').trim(), 120))}”</span>`;
+        prev.disabled = at <= 0;
+        next.disabled = at >= list.length - 1;
+    };
+    prev.addEventListener('click', () => go(-1));
+    next.addEventListener('click', () => go(1));
+    render(false);
+    const view = compareView(results.response);
+    summary.textContent = view.summary;
+    boxes.forEach((box, i) => {
+        cols[i].querySelector('.compare-words').textContent = entries[i].response
+            ? ` · ${plural(results.response.words[i ? 'b' : 'a'], 'word')}` : '';
+    });
+    toggle.checked = view.mark;
+    toggle.closest('label').hidden = !view.canMark;
+    toggle.addEventListener('change', () => render(toggle.checked));
+    if (view.mark) render(true);
+    const spacer = document.createElement('span');
+    spacer.className = 'spacer';
+    openModal({ title: 'Compare answers', body,
+        foot: [...(back ? [button('Back', 'btn btn-outline', back)] : []), spacer,
+            button('Close', 'btn btn-primary', closeModal)] });
+    hlUi.chat = null; // no highlighting here: the open chat is gone
 }
 
 // ---------------------------------------------------------------- recently deleted
@@ -4683,6 +5136,7 @@ function bind() {
     el.exportSelected.addEventListener('click', exportSelected);
     el.continueSelected.addEventListener('click', continueSelected);
     el.moveSelected.addEventListener('click', moveSelected);
+    el.compareSelected.addEventListener('click', compareSelected);
     el.deleteSelected.addEventListener('click', () => state.view === 'notes'
         ? deleteNotes([...state.selected]) : deletePrompts([...state.selected]));
     el.modalClose.addEventListener('click', () => leaveModal());
@@ -4758,7 +5212,7 @@ function bind() {
             }
         }
         if (e.key.toLowerCase() === 's' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
-            const star = document.querySelector('dialog[open] .star-btn'); // an answer is open
+            const star = document.querySelector('dialog[open] .modal-foot .star-btn'); // an answer is open
             if (star) {
                 e.preventDefault();
                 star.click();
@@ -4771,6 +5225,25 @@ function bind() {
             if (move) {
                 e.preventDefault();
                 move.click();
+            }
+        }
+        // C: compare the open chat's answer with the other answers to its question
+        if (e.key.toLowerCase() === 'c' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
+            && !document.querySelector('dialog[open][role="alertdialog"]')) {
+            const compare = document.querySelector('dialog[open] .compare-btn');
+            if (compare) {
+                e.preventDefault();
+                compare.click();
+            }
+        }
+        // N and P: the next and the previous difference between two compared answers
+        if ((e.key.toLowerCase() === 'n' || e.key.toLowerCase() === 'p') && !typing && !e.ctrlKey && !e.metaKey
+            && !e.altKey && !document.querySelector('dialog[open][role="alertdialog"]')) {
+            const step = document.querySelector(`dialog[open] .compare-steps:not([hidden]) [data-step="${
+                e.key.toLowerCase() === 'n' ? 1 : -1}"]:not([disabled])`);
+            if (step) {
+                e.preventDefault();
+                step.click();
             }
         }
         // H: highlight the text selected in the open chat
@@ -4843,8 +5316,8 @@ if (typeof document !== 'undefined') {
 }
 
 // Pure helpers for scripts/test-markdown.js (the browser ignores these exports).
-export { backupTotal, buildPrintDocument, calendarDayLabel, calendarTotal, calendarWeeks, codePattern, codeStats,
-    defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
+export { askedLine, backupTotal, buildPrintDocument, calendarDayLabel, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
+    compareView, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate,
     findHighlight, firstDayOfWeek, formatBytes, handoffSize, handoffText, heatLevel, highlightAnchor, highlightPattern,
     highlightRanges, highlightStats, importSummary, languageName, readableQuote,

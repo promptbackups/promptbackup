@@ -156,6 +156,14 @@ public class PromptService {
         return readOnly.execute(status -> repository.related(id, Math.max(1, Math.min(limit, RELATED_MAX))));
     }
 
+    /** Every saved answer to the same question as this chat, oldest first (see {@link SameQuestion}). */
+    public SameQuestion sameQuestion(long id) {
+        if (!repository.exists(id)) {
+            throw notFound(id);
+        }
+        return readOnly.execute(status -> repository.sameQuestion(id));
+    }
+
     /** The thread the exchange belongs to, in the order it was asked (see {@link ThreadView}). */
     public ThreadView thread(long id) {
         PromptRepository.ThreadSeed seed = repository.threadSeed(id).orElseThrow(() -> notFound(id));

@@ -166,6 +166,56 @@ class PromptRepository {
         return jdbc.sql(sql).param("id", id).param("limit", limit).query((rs, row) -> mapSummary(rs)).list();
     }
 
+    /** The fewest characters besides white space a question needs to have other answers: "continue" has 8. */
+    static final int SAME_QUESTION_MIN = 16;
+    /** Answers to one question listed at most (the newest, and the chat asked about). */
+    static final int SAME_QUESTION_LIMIT = 50;
+
+    /**
+     * The answers to the same question as chat {@code :id}: the same characters besides white space, whatever their
+     * case, found through idx_prompt_entry_question (V15), whose expression the where clause repeats word for word.
+     * Nothing when the question is shorter than {@code :min}. The chat itself first, then the newest; {@code total}
+     * counts them all.
+     */
+    static final String SAME_QUESTION = """
+            with src as (
+                select regexp_replace(prompt, '\\s+', '', 'g') as question from prompt_entry where id = :id
+            )
+            select p.id, p.workspace_id, w.name as workspace, p.model, p.source, p.created_at, p.starred_at,
+                   count(*) over () as total
+            from src cross join prompt_entry p join workspace w on w.id = p.workspace_id
+            where char_length(src.question) >= :min
+              and md5(lower(regexp_replace(p.prompt, '\\s+', '', 'g'))) = md5(lower(src.question))
+            order by p.id = :id desc, p.created_at desc, p.id desc
+            limit :limit""";
+
+    private record AnswerRow(SameQuestion.Answer answer, int total) {
+    }
+
+    /** Every answer to the same question as chat id, oldest first (see {@link SameQuestion}). */
+    SameQuestion sameQuestion(long id) {
+        List<AnswerRow> rows = jdbc.sql(SAME_QUESTION).param("id", id).param("min", SAME_QUESTION_MIN)
+                .param("limit", SAME_QUESTION_LIMIT)
+                .query((rs, n) -> new AnswerRow(answer(rs), rs.getInt("total"))).list();
+        if (rows.isEmpty()) { // a question too short to tell: the chat alone
+            rows = jdbc.sql("""
+                    select p.id, p.workspace_id, w.name as workspace, p.model, p.source, p.created_at, p.starred_at
+                    from prompt_entry p join workspace w on w.id = p.workspace_id
+                    where p.id = :id""").param("id", id).query((rs, n) -> new AnswerRow(answer(rs), 1)).list();
+        }
+        List<SameQuestion.Answer> answers = rows.stream().map(AnswerRow::answer)
+                .sorted(java.util.Comparator.comparing(SameQuestion.Answer::createdAt)
+                        .thenComparingLong(SameQuestion.Answer::id))
+                .toList();
+        return new SameQuestion(rows.isEmpty() ? 0 : rows.getFirst().total(), answers);
+    }
+
+    private static SameQuestion.Answer answer(ResultSet rs) throws SQLException {
+        return new SameQuestion.Answer(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("workspace"),
+                rs.getString("model"), rs.getString("source"), instant(rs, "created_at"),
+                optionalInstant(rs, "starred_at"));
+    }
+
     /** Exchanges returned on each side of the open one in a thread. */
     static final int THREAD_REACH = 250;
     static final int THREAD_PREVIEW = 160;

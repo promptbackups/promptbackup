@@ -1006,4 +1006,127 @@ test('Move: a conversation goes whole by default; a session (a guess from the ti
         { whole: false, label: 'The same session (3 questions saved less than an hour apart)' });
 });
 
+test('Compare: a changed word is marked on each side, a repeated one is not', () => {
+    const { compareTexts } = render;
+    const same = compareTexts('The cat sat on the mat.', 'The cat sat on the mat.');
+    assert.deepEqual([same.a, same.b, same.same, same.complete], [[], [], 1, true]);
+    const changed = compareTexts('The cat sat on the mat.', 'The dog sat on the mat.');
+    assert.deepEqual([changed.a, changed.b], [[[4, 7]], [[4, 7]]]);
+    assert.equal(changed.same, 12 / 14);
+    assert.deepEqual(changed.words, { a: 6, b: 6 });
+    assert.equal(changed.complete, true);
+});
+
+test('Compare: added words are one mark with the spaces between them, never the spaces around them', () => {
+    const { compareTexts } = render;
+    const added = compareTexts('Use a retry.', 'Use a retry with backoff.');
+    assert.deepEqual([added.a, added.b], [[], [[12, 24]]]);
+    const runs = compareTexts('one two three four', 'uno dos three cuatro');
+    assert.deepEqual([runs.a, runs.b], [[[0, 7], [14, 18]], [[0, 7], [14, 20]]]);
+    const removed = compareTexts('Hello, world', 'Hello world');
+    assert.deepEqual([removed.a, removed.b], [[[5, 6]], []]);
+    const joined = compareTexts('blue blue', 'red blue cat red red green');
+    assert.deepEqual([joined.a, joined.b], [[[5, 9]], [[0, 3], [9, 26]]]);
+});
+
+test('Compare: white space and line breaks are not differences', () => {
+    const { compareTexts } = render;
+    const spaced = compareTexts('a  b\nc', 'a b c');
+    assert.deepEqual([spaced.a, spaced.b, spaced.same], [[], [], 1]);
+    const empty = compareTexts('', '  ');
+    assert.deepEqual([empty.a, empty.b, empty.same, empty.complete], [[], [], 1, true]);
+    const one = compareTexts('', 'Only here');
+    assert.deepEqual([one.a, one.b, one.same], [[], [[0, 9]], 0]);
+});
+
+test('Compare: Chinese and Japanese compare letter by letter; an emoji is one mark, never half of one', () => {
+    const { compareTexts } = render;
+    const cjk = compareTexts('我喜欢猫', '我喜欢狗');
+    assert.deepEqual([cjk.a, cjk.b], [[[3, 4]], [[3, 4]]]);
+    const emoji = compareTexts('I like 🐱 a lot', 'I like 🐶 a lot');
+    assert.deepEqual([emoji.a, emoji.b], [[[7, 9]], [[7, 9]]]);
+});
+
+test('Compare: the fewest differences, checked against every pair of a few thousand small texts', () => {
+    const { compareTexts } = render;
+    let seed = 7;
+    const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    const words = ['a', 'b', 'c', 'd', 'e'];
+    const sentence = () => Array.from({ length: Math.floor(random() * 25) }, () => words[Math.floor(random() * 5)]);
+    const lcs = (x, y) => {
+        const row = new Array(y.length + 1).fill(0);
+        for (let i = 1; i <= x.length; i++) {
+            let diagonal = 0;
+            for (let j = 1; j <= y.length; j++) {
+                const up = row[j];
+                row[j] = x[i - 1] === y[j - 1] ? diagonal + 1 : Math.max(row[j], row[j - 1]);
+                diagonal = up;
+            }
+        }
+        return row[y.length];
+    };
+    // the words a text keeps outside its marks, in order
+    const kept = (text, ranges) => {
+        let out = text;
+        for (const [start, end] of [...ranges].reverse()) out = out.slice(0, start) + ' ' + out.slice(end);
+        return out.split(/\s+/).filter(Boolean);
+    };
+    for (let i = 0; i < 3000; i++) {
+        const x = sentence();
+        const y = sentence();
+        const result = compareTexts(x.join(' '), y.join(' '));
+        assert.equal(result.complete, true);
+        const shared = lcs(x, y);
+        assert.equal(Math.round(result.same * (x.length + y.length) / 2), x.length + y.length ? shared : 0,
+            `${x.join(' ')} | ${y.join(' ')}`);
+        assert.deepEqual(kept(x.join(' '), result.a), kept(y.join(' '), result.b), `${x.join(' ')} | ${y.join(' ')}`);
+        assert.equal(kept(x.join(' '), result.a).length, shared);
+    }
+});
+
+test('Compare: texts too long, or with too many differences to finish in time, are not marked at all', () => {
+    const { compareTexts, compareView } = render;
+    const a = Array.from({ length: 400 }, (_, i) => `alpha${i}`).join(' ');
+    const b = Array.from({ length: 400 }, (_, i) => `beta${i}`).join(' ') + ' alpha3';
+    const slow = compareTexts(a, b, { budget: 1000 });
+    assert.deepEqual([slow.a, slow.b, slow.same, slow.complete, slow.tooLong], [[], [], null, false, false]);
+    assert.equal(compareView(slow).summary, 'Too many differences to mark word by word');
+    assert.equal(compareTexts(a, b).complete, true);
+    const long = compareTexts('a '.repeat(200_001), 'a '.repeat(200_000) + 'b');
+    assert.deepEqual([long.a, long.b, long.same, long.complete, long.tooLong], [[], [], null, false, true]);
+    assert.equal(compareView(long).summary, 'Too long to mark word by word');
+});
+
+test('Compare: the line above the answers, and whether the differences are marked from the start', () => {
+    const { compareView } = render;
+    assert.deepEqual(compareView({ same: 1, complete: true }),
+        { summary: 'Word for word the same', mark: false, canMark: false });
+    assert.deepEqual(compareView({ same: 12 / 14, complete: true }),
+        { summary: '86% of the words are the same', mark: true, canMark: true });
+    assert.deepEqual(compareView({ same: 0.996, complete: true }),
+        { summary: '99% of the words are the same', mark: true, canMark: true });
+    assert.deepEqual(compareView({ same: 0.1, complete: true }),
+        { summary: '10% of the words are the same', mark: false, canMark: true });
+    assert.deepEqual(compareView({ same: 0.004, complete: true }),
+        { summary: '1% of the words are the same', mark: false, canMark: true });
+    assert.deepEqual(compareView({ same: 0, complete: true }),
+        { summary: 'No words in common', mark: false, canMark: false });
+    assert.deepEqual(compareView({ same: null, complete: false, tooLong: false }),
+        { summary: 'Too many differences to mark word by word', mark: false, canMark: false });
+    assert.deepEqual(compareView({ same: null, complete: false, tooLong: true }),
+        { summary: 'Too long to mark word by word', mark: false, canMark: false });
+});
+
+test('Compare: how often a question was asked, and by which models', () => {
+    const { askedLine } = render;
+    const answer = model => ({ id: 1, model });
+    assert.equal(askedLine({ total: 1, answers: [answer('gpt-5')] }), null);
+    assert.equal(askedLine(null), null);
+    assert.equal(askedLine({ total: 2, answers: [answer('gpt-5'), answer('gpt-5')] }), 'Asked twice');
+    assert.equal(askedLine({ total: 3, answers: [answer('gpt-5'), answer(null), answer('claude-opus-5-5')] }),
+        'Asked 3 times · gpt-5, claude-opus-5-5');
+    assert.equal(askedLine({ total: 1200, answers: ['m1', 'm2', 'm1', 'm3', 'm4', 'm5'].map(answer) }),
+        'Asked 1,200 times · m1, m2, m3 and 2 more');
+});
+
 console.log(`\n${passed} passed`);
