@@ -763,6 +763,11 @@ kbd { padding: 0 5px; border: 1px solid var(--teal-200); border-bottom-width: 2p
 .export-choice input { margin-top: 3px; }
 .export-choice span { display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; }
 .export-choice small { color: var(--muted); font-size: 12.5px; line-height: 1.4; }
+.move-form { gap: 10px; }
+.move-now { margin: -4px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.4; }
+.move-suggest { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+.move-suggest > span { color: var(--muted); }
+.move-suggest > span::after { content: ':'; }
 
 /* ---------- highlights: passages marked in a chat, in a highlighter's yellow (search hits stay teal) ---------- */
 mark.hl { padding: 0; border-radius: 2px; background: var(--hl); color: inherit; cursor: pointer; }

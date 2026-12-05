@@ -312,6 +312,7 @@ const api = {
     updatePrompt: (id, body) => request('PUT', `/api/prompts/${id}`, body),
     deletePrompt: id => request('DELETE', `/api/prompts/${id}`),
     bulkDeletePrompts: ids => request('POST', '/api/prompts/bulk-delete', { ids }),
+    movePrompts: (ids, target) => request('POST', '/api/prompts/move', { ids, ...target }),
     trash: params => request('GET', `/api/trash?${query(params)}`),
     trashSummary: () => request('GET', '/api/trash/summary'),
     restoreTrash: ids => request('POST', '/api/trash/restore', { ids }),
@@ -686,7 +687,7 @@ const el = typeof document === 'undefined' ? {} : {
     starred: $('#starred-filter'), starredLabel: $('#starred-label'),
     stats: $('#result-stats'), bulk: $('#bulk-controls'), selectPage: $('#select-page'),
     deleteSelected: $('#delete-selected'), exportSelected: $('#export-selected'), results: $('#results'),
-    continueSelected: $('#continue-selected'),
+    continueSelected: $('#continue-selected'), moveSelected: $('#move-selected'),
     pager: $('#pager'),
     modal: $('#modal'), modalBox: $('#modal'), modalTitle: $('#modal-title'), modalBody: $('#modal-body'),
     modalFoot: $('#modal-foot'), modalClose: $('#modal-close'), modalFull: $('#modal-full'), toasts: $('#toasts'),
@@ -842,6 +843,7 @@ function syncControls() {
     el.starredLabel.hidden = notes;
     el.filters.hidden = marked;
     el.bulk.hidden = code || marked;
+    el.moveSelected.hidden = notes; // notes stay in their notebooks
     el.addBtn.textContent = notes ? '+ Note' : '+ Add';
 }
 
@@ -2905,6 +2907,8 @@ function updateBulk() {
     el.continueSelected.disabled = count === 0;
     el.continueSelected.querySelector('.label').textContent = count ? `Continue in new chat (${count})`
         : 'Continue in new chat';
+    el.moveSelected.disabled = count === 0;
+    el.moveSelected.querySelector('.label').textContent = count ? `Move selected (${count})` : 'Move selected';
     const onPage = state.result?.items.length ?? 0;
     el.selectPage.checked = onPage > 0 && count === onPage;
 }
@@ -3179,6 +3183,8 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
             button('Export', 'btn btn-outline', () => exportPrompt(entry), {
                 title: 'Save this answer or its whole conversation as a Markdown file or a PDF' }),
             button('📝 Save as note', 'btn btn-outline', () => openPromoteForm(entry)),
+            button('Move', 'btn btn-outline move-btn', () => movePrompt(entry), { 'aria-keyshortcuts': 'M',
+                title: 'Move this chat or its whole conversation to another workspace (M)' }),
             button('Edit', 'btn btn-outline', () => openPromptForm(entry)),
             button('Close', 'btn btn-primary', closeModal),
         ],
@@ -3343,6 +3349,228 @@ async function deletePrompts(ids, fromModal = false) {
     undoToast(deletedMessage(moved), () => restoreChats(ids));
     await refreshAll();
     return true;
+}
+
+// ---------------------------------------------------------------- move to another workspace
+
+/** "Moved 3 chats to beta; 1 stayed where it was: beta already has the same question and answer" */
+function movedMessage({ workspace, moved, alreadyThere, duplicates, missing }) {
+    const same = n => `${workspace} already has the same ${n === 1 ? 'question and answer' : 'questions and answers'}`;
+    const were = n => `${n} ${n === 1 ? 'was' : 'were'}`;
+    const parts = [];
+    if (moved.length) {
+        parts.push(moved.length === 1 ? `Moved to ${workspace}` : `Moved ${plural(moved.length, 'chat')} to ${workspace}`);
+        if (duplicates.length) {
+            parts.push(`${duplicates.length} stayed where ${duplicates.length === 1 ? 'it was' : 'they were'}: ${
+                same(duplicates.length)}`);
+        }
+        if (alreadyThere.length) parts.push(`${were(alreadyThere.length)} already there`);
+    } else if (duplicates.length) {
+        parts.push(`Not moved: ${same(duplicates.length)}`);
+        if (alreadyThere.length) parts.push(`${were(alreadyThere.length)} already there`);
+    } else if (alreadyThere.length) {
+        parts.push(`Already in ${workspace}`);
+    } else {
+        return missing.length === 1 ? 'That chat was deleted meanwhile' : 'Those chats were deleted meanwhile';
+    }
+    if (missing.length) parts.push(`${were(missing.length)} deleted meanwhile`);
+    return parts.join('; ');
+}
+
+/** What an Undo of a move did: one result per workspace the chats went back to; {@code workspace}: where they were. */
+function movedBackMessage(results, workspace) {
+    const count = key => results.reduce((n, r) => n + r[key].length, 0);
+    const back = count('moved') + count('alreadyThere');
+    const stayed = count('duplicates');
+    const gone = count('missing');
+    const why = n => `where ${n === 1 ? 'it' : 'they'} came from has the same ${
+        n === 1 ? 'question and answer' : 'questions and answers'} now`;
+    const parts = [];
+    if (back) {
+        parts.push(back === 1 ? 'Moved back' : `Moved ${plural(back, 'chat')} back`);
+        if (stayed) parts.push(`${stayed} stayed in ${workspace}: ${why(stayed)}`);
+    } else if (stayed) {
+        parts.push(`Still in ${workspace}: ${why(stayed)}`);
+    } else {
+        return gone === 1 ? 'That chat was deleted meanwhile' : 'Those chats were deleted meanwhile';
+    }
+    if (gone) parts.push(`${gone} ${gone === 1 ? 'was' : 'were'} deleted meanwhile`);
+    return parts.join('; ');
+}
+
+/**
+ * The workspaces to offer for a move: where the chats' related answers are (one list per chat), most often first,
+ * leaving out the workspaces the chats are in now ({@code current}: their ids).
+ */
+function moveSuggestions(relatedLists, current, limit = 3) {
+    const found = new Map();
+    for (const item of relatedLists.flat()) {
+        if (current.has(item.workspaceId)) continue;
+        const seen = found.get(item.workspaceId) ?? { id: item.workspaceId, name: item.workspace, count: 0 };
+        seen.count++;
+        found.set(item.workspaceId, seen);
+    }
+    return [...found.values()].sort((a, b) => b.count - a.count).slice(0, limit).map(({ id, name }) => ({ id, name }));
+}
+
+/**
+ * The "What" choice of a move from an open chat, or null when the chat stands alone: a conversation goes whole by
+ * default, a session (answers one tool saved less than an hour apart, maybe on other topics) only when asked.
+ */
+function moveThreadChoice(thread) {
+    if (!thread || thread.total < 2) return null;
+    return thread.kind === 'conversation'
+        ? { whole: true, label: `The whole conversation (${plural(thread.total, 'question')})` }
+        : { whole: false, label: `The same session (${plural(thread.total, 'question')} saved less than an hour apart)` };
+}
+
+/**
+ * The Move dialog: the workspace to move to (typed, or picked from the list; a new name makes a new workspace) and,
+ * for an open chat in a thread, whether the thread goes too ({@code what}: see moveThreadChoice). The workspaces where
+ * similar chats are come as one-click choices. load(whole) gives { ids, wholeThread } (with wholeThread the server
+ * takes the rest of each chat's thread too, however long); done(result) follows a move.
+ */
+function openMove({ what = null, count = 1, now, current, suggestFrom, load, back = null, done }) {
+    const field = input('', { list: 'workspace-names', placeholder: 'e.g. prompt-store', autocomplete: 'off',
+        spellcheck: 'false', maxlength: '255', 'aria-describedby': 'move-now' });
+    const body = fragment(`
+        <form class="export-form move-form">
+            ${what ? `<fieldset class="export-what"><legend>What</legend>
+                <label class="check-label"><input type="radio" name="what" value="all"${what.whole ? ' checked' : ''}>
+                    ${escapeHtml(what.label)}</label>
+                <label class="check-label"><input type="radio" name="what" value="one"${what.whole ? '' : ' checked'}>
+                    This chat only</label>
+            </fieldset>` : count > 1 ? `<p class="export-count">${plural(count, 'selected chat')}</p>` : ''}
+            <p class="move-now" id="move-now">${now}. A new name makes a new workspace.</p>
+            <div class="move-suggest" role="group" aria-labelledby="move-similar" hidden>
+                <span id="move-similar">Similar chats are in</span></div>
+            <p class="form-error" role="alert" hidden></p>
+        </form>`);
+    const form = body.querySelector('form');
+    form.querySelector('.move-now').before(formRow('Workspace', field));
+    const error = form.querySelector('.form-error');
+    const moveButton = button('Move', 'btn btn-primary', () => form.requestSubmit());
+    form.addEventListener('keydown', e => { // Enter on a choice moves, as the dialog's main button would
+        if (e.key !== 'Enter' || e.target.type !== 'radio') return;
+        e.preventDefault();
+        form.requestSubmit();
+    });
+    form.addEventListener('submit', async e => {
+        e.preventDefault();
+        const name = field.value.trim();
+        error.hidden = true;
+        if (!name) {
+            error.textContent = 'Type the name of a workspace, or pick one from the list';
+            error.hidden = false;
+            field.focus();
+            return;
+        }
+        const known = state.workspaces.find(w => w.name.toLowerCase() === name.toLowerCase());
+        moveButton.disabled = true;
+        try {
+            const { ids, wholeThread = false } = await load(form.elements.what ? form.elements.what.value === 'all' : false);
+            await done(await api.movePrompts(ids, { ...(known ? { workspaceId: known.id } : { workspace: name }),
+                wholeThread }));
+        } catch (err) {
+            error.textContent = err.message;
+            error.hidden = false;
+            moveButton.disabled = false;
+        }
+    });
+    const picks = form.querySelector('.move-suggest');
+    Promise.all(suggestFrom.slice(0, 10).map(id => api.relatedPrompts(id).catch(() => []))).then(lists => {
+        const found = moveSuggestions(lists, current);
+        if (!found.length || !form.isConnected) return;
+        picks.append(...found.map(ws => button(ws.name, 'btn btn-outline btn-sm', () => {
+            field.value = ws.name;
+            form.requestSubmit();
+        }, { 'aria-label': `Move to ${ws.name}` })));
+        picks.hidden = false;
+    });
+    openModal({ title: 'Move to a workspace', body, narrow: true,
+        foot: [button(back ? 'Back' : 'Cancel', 'btn btn-outline', () => (back ?? closeModal)()), moveButton] });
+    field.focus();
+}
+
+/** Move from an open chat: its whole conversation when it has one, or the chat alone. */
+async function movePrompt(entry) {
+    let thread = null;
+    try {
+        thread = await api.promptThread(entry.id);
+    } catch {
+        // the conversation could not be loaded: the chat alone can still move
+    }
+    openMove({
+        what: moveThreadChoice(thread),
+        now: `Now in <b>${escapeHtml(entry.workspace)}</b>`,
+        current: new Set([entry.workspaceId]),
+        suggestFrom: [entry.id],
+        back: () => openPrompt(entry.id),
+        load: async whole => ({ ids: [entry.id], wholeThread: whole }),
+        done: result => afterMove(result, { reopen: entry.id }),
+    });
+}
+
+/** Move of the selected chats. */
+function moveSelected() {
+    const shown = state.result?.items ?? [];
+    const items = shown.filter(item => state.selected.has(item.id));
+    if (!items.length) return;
+    const first = shown.indexOf(items[0]);
+    const names = [...new Set(items.map(item => item.workspace))];
+    openMove({
+        count: items.length,
+        now: names.length === 1 ? `Now in <b>${escapeHtml(names[0])}</b>` : `Now in ${names.length} workspaces`,
+        current: new Set(items.map(item => item.workspaceId)),
+        suggestFrom: items.map(item => item.id),
+        load: async () => ({ ids: items.map(item => item.id) }),
+        done: result => afterMove(result, { focusAt: first }),
+    });
+}
+
+/**
+ * After a move: what happened (with Undo when chats moved), the lists and counts again, and the chat back on screen
+ * ({@code reopen}) or the keyboard on the card where the first moved chat was ({@code focusAt}).
+ */
+async function afterMove(result, { reopen = null, focusAt = null } = {}) {
+    const text = movedMessage(result);
+    if (result.moved.length) {
+        undoToast(text, () => undoMove(result));
+    } else {
+        toast(text);
+    }
+    if (reopen) {
+        openPrompt(reopen);
+    } else {
+        closeModal();
+    }
+    await refreshAll();
+    if (focusAt !== null && !el.modal.open) focusCard(focusAt, 'button[data-act="open"]');
+}
+
+/** Undo of a move: each chat goes back to the workspace it came from. */
+async function undoMove(result) {
+    const groups = new Map();
+    for (const { id, from } of result.moved) groups.set(from, [...(groups.get(from) ?? []), id]);
+    try {
+        const back = [];
+        for (const [from, ids] of groups) { // a move takes at most 1,000 chats at a time
+            for (let i = 0; i < ids.length; i += 1000) {
+                back.push(await api.movePrompts(ids.slice(i, i + 1000), { workspaceId: from }));
+            }
+        }
+        toast(movedBackMessage(back, result.workspace));
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+    // the chat on screen shows where it is now (not over a form, whose edits would be lost)
+    const open = el.modal.open && el.modalBody.querySelector('.response-full') ? hlUi.chat?.entry.id : null;
+    if (open && result.moved.some(m => m.id === open)) openPrompt(open);
+    await refreshAll();
+    // the Undo button went with its toast: the keyboard goes on to the first chat that came back, when it is listed
+    if (!el.modal.open && (!document.activeElement || document.activeElement === document.body)) {
+        el.results.querySelector(`.card[data-id="${Number(result.moved[0].id)}"] button[data-act="open"]`)?.focus();
+    }
 }
 
 // ---------------------------------------------------------------- recently deleted
@@ -4454,6 +4682,7 @@ function bind() {
     });
     el.exportSelected.addEventListener('click', exportSelected);
     el.continueSelected.addEventListener('click', continueSelected);
+    el.moveSelected.addEventListener('click', moveSelected);
     el.deleteSelected.addEventListener('click', () => state.view === 'notes'
         ? deleteNotes([...state.selected]) : deletePrompts([...state.selected]));
     el.modalClose.addEventListener('click', () => leaveModal());
@@ -4535,6 +4764,15 @@ function bind() {
                 star.click();
             }
         }
+        // M: move the open chat (or its conversation) to another workspace
+        if (e.key.toLowerCase() === 'm' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
+            && !document.querySelector('dialog[open][role="alertdialog"]')) {
+            const move = document.querySelector('dialog[open] .move-btn');
+            if (move) {
+                e.preventDefault();
+                move.click();
+            }
+        }
         // H: highlight the text selected in the open chat
         if (e.key.toLowerCase() === 'h' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && el.modal.open) {
             const found = selectedPassage(hlUi.chat);
@@ -4610,7 +4848,8 @@ export { backupTotal, buildPrintDocument, calendarDayLabel, calendarTotal, calen
     exportFileName, fillTemplate,
     findHighlight, firstDayOfWeek, formatBytes, handoffSize, handoffText, heatLevel, highlightAnchor, highlightPattern,
     highlightRanges, highlightStats, importSummary, languageName, readableQuote,
-    markdown, markdownDocument, monthTitle, nothingBackedUpHtml, pickDates, plural, relatedItemHtml, restoreLineEndings,
+    markdown, markdownDocument, monthTitle, movedBackMessage, movedMessage, moveSuggestions, moveThreadChoice,
+    nothingBackedUpHtml, pickDates, plural, relatedItemHtml, restoreLineEndings,
     restoredMessage, savedSearchState,
     searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,
     sidebarTarget, snippetHtml, templateFields, threadNav, tokenEstimate, trashStats };

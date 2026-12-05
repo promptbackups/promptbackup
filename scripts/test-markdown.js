@@ -947,4 +947,63 @@ test('Recently deleted: its entry shows the deleted chats of every workspace, wi
         { view: 'prompts', workspaceId: 7, notebookId: null, starred: false });
 });
 
+test('Move: the message says where the chats went, and which stayed and why', () => {
+    const { movedMessage } = render;
+    const result = (fields = {}) => ({ workspace: 'beta', workspaceId: 2, moved: [], alreadyThere: [], duplicates: [],
+        missing: [], ...fields });
+    const went = (...ids) => ids.map(id => ({ id, from: 1 }));
+    assert.equal(movedMessage(result({ moved: went(1) })), 'Moved to beta');
+    assert.equal(movedMessage(result({ moved: went(1, 2, 3) })), 'Moved 3 chats to beta');
+    assert.equal(movedMessage(result({ moved: went(1, 2), duplicates: [3] })),
+        'Moved 2 chats to beta; 1 stayed where it was: beta already has the same question and answer');
+    assert.equal(movedMessage(result({ moved: went(1), duplicates: [3, 4] })),
+        'Moved to beta; 2 stayed where they were: beta already has the same questions and answers');
+    assert.equal(movedMessage(result({ moved: went(1), alreadyThere: [2], missing: [3, 4] })),
+        'Moved to beta; 1 was already there; 2 were deleted meanwhile');
+    assert.equal(movedMessage(result({ alreadyThere: [1, 2] })), 'Already in beta');
+    assert.equal(movedMessage(result({ alreadyThere: [1], missing: [2] })), 'Already in beta; 1 was deleted meanwhile');
+    assert.equal(movedMessage(result({ duplicates: [1] })), 'Not moved: beta already has the same question and answer');
+    assert.equal(movedMessage(result({ duplicates: [1, 2], alreadyThere: [3] })),
+        'Not moved: beta already has the same questions and answers; 1 was already there');
+    assert.equal(movedMessage(result({ missing: [1] })), 'That chat was deleted meanwhile');
+    assert.equal(movedMessage(result({ missing: [1, 2] })), 'Those chats were deleted meanwhile');
+});
+
+test('Move: Undo says what went back', () => {
+    const { movedBackMessage } = render;
+    const result = (fields = {}) => ({ workspace: 'alpha', workspaceId: 1, moved: [], alreadyThere: [], duplicates: [],
+        missing: [], ...fields });
+    assert.equal(movedBackMessage([result({ moved: [{ id: 1, from: 2 }] })], 'beta'), 'Moved back');
+    assert.equal(movedBackMessage([result({ moved: [{ id: 1, from: 2 }] }), result({ alreadyThere: [2] })], 'beta'),
+        'Moved 2 chats back');
+    assert.equal(movedBackMessage([result({ moved: [{ id: 1, from: 2 }], duplicates: [3], missing: [4] })], 'beta'),
+        'Moved back; 1 stayed in beta: where it came from has the same question and answer now; 1 was deleted meanwhile');
+    assert.equal(movedBackMessage([result({ duplicates: [3, 4] })], 'beta'),
+        'Still in beta: where they came from has the same questions and answers now');
+});
+
+test('Move: the workspaces suggested are where the related answers are, not where the chats are now', () => {
+    const { moveSuggestions } = render;
+    const item = (workspaceId, workspace) => ({ id: workspaceId * 100, workspaceId, workspace });
+    const related = [
+        [item(1, 'default'), item(3, 'kafka-demo'), item(4, 'notes')],
+        [item(4, 'notes'), item(3, 'kafka-demo'), item(1, 'default')],
+        [item(5, 'web'), item(3, 'kafka-demo')],
+    ];
+    assert.deepEqual(moveSuggestions(related, new Set([1])),
+        [{ id: 3, name: 'kafka-demo' }, { id: 4, name: 'notes' }, { id: 5, name: 'web' }]);
+    assert.deepEqual(moveSuggestions(related, new Set([1, 3]), 1), [{ id: 4, name: 'notes' }]);
+    assert.deepEqual(moveSuggestions([[item(1, 'default')], []], new Set([1])), []);
+});
+
+test('Move: a conversation goes whole by default; a session (a guess from the times) only when asked', () => {
+    const { moveThreadChoice } = render;
+    assert.equal(moveThreadChoice(null), null);
+    assert.equal(moveThreadChoice({ kind: 'single', total: 1 }), null);
+    assert.deepEqual(moveThreadChoice({ kind: 'conversation', total: 500 }),
+        { whole: true, label: 'The whole conversation (500 questions)' });
+    assert.deepEqual(moveThreadChoice({ kind: 'session', total: 3 }),
+        { whole: false, label: 'The same session (3 questions saved less than an hour apart)' });
+});
+
 console.log(`\n${passed} passed`);

@@ -26,9 +26,11 @@ import com.kvn.promptstore.web.BadRequestException;
 class PromptController {
 
     private final PromptService service;
+    private final PromptMover mover;
 
-    PromptController(PromptService service) {
+    PromptController(PromptService service, PromptMover mover) {
         this.service = service;
+        this.mover = mover;
     }
 
     /** Idempotent backup: 201 when stored, 200 when the identical exchange already exists in the workspace. */
@@ -89,6 +91,17 @@ class PromptController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void unstar(@PathVariable long id) {
         service.unstar(id);
+    }
+
+    /**
+     * Moves chats to another workspace, by its id or its name (made on first use); a chat whose same question and
+     * answer are already there stays where it is. At most {@value PromptMover#MAX_CHATS} chats at a time;
+     * {@code wholeThread: true} takes each with the rest of its conversation (or session).
+     */
+    @PostMapping("/move")
+    MoveResult move(@RequestBody MoveRequest request) {
+        return mover.move(request.ids(), request.workspaceId(), request.workspace(),
+                Boolean.TRUE.equals(request.wholeThread()));
     }
 
     @PostMapping("/bulk-delete")
@@ -156,6 +169,9 @@ class PromptController {
     }
 
     record StarState(long id, java.time.Instant starredAt) {
+    }
+
+    record MoveRequest(List<Long> ids, Long workspaceId, String workspace, Boolean wholeThread) {
     }
 
     record BulkDeleteRequest(List<Long> ids) {

@@ -187,38 +187,59 @@ class PromptRepository {
     }
 
     /** The exchanges with the same conversation id in the workspace. */
-    List<ThreadRow> conversation(long id, long workspaceId, String conversationId) {
-        return threadRows("""
-                select p.id, p.created_at, left(p.prompt, 400) as head, p.model, p.starred_at
-                from prompt_entry p
-                where p.workspace_id = :ws and p.conversation_id = :conversation""",
-                Map.of("ws", workspaceId, "conversation", conversationId), id);
-    }
+    private static final String CONVERSATION_ROWS = """
+            select p.id, p.created_at, left(p.prompt, 400) as head, p.model, p.starred_at
+            from prompt_entry p
+            where p.workspace_id = :ws and p.conversation_id = :conversation""";
 
     /**
      * The session of an exchange without a conversation id: the same AI tool in the same workspace, each exchange
      * less than an hour after the one before, looked for within a day on either side.
      */
+    private static final String SESSION_ROWS = """
+            with nearby as (
+                select p.id, p.created_at, left(p.prompt, 400) as head, p.model, p.starred_at
+                from prompt_entry p
+                where p.workspace_id = :ws and p.conversation_id is null
+                  and coalesce(p.source, '') = coalesce(cast(:source as text), '')
+                  and p.created_at between :from and :to
+            ), marked as (
+                select n.*, case when n.created_at - lag(n.created_at) over (order by n.created_at, n.id)
+                                      > interval '60 minutes' then 1 else 0 end as starts
+                from nearby n
+            ), numbered as (
+                select m.*, sum(m.starts) over (order by m.created_at, m.id) as session from marked m
+            )
+            select id, created_at, head, model, starred_at from numbered
+            where session = (select session from numbered where id = :self)""";
+
+    List<ThreadRow> conversation(long id, long workspaceId, String conversationId) {
+        return threadRows(CONVERSATION_ROWS, Map.of("ws", workspaceId, "conversation", conversationId), id);
+    }
+
     List<ThreadRow> session(long id, long workspaceId, String source, OffsetDateTime at) {
-        return threadRows("""
-                with nearby as (
-                    select p.id, p.created_at, left(p.prompt, 400) as head, p.model, p.starred_at
-                    from prompt_entry p
-                    where p.workspace_id = :ws and p.conversation_id is null
-                      and coalesce(p.source, '') = coalesce(cast(:source as text), '')
-                      and p.created_at between :from and :to
-                ), marked as (
-                    select n.*, case when n.created_at - lag(n.created_at) over (order by n.created_at, n.id)
-                                          > interval '60 minutes' then 1 else 0 end as starts
-                    from nearby n
-                ), numbered as (
-                    select m.*, sum(m.starts) over (order by m.created_at, m.id) as session from marked m
-                )
-                select id, created_at, head, model, starred_at from numbered
-                where session = (select session from numbered where id = :self)""",
-                Map.of("ws", workspaceId, "source", source == null ? "" : source, "from", at.minusHours(24),
-                        "to", at.plusHours(24)),
-                id);
+        return threadRows(SESSION_ROWS, sessionParams(workspaceId, source, at), id);
+    }
+
+    private static Map<String, Object> sessionParams(long workspaceId, String source, OffsetDateTime at) {
+        return Map.of("ws", workspaceId, "source", source == null ? "" : source, "from", at.minusHours(24),
+                "to", at.plusHours(24));
+    }
+
+    /**
+     * Every exchange of this one's thread, oldest first: its conversation, or its session (only itself when it has
+     * neither, nothing when it doesn't exist). Unlike the thread view, the whole thread however long.
+     */
+    List<Long> threadIds(long id) {
+        return threadSeed(id).map(seed -> {
+            boolean conversation = seed.conversationId() != null;
+            Map<String, Object> params = new HashMap<>(conversation
+                    ? Map.of("ws", seed.workspaceId(), "conversation", seed.conversationId())
+                    : sessionParams(seed.workspaceId(), seed.source(), seed.createdAt()));
+            params.put("self", id);
+            return jdbc.sql("select id from (" + (conversation ? CONVERSATION_ROWS : SESSION_ROWS)
+                    + ") t order by created_at, id").params(params).query(Long.class).list();
+        }).orElse(List.of());
     }
 
     private List<ThreadRow> threadRows(String rows, Map<String, Object> params, long id) {
