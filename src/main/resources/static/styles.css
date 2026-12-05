@@ -546,6 +546,23 @@ dialog.modal.full .template-preview { max-height: none; }
     font-size: 13px;
 }
 .toast.error { background: var(--teal-900); }
+/* a toast that offers Undo: the message, then the button, white on the toast's teal (4.5:1 and more) */
+.toast-undo { display: flex; align-items: center; gap: 14px; }
+.toast-btn {
+    margin-left: auto;
+    padding: 2px 6px;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: var(--white);
+    font: inherit;
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+}
+.toast-btn:hover { background: rgba(255, 255, 255, .16); }
+.toast-btn:focus-visible { outline: 2px solid var(--white); outline-offset: 2px; }
 .file-row .chats-workspace { flex: 0 1 220px; min-width: 160px; }
 .chats-result { margin: 0; font-size: 13px; }
 .chats-result ul { margin: 4px 0 0; padding-left: 18px; color: var(--muted); }
@@ -791,3 +808,22 @@ textarea.form-field.hl-note-field { min-height: 96px; font-family: inherit; font
     overflow: hidden; color: var(--muted); font-size: 13px; white-space: nowrap; text-overflow: ellipsis; cursor: pointer;
 }
 .hl-from:hover { color: var(--teal-700); text-decoration: underline; text-underline-offset: 2px; }
+
+/* Recently deleted: grey-edged cards with the start of the question and the answer, and when each one goes */
+.side-item.trash-entry:not(.active) .icon { color: var(--muted); }
+.trash-intro {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+    margin-bottom: 10px; color: var(--muted); font-size: 13px;
+}
+.trash-intro p { margin: 0; }
+.card.trash-card { grid-template-columns: minmax(0, 1fr); border-left-color: #9fb8b5; }
+.card.trash-card > * { grid-column: 1; }
+.trash-card .card-actions { flex-wrap: wrap; } /* a narrow window: Delete forever goes under Restore */
+.trash-card .card-actions button { white-space: nowrap; }
+.trash-q {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+    font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.trash-when { color: var(--muted); font-size: 12px; }
+.text-btn.trash-forever { color: var(--danger); }
+.text-btn.trash-forever:hover { background: #ffebee; }

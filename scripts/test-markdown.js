@@ -902,4 +902,49 @@ test('Highlights: a restore says how many highlights it added', () => {
         highlightsImported: 2, highlightsSkipped: 1 }), '1 prompt, 0 notes and 2 highlights added, 1 already present');
 });
 
+test('Recently deleted: each chat says when it was deleted and how long it stays', () => {
+    const { deletedLine } = render;
+    const now = new Date('2026-12-06T10:00:00Z');
+    const item = (deletedAt, keepUntil, more = {}) => ({ deletedAt, keepUntil, starred: false, highlightCount: 0, ...more });
+    assert.equal(deletedLine(item('2026-12-06T09:59:40Z', '2027-01-05T09:59:40Z'), now), 'Deleted just now · 30 days left');
+    assert.equal(deletedLine(item('2026-12-06T09:15:00Z', '2027-01-05T09:15:00Z'), now),
+        'Deleted 45 minutes ago · 30 days left');
+    assert.equal(deletedLine(item('2026-12-06T09:00:00Z', '2027-01-05T09:00:00Z', { starred: true, highlightCount: 2 }),
+        now), 'Deleted 1 hour ago · 30 days left · starred · 2 highlights');
+    assert.equal(deletedLine(item('2026-12-06T07:00:00Z', '2027-01-05T07:00:00Z', { highlightCount: 1 }), now),
+        'Deleted 3 hours ago · 30 days left · 1 highlight');
+    assert.equal(deletedLine(item('2026-12-05T08:00:00Z', '2027-01-04T08:00:00Z'), now), 'Deleted yesterday · 29 days left');
+    assert.equal(deletedLine(item('2026-11-08T10:00:00Z', '2026-12-08T10:00:00Z'), now), 'Deleted 28 days ago · 2 days left');
+    assert.equal(deletedLine(item('2026-11-07T11:00:00Z', '2026-12-07T11:00:00Z'), now), 'Deleted 28 days ago · 1 day left');
+    assert.equal(deletedLine(item('2026-11-06T12:00:00Z', '2026-12-06T12:00:00Z'), now),
+        'Deleted 29 days ago · less than a day left');
+});
+
+test('Recently deleted: the list and the messages say what happened in plain words', () => {
+    const { trashStats, deletedMessage, restoredMessage } = render;
+    assert.equal(trashStats({ total: 1 }), '1 deleted chat');
+    assert.equal(trashStats({ total: 12, q: 'retry' }), '12 deleted chats for “retry”');
+    assert.equal(deletedMessage(1), 'Moved to Recently deleted');
+    assert.equal(deletedMessage(3), 'Moved 3 chats to Recently deleted');
+    const back = (merged, workspace = 'alpha') => ({ deletedId: 1, id: merged ? 9 : 1, workspaceId: 2, workspace, merged });
+    assert.equal(restoredMessage({ restored: [back(false)], missing: [] }), 'Restored to alpha');
+    assert.equal(restoredMessage({ restored: [back(true)], missing: [] }),
+        'Restored to alpha: the same chat had been saved again, so they are one now');
+    assert.equal(restoredMessage({ restored: [back(false), back(false, 'beta'), back(true)], missing: [] }),
+        'Restored 3 chats');
+    assert.equal(restoredMessage({ restored: [back(false), back(false)], missing: [7] }),
+        'Restored 2 chats; 1 was no longer in Recently deleted');
+    assert.equal(restoredMessage({ restored: [back(false)], missing: [7, 8] }),
+        'Restored to alpha; 2 were no longer in Recently deleted');
+    assert.equal(restoredMessage({ restored: [], missing: [7] }), 'That chat is no longer in Recently deleted');
+    assert.equal(restoredMessage({ restored: [], missing: [7, 8] }), 'Those chats are no longer in Recently deleted');
+});
+
+test('Recently deleted: its entry shows the deleted chats of every workspace, without the starred filter', () => {
+    assert.deepEqual(render.sidebarTarget({ view: 'prompts', starred: true }, { view: 'trash', ws: '' }),
+        { view: 'trash', workspaceId: null, notebookId: null, starred: false });
+    assert.deepEqual(render.sidebarTarget({ view: 'trash', starred: false }, { view: 'prompts', ws: '7' }),
+        { view: 'prompts', workspaceId: 7, notebookId: null, starred: false });
+});
+
 console.log(`\n${passed} passed`);

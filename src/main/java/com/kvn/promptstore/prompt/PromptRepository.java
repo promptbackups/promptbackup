@@ -254,14 +254,6 @@ class PromptRepository {
         return jdbc.sql("update prompt_entry set starred_at = null where id = ?").param(id).update() == 1;
     }
 
-    int delete(long id) {
-        return jdbc.sql("delete from prompt_entry where id = ?").param(id).update();
-    }
-
-    int deleteAll(List<Long> ids) {
-        return jdbc.sql("delete from prompt_entry where id = any(?::bigint[])").param(ids.toArray(Long[]::new)).update();
-    }
-
     List<String> models(Long workspaceId) {
         String where = workspaceId == null ? "" : " and workspace_id = ?";
         var spec = jdbc.sql("select distinct model from prompt_entry where model is not null" + where + " order by model");

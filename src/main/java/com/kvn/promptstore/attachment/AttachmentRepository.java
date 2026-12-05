@@ -61,7 +61,10 @@ class AttachmentRepository {
                                      or n.source_prompt like '%' || a.sha256 || '%')
                   and not exists (select 1 from prompt_entry p
                                   where p.response like '%' || a.sha256 || '%'
-                                     or p.prompt like '%' || a.sha256 || '%')""")
+                                     or p.prompt like '%' || a.sha256 || '%')
+                  and not exists (select 1 from deleted_chat d
+                                  where d.response like '%' || a.sha256 || '%'
+                                     or d.prompt like '%' || a.sha256 || '%')""")
                 .param(graceHours).update();
     }
 

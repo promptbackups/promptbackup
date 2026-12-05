@@ -18,7 +18,9 @@ privately ([SECURITY.md](SECURITY.md)).
   blanked out on request: the value becomes a note like `[OpenAI API key removed]`; or marked "not a secret", with Undo),
   **Highlights** (select words in an open chat and choose Highlight, or press `H`; add a note to say why; **Highlights**
   in the sidebar lists them all, newest first, searchable, each one click from its chat; the chat itself never changes),
-  open/edit/delete, bulk delete, notebooks, save-to-notes,
+  open/edit/delete, bulk delete, **Recently deleted** (a deleted chat waits there 30 days: **Undo**, or `Ctrl+Z`,
+  right after deleting, or **Restore** it later with its star, tags and highlights; Delete forever and Empty are final),
+  notebooks, save-to-notes,
   **Export** from any prompt/note dialog (an answer's whole conversation, or the answer alone) or **Export selected**
   for several items: a **Markdown file** (.md) for Obsidian, Notion or any editor — YAML properties (title, dates,
   workspace, models, tags), every text word for word, links to stored pictures pointing at the app — or a **PDF**
@@ -166,12 +168,17 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | POST | `/api/prompts` | `{workspace or workspaceId, workspacePath, prompt, response, model, source, tags, conversationId, capturedAt}` → 201 `Backed up` / 200 `Already backed up` |
 | POST | `/api/prompts/bulk` | `{items:[…]}` — all validated first, atomic → `{received, created, duplicates, results}` |
 | GET | `/api/prompts` | `workspaceId, page, size` → Spring-Page JSON, newest first |
-| GET / PUT / DELETE | `/api/prompts/{id}` | PUT is partial (null = keep) |
+| GET / PUT / DELETE | `/api/prompts/{id}` | PUT is partial (null = keep); DELETE moves the chat to Recently deleted (`/api/trash`) |
 | POST | `/api/prompts/{id}/promote` | `{notebookId or notebook, title, tags, includePrompt}` → 201 note |
 | PUT / DELETE | `/api/prompts/{id}/star` | star (starring again keeps the first time) → `{id, starredAt}` / remove the star → 204; not an edit |
 | GET | `/api/prompts/{id}/related` | `limit` (1..20, default 5) → earlier answers to similar questions, most shared distinctive words first; the same conversation is left out |
 | GET | `/api/prompts/{id}/thread` | → `{kind, conversationId, position, total, items}`: the exchange's conversation (same `conversationId` in the workspace) or, without one, its session (same `source`, < 1 hour apart), in the order asked; `single` when alone |
-| POST | `/api/prompts/bulk-delete` | `{ids:[…]}` → `{deleted}` |
+| POST | `/api/prompts/bulk-delete` | `{ids:[…]}` → `{deleted}`: the chats move to Recently deleted |
+| GET | `/api/trash` | `q` (words or "phrases" that must all be in the question or the answer, ignoring case; nothing else is special), `page, size` (≤100) → `{items, total, page, size, keepDays}`: Recently deleted, last deleted first, each `{id, workspaceId (null when that workspace was deleted too), workspace, promptPreview, responsePreview, model, source, createdAt, starred, highlightCount, deletedAt, keepUntil}`. A deleted chat is kept 30 days, then deleted for good (checked every hour); it is in no search, count, thread or backup file meanwhile |
+| GET | `/api/trash/summary` | → `{count, keepDays}` |
+| POST | `/api/trash/restore` | `{ids:[…]}` → `{restored: [{deletedId, id, workspaceId, workspace, merged}], missing}`: each chat back as it was, under its own id, with its star, tags, times and highlights; notes made from it point at it again; its code blocks and keys are read again (by the background jobs when more than 100 come back at once). A workspace deleted meanwhile is made again by its name. When the same chat was saved again meanwhile, the two become one (`merged`; `id` is that chat's): it gets the star and the highlights. Ids that are no longer there are listed in `missing` |
+| DELETE | `/api/trash/{id}` | deletes one for good → 204 (404 when it isn't there) |
+| DELETE | `/api/trash` | empties Recently deleted → `{deleted}` |
 | GET | `/api/prompts/search` | `q, mode, scope/field, sort, workspaceId, model, tags/tag, from, to, starred, page, size` → `{items, total, page, size, tookMs}` |
 | GET | `/api/prompts/calendar` | `month` (`yyyy-MM`, default this month) + the search's `q, mode, scope/field, workspaceId, model, tags/tag, starred` (not the dates) → `{month, days: [{date, count}], total, previous, next}`: chats per local day (as the date filter counts them; days without chats left out), and the nearest days with chats before and after the month |
 | GET | `/api/prompts/facets` | `workspaceId` → models + tag counts (≤200) |

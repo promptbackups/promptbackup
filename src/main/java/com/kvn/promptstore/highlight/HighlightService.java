@@ -1,15 +1,13 @@
 package com.kvn.promptstore.highlight;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.kvn.promptstore.search.SearchCriteria;
 import com.kvn.promptstore.support.AdvisoryLocks;
+import com.kvn.promptstore.support.SearchTerms;
 import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.web.BadRequestException;
 import com.kvn.promptstore.web.NotFoundException;
@@ -29,14 +27,11 @@ public class HighlightService {
     public static final int MAX_PER_CHAT = 500;
     public static final int DEFAULT_SIZE = 20;
     public static final int MAX_SIZE = 100;
-    static final int MAX_TERMS = 10;
     /**
      * Blanking out a key also blanks out the pieces of it a highlight holds at its edges (its passage, or the text kept
      * around it, may start or end inside the key), down to this many characters; shorter pieces give nothing away.
      */
     static final int MIN_PIECE = 5;
-
-    private static final Pattern TERM = Pattern.compile("\"([^\"]*)\"|(\\S+)");
 
     private final HighlightRepository repository;
     private final AdvisoryLocks locks;
@@ -229,15 +224,7 @@ public class HighlightService {
     }
 
     static List<String> terms(String q) {
-        List<String> terms = new ArrayList<>();
-        Matcher m = TERM.matcher(q);
-        while (m.find() && terms.size() < MAX_TERMS) {
-            String term = m.group(1) != null ? m.group(1) : m.group(2);
-            if (!term.isBlank()) {
-                terms.add(term);
-            }
-        }
-        return terms;
+        return SearchTerms.of(q);
     }
 
     private void requireChat(long promptId) {

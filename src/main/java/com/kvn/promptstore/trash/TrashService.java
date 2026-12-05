@@ -1,0 +1,181 @@
+package com.kvn.promptstore.trash;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import com.kvn.promptstore.code.CodeService;
+import com.kvn.promptstore.highlight.HighlightService;
+import com.kvn.promptstore.search.SearchCriteria;
+import com.kvn.promptstore.secret.SecretService;
+import com.kvn.promptstore.support.AdvisoryLocks;
+import com.kvn.promptstore.support.SearchTerms;
+import com.kvn.promptstore.web.BadRequestException;
+import com.kvn.promptstore.web.NotFoundException;
+import com.kvn.promptstore.workspace.Workspace;
+import com.kvn.promptstore.workspace.WorkspaceService;
+
+/**
+ * Recently deleted: a deleted chat waits {@value #KEEP_DAYS} days before it is gone for good, so a slip can be undone.
+ * Restoring gives it back as it was, under its own id, with its star, tags, times and highlights; the notes made from
+ * it point at it again, and its code blocks and keys-and-passwords findings are read again from its text. When the
+ * same chat was saved again meanwhile, the two become one: the restored one's star and highlights join it.
+ */
+@Service
+public class TrashService {
+
+    public static final int KEEP_DAYS = 30;
+    public static final int DEFAULT_SIZE = 20;
+    public static final int MAX_SIZE = 100;
+    /**
+     * A restore of up to this many chats reads their code blocks and keys again at once; a bigger one leaves that to
+     * the background jobs, as a restore from a backup does (each chat costs a few milliseconds).
+     */
+    static final int READ_AT_ONCE = 100;
+
+    private final TrashRepository repository;
+    private final WorkspaceService workspaces;
+    private final AdvisoryLocks locks;
+    private final CodeService code;
+    private final SecretService secrets;
+
+    TrashService(TrashRepository repository, WorkspaceService workspaces, AdvisoryLocks locks, CodeService code,
+            SecretService secrets) {
+        this.repository = repository;
+        this.workspaces = workspaces;
+        this.locks = locks;
+        this.code = code;
+        this.secrets = secrets;
+    }
+
+    /** How many chats are in the bin, and for how long a deleted chat is kept. */
+    public record Summary(long count, int keepDays) {
+    }
+
+    /**
+     * Moves the chats into the bin; null, repeated and unknown ids are skipped.
+     *
+     * @return how many chats were moved
+     */
+    @Transactional
+    public int moveIn(List<Long> ids) {
+        List<Long> clean = clean(ids);
+        return clean.isEmpty() ? 0 : repository.moveIn(clean);
+    }
+
+    @Transactional(readOnly = true)
+    public Summary summary() {
+        return new Summary(repository.count(List.of()), KEEP_DAYS);
+    }
+
+    /** The deleted chats that have every word or "quoted phrase" of {@code q} in the question or the answer. */
+    @Transactional(readOnly = true)
+    public TrashPage page(String q, Integer page, Integer size) {
+        String text = q == null ? "" : q;
+        if (text.length() > SearchCriteria.MAX_QUERY) {
+            throw new BadRequestException("The search text is too long (" + text.length() + " characters): use at most "
+                    + SearchCriteria.MAX_QUERY + ". A few words of the question or the answer are enough to find it.");
+        }
+        List<String> terms = SearchTerms.of(text);
+        int pageNumber = page == null ? 0 : Math.max(0, page);
+        int pageSize = size == null || size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
+        long total = repository.count(terms);
+        List<TrashPage.Item> items = total == 0 ? List.of()
+                : repository.page(terms, pageSize, (long) pageNumber * pageSize, KEEP_DAYS);
+        return new TrashPage(items, total, pageNumber, pageSize, KEEP_DAYS);
+    }
+
+    /**
+     * Brings the chats back; an id that isn't in the bin (restored or deleted for good a moment ago) is listed as
+     * missing. Null and repeated ids are skipped.
+     */
+    @Transactional
+    public RestoreResult restore(List<Long> ids) {
+        List<Long> clean = clean(ids);
+        if (clean.isEmpty()) {
+            return new RestoreResult(List.of(), List.of());
+        }
+        Map<Long, TrashRepository.Deleted> taken = repository.takeOut(clean).stream()
+                .collect(Collectors.toMap(TrashRepository.Deleted::id, Function.identity()));
+        boolean readNow = taken.size() <= READ_AT_ONCE;
+        Map<String, Workspace> places = new HashMap<>(); // workspaces looked up once per restore
+        List<RestoreResult.Restored> restored = new ArrayList<>();
+        List<Long> readLater = new ArrayList<>();
+        List<Long> missing = new ArrayList<>();
+        for (Long id : clean) {
+            TrashRepository.Deleted chat = taken.get(id);
+            if (chat == null) {
+                missing.add(id);
+                continue;
+            }
+            Workspace ws = places.computeIfAbsent(chat.workspaceId() + "/" + chat.workspace(),
+                    key -> Optional.ofNullable(chat.workspaceId()).flatMap(workspaces::findById)
+                            .orElseGet(() -> workspaces.findOrCreate(chat.workspace())));
+            RestoreResult.Restored back = putBack(chat, ws, readNow);
+            if (!readNow && !back.merged()) {
+                readLater.add(back.id());
+            }
+            restored.add(back);
+        }
+        repository.readAgainLater(readLater);
+        return new RestoreResult(restored, missing);
+    }
+
+    @Transactional
+    public void deleteForever(long id) {
+        if (repository.deleteForever(id) == 0) {
+            throw new NotFoundException("Chat #" + id + " isn't in Recently deleted: it was restored or deleted for good");
+        }
+    }
+
+    /** Deletes every chat in the bin for good; returns how many. */
+    @Transactional
+    public int empty() {
+        return repository.empty();
+    }
+
+    /** Deletes for good the chats deleted more than {@value #KEEP_DAYS} days ago; returns how many. */
+    @Transactional
+    public int purge() {
+        return repository.deleteOlderThan(KEEP_DAYS);
+    }
+
+    /** Puts one chat back; {@code readNow}: read its code blocks and keys now, not in the background. */
+    private RestoreResult.Restored putBack(TrashRepository.Deleted chat, Workspace ws, boolean readNow) {
+        locks.lock("prompt:" + ws.id() + ":" + chat.contentHash()); // the same lock a save of this chat takes
+        if (repository.putBack(chat, ws.id())) {
+            if (readNow) {
+                code.index(chat.id(), chat.response());
+                secrets.index(chat.id(), chat.prompt(), chat.response());
+            }
+            putBackExtras(chat, chat.id());
+            return new RestoreResult.Restored(chat.id(), chat.id(), ws.id(), ws.name(), false);
+        }
+        // the same question and answer were saved again after the delete: keep that chat, add what this one had
+        long same = repository.sameChat(ws.id(), chat.contentHash())
+                .orElseThrow(() -> new IllegalStateException("Chat #" + chat.id() + " could not be put back"));
+        if (chat.starredAt() != null) {
+            repository.star(same, chat.starredAt());
+        }
+        putBackExtras(chat, same);
+        return new RestoreResult.Restored(chat.id(), same, ws.id(), ws.name(), true);
+    }
+
+    /** The chat's highlights and the notes made from it, on the chat it came back as. */
+    private void putBackExtras(TrashRepository.Deleted chat, long promptId) {
+        if (!"[]".equals(chat.highlights())) {
+            repository.putBackHighlights(promptId, chat.highlights(), HighlightService.MAX_PER_CHAT);
+        }
+        repository.linkNotes(promptId, chat.noteIds());
+    }
+
+    private static List<Long> clean(List<Long> ids) {
+        return ids == null ? List.of() : ids.stream().filter(Objects::nonNull).distinct().toList();
+    }
+}

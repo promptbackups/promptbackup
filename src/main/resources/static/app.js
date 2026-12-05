@@ -182,6 +182,10 @@ const ICONS = {
         + '<path d="M14.6 3.6 19.4 8.4 11 16.8H6.2V12z" fill="none" stroke="currentColor" stroke-width="2.2" '
         + 'stroke-linejoin="round"/><path d="M3.5 20.5h17" stroke="currentColor" stroke-width="2.6" '
         + 'stroke-linecap="round"/></svg>',
+    // Recently deleted: a bin
+    trash: '<svg class="icon trash-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<path d="M4 6.5h16M9.5 6.5V4.5h5v2M6.5 6.5l1 13h9l1-13M10 10.5v5.5M14 10.5v5.5" fill="none" '
+        + 'stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     // the popup's full-screen toggle: corners pointing out, then in
     expand: '<svg class="icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5'
         + 'M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" '
@@ -308,6 +312,11 @@ const api = {
     updatePrompt: (id, body) => request('PUT', `/api/prompts/${id}`, body),
     deletePrompt: id => request('DELETE', `/api/prompts/${id}`),
     bulkDeletePrompts: ids => request('POST', '/api/prompts/bulk-delete', { ids }),
+    trash: params => request('GET', `/api/trash?${query(params)}`),
+    trashSummary: () => request('GET', '/api/trash/summary'),
+    restoreTrash: ids => request('POST', '/api/trash/restore', { ids }),
+    deleteForever: id => request('DELETE', `/api/trash/${id}`),
+    emptyTrash: () => request('DELETE', '/api/trash'),
     promotePrompt: (id, body) => request('POST', `/api/prompts/${id}/promote`, body),
     starPrompt: id => request('PUT', `/api/prompts/${id}/star`),
     unstarPrompt: id => request('DELETE', `/api/prompts/${id}/star`),
@@ -637,12 +646,13 @@ const PLACEHOLDER = {
     notes: 'Search notes…  e.g.  code location  "dead letter"  -draft',
     code: 'Search inside code…  e.g.  docker run   useEffect   "ON CONFLICT"',
     highlights: 'Search your highlights and their notes…  e.g.  retry   "dead letter"',
+    trash: 'Search recently deleted chats…  e.g.  retry   "dead letter"',
 };
 /** Lines a code block shows before "Show all". */
 const CODE_PREVIEW_LINES = 14;
 
 const state = {
-    view: 'prompts',        // 'prompts' | 'notes' | 'code' (the code blocks of the answers) | 'highlights'
+    view: 'prompts',        // 'prompts' | 'notes' | 'code' (the code blocks of the answers) | 'highlights' | 'trash'
     language: '',           // code view: one language, '' for any
     workspaceId: null,      // selected workspace id or null for all
     notebookId: null,       // notes view: selected notebook
@@ -655,6 +665,7 @@ const state = {
     savedSearches: [],      // sidebar "Saved searches", sorted by name
     templates: [],          // sidebar "Templates" (prompts to reuse), sorted by name
     secrets: null,          // sidebar "Keys and passwords": { count, answers, pending } or null before the first look
+    trash: null,            // sidebar "Recently deleted": { count, keepDays } or null before the first look
     facets: { models: [], tags: [] },
     result: null,
     selected: new Set(),
@@ -693,6 +704,37 @@ function toast(message, type = 'info') {
     node.textContent = message;
     el.toasts.append(node);
     setTimeout(() => node.remove(), 3500);
+}
+
+let undoAction = null; // what Ctrl+Z undoes while a toast offers Undo
+
+/**
+ * A toast with an Undo button. It stays 10 seconds, longer while the pointer or the keyboard is on it; while it is
+ * shown, Ctrl+Z does the same as the button.
+ */
+function undoToast(message, undo) {
+    const node = document.createElement('div');
+    node.className = 'toast toast-undo';
+    node.setAttribute('role', 'status');
+    const text = document.createElement('span');
+    text.textContent = message;
+    let timer;
+    const close = () => {
+        clearTimeout(timer);
+        node.remove();
+        if (undoAction === run) undoAction = null;
+    };
+    const run = () => {
+        close();
+        undo();
+    };
+    const wait = () => {
+        timer = setTimeout(() => (node.matches(':hover, :focus-within') ? wait() : close()), 10_000);
+    };
+    node.append(text, button('Undo', 'toast-btn', run, { 'aria-keyshortcuts': 'Control+Z' }));
+    el.toasts.append(node);
+    undoAction = run;
+    wait();
 }
 
 function debounce(fn, ms) {
@@ -738,9 +780,9 @@ function changed(original, edited) {
 
 function readUrl() {
     const p = new URLSearchParams(location.search);
-    state.view = ['notes', 'code', 'highlights'].includes(p.get('view')) ? p.get('view') : 'prompts';
+    state.view = ['notes', 'code', 'highlights', 'trash'].includes(p.get('view')) ? p.get('view') : 'prompts';
     state.language = state.view === 'code' ? p.get('lang') ?? '' : '';
-    state.workspaceId = p.get('ws') ? Number(p.get('ws')) : null;
+    state.workspaceId = p.get('ws') && state.view !== 'trash' ? Number(p.get('ws')) : null; // the bin has every workspace
     state.notebookId = p.get('nb') ? Number(p.get('nb')) : null;
     state.q = p.get('q') ?? '';
     state.mode = p.get('mode') ?? 'fulltext';
@@ -757,7 +799,8 @@ function readUrl() {
 function writeUrl() {
     const p = new URLSearchParams();
     const code = state.view === 'code'; // searches inside code: no mode, field, sort, model or tags
-    const marked = state.view === 'highlights'; // words of the highlights and their notes: no filters at all
+    // words of the highlights and their notes, or of the deleted chats: no filters at all
+    const marked = state.view === 'highlights' || state.view === 'trash';
     const plain = code || marked;
     if (state.view !== 'prompts') p.set('view', state.view);
     if (state.workspaceId) p.set('ws', state.workspaceId);
@@ -787,7 +830,7 @@ function syncControls() {
     el.q.placeholder = PLACEHOLDER[state.view];
     const notes = state.view === 'notes';
     const code = state.view === 'code';
-    const marked = state.view === 'highlights';
+    const marked = state.view === 'highlights' || state.view === 'trash';
     // note mode hides the prompt-only controls (field, sort, model); the code view searches inside code, by language;
     // the highlights view finds words in the highlights and their notes, with no filters
     el.mode.hidden = code || marked;
@@ -805,9 +848,9 @@ function syncControls() {
 // ---------------------------------------------------------------- data loading
 
 async function refreshWorkspaces() {
-    // the keys-and-passwords count is extra: if it can't be read, the sidebar shows without it
-    [state.workspaces, state.savedSearches, state.secrets] = await Promise.all([api.workspaces(), api.savedSearches(),
-        api.secretSummary().catch(() => state.secrets)]);
+    // the keys-and-passwords and recently-deleted counts are extra: if one can't be read, the sidebar shows without it
+    [state.workspaces, state.savedSearches, state.secrets, state.trash] = await Promise.all([api.workspaces(),
+        api.savedSearches(), api.secretSummary().catch(() => state.secrets), api.trashSummary().catch(() => state.trash)]);
     if (state.workspaceId && !state.workspaces.some(w => w.id === state.workspaceId)) {
         state.workspaceId = null;
     }
@@ -820,7 +863,8 @@ async function refreshWorkspaces() {
 }
 
 async function refreshFacets() {
-    if (state.view === 'code' || state.view === 'highlights') return; // no facets; code languages come with a search
+    // no facets; code languages come with a search
+    if (state.view === 'code' || state.view === 'highlights' || state.view === 'trash') return;
     const facets = state.view === 'notes' ? await api.noteFacets(state.workspaceId)
         : await api.promptFacets(state.workspaceId);
     state.facets = facets;
@@ -839,6 +883,8 @@ async function runSearch() {
             starred: state.starred || undefined, from: state.from, to: state.to, page: state.page, size: PAGE_SIZE };
     } else if (state.view === 'highlights') {
         params = { q: state.q, workspaceId: state.workspaceId, page: state.page, size: PAGE_SIZE };
+    } else if (state.view === 'trash') {
+        params = { q: state.q, page: state.page, size: PAGE_SIZE };
     } else if (state.view === 'prompts') {
         params.scope = state.scope;
         params.model = state.model;
@@ -855,7 +901,8 @@ async function runSearch() {
     try {
         const result = state.view === 'notes' ? await api.searchNotes(params)
             : state.view === 'code' ? await api.searchCode(params)
-                : state.view === 'highlights' ? await api.searchHighlights(params) : await api.searchPrompts(params);
+                : state.view === 'highlights' ? await api.searchHighlights(params)
+                    : state.view === 'trash' ? await api.trash(params) : await api.searchPrompts(params);
         if (seq !== state.seq) return;
         if (result.items.length === 0 && result.total > 0 && state.page > 0) {
             state.page = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
@@ -878,6 +925,8 @@ async function runSearch() {
 }
 
 async function refreshAll() {
+    cal.data = null; // the calendar counts the days again: chats may have come or gone
+    cal.error = '';
     try {
         await refreshWorkspaces();
         await refreshFacets();
@@ -898,7 +947,8 @@ function sideItem({ name, count, active, data, folder = false, actions = false, 
     sub = false, addNotebook = false, icon = null, editLabel = 'Rename' }) {
     const li = document.createElement('li');
     li.className = `side-item${active ? ' active' : ''}${sub ? ' sub' : ''}${icon === 'star' ? ' starred-entry' : ''}`
-        + (icon === 'code' ? ' code-entry' : '') + (icon === 'key' ? ' secret-entry' : '');
+        + (icon === 'code' ? ' code-entry' : '') + (icon === 'key' ? ' secret-entry' : '')
+        + (icon === 'trash' ? ' trash-entry' : '');
     li.tabIndex = 0;
     if (active) li.setAttribute('aria-current', 'true');
     Object.entries(data).forEach(([k, v]) => { li.dataset[k] = v; });
@@ -946,6 +996,11 @@ function renderSidebar() {
         ...(state.secrets?.count > 0 ? [sideItem({ name: 'Keys and passwords', count: state.secrets.count, icon: 'key',
             title: 'Keys, tokens and passwords pasted into your chats: check them and blank them out', active: false,
             data: { secrets: '1' } })] : []),
+        // while it holds something (or is on screen): the chats deleted in the last 30 days, to bring back
+        ...(state.trash?.count > 0 || state.view === 'trash' ? [sideItem({ name: 'Recently deleted',
+            count: state.trash?.count ?? 0, icon: 'trash',
+            title: `Chats you deleted: they stay ${state.trash?.keepDays ?? 30} days, so you can bring them back`,
+            active: state.view === 'trash', data: { view: 'trash', ws: '' } })] : []),
         ...state.workspaces.map(w => sideItem({ name: w.name, count: w.promptCount, actions: true,
             title: w.path ? `${w.name} — ${w.path}` : w.name,
             active: (prompts || code || marked) && state.workspaceId === w.id, data: { view: 'prompts', ws: w.id } })));
@@ -995,7 +1050,7 @@ function sidebarTarget(current, data) {
     const notebookId = data.notebook ? Number(data.notebook) : null;
     let starred = current.starred;
     if (view === 'prompts' && data.starred === '1') starred = true;
-    else if (['prompts', 'code', 'highlights'].includes(view) && workspaceId === null) starred = false;
+    else if (['prompts', 'code', 'highlights', 'trash'].includes(view) && workspaceId === null) starred = false;
     if (view === 'prompts' && workspaceId !== null && ['code', 'highlights'].includes(current.view)) view = current.view;
     return { view, workspaceId, notebookId, starred };
 }
@@ -1317,7 +1372,7 @@ function activeSavedSearch() {
 /** "Save search" appears while a search or filter is on, unless a saved search is exactly that. */
 function updateSaveButton() {
     // saved searches keep answer and note searches; the code view is one click away in the sidebar
-    el.saveSearch.hidden = state.view === 'code' || state.view === 'highlights' || !hasFilters()
+    el.saveSearch.hidden = state.view === 'code' || state.view === 'highlights' || state.view === 'trash' || !hasFilters()
         || activeSavedSearch() !== null;
 }
 
@@ -1934,7 +1989,7 @@ function jumpCalendar(day) {
 
 function hasFilters() {
     if (state.view === 'code') return Boolean(state.q || state.language || state.from || state.to || state.starred);
-    if (state.view === 'highlights') return Boolean(state.q);
+    if (state.view === 'highlights' || state.view === 'trash') return Boolean(state.q);
     return state.q || state.model || state.tags.length || state.from || state.to
         || (state.view === 'prompts' && state.starred);
 }
@@ -1942,6 +1997,7 @@ function hasFilters() {
 function renderResults() {
     if (state.view === 'code') return renderCode();
     if (state.view === 'highlights') return renderHighlights();
+    if (state.view === 'trash') return renderTrash();
     const { items, total, tookMs } = state.result;
     const noun = state.view === 'prompts' && state.starred ? 'starred answer' : 'result';
     const summary = [plural(total, noun) + (state.q ? ` for “${state.q}”` : ''), `${tookMs} ms`];
@@ -2262,6 +2318,7 @@ function onResultsClick(event) {
     if (!card) return;
     if (state.view === 'code') return onCodeClick(event, card);
     if (state.view === 'highlights') return onHighlightCardClick(event, card);
+    if (state.view === 'trash') return onTrashCardClick(event, card);
     const id = Number(card.dataset.id);
     if (event.target.classList.contains('sel')) {
         event.target.checked ? state.selected.add(id) : state.selected.delete(id);
@@ -2280,7 +2337,17 @@ function onResultsClick(event) {
             state.result?.items.find(i => i.id === id)?.workspaceId);
     }
     if (act === 'open') state.view === 'notes' ? openNote(id) : openPrompt(id);
-    if (act === 'delete') state.view === 'notes' ? deleteNotes([id]) : deletePrompts([id]);
+    if (act === 'delete' && state.view === 'notes') deleteNotes([id]);
+    if (act === 'delete' && state.view !== 'notes') {
+        const index = [...el.results.querySelectorAll('.card')].indexOf(card);
+        deletePrompts([id]).then(done => done && focusCard(index, 'button[data-act="open"]'));
+    }
+}
+
+/** After a card left the list, the keyboard goes on to the one that took its place (or to the search box). */
+function focusCard(index, selector) {
+    const cards = el.results.querySelectorAll('.card');
+    (cards[Math.min(index, cards.length - 1)]?.querySelector(selector) ?? el.q).focus();
 }
 
 // ---------------------------------------------------------------- highlights
@@ -3257,22 +3324,178 @@ function openPromptForm(entry = null) {
     (entry ? prompt : ws.value ? prompt : ws).focus();
 }
 
+/**
+ * Moves chats to Recently deleted without asking first: the toast offers Undo (or Ctrl+Z), and the chats wait there
+ * for 30 days to be brought back.
+ */
 async function deletePrompts(ids, fromModal = false) {
-    const message = ids.length === 1 ? `Delete prompt #${ids[0]}? This cannot be undone.`
-        : `Delete ${ids.length} selected prompts? This cannot be undone.`;
-    if (!await confirmDialog(message)) return;
+    let moved = ids.length;
     try {
         if (ids.length === 1) {
             await api.deletePrompt(ids[0]);
         } else {
-            await api.bulkDeletePrompts(ids);
+            moved = (await api.bulkDeletePrompts(ids)).deleted;
         }
-        toast(ids.length === 1 ? 'Deleted' : `Deleted ${ids.length} prompts`);
-        if (fromModal) closeModal();
-        await refreshAll();
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    if (fromModal) closeModal();
+    undoToast(deletedMessage(moved), () => restoreChats(ids));
+    await refreshAll();
+    return true;
+}
+
+// ---------------------------------------------------------------- recently deleted
+
+/** "Deleted 3 hours ago · 30 days left · starred · 2 highlights": when, how long it stays, and what comes back with it. */
+function deletedLine(item, now = new Date()) {
+    const minute = 60_000;
+    const hour = 60 * minute;
+    const day = 24 * hour;
+    const since = now - new Date(item.deletedAt);
+    const ago = since < minute ? 'just now'
+        : since < hour ? `${plural(Math.floor(since / minute), 'minute')} ago`
+            : since < day ? `${plural(Math.floor(since / hour), 'hour')} ago`
+                : since < 2 * day ? 'yesterday' : `${plural(Math.floor(since / day), 'day')} ago`;
+    const left = new Date(item.keepUntil) - now;
+    const parts = [`Deleted ${ago}`, left < day ? 'less than a day left' : `${plural(Math.round(left / day), 'day')} left`];
+    if (item.starred) parts.push('starred');
+    if (item.highlightCount) parts.push(plural(item.highlightCount, 'highlight'));
+    return parts.join(' · ');
+}
+
+/** "12 deleted chats for “retry”" */
+function trashStats({ total, q = '' }) {
+    return plural(total, 'deleted chat') + (q ? ` for “${q}”` : '');
+}
+
+function deletedMessage(count) {
+    return count === 1 ? 'Moved to Recently deleted' : `Moved ${plural(count, 'chat')} to Recently deleted`;
+}
+
+/** What a restore did, in one line: where one chat went or how many came back, and any that were gone already. */
+function restoredMessage({ restored, missing }) {
+    if (!restored.length) {
+        return missing.length === 1 ? 'That chat is no longer in Recently deleted'
+            : 'Those chats are no longer in Recently deleted';
+    }
+    const one = restored[0];
+    let text = restored.length > 1 ? `Restored ${plural(restored.length, 'chat')}`
+        : `Restored to ${one.workspace}${one.merged ? ': the same chat had been saved again, so they are one now' : ''}`;
+    if (missing.length) {
+        text += `; ${missing.length} ${missing.length === 1 ? 'was' : 'were'} no longer in Recently deleted`;
+    }
+    return text;
+}
+
+/** Brings chats back from Recently deleted (Undo after a delete, or Restore in the list) and says where they went. */
+async function restoreChats(ids) {
+    let result;
+    try {
+        result = await api.restoreTrash(ids);
     } catch (e) {
         toast(e.message, 'error');
+        return null;
     }
+    toast(restoredMessage(result));
+    await refreshAll();
+    return result;
+}
+
+function renderTrash() {
+    const { items, total, keepDays } = state.result;
+    el.stats.textContent = trashStats({ total, q: state.q });
+    renderSidebar();
+    if (!items.length) {
+        el.results.innerHTML = trashEmptyState(keepDays);
+        el.pager.replaceChildren();
+        return;
+    }
+    const intro = document.createElement('div');
+    intro.className = 'trash-intro';
+    intro.innerHTML = `<p>Deleted chats stay here for ${keepDays} days, then they are gone for good.</p>`;
+    intro.append(button('Empty Recently deleted', 'btn btn-outline btn-sm btn-danger', emptyTrash));
+    el.results.replaceChildren(intro, ...items.map(trashCard));
+    el.results.querySelectorAll('.trash-a').forEach(box => {
+        if (box.scrollHeight > box.clientHeight + 2) box.classList.add('long'); // fades out at the bottom
+    });
+    const pattern = codePattern(state.q); // the same words the search looked for, in any case
+    if (pattern) el.results.querySelectorAll('.trash-q, .trash-a').forEach(n => highlight(n, pattern));
+    renderPager(total);
+}
+
+function trashEmptyState(keepDays = 30) {
+    if (!state.q) {
+        return `<div class="empty-state"><h3>Nothing in Recently deleted</h3>
+            <p>A chat you delete waits here for ${keepDays} days, so you can bring it back. After that it is gone for
+            good.</p></div>`;
+    }
+    return `<div class="empty-state"><h3>No deleted chats match “${escapeHtml(state.q)}”</h3>
+        <p>Every word must be in the question or the answer, in any case; put <code>"a few words"</code> in quotes to
+        find them side by side.</p></div>`;
+}
+
+function trashCard(item) {
+    const card = document.createElement('article');
+    card.className = 'card trash-card';
+    card.dataset.trash = item.id; // not data-id: that names a chat that can be opened
+    card.innerHTML = `
+        <div class="card-head">
+            <span class="card-ws">${escapeHtml(item.workspace)}</span>
+            <span class="card-meta">${meta(`saved ${formatDate(item.createdAt)}`, item.model, item.source)}</span>
+            <span class="card-actions">
+                <button type="button" class="btn btn-outline btn-sm" data-act="restore"
+                    aria-describedby="trash-q-${item.id}">Restore</button>
+                <button type="button" class="text-btn trash-forever" data-act="forever"
+                    aria-describedby="trash-q-${item.id}">Delete forever</button>
+            </span>
+        </div>
+        <div class="trash-q" id="trash-q-${item.id}">${escapeHtml(item.promptPreview || 'Untitled question')}</div>
+        ${item.responsePreview ? `<div class="card-response md trash-a">${markdown(item.responsePreview)}</div>` : ''}
+        <div class="trash-when">${escapeHtml(deletedLine(item))}</div>`;
+    return card;
+}
+
+function onTrashCardClick(event, card) {
+    const act = event.target.closest('[data-act]')?.dataset.act;
+    const item = state.result?.items.find(i => i.id === Number(card.dataset.trash));
+    if (!item || !act) return;
+    if (act === 'restore') restoreTrashCard(item, card);
+    if (act === 'forever') deleteForeverCard(item, card);
+}
+
+async function restoreTrashCard(item, card) {
+    const index = [...el.results.querySelectorAll('.trash-card')].indexOf(card);
+    if (await restoreChats([item.id])) focusCard(index, '[data-act="restore"]');
+}
+
+async function deleteForeverCard(item, card) {
+    if (!await confirmDialog('Delete this chat for good? It can’t be brought back.', 'Delete forever')) return;
+    const index = [...el.results.querySelectorAll('.trash-card')].indexOf(card);
+    try {
+        await api.deleteForever(item.id);
+    } catch (e) {
+        if (e.status !== 404) return toast(e.message, 'error');
+    }
+    toast('Deleted for good');
+    await refreshAll();
+    focusCard(index, '[data-act="restore"]');
+}
+
+async function emptyTrash() {
+    const count = state.trash?.count ?? state.result?.total ?? 0;
+    const what = count === 1 ? 'the 1 chat' : `all ${plural(count, 'chat')}`;
+    if (!await confirmDialog(`Delete ${what} in Recently deleted for good? They can’t be brought back.`,
+        'Delete for good')) return;
+    let result;
+    try {
+        result = await api.emptyTrash();
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    toast(`Deleted ${plural(result.deleted, 'chat')} for good`);
+    await refreshAll();
+    el.q.focus();
 }
 
 // ---------------------------------------------------------------- notes
@@ -4288,6 +4511,11 @@ function bind() {
     });
     document.addEventListener('keydown', e => {
         const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+        // Ctrl+Z: what the toast on screen offers to undo (while typing, it undoes the typing)
+        if (e.key.toLowerCase() === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !typing && undoAction) {
+            e.preventDefault();
+            undoAction();
+        }
         if (e.key === '/' && !typing && !document.querySelector('dialog[open]')) {
             e.preventDefault();
             el.q.focus();
@@ -4378,10 +4606,11 @@ if (typeof document !== 'undefined') {
 
 // Pure helpers for scripts/test-markdown.js (the browser ignores these exports).
 export { backupTotal, buildPrintDocument, calendarDayLabel, calendarTotal, calendarWeeks, codePattern, codeStats,
-    defaultSearchName, defaultTemplateName, describeSchedule, describeSearch, escapeHtml, exportFileName, fillTemplate,
+    defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
+    exportFileName, fillTemplate,
     findHighlight, firstDayOfWeek, formatBytes, handoffSize, handoffText, heatLevel, highlightAnchor, highlightPattern,
     highlightRanges, highlightStats, importSummary, languageName, readableQuote,
     markdown, markdownDocument, monthTitle, nothingBackedUpHtml, pickDates, plural, relatedItemHtml, restoreLineEndings,
-    savedSearchState,
+    restoredMessage, savedSearchState,
     searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,
-    sidebarTarget, snippetHtml, templateFields, threadNav, tokenEstimate };
+    sidebarTarget, snippetHtml, templateFields, threadNav, tokenEstimate, trashStats };

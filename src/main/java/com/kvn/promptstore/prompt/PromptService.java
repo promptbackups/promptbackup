@@ -3,6 +3,7 @@ package com.kvn.promptstore.prompt;
 import com.kvn.promptstore.code.CodeService;
 import com.kvn.promptstore.secret.SecretService;
 import com.kvn.promptstore.tagging.Tagging;
+import com.kvn.promptstore.trash.TrashService;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.YearMonth;
@@ -10,7 +11,6 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.IntStream;
 import org.springframework.dao.DuplicateKeyException;
@@ -58,16 +58,19 @@ public class PromptService {
     private final Tagging tagging;
     private final CodeService code;
     private final SecretService secrets;
+    private final TrashService trash;
     private final TransactionTemplate readOnly;
 
     PromptService(PromptRepository repository, WorkspaceService workspaces, AdvisoryLocks locks,
-            PlatformTransactionManager transactionManager, Tagging tagging, CodeService code, SecretService secrets) {
+            PlatformTransactionManager transactionManager, Tagging tagging, CodeService code, SecretService secrets,
+            TrashService trash) {
         this.repository = repository;
         this.workspaces = workspaces;
         this.locks = locks;
         this.tagging = tagging;
         this.code = code;
         this.secrets = secrets;
+        this.trash = trash;
         this.readOnly = new TransactionTemplate(transactionManager);
         this.readOnly.setReadOnly(true);
     }
@@ -225,9 +228,10 @@ public class PromptService {
         return get(id);
     }
 
+    /** Moves the chat to Recently deleted, where it waits {@value TrashService#KEEP_DAYS} days to be brought back. */
     @Transactional
     public void delete(long id) {
-        if (repository.delete(id) == 0) {
+        if (trash.moveIn(List.of(id)) == 0) {
             throw notFound(id);
         }
     }
@@ -248,11 +252,10 @@ public class PromptService {
         return rows.size();
     }
 
-    /** Ignores null, duplicate and unknown ids; returns how many rows were actually deleted. */
+    /** Moves the chats to Recently deleted; ignores null, duplicate and unknown ids. Returns how many were moved. */
     @Transactional
     public int bulkDelete(List<Long> ids) {
-        List<Long> clean = ids == null ? List.of() : ids.stream().filter(Objects::nonNull).distinct().toList();
-        return clean.isEmpty() ? 0 : repository.deleteAll(clean);
+        return trash.moveIn(ids);
     }
 
     /** Plain listing, newest first. */
