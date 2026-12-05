@@ -1,0 +1,56 @@
+name: Something doesn't work
+description: Report a problem with the app, the setup, the browser extension or the website.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting it. A security problem? Please don't file it here: write privately through
+        https://promptbackups.com/contact (see SECURITY.md). Please leave the contents of your chats out of this report.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it
+      description: The fewer steps, the faster we can fix it.
+      placeholder: |
+        1. Open http://localhost:18080
+        2. ...
+  - type: input
+    id: version
+    attributes:
+      label: PromptBackup version
+      description: Settings > Apps shows it, as does the setup's file name.
+      placeholder: "1.10.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How it runs
+      options:
+        - The Windows setup
+        - Docker
+        - Kubernetes
+        - From the source code
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Windows, macOS or Linux version, and the AI tool or browser involved
+      placeholder: "Windows 11 25H2, Claude Code 2.1"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Messages or log lines
+      description: |
+        Error messages, or lines from the logs (the setup keeps them in %ProgramData%\PromptBackup\logs). Remove
+        anything private first.
+      render: text

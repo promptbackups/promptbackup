@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Suggest a feature
+    url: https://promptbackups.com/ideas
+    about: Post ideas on the ideas board, where everyone can vote for them.
+  - name: A question about using PromptBackup
+    url: https://promptbackups.com/#faq
+    about: The website's questions cover installing, updating, Smart App Control and more.
+  - name: A security problem
+    url: https://promptbackups.com/contact
+    about: Please report it privately, starting your message with "Security".

@@ -1,11 +1,14 @@
 # PromptBackup
 
+[![Checks](https://github.com/promptbackups/promptbackup/actions/workflows/checks.yml/badge.svg)](https://github.com/promptbackups/promptbackup/actions/workflows/checks.yml)
+
 Automatic, verbatim backup of AI-chat prompts and responses (GitHub Copilot Chat, Claude Code) per project/workspace,
 stored in PostgreSQL with powerful search, curated notes in notebooks, and a web UI. Everything stays on your own
 computer. The Windows setup is at https://promptbackups.com.
 
 PromptBackup is free software under the [GNU General Public License, version 3 or later](LICENSE). Contributions are
-welcome ([CONTRIBUTING.md](CONTRIBUTING.md)); report security problems privately ([SECURITY.md](SECURITY.md)).
+welcome ([CONTRIBUTING.md](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md)); report security problems
+privately ([SECURITY.md](SECURITY.md)).
 
 - **UI** — http://localhost:18080 (search, filters, saved searches, a code library of every code block in the answers,
   prompt templates (a prompt you reuse, with `{{fields}}` to fill in and copy; also a slash command in AI tools),
@@ -70,7 +73,7 @@ Without settings the app uses the database the Windows installer sets up (`127.0
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` | `jdbc:postgresql://127.0.0.1:18432/promptbackup` / `promptbackup` / – | datasource (`.env` is read from the working directory) |
-| `PORT` | `18080` | HTTP port (8080 is taken on this machine) |
+| `PORT` | `18080` | HTTP port |
 | `SERVER_ADDRESS` | `127.0.0.1` | bind address — loopback only, the app has no authentication |
 | `PROMPTSTORE_ALLOWED_HOSTS` | `localhost,127.0.0.1,[::1],::1` | browser `Origin` / `Host` values accepted (others get 403) |
 | `UI_DIR` | `file:src/main/resources/static/` | UI served from source first, so edits show on refresh |

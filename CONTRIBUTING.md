@@ -20,8 +20,13 @@ Thanks for helping. A few rules keep PromptBackup what it is:
    - for the website: `node build.mjs --emulators` and then `npm test` in `website/` (needs the Firebase CLI and Java)
 
    On Windows, `powershell -ExecutionPolicy Bypass -File scripts\check-all.ps1` runs most of them.
-4. Your contribution is licensed under the GNU General Public License, version 3 or later, like the rest of
+4. Keep the build free of compiler warnings: it fails on one. Fix the cause; when one really can't be fixed (an API
+   that is deprecated but still needed), silence only that warning, as close to it as possible, with a comment that
+   says why.
+5. Your contribution is licensed under the GNU General Public License, version 3 or later, like the rest of
    PromptBackup.
+
+Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Security problems
 
