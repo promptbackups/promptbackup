@@ -5,8 +5,9 @@ import java.time.Instant;
 /**
  * A project/workspace that groups prompt entries, notebooks and notes. {@code path} is the project folder, if known;
  * {@code starredCount} how many of its prompt entries are starred; {@code codeCount} how many code blocks its answers
- * hold (the code library): counted in the list of workspaces only, null elsewhere.
+ * hold (the code library) and {@code highlightCount} how many passages of its chats are highlighted: both counted in the
+ * list of workspaces only, null elsewhere.
  */
 public record Workspace(long id, String name, String description, String path, Instant createdAt, long promptCount,
-        long noteCount, long starredCount, Long codeCount) {
+        long noteCount, long starredCount, Long codeCount, Long highlightCount) {
 }

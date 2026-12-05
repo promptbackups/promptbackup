@@ -16,6 +16,8 @@ privately ([SECURITY.md](SECURITY.md)).
   into a new chat in any AI tool: pick the questions, shorten long answers, add your next message),
   **Keys and passwords** (API keys, tokens, private keys and passwords pasted into your chats, found on this PC and
   blanked out on request: the value becomes a note like `[OpenAI API key removed]`; or marked "not a secret", with Undo),
+  **Highlights** (select words in an open chat and choose Highlight, or press `H`; add a note to say why; **Highlights**
+  in the sidebar lists them all, newest first, searchable, each one click from its chat; the chat itself never changes),
   open/edit/delete, bulk delete, notebooks, save-to-notes,
   **Export** from any prompt/note dialog (an answer's whole conversation, or the answer alone) or **Export selected**
   for several items: a **Markdown file** (.md) for Obsidian, Notion or any editor — YAML properties (title, dates,
@@ -159,7 +161,7 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 
 | Method | Path | Notes |
 |--------|------|-------|
-| GET | `/api/workspaces`, `/api/workspaces/{id}` | alphabetical, with `promptCount`, `noteCount`, `starredCount`, `path` |
+| GET | `/api/workspaces`, `/api/workspaces/{id}` | alphabetical, with `promptCount`, `noteCount`, `starredCount`, `path` (the list also `codeCount` and `highlightCount`) |
 | POST / PUT / DELETE | `/api/workspaces[/{id}]` | `{name, description, path}` (name ≤255, unique ignoring case); delete cascades |
 | POST | `/api/prompts` | `{workspace or workspaceId, workspacePath, prompt, response, model, source, tags, conversationId, capturedAt}` → 201 `Backed up` / 200 `Already backed up` |
 | POST | `/api/prompts/bulk` | `{items:[…]}` — all validated first, atomic → `{received, created, duplicates, results}` |
@@ -175,6 +177,9 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | GET | `/api/prompts/facets` | `workspaceId` → models + tag counts (≤200) |
 | GET | `/api/code` | `q` (words or "phrases" that must all appear in the code, ignoring case; nothing else is special), `language` (a name or label: `py` = `python`), `workspaceId, starred, from, to, page, size` (≤100) → `{items, total, page, size, tookMs, languages, pending}`: the fenced code blocks of the answers, newest answer first; `languages` counts blocks per language without the language filter; `pending` = answers not read yet (saved before 1.7.0 or restored; read in the background); code over 20,000 characters is cut at a line end (`truncated`) |
 | GET | `/api/code/{id}` | → `{id, promptId, position, language, code, lines}`: the whole block, exactly as in the answer |
+| GET / POST | `/api/prompts/{id}/highlights` | the chat's highlights in the order of its text / `{field (prompt or response), quote, prefix, suffix, position, note}` → 201 `{id, promptId, field, quote, prefix, suffix, position, note, createdAt, updatedAt}`: a passage word for word as the page shows it (≤20,000 characters), up to 64 characters of the text before and after it (longer is cut) and where it starts (UTF-16), so the page finds it again after an edit moves it; the note is optional (≤10,000 characters); at most 500 per chat. The chat's text never changes; its highlights go away with it, and blanking out a key also blanks it out of them |
+| GET | `/api/highlights` | `q` (words or "phrases" that must all be in the passage or the note, ignoring case; nothing else is special), `workspaceId, page, size` (≤100) → `{items, total, page, size}`: every highlight, newest first, with its chat (`promptId, workspaceId, workspace, promptPreview, promptCreatedAt, model, source`) |
+| PUT / DELETE | `/api/highlights/{id}` | `{note}` changes the note (empty takes it away) / remove → 204 |
 | GET / POST | `/api/saved-searches` | sorted by name / `{name, view (prompts or notes), workspaceId, notebookId, q, mode, scope, sort, model, tags, from, to, starred}` → 201; values as in a search, dates `yyyy-MM-dd`; name ≤255, unique ignoring case (`409`); at most 200; a notes search keeps its notebook and drops scope, model and starred |
 | GET / POST | `/api/templates` | sorted by name / `{name, body}` → 201 `{id, name, command, body, fields: [{id, label}], createdAt, updatedAt}`: a prompt to reuse, kept verbatim; `{{field}}` = 1-40 letters, digits, spaces, `-` or `_` (spellings like `{{Target language}}` and `{{target-language}}` are one field, id `target_language`; `${{ x }}`, `{{{x}}}` and `{{a.b}}` stay text); `command` = the name in lowercase words joined by `-` (the slash command; unique, `409`); name ≤80, text ≤50,000 characters, ≤20 fields, at most 200 templates |
 | GET / PUT / DELETE | `/api/templates/{id}` | one template / `{name, body}` edits / delete → 204 |
@@ -192,8 +197,8 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | GET | `/api/notes/facets` | `workspaceId` → tag counts (≤100) |
 | POST | `/api/attachments` | raw image/video/audio body, its type as `Content-Type`, `?filename=&sourceUrl=` → 201 (200 if already stored) `{id, url, contentType, filename, size, sourceUrl, createdAt}`; `id` = SHA-256 of the bytes; ≤100 MB (`promptstore.attachments.max-bytes`), other types `415` |
 | GET | `/api/attachments/{id}[/{name}]` | the file (range requests for video), served sandboxed (`Content-Security-Policy: sandbox`, `nosniff`). Notes show it with `![alt](/api/attachments/{id}/{name})`; files no note or prompt mentions are deleted nightly at 03:15 once 24 h old |
-| GET | `/api/backup/export` | gzip JSON download (`promptbackup-export` v2: everything, attachments base64, saved searches; v1 files still import) |
-| POST | `/api/backup/import` | body = an export (`.json.gz` or `.json`) → merge restore `{workspacesCreated, notebooksCreated, promptsImported, promptsSkipped, notesImported, notesSkipped, attachmentsImported, attachmentsSkipped, savedSearchesImported, savedSearchesSkipped}`; a saved search whose name is taken is skipped |
+| GET | `/api/backup/export` | gzip JSON download (`promptbackup-export` v2: everything, attachments base64, saved searches, templates, highlights; v1 files still import) |
+| POST | `/api/backup/import` | body = an export (`.json.gz` or `.json`) → merge restore `{workspacesCreated, notebooksCreated, promptsImported, promptsSkipped, notesImported, notesSkipped, attachmentsImported, attachmentsSkipped, savedSearchesImported, savedSearchesSkipped, templatesImported, templatesSkipped, highlightsImported, highlightsSkipped}`; a saved search whose name is taken is skipped, and a highlight the chat already has |
 | POST | `/api/backup/run` | write a backup file now → 201 `{name, size, createdAt}` |
 | GET | `/api/backup/files`, `/api/backup/files/{name}` | backup folder, schedule, files (newest first) / download one |
 | POST | `/api/backup/files/{name}/restore` | merge restore from a backup file |

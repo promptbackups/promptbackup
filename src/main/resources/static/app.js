@@ -95,7 +95,8 @@ function highlightPattern(q, mode) {
 function highlight(root, pattern) {
     if (!root || !pattern) return;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-        acceptNode: node => node.parentElement && node.parentElement.closest('mark')
+        // a highlight the user made is no search hit: the words it holds are still marked inside it
+        acceptNode: node => node.parentElement && node.parentElement.closest('mark:not(.hl)')
             ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
     });
     const nodes = [];
@@ -176,6 +177,11 @@ const ICONS = {
         + '<path d="M9 4C7 4 6.5 5 6.5 7v2.2c0 1.3-.7 2.3-2.5 2.8 1.8.5 2.5 1.5 2.5 2.8V17c0 2 .5 3 2.5 3M15 4c2 0 2.5 1 '
         + '2.5 3v2.2c0 1.3.7 2.3 2.5 2.8-1.8.5-2.5 1.5-2.5 2.8V17c0 2-.5 3-2.5 3" fill="none" stroke="currentColor" '
         + 'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    // highlights: a highlighter pen over the line it marked
+    highlight: '<svg class="icon highlight-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<path d="M14.6 3.6 19.4 8.4 11 16.8H6.2V12z" fill="none" stroke="currentColor" stroke-width="2.2" '
+        + 'stroke-linejoin="round"/><path d="M3.5 20.5h17" stroke="currentColor" stroke-width="2.6" '
+        + 'stroke-linecap="round"/></svg>',
     // the popup's full-screen toggle: corners pointing out, then in
     expand: '<svg class="icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5'
         + 'M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" '
@@ -308,6 +314,12 @@ const api = {
 
     searchCode: params => request('GET', `/api/code?${query(params)}`),
     getCode: id => request('GET', `/api/code/${id}`),
+
+    promptHighlights: id => request('GET', `/api/prompts/${id}/highlights`),
+    addHighlight: (id, body) => request('POST', `/api/prompts/${id}/highlights`, body),
+    updateHighlight: (id, body) => request('PUT', `/api/highlights/${id}`, body),
+    removeHighlight: id => request('DELETE', `/api/highlights/${id}`),
+    searchHighlights: params => request('GET', `/api/highlights?${query(params)}`),
 
     savedSearches: () => request('GET', '/api/saved-searches'),
     createSavedSearch: body => request('POST', '/api/saved-searches', body),
@@ -624,12 +636,13 @@ const PLACEHOLDER = {
     prompts: 'Search prompts & responses...  e.g.  kafka retry  "dead letter"  -spring  ^@Transactional',
     notes: 'Search notes…  e.g.  code location  "dead letter"  -draft',
     code: 'Search inside code…  e.g.  docker run   useEffect   "ON CONFLICT"',
+    highlights: 'Search your highlights and their notes…  e.g.  retry   "dead letter"',
 };
 /** Lines a code block shows before "Show all". */
 const CODE_PREVIEW_LINES = 14;
 
 const state = {
-    view: 'prompts',        // 'prompts' | 'notes' | 'code' (the code blocks of the answers)
+    view: 'prompts',        // 'prompts' | 'notes' | 'code' (the code blocks of the answers) | 'highlights'
     language: '',           // code view: one language, '' for any
     workspaceId: null,      // selected workspace id or null for all
     notebookId: null,       // notes view: selected notebook
@@ -656,7 +669,7 @@ const el = typeof document === 'undefined' ? {} : {
     templatesList: $('#templates-list'), templatesHint: $('#templates-hint'), addTemplate: $('#add-template'),
     model: $('#model-filter'), modelLabel: $('#model-label'), tagFilter: $('#tag-filter'), tagsLabel: $('#tags-label'),
     languageFilter: $('#language-filter'), languageLabel: $('#language-label'),
-    from: $('#from-filter'), to: $('#to-filter'), clear: $('#clear-filters'),
+    from: $('#from-filter'), to: $('#to-filter'), clear: $('#clear-filters'), filters: $('#filters-section'),
     calendar: $('#calendar'), calMonth: $('#cal-month'), calPrev: $('#cal-prev'), calNext: $('#cal-next'),
     calGrid: $('#cal-grid'), calTotal: $('#cal-total'),
     starred: $('#starred-filter'), starredLabel: $('#starred-label'),
@@ -725,7 +738,7 @@ function changed(original, edited) {
 
 function readUrl() {
     const p = new URLSearchParams(location.search);
-    state.view = ['notes', 'code'].includes(p.get('view')) ? p.get('view') : 'prompts';
+    state.view = ['notes', 'code', 'highlights'].includes(p.get('view')) ? p.get('view') : 'prompts';
     state.language = state.view === 'code' ? p.get('lang') ?? '' : '';
     state.workspaceId = p.get('ws') ? Number(p.get('ws')) : null;
     state.notebookId = p.get('nb') ? Number(p.get('nb')) : null;
@@ -744,19 +757,21 @@ function readUrl() {
 function writeUrl() {
     const p = new URLSearchParams();
     const code = state.view === 'code'; // searches inside code: no mode, field, sort, model or tags
+    const marked = state.view === 'highlights'; // words of the highlights and their notes: no filters at all
+    const plain = code || marked;
     if (state.view !== 'prompts') p.set('view', state.view);
     if (state.workspaceId) p.set('ws', state.workspaceId);
     if (state.view === 'notes' && state.notebookId) p.set('nb', state.notebookId);
     if (state.q) p.set('q', state.q);
     if (code && state.language) p.set('lang', state.language);
-    if (!code && state.mode !== 'fulltext') p.set('mode', state.mode);
-    if (!code && state.scope !== 'all') p.set('scope', state.scope);
-    if (!code && state.sort !== 'auto') p.set('sort', state.sort);
-    if (!code && state.model) p.set('model', state.model);
-    if (!code && state.tags.length) p.set('tags', state.tags.join(','));
-    if (state.from) p.set('from', state.from);
-    if (state.to) p.set('to', state.to);
-    if (state.starred && state.view !== 'notes') p.set('starred', '1');
+    if (!plain && state.mode !== 'fulltext') p.set('mode', state.mode);
+    if (!plain && state.scope !== 'all') p.set('scope', state.scope);
+    if (!plain && state.sort !== 'auto') p.set('sort', state.sort);
+    if (!plain && state.model) p.set('model', state.model);
+    if (!plain && state.tags.length) p.set('tags', state.tags.join(','));
+    if (!marked && state.from) p.set('from', state.from);
+    if (!marked && state.to) p.set('to', state.to);
+    if (state.starred && state.view !== 'notes' && !marked) p.set('starred', '1');
     if (state.page > 0) p.set('page', state.page + 1);
     const qs = p.toString();
     history.replaceState(null, '', qs ? `?${qs}` : location.pathname);
@@ -772,15 +787,18 @@ function syncControls() {
     el.q.placeholder = PLACEHOLDER[state.view];
     const notes = state.view === 'notes';
     const code = state.view === 'code';
-    // note mode hides the prompt-only controls (field, sort, model); the code view searches inside code, by language
-    el.mode.hidden = code;
-    el.scope.hidden = el.sort.hidden = notes || code;
+    const marked = state.view === 'highlights';
+    // note mode hides the prompt-only controls (field, sort, model); the code view searches inside code, by language;
+    // the highlights view finds words in the highlights and their notes, with no filters
+    el.mode.hidden = code || marked;
+    el.scope.hidden = el.sort.hidden = notes || code || marked;
     el.model.hidden = el.modelLabel.hidden = notes || code;
     el.tagFilter.hidden = el.tagsLabel.hidden = code;
     el.languageFilter.hidden = el.languageLabel.hidden = !code;
     el.starred.checked = state.starred;
     el.starredLabel.hidden = notes;
-    el.bulk.hidden = code;
+    el.filters.hidden = marked;
+    el.bulk.hidden = code || marked;
     el.addBtn.textContent = notes ? '+ Note' : '+ Add';
 }
 
@@ -802,7 +820,7 @@ async function refreshWorkspaces() {
 }
 
 async function refreshFacets() {
-    if (state.view === 'code') return; // the languages come with each code search
+    if (state.view === 'code' || state.view === 'highlights') return; // no facets; code languages come with a search
     const facets = state.view === 'notes' ? await api.noteFacets(state.workspaceId)
         : await api.promptFacets(state.workspaceId);
     state.facets = facets;
@@ -819,6 +837,8 @@ async function runSearch() {
     if (state.view === 'code') {
         params = { q: state.q, language: state.language, workspaceId: state.workspaceId,
             starred: state.starred || undefined, from: state.from, to: state.to, page: state.page, size: PAGE_SIZE };
+    } else if (state.view === 'highlights') {
+        params = { q: state.q, workspaceId: state.workspaceId, page: state.page, size: PAGE_SIZE };
     } else if (state.view === 'prompts') {
         params.scope = state.scope;
         params.model = state.model;
@@ -834,7 +854,8 @@ async function runSearch() {
     el.results.setAttribute('aria-busy', 'true');
     try {
         const result = state.view === 'notes' ? await api.searchNotes(params)
-            : state.view === 'code' ? await api.searchCode(params) : await api.searchPrompts(params);
+            : state.view === 'code' ? await api.searchCode(params)
+                : state.view === 'highlights' ? await api.searchHighlights(params) : await api.searchPrompts(params);
         if (seq !== state.seq) return;
         if (result.items.length === 0 && result.total > 0 && state.page > 0) {
             state.page = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
@@ -908,6 +929,7 @@ function renderSidebar() {
     const prompts = state.view === 'prompts' && !shown;
     const notes = state.view === 'notes' && !shown;
     const code = state.view === 'code';
+    const marked = state.view === 'highlights';
 
     el.workspaceList.replaceChildren(
         sideItem({ name: 'All workspaces', count: totalPrompts, active: prompts && !state.workspaceId && !state.starred,
@@ -917,13 +939,16 @@ function renderSidebar() {
         sideItem({ name: 'Code', count: totalCode, icon: 'code',
             title: 'Code from the answers of every workspace, ready to copy', active: code && !state.workspaceId,
             data: { view: 'code', ws: '' } }),
+        sideItem({ name: 'Highlights', count: totalHighlights(), icon: 'highlight',
+            title: 'Passages you highlighted in your chats, with your notes', active: marked && !state.workspaceId,
+            data: { view: 'highlights', ws: '' } }),
         // only while something was found: a list to act on, not a place to browse
         ...(state.secrets?.count > 0 ? [sideItem({ name: 'Keys and passwords', count: state.secrets.count, icon: 'key',
             title: 'Keys, tokens and passwords pasted into your chats: check them and blank them out', active: false,
             data: { secrets: '1' } })] : []),
         ...state.workspaces.map(w => sideItem({ name: w.name, count: w.promptCount, actions: true,
             title: w.path ? `${w.name} — ${w.path}` : w.name,
-            active: (prompts || code) && state.workspaceId === w.id, data: { view: 'prompts', ws: w.id } })));
+            active: (prompts || code || marked) && state.workspaceId === w.id, data: { view: 'prompts', ws: w.id } })));
 
     el.savedSection.hidden = state.savedSearches.length === 0;
     el.savedList.replaceChildren(...state.savedSearches.map(s => sideItem({ name: s.name, count: null, icon: 'search',
@@ -960,8 +985,9 @@ function renderSidebar() {
 
 /**
  * Where a sidebar item leads. "All workspaces" shows every answer, so the starred filter goes off; "Starred" shows
- * the starred answers of every workspace; "Code" the code of every workspace; a workspace or notebook keeps the
- * starred filter as it was, and a workspace picked in the code view shows that workspace's code.
+ * the starred answers of every workspace; "Code" the code and "Highlights" the highlights of every workspace; a
+ * workspace or notebook keeps the starred filter as it was, and a workspace picked in the code or highlights view
+ * shows that workspace's code or highlights.
  */
 function sidebarTarget(current, data) {
     let view = data.view;
@@ -969,8 +995,8 @@ function sidebarTarget(current, data) {
     const notebookId = data.notebook ? Number(data.notebook) : null;
     let starred = current.starred;
     if (view === 'prompts' && data.starred === '1') starred = true;
-    else if ((view === 'prompts' || view === 'code') && workspaceId === null) starred = false;
-    if (view === 'prompts' && workspaceId !== null && current.view === 'code') view = 'code';
+    else if (['prompts', 'code', 'highlights'].includes(view) && workspaceId === null) starred = false;
+    if (view === 'prompts' && workspaceId !== null && ['code', 'highlights'].includes(current.view)) view = current.view;
     return { view, workspaceId, notebookId, starred };
 }
 
@@ -1291,7 +1317,8 @@ function activeSavedSearch() {
 /** "Save search" appears while a search or filter is on, unless a saved search is exactly that. */
 function updateSaveButton() {
     // saved searches keep answer and note searches; the code view is one click away in the sidebar
-    el.saveSearch.hidden = state.view === 'code' || !hasFilters() || activeSavedSearch() !== null;
+    el.saveSearch.hidden = state.view === 'code' || state.view === 'highlights' || !hasFilters()
+        || activeSavedSearch() !== null;
 }
 
 function onSavedClick(event) {
@@ -1907,12 +1934,14 @@ function jumpCalendar(day) {
 
 function hasFilters() {
     if (state.view === 'code') return Boolean(state.q || state.language || state.from || state.to || state.starred);
+    if (state.view === 'highlights') return Boolean(state.q);
     return state.q || state.model || state.tags.length || state.from || state.to
         || (state.view === 'prompts' && state.starred);
 }
 
 function renderResults() {
     if (state.view === 'code') return renderCode();
+    if (state.view === 'highlights') return renderHighlights();
     const { items, total, tookMs } = state.result;
     const noun = state.view === 'prompts' && state.starred ? 'starred answer' : 'result';
     const summary = [plural(total, noun) + (state.q ? ` for “${state.q}”` : ''), `${tookMs} ms`];
@@ -2232,6 +2261,7 @@ function onResultsClick(event) {
     const card = event.target.closest('.card');
     if (!card) return;
     if (state.view === 'code') return onCodeClick(event, card);
+    if (state.view === 'highlights') return onHighlightCardClick(event, card);
     const id = Number(card.dataset.id);
     if (event.target.classList.contains('sel')) {
         event.target.checked ? state.selected.add(id) : state.selected.delete(id);
@@ -2251,6 +2281,508 @@ function onResultsClick(event) {
     }
     if (act === 'open') state.view === 'notes' ? openNote(id) : openPrompt(id);
     if (act === 'delete') state.view === 'notes' ? deleteNotes([id]) : deletePrompts([id]);
+}
+
+// ---------------------------------------------------------------- highlights
+
+/** Characters of the text kept on each side of a highlighted passage, to find it again after an edit moved it. */
+const HIGHLIGHT_CONTEXT = 32;
+
+/** Whether index i of text falls between the two halves of an emoji (or another character outside the BMP). */
+function splitsPair(text, i) {
+    return i > 0 && i < text.length && /[\uD800-\uDBFF]/.test(text[i - 1]) && /[\uDC00-\uDFFF]/.test(text[i]);
+}
+
+/**
+ * What a highlight of text[start, end) keeps to be found again: the passage word for word without the white space
+ * around it, up to HIGHLIGHT_CONTEXT characters on each side (never half an emoji) and where it starts. Null when the
+ * range holds nothing but white space.
+ */
+function highlightAnchor(text, start, end) {
+    let from = start;
+    let to = end;
+    while (from < to && /\s/.test(text[from])) from++;
+    while (to > from && /\s/.test(text[to - 1])) to--;
+    if (from >= to) return null;
+    let before = Math.max(0, from - HIGHLIGHT_CONTEXT);
+    if (splitsPair(text, before)) before++;
+    let after = Math.min(text.length, to + HIGHLIGHT_CONTEXT);
+    if (splitsPair(text, after)) after--;
+    return { quote: text.slice(from, to), prefix: text.slice(before, from), suffix: text.slice(to, after),
+        position: from };
+}
+
+/** How many characters the ends of a and b have in common. */
+function sharedEnd(a, b) {
+    let n = 0;
+    while (n < a.length && n < b.length && a[a.length - 1 - n] === b[b.length - 1 - n]) n++;
+    return n;
+}
+
+/** How many characters the starts of a and b have in common. */
+function sharedStart(a, b) {
+    let n = 0;
+    while (n < a.length && n < b.length && a[n] === b[n]) n++;
+    return n;
+}
+
+/**
+ * Where a highlight's passage is in text now, as { start, end }: at its position while it is still there, else the
+ * copy whose surroundings match the kept prefix and suffix best (of equals, the one nearest to where it was). Null when
+ * the passage is no longer in the text.
+ */
+function findHighlight(text, { quote, prefix = '', suffix = '', position = 0 }) {
+    if (!quote) return null;
+    if (text.startsWith(quote, position)) return { start: position, end: position + quote.length };
+    let best = null;
+    for (let at = text.indexOf(quote); at !== -1; at = text.indexOf(quote, at + 1)) {
+        const score = sharedEnd(text.slice(Math.max(0, at - prefix.length), at), prefix)
+            + sharedStart(text.slice(at + quote.length, at + quote.length + suffix.length), suffix);
+        const distance = Math.abs(at - position);
+        if (!best || score > best.score || (score === best.score && distance < best.distance)) {
+            best = { at, score, distance };
+        }
+    }
+    return best && { start: best.at, end: best.at + quote.length };
+}
+
+/** The highlights of one text as ranges to mark, in the order of the text; those no longer in it are left out. */
+function highlightRanges(text, highlights) {
+    return highlights.map(h => ({ h, range: findHighlight(text, h) })).filter(x => x.range)
+        .map(({ h, range }) => ({ id: h.id, start: range.start, end: range.end, note: h.note ?? null }))
+        .sort((a, b) => a.start - b.start || b.end - a.end);
+}
+
+/** A highlighted passage to read: the blank lines a list or a table leaves between its parts shrink to one. */
+function readableQuote(quote) {
+    return quote.replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n');
+}
+
+/** "12 highlights for “retry” in alpha" */
+function highlightStats({ total, q = '', workspace = '' }) {
+    return plural(total, 'highlight') + (q ? ` for “${q}”` : '') + (workspace ? ` in ${workspace}` : '');
+}
+
+function totalHighlights() {
+    return state.workspaces.reduce((n, w) => n + (w.highlightCount ?? 0), 0);
+}
+
+/** One more or one fewer highlight in a workspace: the sidebar counts it at once. */
+function countHighlights(workspaceId, delta) {
+    const ws = state.workspaces.find(w => w.id === workspaceId);
+    if (ws) ws.highlightCount = Math.max(0, (ws.highlightCount ?? 0) + delta);
+    renderSidebar();
+}
+
+/** Elements whose white space between children is layout, not text: a mark there would draw an empty line. */
+const LAYOUT_PARENTS = new Set(['UL', 'OL', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'BLOCKQUOTE', 'DL']);
+
+/** The text nodes of a shown question or answer, in order, without the Copy buttons PromptBackup adds to code. */
+function shownTextNodes(box) {
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT, {
+        acceptNode: node => node.parentElement?.closest('button') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    });
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    return nodes;
+}
+
+/**
+ * The text of a shown question or answer as highlights count it, and where each text node starts in it. The cells of
+ * a table row get a space between them (the page has none there), so a highlighted row reads "1 200 ms", not "1200 ms".
+ */
+function shownParts(box) {
+    const parts = [];
+    let text = '';
+    let lastCell = null;
+    for (const node of shownTextNodes(box)) {
+        const cell = node.parentElement.closest('td, th');
+        if (cell && lastCell && cell !== lastCell && cell.parentElement === lastCell.parentElement
+            && text && !/\s$/.test(text)) {
+            text += ' ';
+        }
+        parts.push({ node, start: text.length });
+        text += node.nodeValue;
+        lastCell = cell;
+    }
+    return { parts, text };
+}
+
+function shownText(box) {
+    return shownParts(box).text;
+}
+
+/** Where the point (node, offset) of a selection falls in the shown text of box. */
+function textOffset(box, node, offset) {
+    const range = document.createRange();
+    range.setStart(box, 0);
+    range.setEnd(node, offset);
+    let n = 0;
+    for (const { node: t, start } of shownParts(box).parts) {
+        if (t === node) return start + offset;
+        if (!range.intersectsNode(t)) break;
+        n = start + t.nodeValue.length;
+    }
+    return n;
+}
+
+/** Wraps the shown text [start, end) of box in marks from make(first), one per text node it touches. */
+function markText(box, start, end, make) {
+    const marks = [];
+    for (const { node: t, start: at } of shownParts(box).parts) {
+        if (at >= end) break;
+        const length = t.nodeValue.length;
+        const from = Math.max(start - at, 0);
+        const to = Math.min(end - at, length);
+        if (from >= to) continue;
+        const parent = t.parentElement;
+        if (!t.nodeValue.slice(from, to).trim() && (parent === box || LAYOUT_PARENTS.has(parent?.tagName))) continue;
+        let node = t;
+        if (to < length) node.splitText(to);
+        if (from > 0) node = node.splitText(from);
+        const mark = make(marks.length === 0);
+        node.replaceWith(mark);
+        mark.append(node);
+        marks.push(mark);
+    }
+    return marks;
+}
+
+/** What a screen reader says about a highlight besides its words. */
+function describeMark(mark, note) {
+    mark.setAttribute('aria-description', note ? `Highlight with a note: ${cutAtWord(note, 160)}`
+        : 'Highlight. Press Enter to add a note or remove it.');
+}
+
+/**
+ * Marks a shown question or answer's highlights: one <mark class="hl"> per piece of text, the first of each a button
+ * (Enter opens its note). Longer ones first, so a highlight inside another lies on top and can be clicked.
+ */
+function paintHighlights(box, highlights) {
+    const ranges = highlightRanges(shownText(box), highlights);
+    for (const r of [...ranges].sort((a, b) => (b.end - b.start) - (a.end - a.start))) {
+        markText(box, r.start, r.end, first => {
+            const mark = document.createElement('mark');
+            mark.className = `hl${r.note ? ' has-note' : ''}`;
+            mark.dataset.hl = r.id;
+            if (first) {
+                mark.tabIndex = 0;
+                mark.setAttribute('role', 'button');
+                mark.setAttribute('aria-haspopup', 'dialog');
+                mark.setAttribute('aria-expanded', 'false');
+                describeMark(mark, r.note);
+            }
+            return mark;
+        });
+    }
+}
+
+/** The open chat (set while one is on screen), the "Highlight" bar over a selection, and the open note. */
+const hlUi = { chat: null, bar: null, pop: null, changed: false };
+
+function firstMark(id) {
+    return el.modalBody.querySelector(`mark.hl[data-hl="${Number(id)}"][tabindex]`);
+}
+
+function marksOf(id) {
+    return [...el.modalBody.querySelectorAll(`mark.hl[data-hl="${Number(id)}"]`)];
+}
+
+/** The passage selected in the open chat's question or answer, ready to highlight; null when there is none. */
+function selectedPassage(chat) {
+    const sel = window.getSelection();
+    if (!chat || chat.raw || !sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const range = sel.getRangeAt(0);
+    const field = ['prompt', 'response'].find(f => chat.boxes[f].isConnected
+        && chat.boxes[f].contains(range.startContainer) && chat.boxes[f].contains(range.endContainer));
+    if (!field || !chat.entry[field]) return null;
+    const box = chat.boxes[field];
+    const anchor = highlightAnchor(shownText(box), textOffset(box, range.startContainer, range.startOffset),
+        textOffset(box, range.endContainer, range.endOffset));
+    return anchor && { field, anchor, rect: range.getBoundingClientRect() };
+}
+
+/** Puts a floating bar or note just above rect (below it when there is no room), inside the open popup. */
+function placeNear(node, rect) {
+    const area = el.modalBody.getBoundingClientRect();
+    const width = node.offsetWidth;
+    const height = node.offsetHeight;
+    let top = rect.top - height - 8;
+    if (top < area.top + 4) top = Math.min(rect.bottom + 8, area.bottom - height - 4);
+    const left = Math.min(Math.max(rect.left + rect.width / 2 - width / 2, area.left + 4), area.right - width - 4);
+    node.style.top = `${Math.round(top)}px`;
+    node.style.left = `${Math.round(Math.max(left, 4))}px`;
+}
+
+function unionRect(nodes) {
+    const rects = nodes.map(n => n.getBoundingClientRect());
+    const top = Math.min(...rects.map(r => r.top));
+    const bottom = Math.max(...rects.map(r => r.bottom));
+    const left = Math.min(...rects.map(r => r.left));
+    const right = Math.max(...rects.map(r => r.right));
+    return { top, bottom, left, right, width: right - left, height: bottom - top };
+}
+
+/** Offers "Highlight" and "Add note" over text selected in the open chat. */
+function offerHighlight(chat) {
+    closeHighlightBar();
+    const found = hlUi.pop?.node.isConnected ? null : selectedPassage(chat);
+    if (!found) return;
+    const bar = document.createElement('div');
+    bar.className = 'hl-bar';
+    bar.setAttribute('role', 'toolbar');
+    bar.setAttribute('aria-label', 'Selected text');
+    bar.innerHTML = `<button type="button" class="hl-bar-btn" data-hl-add="mark" aria-keyshortcuts="H">${
+        ICONS.highlight}<span>Highlight</span></button><button type="button" class="hl-bar-btn" data-hl-add="note">Add note</button>`;
+    bar.addEventListener('mousedown', e => e.preventDefault()); // keeps the selection
+    bar.addEventListener('click', e => {
+        const choice = e.target.closest('[data-hl-add]')?.dataset.hlAdd;
+        if (choice) addHighlight(chat, found, { note: choice === 'note' });
+    });
+    el.modalBody.append(bar);
+    placeNear(bar, found.rect);
+    hlUi.bar = bar;
+}
+
+function closeHighlightBar() {
+    hlUi.bar?.remove();
+    hlUi.bar = null;
+}
+
+/** Highlights the selected passage; with {@code note}, its note opens to write in. */
+async function addHighlight(chat, found, { note = false, focus = false } = {}) {
+    closeHighlightBar();
+    let made;
+    try {
+        made = await api.addHighlight(chat.entry.id, { field: found.field, ...found.anchor });
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    chat.highlights.push(made);
+    hlUi.changed = true;
+    countHighlights(chat.entry.workspaceId, 1);
+    if (!chat.boxes[found.field].isConnected) return; // the chat was closed meanwhile
+    window.getSelection()?.removeAllRanges();
+    chat.repaint(found.field);
+    el.modalBody.querySelector('.hl-tip')?.setAttribute('hidden', '');
+    if (note) return openHighlightNote(chat, made.id);
+    toast('Highlighted');
+    if (focus) firstMark(made.id)?.focus();
+}
+
+/** A highlight's note, next to it: write or change it, or remove the highlight. */
+function openHighlightNote(chat, id) {
+    closeHighlightNote();
+    closeHighlightBar();
+    const h = chat.highlights.find(x => x.id === id);
+    const marks = marksOf(id);
+    if (!h || !marks.length) return;
+    const pop = document.createElement('div');
+    pop.className = 'hl-pop';
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', 'Highlight');
+    pop.innerHTML = `<label class="hl-pop-label" for="hl-note">Note</label>
+        <textarea id="hl-note" rows="3" placeholder="Why it matters, when to use it…"></textarea>
+        <div class="hl-pop-actions">
+            <button type="button" class="btn btn-primary btn-sm" data-hl-do="save"
+                aria-keyshortcuts="Control+Enter">Save note</button>
+            <button type="button" class="btn btn-outline btn-sm" data-hl-do="remove">Remove highlight</button>
+            <button type="button" class="text-btn" data-hl-do="close">Close</button>
+        </div>`;
+    const area = pop.querySelector('textarea');
+    area.value = h.note ?? '';
+    pop.addEventListener('click', e => {
+        const act = e.target.closest('[data-hl-do]')?.dataset.hlDo;
+        if (act === 'save') saveHighlightNote(chat, h, area.value);
+        if (act === 'remove') removeHighlight(chat, h);
+        if (act === 'close') closeHighlightNote({ focusMark: true });
+    });
+    area.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            saveHighlightNote(chat, h, area.value);
+        }
+    });
+    el.modalBody.append(pop);
+    marks[0].setAttribute('aria-expanded', 'true');
+    hlUi.pop = { node: pop, id, area, original: area.value };
+    placeNear(pop, unionRect(marks));
+    area.focus();
+}
+
+/** Closes the open note without saving; with {@code focusMark}, the keyboard goes back to its highlight. */
+function closeHighlightNote({ focusMark = false } = {}) {
+    const pop = hlUi.pop;
+    if (!pop) return;
+    hlUi.pop = null;
+    pop.node.remove();
+    const mark = firstMark(pop.id);
+    mark?.setAttribute('aria-expanded', 'false');
+    if (focusMark) mark?.focus();
+}
+
+async function saveHighlightNote(chat, h, value) {
+    let saved;
+    try {
+        saved = await api.updateHighlight(h.id, { note: value });
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    Object.assign(h, saved);
+    hlUi.changed = true;
+    marksOf(h.id).forEach(m => m.classList.toggle('has-note', Boolean(saved.note)));
+    const mark = firstMark(h.id);
+    if (mark) describeMark(mark, saved.note);
+    closeHighlightNote({ focusMark: true });
+    toast(saved.note ? 'Note saved' : 'Note removed');
+}
+
+/** Removes a highlight from the open chat; one with a note asks first. */
+async function removeHighlight(chat, h) {
+    if (h.note && !await confirmDialog('Remove this highlight and its note?', 'Remove')) return;
+    try {
+        await api.removeHighlight(h.id);
+    } catch (e) {
+        if (e.status !== 404) return toast(e.message, 'error'); // 404: already gone
+    }
+    chat.highlights = chat.highlights.filter(x => x.id !== h.id);
+    hlUi.changed = true;
+    countHighlights(chat.entry.workspaceId, -1);
+    closeHighlightNote();
+    if (chat.boxes[h.field].isConnected) chat.repaint(h.field);
+    el.modalTitle.tabIndex = -1; // the highlight is gone: keep keyboard users in the dialog
+    el.modalTitle.focus({ preventScroll: true });
+    toast('Highlight removed');
+}
+
+/** Scrolls the open chat to a highlight, gives it the keyboard focus and marks it for a moment. */
+function revealHighlight(id) {
+    const marks = marksOf(id);
+    if (!marks.length) {
+        toast('This passage is no longer in the chat: it was changed after you highlighted it');
+        return;
+    }
+    marks[0].scrollIntoView({ block: 'center' });
+    firstMark(id)?.focus({ preventScroll: true });
+    marks.forEach(m => m.classList.add('hl-target'));
+    setTimeout(() => marks.forEach(m => m.classList.remove('hl-target')), 2500);
+}
+
+function renderHighlights() {
+    const { items, total } = state.result;
+    el.stats.textContent = highlightStats({ total, q: state.q,
+        workspace: state.workspaceId ? workspaceName(state.workspaceId) : '' });
+    renderSidebar();
+    if (!items.length) {
+        el.results.innerHTML = highlightsEmptyState();
+        el.pager.replaceChildren();
+        return;
+    }
+    el.results.replaceChildren(...items.map(highlightCard));
+    const pattern = codePattern(state.q); // the same words the search looked for, in any case
+    if (pattern) el.results.querySelectorAll('.hl-quote, .hl-note').forEach(n => highlight(n, pattern));
+    renderPager(total);
+}
+
+function highlightsEmptyState() {
+    if (!state.q) {
+        const anywhere = state.workspaceId && totalHighlights() > 0;
+        return `<div class="empty-state"><h3>No highlights ${state.workspaceId ? 'in this workspace ' : ''}yet</h3>
+            <p>Open a chat, select the words worth keeping and choose <b>Highlight</b>, or press <kbd>H</kbd>. Add a note
+            to say why. Every highlight comes together here, with the chat it is in.</p>
+            ${anywhere ? `<div class="suggestions">${suggestion('Highlights from every workspace', 'all')}</div>` : ''}</div>`;
+    }
+    return `<div class="empty-state"><h3>No highlights match “${escapeHtml(state.q)}”</h3>
+        <p>Every word must be in the highlighted passage or its note, in any case; put <code>"a few words"</code> in
+        quotes to find them side by side.</p>
+        ${state.workspaceId ? `<div class="suggestions">${suggestion('Search everywhere', 'all')}</div>` : ''}</div>`;
+}
+
+function highlightCard(h) {
+    const card = document.createElement('article');
+    card.className = 'card hl-card';
+    card.dataset.hl = h.id; // not data-id: that names an answer
+    card.innerHTML = `
+        <div class="card-head">
+            <span class="card-ws">${escapeHtml(h.workspace)}</span>
+            <span class="card-meta">${meta(`highlighted ${formatDate(h.createdAt)}`,
+                h.field === 'prompt' ? 'in the question' : 'in the answer', h.model)}</span>
+            <span class="card-actions">
+                <button type="button" class="text-btn" data-act="open-hl" aria-describedby="hl-from-${h.id}">Open chat</button>
+                <button type="button" class="btn btn-outline btn-sm" data-act="note-hl"
+                    aria-describedby="hl-from-${h.id}">${h.note ? 'Edit note' : 'Add note'}</button>
+                <button type="button" class="btn btn-outline btn-sm" data-act="remove-hl"
+                    aria-describedby="hl-from-${h.id}">Remove</button>
+            </span>
+        </div>
+        <blockquote class="hl-quote" data-act="open-hl">${escapeHtml(readableQuote(h.quote))}</blockquote>
+        ${h.note ? `<p class="hl-note"><span class="hl-note-label">Note</span> ${escapeHtml(h.note)}</p>` : ''}
+        <div class="hl-from" id="hl-from-${h.id}" data-act="open-hl">From: ${
+            escapeHtml(h.promptPreview || 'Untitled question')}</div>`;
+    return card;
+}
+
+function onHighlightCardClick(event, card) {
+    const act = event.target.closest('[data-act]')?.dataset.act;
+    const item = state.result?.items.find(i => i.id === Number(card.dataset.hl));
+    if (!item || !act) return;
+    if (act === 'open-hl') {
+        if (!event.target.closest('button') && String(window.getSelection() ?? '')) return; // selecting its text
+        openPrompt(item.promptId, { highlightId: item.id });
+    }
+    if (act === 'note-hl') openHighlightNoteForm(item);
+    if (act === 'remove-hl') removeHighlightCard(item, card);
+}
+
+/** The note of a highlight in the list, in a small dialog of its own. */
+function openHighlightNoteForm(item) {
+    const quote = document.createElement('blockquote');
+    quote.className = 'hl-quote';
+    quote.textContent = readableQuote(item.quote);
+    const area = textarea(item.note ?? '');
+    area.classList.add('hl-note-field');
+    area.spellcheck = true; // words, not code
+    const error = errorSpan();
+    const save = async () => {
+        let saved;
+        try {
+            saved = await api.updateHighlight(item.id, { note: area.value });
+        } catch (e) {
+            error.textContent = e.message;
+            return;
+        }
+        modal.snapshot = null;
+        closeModal();
+        toast(saved.note ? 'Note saved' : 'Note removed');
+        await runSearch();
+        el.results.querySelector(`.hl-card[data-hl="${item.id}"] [data-act="note-hl"]`)?.focus();
+    };
+    area.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            save();
+        }
+    });
+    openModal({ title: item.note ? 'Edit note' : 'Add a note', body: [quote, formRow('Note', area), error],
+        narrow: true, form: true, foot: [button('Cancel', 'btn btn-outline', () => leaveModal()),
+            button('Save note', 'btn btn-primary', save, { 'aria-keyshortcuts': 'Control+Enter' })] });
+    area.focus();
+}
+
+/** Removes a highlight from the list (one with a note asks first); the keyboard goes on to the next one. */
+async function removeHighlightCard(item, card) {
+    if (item.note && !await confirmDialog('Remove this highlight and its note?', 'Remove')) return;
+    const index = [...el.results.querySelectorAll('.hl-card')].indexOf(card);
+    try {
+        await api.removeHighlight(item.id);
+    } catch (e) {
+        if (e.status !== 404) return toast(e.message, 'error');
+    }
+    countHighlights(item.workspaceId, -1);
+    toast('Highlight removed');
+    await runSearch();
+    const cards = el.results.querySelectorAll('.hl-card');
+    (cards[Math.min(index, cards.length - 1)]?.querySelector('[data-act="open-hl"]') ?? el.q).focus();
 }
 
 // ---------------------------------------------------------------- stars
@@ -2390,7 +2922,13 @@ function closeModal() {
 }
 
 function isDirty() {
-    return modal.snapshot !== null && modal.snapshot !== formValues();
+    return (modal.snapshot !== null && modal.snapshot !== formValues()) || noteUnsaved();
+}
+
+/** A highlight's note is open in the chat with words not saved yet. */
+function noteUnsaved() {
+    const pop = hlUi.pop;
+    return Boolean(pop?.node.isConnected && pop.area.value !== pop.original);
 }
 
 /** Runs {@code next} (default: close) unless the open form has unsaved edits and the user wants to keep them. */
@@ -2466,10 +3004,12 @@ function errorSpan() {
 // ---------------------------------------------------------------- prompts: view / edit / add / delete
 
 /** Opens an answer; {@code code}: a block of the code library to scroll to and mark. */
-async function openPrompt(id, { focusTitle = false, code = null } = {}) {
+async function openPrompt(id, { focusTitle = false, code = null, highlightId = null } = {}) {
     let entry;
+    let highlights;
     try {
-        entry = await api.getPrompt(id);
+        // its highlights are extra: if they can't be read, the chat shows without them
+        [entry, highlights] = await Promise.all([api.getPrompt(id), api.promptHighlights(id).catch(() => [])]);
     } catch (e) {
         return toast(e.message, 'error');
     }
@@ -2480,6 +3020,8 @@ async function openPrompt(id, { focusTitle = false, code = null } = {}) {
                 entry.updatedAt !== entry.createdAt ? `edited ${formatDate(entry.updatedAt)}` : '')}</span>
             <span class="card-tags">${chips(entry.tags)}</span>
         </div>
+        <p class="hl-tip"${totalHighlights() > 0 ? ' hidden' : ''}>Select words in the question or the answer to
+            highlight them and add a note; they all come together under <b>Highlights</b>.</p>
         <nav class="thread" aria-label="Conversation" hidden></nav>
         <div class="section-label">Prompt <span><button class="text-btn" data-raw>Raw</button>
             <button class="text-btn" data-copy="prompt">Copy</button>
@@ -2491,12 +3033,17 @@ async function openPrompt(id, { focusTitle = false, code = null } = {}) {
             <div class="section-label">Related answers</div>
             <ul class="related-list"></ul>
         </section>`);
-    const promptBox = body.querySelector('.prompt-full');
-    const responseBox = body.querySelector('.response-full');
-    const show = (box, text, raw, empty) => {
+    const chat = { entry, highlights, raw: false,
+        boxes: { prompt: body.querySelector('.prompt-full'), response: body.querySelector('.response-full') } };
+    const responseBox = chat.boxes.response;
+    const show = (field, raw) => {
+        const box = chat.boxes[field];
+        const text = entry[field];
         if (raw) {
             const area = document.createElement('textarea');
             area.className = 'raw-text';
+            area.name = `raw-${field}`;
+            area.setAttribute('aria-label', field === 'prompt' ? 'Prompt as stored' : 'Response as stored');
             area.readOnly = true;
             area.spellcheck = false;
             area.value = text;
@@ -2504,15 +3051,40 @@ async function openPrompt(id, { focusTitle = false, code = null } = {}) {
             box.replaceChildren(area);
             return;
         }
-        box.innerHTML = text ? markdown(text) : `<span class="muted">${empty}</span>`;
+        const top = box.scrollTop;
+        box.innerHTML = text ? markdown(text) : `<span class="muted">${field === 'prompt' ? '' : 'No response stored'}</span>`;
         addCopyButtons(box, () => toast('Code copied'));
+        if (text) paintHighlights(box, chat.highlights.filter(h => h.field === field));
         highlight(box, highlightPattern(state.q, state.mode));
+        box.scrollTop = top;
     };
     const render = raw => {
-        show(promptBox, entry.prompt, raw, '');
-        show(responseBox, entry.response, raw, 'No response stored');
+        chat.raw = raw;
+        closeHighlightBar();
+        closeHighlightNote();
+        show('prompt', raw);
+        show('response', raw);
     };
+    chat.repaint = field => show(field, false);
     render(false);
+    hlUi.chat = chat;
+    // highlights: select text to get "Highlight" over it; a click or Enter on a highlight opens its note
+    body.addEventListener('mouseup', () => setTimeout(() => offerHighlight(chat), 0));
+    body.addEventListener('keyup', e => {
+        if (e.shiftKey || e.key === 'Shift') offerHighlight(chat);
+    });
+    body.addEventListener('click', e => {
+        const mark = e.target.closest('mark.hl');
+        if (!mark || e.target.closest('a, button, video, audio') || String(window.getSelection() ?? '')) return;
+        openHighlightNote(chat, Number(mark.dataset.hl));
+    });
+    body.addEventListener('keydown', e => {
+        const mark = e.target.closest?.('mark.hl');
+        if (mark && (e.key === 'Enter' || e.key === ' ') && !e.repeat) {
+            e.preventDefault();
+            openHighlightNote(chat, Number(mark.dataset.hl));
+        }
+    });
     body.querySelector('[data-raw]').addEventListener('click', e => {
         const raw = e.target.textContent === 'Raw';
         e.target.textContent = raw ? 'Formatted' : 'Raw';
@@ -2549,6 +3121,7 @@ async function openPrompt(id, { focusTitle = false, code = null } = {}) {
         el.modalTitle.focus();
     }
     if (code) revealCode(responseBox, code);
+    if (highlightId) revealHighlight(highlightId);
     showThread(entry.id, body.querySelector('.thread'));
     showRelated(entry.id, body.querySelector('.related'));
 }
@@ -3008,9 +3581,10 @@ function importSummary(r) {
     if (r.attachmentsImported) counts.push(plural(r.attachmentsImported, 'attachment'));
     if (r.savedSearchesImported) counts.push(plural(r.savedSearchesImported, 'saved search', 'saved searches'));
     if (r.templatesImported) counts.push(plural(r.templatesImported, 'template'));
+    if (r.highlightsImported) counts.push(plural(r.highlightsImported, 'highlight'));
     const added = `${counts.slice(0, -1).join(', ')} and ${counts.at(-1)} added`;
     const skipped = r.promptsSkipped + r.notesSkipped + (r.attachmentsSkipped ?? 0) + (r.savedSearchesSkipped ?? 0)
-        + (r.templatesSkipped ?? 0);
+        + (r.templatesSkipped ?? 0) + (r.highlightsSkipped ?? 0);
     return skipped ? `${added}, ${skipped} already present` : added;
 }
 
@@ -3665,9 +4239,21 @@ function bind() {
     el.modal.querySelector('.modal-head').addEventListener('dblclick', e => {
         if (!e.target.closest('button')) toggleFullScreen();
     });
-    // Escape keeps the native dialog behaviour; only a form with unsaved edits asks first
-    el.modal.addEventListener('cancel', e => {
-        if (isDirty()) {
+    // Escape keeps the native dialog behaviour; only a form with unsaved edits asks first, and an open highlight note
+    // or the "Highlight" bar over a selection closes before the popup does
+    el.modal.addEventListener('cancel', async e => {
+        if (hlUi.pop?.node.isConnected) {
+            e.preventDefault();
+            if (!noteUnsaved() || await confirmDialog('Discard the words you wrote in this note?', 'Discard note')) {
+                closeHighlightNote({ focusMark: true });
+            } else {
+                hlUi.pop?.area.focus();
+            }
+        } else if (hlUi.bar?.isConnected) {
+            e.preventDefault();
+            closeHighlightBar();
+            window.getSelection()?.removeAllRanges();
+        } else if (isDirty()) {
             e.preventDefault();
             leaveModal();
         }
@@ -3675,6 +4261,25 @@ function bind() {
     el.modal.addEventListener('close', () => {
         modal.snapshot = null;
         el.modalBody.replaceChildren();
+        hlUi.bar = hlUi.pop = hlUi.chat = null;
+        if (hlUi.changed) { // highlights made, changed or removed in the chat: the list shows them now
+            hlUi.changed = false;
+            if (state.view === 'highlights') runSearch();
+        }
+    });
+    // the floating "Highlight" bar goes when its text scrolls; an open note follows its highlight
+    el.modalBody.addEventListener('scroll', () => {
+        closeHighlightBar();
+        const marks = hlUi.pop ? marksOf(hlUi.pop.id) : [];
+        if (marks.length) placeNear(hlUi.pop.node, unionRect(marks));
+    }, true);
+    // a click elsewhere closes the note, unless it holds unsaved words
+    el.modalBody.addEventListener('mousedown', e => {
+        const pop = hlUi.pop;
+        if (pop && !pop.node.contains(e.target) && pop.area.value === pop.original) closeHighlightNote();
+    });
+    document.addEventListener('selectionchange', () => {
+        if (hlUi.bar && window.getSelection()?.isCollapsed) closeHighlightBar();
     });
     el.modal.addEventListener('mousedown', e => {
         if (e.target !== el.modal) return;
@@ -3700,6 +4305,14 @@ function bind() {
             if (star) {
                 e.preventDefault();
                 star.click();
+            }
+        }
+        // H: highlight the text selected in the open chat
+        if (e.key.toLowerCase() === 'h' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && el.modal.open) {
+            const found = selectedPassage(hlUi.chat);
+            if (found) {
+                e.preventDefault();
+                addHighlight(hlUi.chat, found, { focus: true });
             }
         }
         // F: the popup full screen and back (not while a confirmation is on top of it)
@@ -3766,7 +4379,8 @@ if (typeof document !== 'undefined') {
 // Pure helpers for scripts/test-markdown.js (the browser ignores these exports).
 export { backupTotal, buildPrintDocument, calendarDayLabel, calendarTotal, calendarWeeks, codePattern, codeStats,
     defaultSearchName, defaultTemplateName, describeSchedule, describeSearch, escapeHtml, exportFileName, fillTemplate,
-    firstDayOfWeek, formatBytes, handoffSize, handoffText, heatLevel, highlightPattern, importSummary, languageName,
+    findHighlight, firstDayOfWeek, formatBytes, handoffSize, handoffText, heatLevel, highlightAnchor, highlightPattern,
+    highlightRanges, highlightStats, importSummary, languageName, readableQuote,
     markdown, markdownDocument, monthTitle, nothingBackedUpHtml, pickDates, plural, relatedItemHtml, restoreLineEndings,
     savedSearchState,
     searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,

@@ -9,12 +9,13 @@ import java.util.List;
  * are the exporting database's and only link records inside the file, except attachment ids: those are the SHA-256 of
  * the bytes, the same in every database, so note Markdown that shows an attachment needs no rewriting. Version 1
  * files (no attachments) are still read. Prompts may carry {@code starredAt} (when someone starred them), and the file
- * may carry {@code savedSearches} and {@code templates}; these were added later without a new version: older apps
- * ignore them, and files without them import unstarred and without saved searches or templates.
+ * may carry {@code savedSearches}, {@code templates} and {@code highlights}; these were added later without a new
+ * version: older apps ignore them, and files without them import unstarred and without saved searches, templates or
+ * highlights.
  */
 public record BackupDocument(String format, Integer version, Instant exportedAt, List<WorkspaceRow> workspaces,
         List<NotebookRow> notebooks, List<PromptRow> prompts, List<NoteRow> notes, List<AttachmentRow> attachments,
-        List<SavedSearchRow> savedSearches, List<TemplateRow> templates) {
+        List<SavedSearchRow> savedSearches, List<TemplateRow> templates, List<HighlightRow> highlights) {
 
     public static final String FORMAT = "promptbackup-export";
     public static final int VERSION = 2;
@@ -52,12 +53,18 @@ public record BackupDocument(String format, Integer version, Instant exportedAt,
     public record TemplateRow(long id, String name, String body, Instant createdAt, Instant updatedAt) {
     }
 
+    /** A highlighted passage of a prompt of the file ({@code promptId}), verbatim, with its note. */
+    public record HighlightRow(long id, long promptId, String field, String quote, String prefix, String suffix,
+            Integer position, String note, Instant createdAt, Instant updatedAt) {
+    }
+
     /**
      * What an import added and what it found already present (a saved search: one with the same name; a template: one
      * with the same slash command).
      */
     public record ImportResult(int workspacesCreated, int notebooksCreated, int promptsImported, int promptsSkipped,
             int notesImported, int notesSkipped, int attachmentsImported, int attachmentsSkipped,
-            int savedSearchesImported, int savedSearchesSkipped, int templatesImported, int templatesSkipped) {
+            int savedSearchesImported, int savedSearchesSkipped, int templatesImported, int templatesSkipped,
+            int highlightsImported, int highlightsSkipped) {
     }
 }

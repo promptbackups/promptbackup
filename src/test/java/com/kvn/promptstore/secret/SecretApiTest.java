@@ -141,6 +141,48 @@ class SecretApiTest extends ApiTestSupport {
         assertThat(count()).isEqualTo(1);
     }
 
+    /** Highlights the passage [start, end) of a chat's answer, with the 32 characters around it, as the page does. */
+    private long highlight(long chatId, String text, int start, int end, String note) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("field", "response");
+        body.put("quote", text.substring(start, end));
+        body.put("prefix", text.substring(Math.max(0, start - 32), start));
+        body.put("suffix", text.substring(end, Math.min(text.length(), end + 32)));
+        body.put("position", start);
+        body.put("note", note);
+        MvcTestResult saved = postJson("/api/prompts/" + chatId + "/highlights", body);
+        assertThat(saved).hasStatus(201);
+        return readLong(saved, "$.id");
+    }
+
+    @Test
+    void blankingOutAKeyTakesItOutOfHighlightsToo() {
+        String answer = "Set it like this: OPENAI_API_KEY=" + OPENAI + " and restart the server now.";
+        long id = answer("alpha", "How do I set the key?", answer);
+        int key = answer.indexOf(OPENAI);
+        int after = key + OPENAI.length();
+        highlight(id, answer, key - "OPENAI_API_KEY=".length(), after + " and".length(), null);
+        highlight(id, answer, answer.indexOf("restart"), answer.length(), "Remember this");
+        highlight(id, answer, after - 6, after + " and".length(), null); // starts inside the key
+
+        assertThat(postJson("/api/secrets/redact", Map.of("ids", ids()))).hasStatusOk();
+
+        String removed = "[OpenAI API key removed]";
+        MvcTestResult marks = get("/api/prompts/{id}/highlights", id);
+        assertThat(marks).hasStatusOk();
+        List<String> quotes = list(marks, "$[*].quote");
+        List<String> prefixes = list(marks, "$[*].prefix");
+        List<String> notes = list(marks, "$[*].note");
+        assertThat(quotes).containsExactly("OPENAI_API_KEY=" + removed + " and", removed + " and",
+                "restart the server now.");
+        assertThat(prefixes).containsExactly("Set it like this: ", removed, removed + " and ");
+        assertThat(notes).containsExactly(null, null, "Remember this");
+        String all = body(marks);
+        for (int i = 0; i + 6 <= OPENAI.length(); i++) {
+            assertThat(all).doesNotContain(OPENAI.substring(i, i + 6));
+        }
+    }
+
     @Test
     void blankingOutEverythingAtOnce() {
         long first = answer("alpha", QUESTION, ANSWER);

@@ -1,0 +1,252 @@
+package com.kvn.promptstore.highlight;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import com.kvn.promptstore.search.SearchCriteria;
+import com.kvn.promptstore.support.AdvisoryLocks;
+import com.kvn.promptstore.support.Text;
+import com.kvn.promptstore.web.BadRequestException;
+import com.kvn.promptstore.web.NotFoundException;
+
+/**
+ * Highlights: passages of a chat marked to come back to, each with an optional note. The chat itself never changes; a
+ * highlight is kept beside it and goes away with it.
+ */
+@Service
+public class HighlightService {
+
+    /** The longest passage one highlight holds (UTF-16 units). */
+    public static final int MAX_QUOTE = 20_000;
+    /** How much of the text before and after the passage is kept to find it again; longer context is cut. */
+    public static final int MAX_CONTEXT = 64;
+    public static final int MAX_NOTE = 10_000;
+    public static final int MAX_PER_CHAT = 500;
+    public static final int DEFAULT_SIZE = 20;
+    public static final int MAX_SIZE = 100;
+    static final int MAX_TERMS = 10;
+    /**
+     * Blanking out a key also blanks out the pieces of it a highlight holds at its edges (its passage, or the text kept
+     * around it, may start or end inside the key), down to this many characters; shorter pieces give nothing away.
+     */
+    static final int MIN_PIECE = 5;
+
+    private static final Pattern TERM = Pattern.compile("\"([^\"]*)\"|(\\S+)");
+
+    private final HighlightRepository repository;
+    private final AdvisoryLocks locks;
+
+    HighlightService(HighlightRepository repository, AdvisoryLocks locks) {
+        this.repository = repository;
+        this.locks = locks;
+    }
+
+    public List<Highlight> ofChat(long promptId) {
+        requireChat(promptId);
+        return repository.ofChat(promptId);
+    }
+
+    @Transactional
+    public Highlight add(long promptId, HighlightRequest request) {
+        Checked h = check(request.field(), request.quote(), request.prefix(), request.suffix(), request.position(),
+                request.note());
+        locks.lock("highlights:" + promptId); // one at a time per chat, so the limit holds
+        requireChat(promptId);
+        if (repository.countOfChat(promptId) >= MAX_PER_CHAT) {
+            throw new BadRequestException("This chat already has " + MAX_PER_CHAT
+                    + " highlights, the most one chat can have. Remove some to add new ones.");
+        }
+        return repository.insert(promptId, h.field(), h.quote(), h.prefix(), h.suffix(), h.position(), h.note());
+    }
+
+    /** Changes the note; an empty one takes it away. */
+    @Transactional
+    public Highlight changeNote(long id, String note) {
+        if (repository.updateNote(id, checkNote(note)) == 0) {
+            throw notFound(id);
+        }
+        return repository.find(id).orElseThrow(() -> notFound(id));
+    }
+
+    @Transactional
+    public void remove(long id) {
+        if (repository.delete(id) == 0) {
+            throw notFound(id);
+        }
+    }
+
+    /**
+     * Every highlight, newest first: those of one workspace when {@code workspaceId} is set, and only those with every
+     * word or "quoted phrase" of {@code q} in their passage or their note.
+     */
+    @Transactional(readOnly = true)
+    public HighlightPage search(String q, Long workspaceId, Integer page, Integer size) {
+        String text = q == null ? "" : q;
+        if (text.length() > SearchCriteria.MAX_QUERY) {
+            throw new BadRequestException("The search text is too long (" + text.length() + " characters): use at most "
+                    + SearchCriteria.MAX_QUERY + ". A few words of the passage or the note are enough to find it.");
+        }
+        List<String> terms = terms(text);
+        int pageNumber = page == null ? 0 : Math.max(0, page);
+        int pageSize = size == null || size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
+        long total = repository.count(workspaceId, terms);
+        List<HighlightPage.Item> items = total == 0 ? List.of()
+                : repository.page(workspaceId, terms, pageSize, (long) pageNumber * pageSize);
+        return new HighlightPage(items, total, pageNumber, pageSize);
+    }
+
+    /**
+     * Restores a highlight from a backup into the chat it was restored to; false when that chat already has it (or has
+     * as many highlights as one chat can have).
+     */
+    @Transactional
+    public boolean restore(long promptId, String field, String quote, String prefix, String suffix, Integer position,
+            String note, Instant createdAt, Instant updatedAt) {
+        Checked h = check(field, quote, prefix, suffix, position, note);
+        locks.lock("highlights:" + promptId);
+        if (repository.exists(promptId, h.field(), h.position(), h.quote())
+                || repository.countOfChat(promptId) >= MAX_PER_CHAT) {
+            return false;
+        }
+        Instant created = createdAt == null ? Instant.now() : createdAt;
+        repository.insert(promptId, h.field(), h.quote(), h.prefix(), h.suffix(), h.position(), h.note(), created,
+                updatedAt == null || updatedAt.isBefore(created) ? created : updatedAt);
+        return true;
+    }
+
+    /**
+     * After keys were blanked out of a chat: each key ({@code values}' keys) becomes the same note in the chat's
+     * highlights ({@code values}' values), in their passages, the text kept around them and their notes.
+     */
+    @Transactional
+    public void blankOut(long promptId, Map<String, String> values) {
+        for (Highlight h : repository.ofChat(promptId)) {
+            String quote = h.quote();
+            String prefix = h.prefix();
+            String suffix = h.suffix();
+            String note = h.note();
+            for (Map.Entry<String, String> v : values.entrySet()) {
+                quote = scrub(quote, v.getKey(), v.getValue());
+                prefix = scrub(prefix, v.getKey(), v.getValue());
+                suffix = scrub(suffix, v.getKey(), v.getValue());
+                note = note == null || v.getKey().isEmpty() ? note : note.replace(v.getKey(), v.getValue());
+            }
+            if (!quote.equals(h.quote()) || !prefix.equals(h.prefix()) || !suffix.equals(h.suffix())
+                    || (note != null && !note.equals(h.note()))) {
+                repository.updateText(h.id(), quote, prefix, suffix, note);
+            }
+        }
+    }
+
+    /**
+     * {@code text} with {@code value} replaced wherever it is, also where only a piece of it is: at the start of the text
+     * (the value's end), at its end (the value's start), or the whole text when it lies inside the value. Pieces shorter
+     * than {@value #MIN_PIECE} characters stay.
+     */
+    static String scrub(String text, String value, String replacement) {
+        if (text == null || text.isEmpty() || value == null || value.isEmpty()) {
+            return text;
+        }
+        String out = text.replace(value, replacement);
+        if (out.equals(text) && out.length() >= MIN_PIECE && value.contains(out)) {
+            return replacement;
+        }
+        for (int n = Math.min(value.length() - 1, out.length()); n >= MIN_PIECE; n--) {
+            if (out.startsWith(value.substring(value.length() - n))) {
+                out = replacement + out.substring(n);
+                break;
+            }
+        }
+        for (int n = Math.min(value.length() - 1, out.length()); n >= MIN_PIECE; n--) {
+            if (out.endsWith(value.substring(0, n))) {
+                out = out.substring(0, out.length() - n) + replacement;
+                break;
+            }
+        }
+        return out;
+    }
+
+    private record Checked(String field, String quote, String prefix, String suffix, int position, String note) {
+    }
+
+    private static Checked check(String field, String quote, String prefix, String suffix, Integer position,
+            String note) {
+        if (!"prompt".equals(field) && !"response".equals(field)) {
+            throw new BadRequestException("Say where the passage is: field must be \"prompt\" or \"response\", not "
+                    + (field == null ? "missing" : "\"" + Text.truncate(field, 40) + "\""));
+        }
+        if (quote == null || quote.isBlank()) {
+            throw new BadRequestException("Choose the text to highlight: the passage (quote) is empty");
+        }
+        if (quote.length() > MAX_QUOTE) {
+            throw new BadRequestException("A highlight can hold at most 20,000 characters (this passage has "
+                    + String.format("%,d", quote.length()) + "): highlight a shorter passage");
+        }
+        if (position == null || position < 0) {
+            throw new BadRequestException("Say where the passage starts: its position must be 0 or more");
+        }
+        Text.requireNoNul(quote, "The passage");
+        String before = tail(prefix == null ? "" : prefix);
+        String after = head(suffix == null ? "" : suffix);
+        Text.requireNoNul(before, "The text before the passage");
+        Text.requireNoNul(after, "The text after the passage");
+        return new Checked(field, quote, before, after, position, checkNote(note));
+    }
+
+    /** The note as written, or null for none (empty or only spaces); too long or with NUL is refused. */
+    private static String checkNote(String note) {
+        if (note == null || note.isBlank()) {
+            return null;
+        }
+        if (note.length() > MAX_NOTE) {
+            throw new BadRequestException("A note can hold at most 10,000 characters (this one has "
+                    + String.format("%,d", note.length()) + ")");
+        }
+        Text.requireNoNul(note, "The note");
+        return note;
+    }
+
+    /** The last {@value #MAX_CONTEXT} UTF-16 units, one less when that would start inside a surrogate pair. */
+    private static String tail(String s) {
+        if (s.length() <= MAX_CONTEXT) {
+            return s;
+        }
+        int from = s.length() - MAX_CONTEXT;
+        return s.substring(Character.isLowSurrogate(s.charAt(from)) ? from + 1 : from);
+    }
+
+    /** The first {@value #MAX_CONTEXT} UTF-16 units, one less when that would end inside a surrogate pair. */
+    private static String head(String s) {
+        if (s.length() <= MAX_CONTEXT) {
+            return s;
+        }
+        return s.substring(0, Character.isHighSurrogate(s.charAt(MAX_CONTEXT - 1)) ? MAX_CONTEXT - 1 : MAX_CONTEXT);
+    }
+
+    static List<String> terms(String q) {
+        List<String> terms = new ArrayList<>();
+        Matcher m = TERM.matcher(q);
+        while (m.find() && terms.size() < MAX_TERMS) {
+            String term = m.group(1) != null ? m.group(1) : m.group(2);
+            if (!term.isBlank()) {
+                terms.add(term);
+            }
+        }
+        return terms;
+    }
+
+    private void requireChat(long promptId) {
+        if (!repository.chatExists(promptId)) {
+            throw new NotFoundException("Prompt #" + promptId + " doesn't exist; it may have been deleted");
+        }
+    }
+
+    private static NotFoundException notFound(long id) {
+        return new NotFoundException("Highlight #" + id + " doesn't exist; it may have been removed");
+    }
+}

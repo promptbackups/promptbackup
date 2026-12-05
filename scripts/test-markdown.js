@@ -831,4 +831,75 @@ test('Markdown export: notes keep their title, notebook, text and source prompt;
     assert.ok(two.text.includes('\n### Source prompt\n\nWhere did it come from?\n'), two.text);
 });
 
+// ---------------------------------------------------------------- highlights
+test('Highlights: a selection keeps the passage without the spaces around it, and 32 characters on each side', () => {
+    const { highlightAnchor } = render;
+    const text = 'Use a retry with backoff for 5 tries.\n\nThen give up and log it.';
+    const a = highlightAnchor(text, 5, 25); // " retry with backoff "
+    assert.equal(a.quote, 'retry with backoff');
+    assert.equal(a.position, 6);
+    assert.equal(a.prefix, 'Use a ');
+    assert.equal(a.suffix, text.slice(24, 56));
+    assert.equal(a.suffix.length, 32);
+    assert.equal(highlightAnchor(text, 37, 39), null, 'only white space');
+    assert.equal(highlightAnchor(text, 9, 9), null, 'nothing selected');
+    // 32 characters from the passage would cut an emoji in two: one less is kept
+    const emoji = `${'🙂'.repeat(20)}awordb${'🙂'.repeat(20)}`;
+    const b = highlightAnchor(emoji, 41, 45);
+    assert.equal(b.quote, 'word');
+    assert.equal(b.prefix, `${'🙂'.repeat(15)}a`);
+    assert.equal(b.suffix, `b${'🙂'.repeat(15)}`);
+});
+
+test('Highlights: a passage is found where it was, or where it moved, by the text around it', () => {
+    const { findHighlight } = render;
+    const text = 'retry here. Use a retry with backoff. Then retry later.';
+    const mark = { quote: 'retry', prefix: 'Use a ', suffix: ' with', position: 18 };
+    assert.deepEqual(findHighlight(text, mark), { start: 18, end: 23 });
+    // an edit put a line before it: the copy with the same text around it wins over nearer ones
+    assert.deepEqual(findHighlight(`New first line. ${text}`, mark), { start: 34, end: 39 });
+    // the same text around it twice: the copy nearest to where it was
+    const twice = 'Use a retry with care. Use a retry with care.';
+    assert.deepEqual(findHighlight(twice, { ...mark, position: 30 }), { start: 29, end: 34 });
+    assert.deepEqual(findHighlight(twice, { ...mark, position: 2 }), { start: 6, end: 11 });
+    assert.equal(findHighlight('Nothing left here.', mark), null, 'gone after an edit');
+    assert.equal(findHighlight(text, { ...mark, quote: '' }), null);
+});
+
+test('Highlights: the marks of one text come in order, and passages no longer there are left out', () => {
+    const { highlightRanges } = render;
+    const ranges = highlightRanges('alpha beta gamma delta', [
+        { id: 3, quote: 'gamma', prefix: 'beta ', suffix: ' delta', position: 11, note: 'third' },
+        { id: 1, quote: 'alpha', prefix: '', suffix: ' beta', position: 0, note: null },
+        { id: 2, quote: 'omega', prefix: '', suffix: '', position: 6, note: null },
+    ]);
+    assert.deepEqual(ranges, [{ id: 1, start: 0, end: 5, note: null }, { id: 3, start: 11, end: 16, note: 'third' }]);
+});
+
+test('Highlights: a passage over a list and a table reads with one blank line between its parts', () => {
+    const { readableQuote } = render;
+    assert.equal(readableQuote('five tries.\nLog it.\n\n\n\nTry Wait\n\n\n1 200'), 'five tries.\nLog it.\n\nTry Wait\n\n1 200');
+    assert.equal(readableQuote('a\n \n\t\nb'), 'a\n\nb');
+    assert.equal(readableQuote('one\n\ntwo\nthree'), 'one\n\ntwo\nthree', 'single and double line breaks stay');
+});
+
+test('Highlights: the list says how many, for which words and in which workspace', () => {
+    const { highlightStats } = render;
+    assert.equal(highlightStats({ total: 1 }), '1 highlight');
+    assert.equal(highlightStats({ total: 12, q: 'retry', workspace: 'alpha' }), '12 highlights for “retry” in alpha');
+    assert.equal(highlightStats({ total: 0, q: 'x' }), '0 highlights for “x”');
+});
+
+test('Highlights: "Highlights" shows every workspace, and a workspace picked there shows its own', () => {
+    assert.deepEqual(render.sidebarTarget({ view: 'prompts', starred: true }, { view: 'highlights', ws: '' }),
+        { view: 'highlights', workspaceId: null, notebookId: null, starred: false });
+    assert.deepEqual(render.sidebarTarget({ view: 'highlights', starred: false }, { view: 'prompts', ws: '7' }),
+        { view: 'highlights', workspaceId: 7, notebookId: null, starred: false });
+});
+
+test('Highlights: a restore says how many highlights it added', () => {
+    assert.equal(render.importSummary({ promptsImported: 1, notesImported: 0, promptsSkipped: 0, notesSkipped: 0,
+        highlightsImported: 2, highlightsSkipped: 1 }), '1 prompt, 0 notes and 2 highlights added, 1 already present');
+});
+
 console.log(`\n${passed} passed`);

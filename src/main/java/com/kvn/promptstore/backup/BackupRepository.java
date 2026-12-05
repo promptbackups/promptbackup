@@ -17,6 +17,7 @@ import com.kvn.promptstore.backup.BackupDocument.NoteRow;
 import com.kvn.promptstore.backup.BackupDocument.NotebookRow;
 import com.kvn.promptstore.backup.BackupDocument.PromptRow;
 import com.kvn.promptstore.backup.BackupDocument.SavedSearchRow;
+import com.kvn.promptstore.backup.BackupDocument.HighlightRow;
 import com.kvn.promptstore.backup.BackupDocument.TemplateRow;
 import com.kvn.promptstore.backup.BackupDocument.WorkspaceRow;
 
@@ -136,6 +137,15 @@ class BackupRepository {
         return jdbc.sql("select id, name, body, created_at, updated_at from prompt_template order by id")
                 .query((rs, n) -> new TemplateRow(rs.getLong("id"), rs.getString("name"), rs.getString("body"),
                         instant(rs, "created_at"), instant(rs, "updated_at")))
+                .list();
+    }
+
+    List<HighlightRow> highlights() {
+        return jdbc.sql("select id, prompt_id, field, quote, prefix, suffix, position, note, created_at, updated_at "
+                + "from highlight order by id")
+                .query((rs, n) -> new HighlightRow(rs.getLong("id"), rs.getLong("prompt_id"), rs.getString("field"),
+                        rs.getString("quote"), rs.getString("prefix"), rs.getString("suffix"), rs.getInt("position"),
+                        rs.getString("note"), instant(rs, "created_at"), instant(rs, "updated_at")))
                 .list();
     }
 

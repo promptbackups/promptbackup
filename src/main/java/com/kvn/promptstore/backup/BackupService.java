@@ -23,6 +23,7 @@ import com.kvn.promptstore.backup.BackupDocument.NoteRow;
 import com.kvn.promptstore.backup.BackupDocument.NotebookRow;
 import com.kvn.promptstore.backup.BackupDocument.PromptRow;
 import com.kvn.promptstore.backup.BackupDocument.SavedSearchRow;
+import com.kvn.promptstore.backup.BackupDocument.HighlightRow;
 import com.kvn.promptstore.backup.BackupDocument.TemplateRow;
 import com.kvn.promptstore.backup.BackupDocument.WorkspaceRow;
 import com.kvn.promptstore.notebook.Notebook;
@@ -33,6 +34,7 @@ import com.kvn.promptstore.savedsearch.SavedSearchService;
 import com.kvn.promptstore.support.AdvisoryLocks;
 import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.tagging.Tagging;
+import com.kvn.promptstore.highlight.HighlightService;
 import com.kvn.promptstore.template.TemplateRequest;
 import com.kvn.promptstore.template.TemplateService;
 import com.kvn.promptstore.web.BadRequestException;
@@ -60,19 +62,22 @@ public class BackupService {
     private final AttachmentService attachments;
     private final SavedSearchService savedSearches;
     private final TemplateService templates;
+    private final HighlightService highlights;
     private final AdvisoryLocks locks;
     private final JsonMapper json;
     private final TransactionTemplate snapshot;
 
     BackupService(BackupRepository repository, WorkspaceService workspaces, NotebookService notebooks,
             AttachmentService attachments, SavedSearchService savedSearches, TemplateService templates,
-            AdvisoryLocks locks, JsonMapper json, PlatformTransactionManager transactionManager) {
+            HighlightService highlights, AdvisoryLocks locks, JsonMapper json,
+            PlatformTransactionManager transactionManager) {
         this.repository = repository;
         this.workspaces = workspaces;
         this.notebooks = notebooks;
         this.attachments = attachments;
         this.savedSearches = savedSearches;
         this.templates = templates;
+        this.highlights = highlights;
         this.locks = locks;
         this.json = json.rebuild().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
         this.snapshot = new TransactionTemplate(transactionManager);
@@ -83,7 +88,8 @@ public class BackupService {
     public BackupDocument export() {
         return snapshot.execute(status -> new BackupDocument(BackupDocument.FORMAT, BackupDocument.VERSION,
                 Instant.now(), repository.workspaces(), repository.notebooks(), repository.prompts(),
-                repository.notes(), repository.attachments(), repository.savedSearches(), repository.templates()));
+                repository.notes(), repository.attachments(), repository.savedSearches(), repository.templates(),
+                repository.highlights()));
     }
 
     public void writeGzip(OutputStream out) throws IOException {
@@ -284,9 +290,24 @@ public class BackupService {
                 templatesSkipped++;
             }
         }
+        int highlightsImported = 0;
+        int highlightsSkipped = 0;
+        for (HighlightRow h : nullSafe(doc.highlights())) {
+            Long promptId = promptIds.get(h.promptId());
+            if (promptId == null) {
+                throw new BadRequestException("The export's highlight " + h.id() + " refers to prompt " + h.promptId()
+                        + ", which is not in the file");
+            }
+            if (highlights.restore(promptId, h.field(), h.quote(), h.prefix(), h.suffix(), h.position(), h.note(),
+                    h.createdAt(), h.updatedAt())) {
+                highlightsImported++;
+            } else {
+                highlightsSkipped++;
+            }
+        }
         return new ImportResult(workspacesCreated, notebooksCreated, promptsImported, promptsSkipped, notesImported,
                 notesSkipped, attachmentsImported, attachmentsSkipped, savedSearchesImported, savedSearchesSkipped,
-                templatesImported, templatesSkipped);
+                templatesImported, templatesSkipped, highlightsImported, highlightsSkipped);
     }
 
     private static Workspace workspace(Map<Long, Workspace> wsById, long id, String what) {

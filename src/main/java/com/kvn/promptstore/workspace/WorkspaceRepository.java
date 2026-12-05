@@ -23,16 +23,18 @@ class WorkspaceRepository {
      * tens of milliseconds in a large workspace.
      */
     private static final String SELECT = COUNTS + """
-            , null::bigint as code_count
+            , null::bigint as code_count, null::bigint as highlight_count
             from workspace w
             """;
 
-    /** Every workspace, the code blocks of all of them counted in one pass. */
+    /** Every workspace, the code blocks and the highlights of all of them counted in one pass each. */
     private static final String LIST = COUNTS + """
-            , coalesce(c.n, 0) as code_count
+            , coalesce(c.n, 0) as code_count, coalesce(hl.n, 0) as highlight_count
             from workspace w
             left join (select p.workspace_id, count(*) as n from code_block cb join prompt_entry p on p.id = cb.prompt_id
                        group by p.workspace_id) c on c.workspace_id = w.id
+            left join (select p.workspace_id, count(*) as n from highlight h join prompt_entry p on p.id = h.prompt_id
+                       group by p.workspace_id) hl on hl.workspace_id = w.id
             """;
 
     private final JdbcClient jdbc;
@@ -82,6 +84,6 @@ class WorkspaceRepository {
         return new Workspace(rs.getLong("id"), rs.getString("name"), rs.getString("description"), rs.getString("path"),
                 rs.getObject("created_at", OffsetDateTime.class).toInstant(),
                 rs.getLong("prompt_count"), rs.getLong("note_count"), rs.getLong("starred_count"),
-                rs.getObject("code_count", Long.class));
+                rs.getObject("code_count", Long.class), rs.getObject("highlight_count", Long.class));
     }
 }
