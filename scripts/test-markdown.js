@@ -758,4 +758,77 @@ test('calendar: each day and the month say in words how many chats there are', (
     assert.equal(calendarTotal(0, '2026-12', false, 'en-GB'), 'No chats in December');
 });
 
+// a time given in local time, so the expected text holds in any time zone
+const localAt = (y, m, d, h, min) => new Date(y, m - 1, d, h, min).toISOString();
+
+test('Markdown export: one chat word for word, with properties that note apps read', () => {
+    const { markdownDocument } = render;
+    const chat = { kind: 'prompt', id: 7, workspace: 'work', model: 'claude-opus-5-5', source: 'claude-code',
+        tags: ['kafka', 'spring'], createdAt: localAt(2026, 12, 4, 10, 0),
+        prompt: 'How do I retry in Kafka?\nWith a dead letter topic.  ',
+        response: 'Use **@RetryableTopic**.\r\n\r\n```java\nclass A {}\n```\n' };
+    const { name, text } = markdownDocument([chat], { now: new Date(2026, 11, 5) });
+    assert.equal(name, 'How do I retry in Kafka (2026-12-04).md');
+    assert.ok(text.startsWith('---\ntitle: "How do I retry in Kafka?"\ncreated: 2026-12-04T10:00\nexported: 2026-12-05\n'
+        + 'source: PromptBackup\nworkspace: "work"\nmodels: ["claude-opus-5-5"]\ntags: ["kafka", "spring"]\n---\n\n'
+        + '# How do I retry in Kafka?\n\n2026-12-04 10:00 · claude-opus-5-5 · work · claude-code\n\n'), text);
+    assert.ok(text.includes('\n## Prompt\n\nHow do I retry in Kafka?\nWith a dead letter topic.  \n'), 'prompt verbatim');
+    assert.ok(text.includes('\n## Response\n\nUse **@RetryableTopic**.\r\n\r\n```java\nclass A {}\n```\n'), 'answer verbatim');
+});
+
+test('Markdown export: a conversation in order, numbered, with every model and tag', () => {
+    const { markdownDocument } = render;
+    const chat = (id, prompt, response, model, tags, h) => ({ kind: 'prompt', id, workspace: 'work', model, source: 'manual',
+        tags, createdAt: localAt(2026, 12, 4, h, 0), prompt, response });
+    const items = [chat(1, 'First question', 'One', 'gpt-5.1', ['a'], 10), chat(2, 'Second', '', null, ['b', 'a'], 11),
+        chat(3, 'Third', 'Three', 'claude-opus-5-5', [], 12)];
+    const { name, text } = markdownDocument(items, { conversation: true, now: new Date(2026, 11, 5) });
+    assert.equal(name, 'First question (2026-12-04).md');
+    assert.match(text, /\nmodels: \["gpt-5\.1", "claude-opus-5-5"\]\ntags: \["a", "b"\]\nchats: 3\n---\n\n# First question\n/);
+    const order = ['## 1. First question', '### Prompt\n\nFirst question', '### Response\n\nOne', '## 2. Second',
+        '### Response\n\n*No response stored*', '## 3. Third', '### Response\n\nThree'].map(part => text.indexOf(part));
+    assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), `${order}`);
+});
+
+test('Markdown export: an open code block is closed before the next chat, and pictures link to this app', () => {
+    const { markdownDocument } = render;
+    const chat = (id, response) => ({ kind: 'prompt', id, workspace: 'w', prompt: `Q${id}`, response, tags: [],
+        createdAt: localAt(2026, 12, 4, 9, id) });
+    const { text } = markdownDocument([chat(1, 'Code:\n```python\nprint(1)'), chat(2, '![chart](/api/attachments/ab12/c.png)')],
+        { origin: 'http://localhost:18080' });
+    assert.ok(text.includes('print(1)\n```\n\n## 2. Q2'), text);
+    assert.ok(text.includes('![chart](http://localhost:18080/api/attachments/ab12/c.png)'));
+    assert.ok(markdownDocument([chat(2, '![c](/api/attachments/x/c.png)')]).text.includes('](/api/attachments/x/c.png)'),
+        'no address known: the link stays as stored');
+});
+
+test('Markdown export: titles are safe as YAML, as a heading and as a file name', () => {
+    const { markdownDocument, exportFileName } = render;
+    const chat = { kind: 'prompt', id: 1, workspace: 'my *ws*', prompt: '# "quoted" \\ path: [x]_*y*\nmore', response: 'r',
+        tags: [], createdAt: localAt(2026, 12, 4, 9, 0) };
+    const { text } = markdownDocument([chat]);
+    assert.ok(text.includes('title: "# \\"quoted\\" \\\\ path: [x]_*y*"\n'), text);
+    assert.ok(text.includes('\n# \\# "quoted" \\\\ path: \\[x\\]\\_\\*y\\*\n'), text);
+    assert.ok(text.includes(' · my \\*ws\\*'), 'the meta line is text, not formatting');
+    assert.equal(exportFileName('a<b>:c"d/e\\f|g?h*i', '2026-12-04'), 'a b c d e f g h i (2026-12-04).md');
+    assert.equal(exportFileName('  ', '2026-12-04'), 'PromptBackup export (2026-12-04).md');
+    const long = exportFileName('word '.repeat(40), '2026-12-04');
+    assert.ok(long.length <= 95 && /^word( word)+ \(2026-12-04\)\.md$/.test(long), long);
+});
+
+test('Markdown export: notes keep their title, notebook, text and source prompt; several items get a plain title', () => {
+    const { markdownDocument } = render;
+    const note = (id, title) => ({ kind: 'note', id, workspace: 'work', notebook: 'Kafka', title, content: `Body ${id}\n`,
+        sourcePrompt: id === 1 ? 'Where did it come from?' : null, tags: ['ops'], createdAt: localAt(2026, 12, 1, 8, 0),
+        updatedAt: localAt(2026, 12, 2, 9, 30) });
+    const one = markdownDocument([note(1, 'Retry rules')], { now: new Date(2026, 11, 5) }).text;
+    assert.ok(one.includes('notebook: "Kafka"\n'), one);
+    assert.ok(one.includes('\n# Retry rules\n\nNote · work › Kafka · updated 2026-12-02 09:30\n\nBody 1\n'), one);
+    assert.ok(one.includes('\n## Source prompt\n\nWhere did it come from?\n'), one);
+    const two = markdownDocument([note(1, 'Retry rules'), note(2, 'Lag')], { now: new Date(2026, 11, 5) });
+    assert.equal(two.name, '2 notes from PromptBackup (2026-12-05).md');
+    assert.ok(two.text.includes('\nnotes: 2\n---\n\n# 2 notes from PromptBackup\n\n## 1. Retry rules\n'), two.text);
+    assert.ok(two.text.includes('\n### Source prompt\n\nWhere did it come from?\n'), two.text);
+});
+
 console.log(`\n${passed} passed`);

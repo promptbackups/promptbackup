@@ -730,3 +730,17 @@ kbd { padding: 0 5px; border: 1px solid var(--teal-200); border-bottom-width: 2p
     padding: 0 4px; border-radius: 3px; background: #fdf0d5; color: var(--warn-text); font-weight: 600;
 }
 .secret-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+/* ---------- export: what goes in, then the format (a Markdown file or a PDF), each with a line on what it is for ---------- */
+.export-form { display: flex; flex-direction: column; gap: 14px; }
+.export-form fieldset { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.export-form legend { margin-bottom: 4px; padding: 0; font-size: 13px; font-weight: 600; }
+.export-count { margin: 0; font-size: 13px; }
+.export-choice { display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px; border: 1px solid var(--teal-100);
+    border-radius: 8px; cursor: pointer; }
+.export-choice:hover { background: var(--teal-50); }
+.export-choice:has(input:checked) { border-color: var(--teal-500); background: var(--teal-50); }
+.export-form input[type=radio] { accent-color: var(--teal-500); }
+.export-choice input { margin-top: 3px; }
+.export-choice span { display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; }
+.export-choice small { color: var(--muted); font-size: 12.5px; line-height: 1.4; }

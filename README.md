@@ -17,8 +17,10 @@ privately ([SECURITY.md](SECURITY.md)).
   **Keys and passwords** (API keys, tokens, private keys and passwords pasted into your chats, found on this PC and
   blanked out on request: the value becomes a note like `[OpenAI API key removed]`; or marked "not a secret", with Undo),
   open/edit/delete, bulk delete, notebooks, save-to-notes,
-  **Export PDF** from any prompt/note dialog or **Export selected** for several items — uses the browser's
-  "Save as PDF", so formatting, emoji and any language come out exactly as in the app)
+  **Export** from any prompt/note dialog (an answer's whole conversation, or the answer alone) or **Export selected**
+  for several items: a **Markdown file** (.md) for Obsidian, Notion or any editor — YAML properties (title, dates,
+  workspace, models, tags), every text word for word, links to stored pictures pointing at the app — or a **PDF**
+  through the browser's "Save as PDF", so formatting, emoji and any language come out exactly as in the app)
 - **MCP server** `prompt-backup` — streamable HTTP (stateless) at `http://localhost:18080/mcp`, and SSE at
   `http://localhost:18080/sse` (+ `/mcp/message`)
 - **REST API** — `http://localhost:18080/api/...`; **Actuator** — `/actuator/health`, `/actuator/info`
