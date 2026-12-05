@@ -216,6 +216,11 @@ const META = {
         description: 'Run PromptBackup and its PostgreSQL database with Docker Compose, then connect Claude Code, '
             + 'GitHub Copilot and Claude Desktop. Your answers stay on your computer.',
     },
+    'source.html': {
+        path: '/source', title: 'Run PromptBackup from its source code with Java and Spring Boot',
+        description: 'Run PromptBackup from its source code as a Spring Boot app with Java 21 on Windows, macOS or '
+            + 'Linux, also where Smart App Control blocks the setup, then connect your AI tools.',
+    },
     'contact.html': {
         path: '/contact', title: 'Contact us: PromptBackup',
         description: 'Write to us about a problem with the PromptBackup download or install, a question, or anything else.',
@@ -291,6 +296,7 @@ ${hit}`, MAIN_CLASS: 'app-page', CONTENT: fragment('feedback') }),
 ${hit}`, MAIN_CLASS: 'app-page wide-page', CONTENT: fragment('ideas') }),
     'docker.html': fill(pageTemplate, { META: meta('docker.html'), HEAD: header, MAIN_CLASS: 'app-page wide-page guide', CONTENT: fragment('docker') }),
     'kubernetes.html': fill(pageTemplate, { META: meta('kubernetes.html'), HEAD: header, MAIN_CLASS: 'app-page wide-page guide', CONTENT: fragment('kubernetes') }),
+    'source.html': fill(pageTemplate, { META: meta('source.html'), HEAD: header, MAIN_CLASS: 'app-page wide-page guide', CONTENT: fragment('source') }),
     '404.html': fill(pageTemplate, { META: meta('404.html'), HEAD: header, MAIN_CLASS: 'app-page', CONTENT: fragment('404') }),
 };
 

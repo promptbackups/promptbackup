@@ -404,6 +404,7 @@ button:disabled { opacity: 0.55; cursor: progress; }
 .guide li { margin-top: 6px; }
 .guide pre { margin: 12px 0 0; padding: 14px 16px; overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--code-bg); }
 .guide pre code { padding: 0; border: 0; background: none; font: 0.86rem/1.65 var(--mono); white-space: pre; }
+.guide pre.wrap code { white-space: pre-wrap; overflow-wrap: anywhere; } /* a long one-line command: wrapped on screen, copied as one line */
 
 /* ideas board: a vote column beside each idea; the voted state fills the column in teal */
 .wide-page article { max-width: 46rem; }

@@ -1,0 +1,64 @@
+<h1>Run PromptBackup from its source code</h1>
+<p class="intro">PromptBackup is a Spring Boot app, so you can run it from its
+    <a href="https://github.com/promptbackups/promptbackup">source code</a> with Java, on Windows, macOS or Linux. On
+    Windows this also works where Smart App Control blocks the setup: it only needs Java, Git and Docker, which are
+    signed. PromptBackup then runs while its window is open; the Windows <a href="/download">setup</a> runs it in the
+    background instead.</p>
+
+<h2>1. What you need</h2>
+<ul>
+    <li>Java 21: a JDK such as Eclipse Temurin, Microsoft Build of OpenJDK or Oracle's.</li>
+    <li>Git, to get the code.</li>
+    <li>Docker Desktop (Windows, macOS) or Docker Engine (Linux), for the database. You don't need Maven: the code
+        brings a small script, <code>mvnw</code>, that fetches it.</li>
+</ul>
+
+<h2>2. Start a database</h2>
+<pre class="wrap"><code>docker run -d --name promptbackup-db --restart unless-stopped -e POSTGRES_DB=promptbackup -e POSTGRES_USER=promptbackup -e POSTGRES_PASSWORD=choose-a-password -p 127.0.0.1:18432:5432 -v promptbackup-db:/var/lib/postgresql/data postgres:17-alpine</code></pre>
+<p>Write a password of your own instead of <code>choose-a-password</code>, here and in step 3. Docker keeps your
+    saved answers in the volume <code>promptbackup-db</code> and starts the database again whenever Docker runs.</p>
+<p class="hint">Take the <code>-alpine</code> image: the standard <code>postgres:17</code> image no longer knows older
+    time zone names, such as <code>Asia/Calcutta</code>, which Java uses on Windows in India, and refuses PromptBackup's
+    connection. Your own PostgreSQL 17 works too: put
+    its address in <code>.env</code> as well, for example <code>DB_URL=jdbc:postgresql://localhost:5432/promptbackup</code>
+    and <code>DB_USERNAME=promptbackup</code>.</p>
+
+<h2>3. Get the code</h2>
+<p>In PowerShell on Windows:</p>
+<pre><code>git clone https://github.com/promptbackups/promptbackup
+cd promptbackup
+Set-Content .env 'DB_PASSWORD=choose-a-password'</code></pre>
+<p>In a terminal on macOS or Linux:</p>
+<pre><code>git clone https://github.com/promptbackups/promptbackup
+cd promptbackup
+echo 'DB_PASSWORD=choose-a-password' &gt; .env</code></pre>
+
+<h2>4. Connect your AI tools</h2>
+<p>Once, in the same folder. On Windows:</p>
+<pre><code>.\mvnw.cmd -q clean package -DskipTests
+java -jar (Get-Item target\prompt-store-*.war).FullName setup integrations</code></pre>
+<p>On macOS or Linux:</p>
+<pre><code>./mvnw -q clean package -DskipTests
+java -jar target/prompt-store-*.war setup integrations</code></pre>
+<p>The first line builds PromptBackup, which takes a few minutes the first time. The second connects Claude Code,
+    GitHub Copilot (VS Code, IntelliJ) and Claude Desktop for your user and asks them to back up every answer; restart
+    them afterwards. To undo it, run the second line with <code>--remove</code> at the end.</p>
+
+<h2>5. Start PromptBackup</h2>
+<p>On Windows:</p>
+<pre><code>.\mvnw.cmd spring-boot:run</code></pre>
+<p>On macOS or Linux:</p>
+<pre><code>./mvnw spring-boot:run</code></pre>
+<p>When the window shows <code>Started PromptStoreApplication</code>, open
+    <a href="http://localhost:18080">http://localhost:18080</a>. Your AI tools save to PromptBackup while this window is
+    open; <kbd>Ctrl</kbd>+<kbd>C</kbd> stops it. To start it again later, run the same line in the
+    <code>promptbackup</code> folder.</p>
+
+<h2>6. The browser extension</h2>
+<p>In Chrome or Edge, open <code>chrome://extensions</code>, turn on <strong>Developer mode</strong>, click
+    <strong>Load unpacked</strong> and choose the <code>chrome-extension</code> folder inside
+    <code>promptbackup</code>. It finds PromptBackup at <code>http://localhost:18080</code> on its own.</p>
+
+<h2>Updates</h2>
+<p>Stop PromptBackup, run <code>git pull</code> in the <code>promptbackup</code> folder, then steps 4 and 5 again.
+    Your saved answers stay in the database.</p>

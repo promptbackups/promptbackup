@@ -20,16 +20,52 @@ welcome ([CONTRIBUTING.md](CONTRIBUTING.md)); report security problems privately
   `http://localhost:18080/sse` (+ `/mcp/message`)
 - **REST API** — `http://localhost:18080/api/...`; **Actuator** — `/actuator/health`, `/actuator/info`
 
-## Run
+## Run from source (Spring Boot)
 
-Requirements: Java 21, Maven and a PostgreSQL 17 database. Without settings the app uses the database the Windows
-installer sets up (`127.0.0.1:18432`, database and user `promptbackup`).
+PromptBackup is a Spring Boot app: run it from source with Java 21 on Windows, macOS or Linux. On Windows this also
+works where Smart App Control blocks the unsigned setup, because it only needs Java, Git and Docker, which are signed.
+The same steps are on the website: https://promptbackups.com/source.
 
-```bash
-# once: put the database settings in an untracked .env in the directory you start the app from (the project root)
-printf 'DB_URL=jdbc:postgresql://<host>:<port>/<database>\nDB_USERNAME=...\nDB_PASSWORD=...\n' > .env
-mvn spring-boot:run            # or: mvn package && java -jar target/prompt-store-<version>.war
-```
+Requirements: Java 21 (a JDK), Git, and a PostgreSQL 17 database (Docker starts one in step 1). Maven isn't needed:
+the Maven wrapper (`mvnw`, `mvnw.cmd`) fetches it.
+
+1. **Database** (choose your own password). Take the `-alpine` image: the standard `postgres:17` image no longer
+   knows older time zone names such as `Asia/Calcutta`, which Java uses on Windows in India, and refuses the
+   connection.
+
+   ```bash
+   docker run -d --name promptbackup-db --restart unless-stopped -e POSTGRES_DB=promptbackup -e POSTGRES_USER=promptbackup -e POSTGRES_PASSWORD=choose-a-password -p 127.0.0.1:18432:5432 -v promptbackup-db:/var/lib/postgresql/data postgres:17-alpine
+   ```
+
+2. **Code and settings.** The database settings go in an untracked `.env` in the directory you start the app from
+   (the project root). With the database above, only the password is needed (Windows PowerShell; macOS and Linux in
+   the comment):
+
+   ```powershell
+   git clone https://github.com/promptbackups/promptbackup
+   cd promptbackup
+   Set-Content .env 'DB_PASSWORD=choose-a-password'   # echo 'DB_PASSWORD=choose-a-password' > .env
+   ```
+
+3. **AI tools, once.** Build the war, then connect Claude Code, GitHub Copilot (VS Code, IntelliJ) and Claude Desktop
+   for the current user (`--remove` at the end undoes it); restart them afterwards:
+
+   ```powershell
+   .\mvnw.cmd -q clean package -DskipTests                                      # ./mvnw -q clean package -DskipTests
+   java -jar (Get-Item target\prompt-store-*.war).FullName setup integrations   # java -jar target/prompt-store-*.war setup integrations
+   ```
+
+4. **Start** it and open http://localhost:18080. It runs while the window is open; Ctrl+C stops it.
+
+   ```powershell
+   .\mvnw.cmd spring-boot:run   # ./mvnw spring-boot:run   (or: java -jar target/prompt-store-<version>.war)
+   ```
+
+5. **Browser extension:** in `chrome://extensions`, turn on Developer mode, click **Load unpacked** and choose the
+   `chrome-extension` folder.
+
+Without settings the app uses the database the Windows installer sets up (`127.0.0.1:18432`, database and user
+`promptbackup`), which is also where step 1 puts its database. Other settings:
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
@@ -39,8 +75,7 @@ mvn spring-boot:run            # or: mvn package && java -jar target/prompt-stor
 | `PROMPTSTORE_ALLOWED_HOSTS` | `localhost,127.0.0.1,[::1],::1` | browser `Origin` / `Host` values accepted (others get 403) |
 | `UI_DIR` | `file:src/main/resources/static/` | UI served from source first, so edits show on refresh |
 
-Flyway creates/updates the schema on startup. `docker compose up -d` starts an optional isolated `postgres:16`
-(`promptbackup`/`promptbackup` on `127.0.0.1:5432`, override with `PROMPT_BACKUP_DB_PORT`).
+Flyway creates/updates the schema on startup.
 
 ## Install on another PC (no Java, no database needed)
 

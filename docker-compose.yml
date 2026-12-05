@@ -1,4 +1,4 @@
-# Optional local PostgreSQL for running PromptBackup from the source code (README.md, "Run").
+# Optional local PostgreSQL for running PromptBackup from the source code (README.md, "Run from source").
 #   docker compose up -d
 #   DB_URL=jdbc:postgresql://localhost:5432/promptbackup DB_USERNAME=promptbackup DB_PASSWORD=promptbackup \
 #     java -jar target/prompt-store-<version>.war
