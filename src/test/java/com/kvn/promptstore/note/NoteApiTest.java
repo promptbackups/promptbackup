@@ -28,7 +28,7 @@ class NoteApiTest extends ApiTestSupport {
         }
         var result = request.exchange();
         assertThat(result).hasStatusOk();
-        return ((List<Number>) read(result, "$.items[*].id")).stream().map(Number::longValue).toList();
+        return ApiTestSupport.<Number>list(result, "$.items[*].id").stream().map(Number::longValue).toList();
     }
 
     @Test
@@ -42,7 +42,7 @@ class NoteApiTest extends ApiTestSupport {
         assertThat((String) read(got, "$.content")).isEqualTo(content);
         assertThat((String) read(got, "$.workspace")).isEqualTo("PandIProject");
         assertThat((String) read(got, "$.notebook")).isEqualTo("General");
-        assertThat((List<String>) read(got, "$.tags")).containsExactly("project-path");
+        assertThat(list(got, "$.tags")).containsExactly("project-path");
         assertThat((String) read(got, "$.source")).isEqualTo("manual");
     }
 
@@ -103,7 +103,7 @@ class NoteApiTest extends ApiTestSupport {
         assertThat((String) read(note, "$.model")).isEqualTo("gpt-5.1");
         assertThat((String) read(note, "$.workspace")).isEqualTo("alpha");
         assertThat((String) read(note, "$.notebook")).isEqualTo("General");
-        assertThat((List<String>) read(note, "$.tags")).containsExactly("kafka", "retry"); // the prompt's tags, incl. extracted
+        assertThat(list(note, "$.tags")).containsExactly("kafka", "retry"); // the prompt's tags, incl. extracted
         assertThat((String) read(note, "$.title")).isEqualTo("How to retry?");
     }
 
@@ -113,8 +113,8 @@ class NoteApiTest extends ApiTestSupport {
         var note = postJson("/api/prompts/" + p + "/promote", Map.of("includePrompt", false, "tags", List.of("Saved"),
                 "notebook", "Keep", "title", "My title"));
         assertThat(note).hasStatus(201);
-        assertThat((Object) read(note, "$.sourcePrompt")).isNull();
-        assertThat((List<String>) read(note, "$.tags")).containsExactly("saved");
+        assertThat(value(note, "$.sourcePrompt")).isNull();
+        assertThat(list(note, "$.tags")).containsExactly("saved");
         assertThat((String) read(note, "$.notebook")).isEqualTo("Keep");
         assertThat((String) read(note, "$.title")).isEqualTo("My title");
         assertThat(postJson("/api/prompts/999/promote", Map.of())).hasStatus(404);
@@ -139,7 +139,7 @@ class NoteApiTest extends ApiTestSupport {
         assertThat(mvc.delete().uri("/api/prompts/" + p).exchange()).hasStatus(204);
         var got = get("/api/notes/{id}", note);
         assertThat(got).hasStatusOk();
-        assertThat((Object) read(got, "$.sourcePromptId")).isNull();
+        assertThat(value(got, "$.sourcePromptId")).isNull();
         assertThat((String) read(got, "$.sourcePrompt")).isEqualTo("q");
     }
 
@@ -195,7 +195,7 @@ class NoteApiTest extends ApiTestSupport {
         assertThat(updated).hasStatusOk();
         assertThat((String) read(updated, "$.title")).isEqualTo("New");
         assertThat((String) read(updated, "$.content")).isEqualTo("new content");
-        assertThat((List<String>) read(updated, "$.tags")).containsExactly("a");
+        assertThat(list(updated, "$.tags")).containsExactly("a");
         assertThat(putJson("/api/notes/" + id, Map.of("content", " "))).hasStatus(400);
         assertThat(putJson("/api/notes/" + id, Map.of("title", " "))).hasStatus(400);
 
@@ -212,9 +212,9 @@ class NoteApiTest extends ApiTestSupport {
 
         var facets = get("/api/notes/facets?workspaceId={id}", alpha);
         assertThat(facets).hasStatusOk();
-        assertThat((List<String>) read(facets, "$.tags[*].tag")).containsExactly("b", "a");
-        assertThat((List<Integer>) read(facets, "$.tags[*].count")).containsExactly(2, 1);
-        assertThat((List<String>) read(get("/api/notes/facets"), "$.tags[*].tag")).containsExactly("b", "a", "c");
+        assertThat(list(facets, "$.tags[*].tag")).containsExactly("b", "a");
+        assertThat(list(facets, "$.tags[*].count")).containsExactly(2, 1);
+        assertThat(list(get("/api/notes/facets"), "$.tags[*].tag")).containsExactly("b", "a", "c");
     }
 
     @Test
@@ -222,7 +222,7 @@ class NoteApiTest extends ApiTestSupport {
         create("alpha", "One", "1", List.of());
         create("alpha", "Two", "2", List.of());
         var list = get("/api/workspaces");
-        assertThat((List<Integer>) read(list, "$[?(@.name=='alpha')].noteCount")).containsExactly(2);
+        assertThat(list(list, "$[?(@.name=='alpha')].noteCount")).containsExactly(2);
     }
 
     @SuppressWarnings("unused")

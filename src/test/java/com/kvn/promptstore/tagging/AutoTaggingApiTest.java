@@ -23,7 +23,7 @@ class AutoTaggingApiTest extends ApiTestSupport {
 
     @SuppressWarnings("unchecked")
     private List<String> tags(String uri, long id) {
-        return (List<String>) read(get(uri, id), "$.tags");
+        return list(get(uri, id), "$.tags");
     }
 
     private List<String> autoTags(String table, long id) {
@@ -47,7 +47,7 @@ class AutoTaggingApiTest extends ApiTestSupport {
     void extractedTagsShowInTheTagFilterAndSearch() {
         backup(List.of());
         var facets = get("/api/prompts/facets");
-        assertThat((List<String>) read(facets, "$.tags[*].tag")).contains("kafka", "retry", "spring-boot");
+        assertThat(list(facets, "$.tags[*].tag")).contains("kafka", "retry", "spring-boot");
         var found = get("/api/prompts/search?tags=kafka&tags=retry");
         assertThat((Integer) read(found, "$.total")).isEqualTo(1);
     }

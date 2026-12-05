@@ -31,7 +31,7 @@ class WorkspaceApiTest extends ApiTestSupport {
 
         var list = get("/api/workspaces");
         assertThat(list).hasStatusOk();
-        assertThat((List<String>) read(list, "$[*].name")).containsExactly("alpha");
+        assertThat(list(list, "$[*].name")).containsExactly("alpha");
     }
 
     @Test
@@ -104,9 +104,9 @@ class WorkspaceApiTest extends ApiTestSupport {
         insertPromptAndNote(id);
 
         var list = get("/api/workspaces");
-        assertThat((List<Integer>) read(list, "$[?(@.name=='alpha')].promptCount")).containsExactly(1);
-        assertThat((List<Integer>) read(list, "$[?(@.name=='alpha')].noteCount")).containsExactly(1);
-        assertThat((List<Integer>) read(list, "$[?(@.name=='beta')].promptCount")).containsExactly(0);
+        assertThat(list(list, "$[?(@.name=='alpha')].promptCount")).containsExactly(1);
+        assertThat(list(list, "$[?(@.name=='alpha')].noteCount")).containsExactly(1);
+        assertThat(list(list, "$[?(@.name=='beta')].promptCount")).containsExactly(0);
     }
 
     private void insertPromptAndNote(long workspaceId) {

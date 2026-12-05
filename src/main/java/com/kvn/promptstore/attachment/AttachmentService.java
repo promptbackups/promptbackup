@@ -132,7 +132,7 @@ public class AttachmentService {
 
     private ResponseStatusException tooLarge(long size) {
         long mb = 1024 * 1024;
-        return new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "The file is larger than the "
+        return new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE, "The file is larger than the "
                 + (maxBytes / mb) + " MB limit" + (size > 0 ? " (" + (size + mb - 1) / mb + " MB)" : "")
                 + "; raise promptstore.attachments.max-bytes to store it");
     }

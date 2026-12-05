@@ -1,5 +1,6 @@
 package com.kvn.promptstore.search;
 
+import java.io.Serial;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
@@ -123,6 +124,9 @@ public final class Snippets {
 
     /** Thrown when snippet matching runs past its deadline. */
     private static final class Timeout extends RuntimeException {
+        @Serial
+        private static final long serialVersionUID = 1L;
+
         Timeout() {
             super(null, null, false, false);
         }

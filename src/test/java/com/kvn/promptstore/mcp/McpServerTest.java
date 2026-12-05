@@ -39,7 +39,8 @@ class McpServerTest extends ApiTestSupport {
     }
 
     private String call(String tool, Map<String, Object> args) {
-        McpSchema.CallToolResult result = client.callTool(new McpSchema.CallToolRequest(tool, args));
+        McpSchema.CallToolResult result = client.callTool(
+                McpSchema.CallToolRequest.builder(tool).arguments(args).build());
         assertThat(result.isError()).as("tool error: %s", result.content()).isNotEqualTo(Boolean.TRUE);
         return ((McpSchema.TextContent) result.content().getFirst()).text();
     }
@@ -217,7 +218,8 @@ class McpServerTest extends ApiTestSupport {
     @Test
     void missingPromptIsReportedAsToolError() {
         McpSchema.CallToolResult result = client.callTool(
-                new McpSchema.CallToolRequest("backup_prompt", Map.of("workspace", "w", "prompt", " ", "response", "r")));
+                McpSchema.CallToolRequest.builder("backup_prompt")
+                        .arguments(Map.of("workspace", "w", "prompt", " ", "response", "r")).build());
         assertThat(result.isError()).isTrue();
         assertThat(((McpSchema.TextContent) result.content().getFirst()).text()).contains("prompt is required");
     }
@@ -241,7 +243,8 @@ class McpServerTest extends ApiTestSupport {
 
     @Test
     void starringAnAnswerThatDoesNotExistIsAToolError() {
-        McpSchema.CallToolResult result = client.callTool(new McpSchema.CallToolRequest("star_prompt", Map.of("id", 999)));
+        McpSchema.CallToolResult result = client.callTool(
+                McpSchema.CallToolRequest.builder("star_prompt").arguments(Map.of("id", 999)).build());
         assertThat(result.isError()).isTrue();
         assertThat(((McpSchema.TextContent) result.content().getFirst()).text()).contains("#999");
     }
@@ -276,8 +279,8 @@ class McpServerTest extends ApiTestSupport {
         assertThat(prompt.arguments()).extracting(McpSchema.PromptArgument::title).containsExactly("file", "risk level");
         assertThat(prompt.arguments()).allSatisfy(a -> assertThat(a.required()).isFalse());
 
-        McpSchema.GetPromptResult filled = client.getPrompt(new McpSchema.GetPromptRequest("security-review",
-                Map.of("file", "Auth.java", "risk_level", "high")));
+        McpSchema.GetPromptResult filled = client.getPrompt(McpSchema.GetPromptRequest.builder("security-review")
+                .arguments(Map.of("file", "Auth.java", "risk_level", "high")).build());
         assertThat(filled.messages()).hasSize(1);
         assertThat(filled.messages().getFirst().role()).isEqualTo(McpSchema.Role.USER);
         assertThat(((McpSchema.TextContent) filled.messages().getFirst().content()).text())

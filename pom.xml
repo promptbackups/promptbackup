@@ -160,6 +160,18 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
             </plugin>
+            <!-- No compiler warnings, in the app or in its tests: the build fails on one. The checks are listed rather
+                 than -Xlint:all, so the checks a newer JDK adds don't break the build for someone who has it. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <compilerArgs>
+                        <arg>-Xlint:cast,deprecation,divzero,empty,fallthrough,finally,overrides,rawtypes,removal,serial,static,try,unchecked,varargs</arg>
+                        <arg>-Werror</arg>
+                    </compilerArgs>
+                </configuration>
+            </plugin>
             <!-- installer\build.ps1 runs "mvn license:add-third-party": target\licenses\THIRD-PARTY.txt lists every library
                  in the war with its license and fails on a license that has no text in installer\licenses\texts. -->
             <plugin>

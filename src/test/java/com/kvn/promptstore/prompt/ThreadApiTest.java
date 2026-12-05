@@ -46,7 +46,7 @@ class ThreadApiTest extends ApiTestSupport {
         assertThat((String) read(found, "$.conversationId")).isEqualTo("c1");
         assertThat((Integer) read(found, "$.total")).isEqualTo(3);
         assertThat((Integer) read(found, "$.position")).isEqualTo(2);
-        assertThat((List<Integer>) read(found, "$.items[*].id")).containsExactly((int) first, (int) second, (int) third);
+        assertThat(list(found, "$.items[*].id")).containsExactly((int) first, (int) second, (int) third);
         assertThat((String) read(found, "$.items[0].prompt")).isEqualTo("How do I retry a Kafka consumer?");
         assertThat((String) read(found, "$.items[2].starredAt")).isNotBlank();
     }
@@ -62,8 +62,8 @@ class ThreadApiTest extends ApiTestSupport {
 
         var found = thread(b);
         assertThat((String) read(found, "$.kind")).isEqualTo("session");
-        assertThat((Object) read(found, "$.conversationId")).isNull();
-        assertThat((List<Integer>) read(found, "$.items[*].id")).containsExactly((int) a, (int) b, (int) c);
+        assertThat(value(found, "$.conversationId")).isNull();
+        assertThat(list(found, "$.items[*].id")).containsExactly((int) a, (int) b, (int) c);
         assertThat((Integer) read(found, "$.position")).isEqualTo(2);
     }
 
@@ -75,7 +75,7 @@ class ThreadApiTest extends ApiTestSupport {
         var found = thread(alone);
         assertThat((String) read(found, "$.kind")).isEqualTo("single");
         assertThat((Integer) read(found, "$.total")).isEqualTo(1);
-        assertThat((List<Integer>) read(found, "$.items[*].id")).containsExactly((int) alone);
+        assertThat(list(found, "$.items[*].id")).containsExactly((int) alone);
     }
 
     @Test
@@ -91,7 +91,7 @@ class ThreadApiTest extends ApiTestSupport {
         long elsewhere = backup("alpha", "Kafka consumer retry with exponential backoff", "chatgpt-import", "c2",
                 "2026-12-01T11:00:00Z");
 
-        assertThat((List<Integer>) read(get("/api/prompts/{id}/related", source), "$[*].id"))
+        assertThat(list(get("/api/prompts/{id}/related", source), "$[*].id"))
                 .containsExactly((int) elsewhere);
     }
 }

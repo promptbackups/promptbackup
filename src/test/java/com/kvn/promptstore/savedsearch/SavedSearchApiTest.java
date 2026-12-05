@@ -73,13 +73,13 @@ class SavedSearchApiTest extends ApiTestSupport {
         assertThat((String) read(saved, "$.view")).isEqualTo("prompts");
         assertThat(readLong(saved, "$.workspaceId")).isEqualTo(alpha);
         assertThat((String) read(saved, "$.workspace")).isEqualTo("alpha");
-        assertThat((Object) read(saved, "$.notebookId")).isNull();
+        assertThat(value(saved, "$.notebookId")).isNull();
         assertThat((String) read(saved, "$.q")).isEqualTo("kafka retry -spring "); // verbatim, like the search box
         assertThat((String) read(saved, "$.mode")).isEqualTo("fuzzy");
         assertThat((String) read(saved, "$.scope")).isEqualTo("response");
         assertThat((String) read(saved, "$.sort")).isEqualTo("newest");
         assertThat((String) read(saved, "$.model")).isEqualTo("gpt-5.1");
-        assertThat((List<String>) read(saved, "$.tags")).containsExactly("kafka", "retry");
+        assertThat(list(saved, "$.tags")).containsExactly("kafka", "retry");
         assertThat((String) read(saved, "$.from")).isEqualTo("2026-11-01");
         assertThat((String) read(saved, "$.to")).isEqualTo("2026-11-30");
         assertThat((Boolean) read(saved, "$.starred")).isTrue();
@@ -93,15 +93,15 @@ class SavedSearchApiTest extends ApiTestSupport {
 
         assertThat(saved).hasStatus(201);
         assertThat((String) read(saved, "$.view")).isEqualTo("prompts");
-        assertThat((Object) read(saved, "$.workspaceId")).isNull();
-        assertThat((Object) read(saved, "$.workspace")).isNull();
+        assertThat(value(saved, "$.workspaceId")).isNull();
+        assertThat(value(saved, "$.workspace")).isNull();
         assertThat((String) read(saved, "$.mode")).isEqualTo("fulltext");
         assertThat((String) read(saved, "$.scope")).isEqualTo("all");
         assertThat((String) read(saved, "$.sort")).isEqualTo("auto");
-        assertThat((Object) read(saved, "$.model")).isNull();
-        assertThat((List<String>) read(saved, "$.tags")).isEmpty();
-        assertThat((Object) read(saved, "$.from")).isNull();
-        assertThat((Object) read(saved, "$.to")).isNull();
+        assertThat(value(saved, "$.model")).isNull();
+        assertThat(list(saved, "$.tags")).isEmpty();
+        assertThat(value(saved, "$.from")).isNull();
+        assertThat(value(saved, "$.to")).isNull();
         assertThat((Boolean) read(saved, "$.starred")).isFalse();
     }
 
@@ -154,11 +154,11 @@ class SavedSearchApiTest extends ApiTestSupport {
         assertThat((String) read(saved, "$.notebook")).isEqualTo("Kafka");
         assertThat((String) read(saved, "$.sort")).isEqualTo("newest");
         assertThat((String) read(saved, "$.scope")).isEqualTo("all");
-        assertThat((Object) read(saved, "$.model")).isNull();
+        assertThat(value(saved, "$.model")).isNull();
         assertThat((Boolean) read(saved, "$.starred")).isFalse();
 
         // a search of answers has no notebook
-        assertThat((Object) read(save(Map.of("name", "answers", "notebookId", kafka)), "$.notebookId")).isNull();
+        assertThat(value(save(Map.of("name", "answers", "notebookId", kafka)), "$.notebookId")).isNull();
         // a notebook belongs to one workspace
         long beta = workspace("beta");
         refused(Map.of("name", "x", "view", "notes", "workspaceId", beta, "notebookId", kafka), 400, "beta");
@@ -236,12 +236,12 @@ class SavedSearchApiTest extends ApiTestSupport {
         assertThat(readLong(restored, "$.savedSearchesImported")).isEqualTo(3);
         assertThat(readLong(restored, "$.savedSearchesSkipped")).isZero();
         MvcTestResult list = get("/api/saved-searches");
-        assertThat((List<String>) read(list, "$[*].name")).containsExactly("alpha starred", "everywhere", "kafka notes");
+        assertThat(list(list, "$[*].name")).containsExactly("alpha starred", "everywhere", "kafka notes");
         assertThat((String) read(list, "$[0].workspace")).isEqualTo("alpha");
         assertThat((Boolean) read(list, "$[0].starred")).isTrue();
         assertThat((String) read(list, "$[0].sort")).isEqualTo("newest");
-        assertThat((Object) read(list, "$[1].workspaceId")).isNull();
-        assertThat((List<String>) read(list, "$[1].tags")).containsExactly("retry");
+        assertThat(value(list, "$[1].workspaceId")).isNull();
+        assertThat(list(list, "$[1].tags")).containsExactly("retry");
         assertThat((String) read(list, "$[1].from")).isEqualTo("2026-11-01");
         assertThat((String) read(list, "$[2].view")).isEqualTo("notes");
         assertThat((String) read(list, "$[2].workspace")).isEqualTo("alpha");

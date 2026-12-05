@@ -92,7 +92,7 @@ class HardeningApiTest extends ApiTestSupport {
         assertThat((String) read(get("/api/workspaces/{id}", id), "$.path")).isEqualTo("C:/code/alpha");
 
         assertThat(putJson("/api/workspaces/" + id, Map.of("name", "alpha", "path", ""))).hasStatusOk();
-        assertThat((Object) read(get("/api/workspaces/{id}", id), "$.path")).isNull();
+        assertThat(value(get("/api/workspaces/{id}", id), "$.path")).isNull();
     }
 
     @Test

@@ -61,7 +61,7 @@ class PromptSearchTest extends ApiTestSupport {
     }
 
     private List<Long> ids(String... params) {
-        return ((List<Number>) read(search(params), "$.items[*].id")).stream().map(Number::longValue).toList();
+        return ApiTestSupport.<Number>list(search(params), "$.items[*].id").stream().map(Number::longValue).toList();
     }
 
     @Test
@@ -128,11 +128,13 @@ class PromptSearchTest extends ApiTestSupport {
     @Test
     void fulltextSnippetsMarkHits() {
         var result = search("q", "kafka", "sort", "newest");
-        assertThat(((List<String>) read(result, "$.items[?(@.id==" + e5 + ")].promptSnippet")).getFirst()).contains("[[HL]]kafka[[/HL]]");
-        assertThat(((List<String>) read(result, "$.items[?(@.id==" + e6 + ")].responseSnippet")).getFirst()).contains("[[HL]]kafka[[/HL]]");
-        assertThat((Object) read(search(), "$.items[0].promptSnippet")).isNull();
+        assertThat(ApiTestSupport.<String>list(result, "$.items[?(@.id==" + e5 + ")].promptSnippet").getFirst())
+                .contains("[[HL]]kafka[[/HL]]");
+        assertThat(ApiTestSupport.<String>list(result, "$.items[?(@.id==" + e6 + ")].responseSnippet").getFirst())
+                .contains("[[HL]]kafka[[/HL]]");
+        assertThat(value(search(), "$.items[0].promptSnippet")).isNull();
         var promptOnly = search("q", "kafka", "scope", "prompt");
-        assertThat((Object) read(promptOnly, "$.items[0].responseSnippet")).isNull();
+        assertThat(value(promptOnly, "$.items[0].responseSnippet")).isNull();
     }
 
     @Test
@@ -147,14 +149,16 @@ class PromptSearchTest extends ApiTestSupport {
     @Test
     void exactScoresPromptAboveResponse() {
         var result = search("mode", "exact", "q", "kafka", "sort", "relevance");
-        assertThat(((List<Number>) read(result, "$.items[*].score")).stream().map(Number::intValue)).containsExactly(2, 2, 1);
+        assertThat(ApiTestSupport.<Number>list(result, "$.items[*].score").stream().map(Number::intValue))
+                .containsExactly(2, 2, 1);
         assertThat(ids("mode", "exact", "q", "kafka", "sort", "relevance").getLast()).isEqualTo(e6);
     }
 
     @Test
     void regexScoresAndIsValidatedInJava() {
         var result = search("mode", "regex", "q", "kafka", "sort", "relevance");
-        assertThat(((List<Number>) read(result, "$.items[*].score")).stream().map(Number::intValue)).containsExactly(2, 2, 1);
+        assertThat(ApiTestSupport.<Number>list(result, "$.items[*].score").stream().map(Number::intValue))
+                .containsExactly(2, 2, 1);
         var invalid = raw("mode", "regex", "q", "*abc");
         assertThat(invalid).hasStatus(400);
         assertThat((String) read(invalid, "$.detail")).contains("Invalid regular expression");
@@ -206,7 +210,7 @@ class PromptSearchTest extends ApiTestSupport {
             }
             add("tags-ws", "prompt " + p, "r", null, tags);
         }
-        assertThat((List<String>) read(get("/api/prompts/facets"), "$.tags")).hasSize(200);
+        assertThat(list(get("/api/prompts/facets"), "$.tags")).hasSize(200);
     }
 
     @Test
@@ -353,6 +357,6 @@ class PromptSearchTest extends ApiTestSupport {
         var result = search("q", "^@Transactional");
         assertThat((String) read(result, "$.items[0].promptPreview")).isEqualTo("Explain @Transactional propagation in Spring");
         assertThat((String) read(result, "$.items[0].workspace")).isEqualTo("alpha");
-        assertThat((List<String>) read(result, "$.items[0].tags")).containsExactly("spring", "jpa");
+        assertThat(list(result, "$.items[0].tags")).containsExactly("spring", "jpa");
     }
 }

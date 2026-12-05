@@ -1,5 +1,6 @@
 package com.kvn.promptstore.setup;
 
+import java.io.Serial;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +39,9 @@ final class Json {
 
     /** The file has comments or trailing commas: it can be read but rewriting it would drop them. */
     static final class Unwritable extends RuntimeException {
+        @Serial
+        private static final long serialVersionUID = 1L;
+
         Unwritable() {
             super("the file has comments or trailing commas", null, false, false);
         }

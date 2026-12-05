@@ -19,8 +19,13 @@ import tools.jackson.databind.json.JsonMapper;
  * The spec's SSE transport ({@code GET /sse} + {@code POST /mcp/message}) next to the stateless streamable-HTTP
  * endpoint at {@code /mcp}. Both servers expose the same {@link PromptBackupTools} methods, name and instructions,
  * and the same prompt templates as prompts ({@link TemplatePrompts}; here clients hear when that list changes).
+ *
+ * <p>The MCP specification replaced this HTTP+SSE transport with streamable HTTP, and Spring AI has marked its
+ * SSE provider for removal. It stays for AI tools that only speak SSE (the setup moves the tools it connects to
+ * {@code /mcp}); remove this class, and {@code /sse} from DatabaseReadyFilter, when Spring AI drops the provider.
  */
 @Configuration(proxyBeanMethods = false)
+@SuppressWarnings("removal")
 class SseMcpServerConfig {
 
     static final String SSE_ENDPOINT = "/sse";

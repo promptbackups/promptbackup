@@ -31,7 +31,7 @@ class RelatedApiTest extends ApiTestSupport {
 
         var found = related(source, "");
         assertThat(found).hasStatusOk();
-        assertThat((List<Integer>) read(found, "$[*].id")).containsExactly((int) closest, (int) partition);
+        assertThat(list(found, "$[*].id")).containsExactly((int) closest, (int) partition);
         assertThat((String) read(found, "$[1].workspace")).isEqualTo("beta");
         assertThat((String) read(found, "$[1].starredAt")).isNotBlank();
         assertThat((String) read(found, "$[0].promptPreview")).startsWith("Kafka consumer retry");
@@ -43,7 +43,7 @@ class RelatedApiTest extends ApiTestSupport {
         long closest = backup("alpha", "Kafka consumer retry with exponential backoff", "r");
         backup("alpha", "Kafka partition rebalancing explained", "r");
 
-        assertThat((List<Integer>) read(related(source, "?limit=1"), "$[*].id")).containsExactly((int) closest);
+        assertThat(list(related(source, "?limit=1"), "$[*].id")).containsExactly((int) closest);
     }
 
     @Test
@@ -52,7 +52,7 @@ class RelatedApiTest extends ApiTestSupport {
         backup("alpha", "ok then", "Fine.");
         backup("alpha", "Kafka consumer retry with exponential backoff", "r");
 
-        assertThat((List<Object>) read(related(source, ""), "$")).isEmpty();
+        assertThat(list(related(source, ""), "$")).isEmpty();
     }
 
     @Test

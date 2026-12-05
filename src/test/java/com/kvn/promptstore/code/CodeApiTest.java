@@ -72,7 +72,7 @@ class CodeApiTest extends ApiTestSupport {
         MvcTestResult result = code("");
         assertThat(readLong(result, "$.total")).isEqualTo(2);
         assertThat(readLong(result, "$.pending")).isZero();
-        assertThat((List<String>) read(result, "$.items[*].language")).containsExactly("shell", "python");
+        assertThat(list(result, "$.items[*].language")).containsExactly("shell", "python");
         assertThat((String) read(result, "$.items[1].code")).isEqualTo("import os\nprint(os.listdir())");
         assertThat(readLong(result, "$.items[1].lines")).isEqualTo(2);
         assertThat(readLong(result, "$.items[1].promptId")).isEqualTo(id);
@@ -82,8 +82,8 @@ class CodeApiTest extends ApiTestSupport {
         assertThat((String) read(result, "$.items[1].model")).isEqualTo("claude-opus-5-5");
         assertThat((Boolean) read(result, "$.items[1].truncated")).isFalse();
         assertThat((Boolean) read(result, "$.items[1].starred")).isFalse();
-        assertThat((List<String>) read(result, "$.languages[*].language")).containsExactly("python", "shell");
-        assertThat((List<Integer>) read(result, "$.languages[*].count")).containsExactly(1, 1);
+        assertThat(list(result, "$.languages[*].language")).containsExactly("python", "shell");
+        assertThat(list(result, "$.languages[*].count")).containsExactly(1, 1);
     }
 
     @Test
@@ -116,12 +116,12 @@ class CodeApiTest extends ApiTestSupport {
         MvcTestResult python = code("?language=python");
         assertThat(readLong(python, "$.total")).isEqualTo(2);
         // the counts leave the language filter out, so every language stays one click away
-        assertThat((List<String>) read(python, "$.languages[*].language")).containsExactly("python", "shell");
-        assertThat((List<Integer>) read(python, "$.languages[*].count")).containsExactly(2, 1);
+        assertThat(list(python, "$.languages[*].language")).containsExactly("python", "shell");
+        assertThat(list(python, "$.languages[*].count")).containsExactly(2, 1);
         assertThat(total("?language=py")).isEqualTo(2); // labels work as well as names
         assertThat(total("?language=rust")).isZero();
         // the counts follow the search text
-        assertThat((List<String>) read(code("?q=echo"), "$.languages[*].language")).containsExactly("shell");
+        assertThat(list(code("?q=echo"), "$.languages[*].language")).containsExactly("shell");
     }
 
     @Test
@@ -148,7 +148,7 @@ class CodeApiTest extends ApiTestSupport {
 
         assertThat(codes("")).containsExactly("echo 3", "echo 3b", "echo 2", "echo 1");
         MvcTestResult second = code("?page=1&size=3");
-        assertThat((List<String>) read(second, "$.items[*].code")).containsExactly("echo 1");
+        assertThat(list(second, "$.items[*].code")).containsExactly("echo 1");
         assertThat(readLong(second, "$.total")).isEqualTo(4);
         assertThat(readLong(second, "$.page")).isEqualTo(1);
         assertThat(readLong(second, "$.size")).isEqualTo(3);
@@ -160,7 +160,7 @@ class CodeApiTest extends ApiTestSupport {
         assertThat(putJson("/api/prompts/" + id, Map.of("response", "Now in Rust:\n```rust\nfn main() {}\n```")))
                 .hasStatusOk();
         assertThat(codes("")).containsExactly("fn main() {}");
-        assertThat((List<String>) read(code(""), "$.languages[*].language")).containsExactly("rust");
+        assertThat(list(code(""), "$.languages[*].language")).containsExactly("rust");
     }
 
     @Test
@@ -243,7 +243,7 @@ class CodeApiTest extends ApiTestSupport {
         answer("alpha", "Hello", LIST_FILES);
         answer("beta", "Nothing", "No code here.");
         MvcTestResult list = get("/api/workspaces");
-        assertThat((List<String>) read(list, "$[*].name")).containsExactly("alpha", "beta");
-        assertThat((List<Integer>) read(list, "$[*].codeCount")).containsExactly(2, 0);
+        assertThat(list(list, "$[*].name")).containsExactly("alpha", "beta");
+        assertThat(list(list, "$[*].codeCount")).containsExactly(2, 0);
     }
 }

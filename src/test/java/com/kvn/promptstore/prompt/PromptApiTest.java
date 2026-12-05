@@ -53,7 +53,7 @@ class PromptApiTest extends ApiTestSupport {
     @Test
     void tagsAreNormalised() {
         long id = readLong(backup("alpha", "p", "r", List.of("Kafka", " retry ", "kafka", "  ")), "$.id");
-        assertThat((List<String>) read(get("/api/prompts/{id}", id), "$.tags")).containsExactly("kafka", "retry");
+        assertThat(list(get("/api/prompts/{id}", id), "$.tags")).containsExactly("kafka", "retry");
     }
 
     @Test
@@ -71,7 +71,7 @@ class PromptApiTest extends ApiTestSupport {
         assertThat((String) read(got, "$.response")).isEqualTo("new response");
         assertThat((String) read(got, "$.model")).isEqualTo("claude-opus-5-5");
         assertThat((String) read(got, "$.workspace")).isEqualTo("beta");
-        assertThat((List<String>) read(got, "$.tags")).containsExactly("b", "c");
+        assertThat(list(got, "$.tags")).containsExactly("b", "c");
         assertThat((String) read(got, "$.source")).isEqualTo("copilot-mcp");
     }
 
@@ -157,7 +157,7 @@ class PromptApiTest extends ApiTestSupport {
         assertThat(readLong(result, "$.received")).isEqualTo(3);
         assertThat(readLong(result, "$.created")).isEqualTo(2);
         assertThat(readLong(result, "$.duplicates")).isEqualTo(1);
-        assertThat((List<Boolean>) read(result, "$.results[*].duplicate")).containsExactly(false, false, true);
+        assertThat(list(result, "$.results[*].duplicate")).containsExactly(false, false, true);
     }
 
     @Test
@@ -180,7 +180,8 @@ class PromptApiTest extends ApiTestSupport {
 
         var page = get("/api/prompts?size=2");
         assertThat(page).hasStatusOk();
-        assertThat(((List<Number>) read(page, "$.content[*].id")).stream().map(Number::longValue)).containsExactly(c, b);
+        assertThat(ApiTestSupport.<Number>list(page, "$.content[*].id").stream().map(Number::longValue))
+                .containsExactly(c, b);
         assertThat(readLong(page, "$.totalElements")).isEqualTo(3);
         assertThat(readLong(page, "$.totalPages")).isEqualTo(2);
         assertThat(readLong(page, "$.number")).isZero();
@@ -232,11 +233,11 @@ class PromptApiTest extends ApiTestSupport {
 
         var facets = get("/api/prompts/facets?workspaceId={id}", alphaId);
         assertThat(facets).hasStatusOk();
-        assertThat((List<String>) read(facets, "$.tags[*].tag")).containsExactly("b", "a");
-        assertThat((List<Integer>) read(facets, "$.tags[*].count")).containsExactly(2, 1);
-        assertThat((List<String>) read(facets, "$.models")).containsExactly("gpt-5.1");
+        assertThat(list(facets, "$.tags[*].tag")).containsExactly("b", "a");
+        assertThat(list(facets, "$.tags[*].count")).containsExactly(2, 1);
+        assertThat(list(facets, "$.models")).containsExactly("gpt-5.1");
 
         var all = get("/api/prompts/facets");
-        assertThat((List<String>) read(all, "$.tags[*].tag")).containsExactly("b", "a", "c");
+        assertThat(list(all, "$.tags[*].tag")).containsExactly("b", "a", "c");
     }
 }

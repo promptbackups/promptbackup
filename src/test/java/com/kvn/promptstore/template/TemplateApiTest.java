@@ -49,8 +49,8 @@ class TemplateApiTest extends ApiTestSupport {
         assertThat((String) read(created, "$.command")).isEqualTo("security-review-strict");
         assertThat((String) read(created, "$.body"))
                 .isEqualTo("Review {{file}} for {{ risk level }} issues.\r\nList each one with a fix.\r\n");
-        assertThat((List<String>) read(created, "$.fields[*].id")).containsExactly("file", "risk_level");
-        assertThat((List<String>) read(created, "$.fields[*].label")).containsExactly("file", "risk level");
+        assertThat(list(created, "$.fields[*].id")).containsExactly("file", "risk_level");
+        assertThat(list(created, "$.fields[*].label")).containsExactly("file", "risk level");
         assertThat((String) read(created, "$.createdAt")).isNotBlank();
         assertThat((String) read(created, "$.updatedAt")).isNotBlank();
     }
@@ -80,7 +80,7 @@ class TemplateApiTest extends ApiTestSupport {
 
         assertThat(edited).hasStatusOk();
         assertThat((String) read(edited, "$.command")).isEqualTo("explain-simply");
-        assertThat((List<String>) read(edited, "$.fields[*].id")).containsExactly("topic", "audience");
+        assertThat(list(edited, "$.fields[*].id")).containsExactly("topic", "audience");
         assertThat(names()).containsExactly("Explain simply");
     }
 
@@ -139,7 +139,7 @@ class TemplateApiTest extends ApiTestSupport {
         assertThat(readLong(restored, "$.templatesImported")).isEqualTo(2);
         assertThat(readLong(restored, "$.templatesSkipped")).isZero();
         MvcTestResult list = get("/api/templates");
-        assertThat((List<String>) read(list, "$[*].name")).containsExactly("Explain", "Review");
+        assertThat(list(list, "$[*].name")).containsExactly("Explain", "Review");
         assertThat((String) read(list, "$[0].body")).isEqualTo("Explain {{topic}}\r\n");
 
         // restoring the same file again adds nothing: the names are taken

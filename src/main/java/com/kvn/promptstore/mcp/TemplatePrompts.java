@@ -114,7 +114,8 @@ class TemplatePrompts implements SmartInitializingSingleton {
         List<McpSchema.PromptArgument> arguments = t.fields().stream()
                 .map(f -> new McpSchema.PromptArgument(f.id(), f.label(), "Replaces {{" + f.label() + "}}", false))
                 .toList();
-        return new McpSchema.Prompt(t.command(), t.name(), description(t.body()), arguments);
+        return McpSchema.Prompt.builder(t.command()).title(t.name()).description(description(t.body()))
+                .arguments(arguments).build();
     }
 
     /** The first line of the text, shortened: what the slash-command menu shows next to the name. */
@@ -134,7 +135,8 @@ class TemplatePrompts implements SmartInitializingSingleton {
                 }
             });
         }
-        return new McpSchema.GetPromptResult(description(t.body()), List.of(new McpSchema.PromptMessage(
-                McpSchema.Role.USER, new McpSchema.TextContent(Placeholders.fill(t.body(), values)))));
+        McpSchema.TextContent text = McpSchema.TextContent.builder(Placeholders.fill(t.body(), values)).build();
+        return McpSchema.GetPromptResult.builder(List.of(new McpSchema.PromptMessage(McpSchema.Role.USER, text)))
+                .description(description(t.body())).build();
     }
 }

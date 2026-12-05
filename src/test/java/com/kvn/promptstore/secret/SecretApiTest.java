@@ -77,17 +77,17 @@ class SecretApiTest extends ApiTestSupport {
         assertThat(readLong(result, "$.total")).isEqualTo(2);
         assertThat(readLong(result, "$.answers")).isEqualTo(1);
         assertThat(readLong(result, "$.pending")).isZero();
-        assertThat((List<String>) read(result, "$.items[*].kind")).containsExactly("password", "openai-key");
-        assertThat((List<String>) read(result, "$.items[*].field")).containsExactly("prompt", "response");
-        assertThat((List<String>) read(result, "$.items[*].label")).containsExactly("Password", "OpenAI API key");
-        assertThat((List<String>) read(result, "$.items[*].hint"))
+        assertThat(list(result, "$.items[*].kind")).containsExactly("password", "openai-key");
+        assertThat(list(result, "$.items[*].field")).containsExactly("prompt", "response");
+        assertThat(list(result, "$.items[*].label")).containsExactly("Password", "OpenAI API key");
+        assertThat(list(result, "$.items[*].hint"))
                 .containsExactly("Qz…", "sk-p…" + OPENAI.substring(OPENAI.length() - 4));
-        assertThat((List<String>) read(result, "$.items[*].before")).containsExactly("DB_PASSWORD=", "export OPENAI_API_KEY=");
-        assertThat((List<String>) read(result, "$.items[*].after")).containsExactly("", "");
-        assertThat((List<Integer>) read(result, "$.items[*].length")).containsExactly(PASSWORD.length(), OPENAI.length());
-        assertThat((List<Integer>) read(result, "$.items[*].promptId")).containsOnly((int) id);
-        assertThat((List<String>) read(result, "$.items[*].workspace")).containsOnly("alpha");
-        assertThat((List<String>) read(result, "$.items[*].question")).containsOnly("Why does my app fail? My settings:");
+        assertThat(list(result, "$.items[*].before")).containsExactly("DB_PASSWORD=", "export OPENAI_API_KEY=");
+        assertThat(list(result, "$.items[*].after")).containsExactly("", "");
+        assertThat(list(result, "$.items[*].length")).containsExactly(PASSWORD.length(), OPENAI.length());
+        assertThat(list(result, "$.items[*].promptId")).containsOnly((int) id);
+        assertThat(list(result, "$.items[*].workspace")).containsOnly("alpha");
+        assertThat(list(result, "$.items[*].question")).containsOnly("Why does my app fail? My settings:");
         // the values themselves never leave the server through this list
         assertThat(body(result)).doesNotContain(PASSWORD).doesNotContain(OPENAI).doesNotContain(OPENAI.substring(0, 20));
 
@@ -102,14 +102,14 @@ class SecretApiTest extends ApiTestSupport {
         String other = "glpat-" + made(20);
         answer("alpha", "\n  My token is " + GITHUB + " (and " + other + ") and it fails\nwhy?", "Revoke it now.");
         MvcTestResult result = list("");
-        assertThat((List<String>) read(result, "$.items[*].question"))
+        assertThat(list(result, "$.items[*].question"))
                 .containsOnly("My token is ••• (and •••) and it fails");
         assertThat(body(result)).doesNotContain(GITHUB).doesNotContain(other);
 
         String longQuestion = "Explain " + "this ".repeat(60) + "with " + GITHUB;
         answer("beta", longQuestion, "ok");
-        assertThat((List<String>) read(list("?workspaceId={id}",
-                ((List<Integer>) read(get("/api/workspaces"), "$[?(@.name == 'beta')].id")).getFirst()), "$.items[*].question"))
+        assertThat(list(list("?workspaceId={id}",
+                (list(get("/api/workspaces"), "$[?(@.name == 'beta')].id")).getFirst()), "$.items[*].question"))
                 .containsOnly(longQuestion.substring(0, SecretService.QUESTION_CHARS) + "…");
     }
 
@@ -137,7 +137,7 @@ class SecretApiTest extends ApiTestSupport {
         assertThat((String) read(entry, "$.prompt")).isEqualTo(QUESTION); // the other one is still there
         assertThat((String) read(entry, "$.model")).isEqualTo("claude-opus-5-5");
         assertThat((String) read(entry, "$.starredAt")).isNotNull();
-        assertThat((List<String>) read(list(""), "$.items[*].kind")).containsExactly("password");
+        assertThat(list(list(""), "$.items[*].kind")).containsExactly("password");
         assertThat(count()).isEqualTo(1);
     }
 
@@ -163,12 +163,12 @@ class SecretApiTest extends ApiTestSupport {
         answer("beta", "Again " + GITHUB, "ok");
         answer("beta", "Other " + "glpat-" + made(20), "ok");
         assertThat(count()).isEqualTo(3);
-        int github = ((List<Integer>) read(list(""), "$.items[?(@.kind == 'github-token')].id")).getFirst();
+        int github = ApiTestSupport.<Integer>list(list(""), "$.items[?(@.kind == 'github-token')].id").getFirst();
 
         MvcTestResult ignored = mvc.post().uri("/api/secrets/{id}/ignore", github).exchange();
         assertThat(ignored).hasStatusOk();
         assertThat(readLong(ignored, "$.removed")).isEqualTo(2);
-        assertThat((List<String>) read(list(""), "$.items[*].kind")).containsExactly("gitlab-token");
+        assertThat(list(list(""), "$.items[*].kind")).containsExactly("gitlab-token");
 
         answer("gamma", "And once more " + GITHUB, "ok");
         assertThat(count()).isEqualTo(1);
@@ -188,7 +188,7 @@ class SecretApiTest extends ApiTestSupport {
         assertThat(putJson("/api/prompts/" + id, Map.of("response", "Nothing secret now"))).hasStatusOk();
         assertThat(count()).isZero();
         assertThat(putJson("/api/prompts/" + id, Map.of("response", "Use " + GITHUB))).hasStatusOk();
-        assertThat((List<String>) read(list(""), "$.items[*].kind")).containsExactly("github-token");
+        assertThat(list(list(""), "$.items[*].kind")).containsExactly("github-token");
     }
 
     @Test
@@ -227,7 +227,7 @@ class SecretApiTest extends ApiTestSupport {
         assertThat(readLong(done, "$.skipped")).isEqualTo(1);
         assertThat(response(id)).isEqualTo("Note. " + ANSWER); // nothing was touched
         // and it was checked again, so the list shows it where it is now
-        assertThat((List<String>) read(list(""), "$.items[*].before")).containsExactly("export OPENAI_API_KEY=");
+        assertThat(list(list(""), "$.items[*].before")).containsExactly("export OPENAI_API_KEY=");
         assertThat(ids()).doesNotContain(finding);
     }
 
@@ -235,8 +235,8 @@ class SecretApiTest extends ApiTestSupport {
     void theListCanBeLimitedToAWorkspace() {
         answer("alpha", QUESTION, "ok");
         answer("beta", "Try " + GITHUB, "ok");
-        int beta = ((List<Integer>) read(get("/api/workspaces"), "$[?(@.name == 'beta')].id")).getFirst();
-        assertThat((List<String>) read(list("?workspaceId={id}", beta), "$.items[*].kind")).containsExactly("github-token");
+        int beta = ApiTestSupport.<Integer>list(get("/api/workspaces"), "$[?(@.name == 'beta')].id").getFirst();
+        assertThat(list(list("?workspaceId={id}", beta), "$.items[*].kind")).containsExactly("github-token");
         assertThat(readLong(list("?workspaceId={id}", beta), "$.total")).isEqualTo(1);
         assertThat(readLong(list(""), "$.total")).isEqualTo(2);
     }

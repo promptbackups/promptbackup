@@ -83,16 +83,16 @@ class BackupApiTest extends ApiTestSupport {
         var prompt = get("/api/prompts/{id}", newPromptId);
         for (String field : List.of("prompt", "response", "model", "source", "conversationId", "workspace", "createdAt",
                 "updatedAt")) {
-            assertThat((Object) read(prompt, "$." + field)).as(field).isEqualTo(read(originalPrompt, "$." + field));
+            assertThat(value(prompt, "$." + field)).as(field).isEqualTo(read(originalPrompt, "$." + field));
         }
         assertThat((String) read(prompt, "$.prompt")).isEqualTo(CRLF_PROMPT);
-        assertThat((List<String>) read(prompt, "$.tags")).containsExactly("kafka", "retry");
+        assertThat(list(prompt, "$.tags")).containsExactly("kafka", "retry");
 
         long newNoteId = jdbc.sql("select id from note where source_prompt_id is not null").query(Long.class).single();
         var note = get("/api/notes/{id}", newNoteId);
         assertThat(readLong(note, "$.sourcePromptId")).isEqualTo(newPromptId);
         for (String field : List.of("title", "content", "notebook", "sourcePrompt", "source", "model", "createdAt")) {
-            assertThat((Object) read(note, "$." + field)).as(field).isEqualTo(read(originalNote, "$." + field));
+            assertThat(value(note, "$." + field)).as(field).isEqualTo(read(originalNote, "$." + field));
         }
         var ideas = jdbc.sql("select n.content from note n join notebook b on b.id = n.notebook_id where b.name = 'Ideas'")
                 .query(String.class).single();

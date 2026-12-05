@@ -5,6 +5,7 @@ import com.kvn.promptstore.web.ConflictException;
 import com.kvn.promptstore.web.DatabaseUnavailableException;
 import com.kvn.promptstore.web.ErrorText;
 import com.kvn.promptstore.web.NotFoundException;
+import java.io.Serial;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,6 +23,8 @@ final class ToolErrors {
 
     /** A failed tool call: its message is what the agent (and through it, the person) reads. */
     static final class ToolFailure extends RuntimeException {
+        @Serial
+        private static final long serialVersionUID = 1L;
 
         ToolFailure(String message) {
             super(message, null, false, false);

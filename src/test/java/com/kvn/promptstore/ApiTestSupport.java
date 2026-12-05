@@ -1,6 +1,7 @@
 package com.kvn.promptstore;
 
 import com.jayway.jsonpath.JsonPath;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -62,6 +63,16 @@ public abstract class ApiTestSupport {
         } catch (java.io.UnsupportedEncodingException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** A JSON value for an assertion that needs no type, such as {@code isNull()}. */
+    protected static Object value(MvcTestResult result, String path) {
+        return read(result, path);
+    }
+
+    /** A JSON array; its element type comes from where it goes, so callers need no unchecked cast. */
+    protected static <E> List<E> list(MvcTestResult result, String path) {
+        return read(result, path);
     }
 
     protected static long readLong(MvcTestResult result, String path) {

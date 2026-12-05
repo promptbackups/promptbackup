@@ -28,7 +28,7 @@ class StarApiTest extends ApiTestSupport {
     void starringAnAnswerMarksItWithoutCountingAsAnEdit() {
         long id = backup("alpha", "How do I retry kafka?", "Use a DLT.");
         var before = get("/api/prompts/{id}", id);
-        assertThat((Object) read(before, "$.starredAt")).isNull();
+        assertThat(value(before, "$.starredAt")).isNull();
 
         var starred = star(id);
         assertThat(starred).hasStatusOk();
@@ -48,7 +48,7 @@ class StarApiTest extends ApiTestSupport {
         assertThat((String) read(star(id), "$.starredAt")).isEqualTo(first);
 
         assertThat(unstar(id)).hasStatus(204);
-        assertThat((Object) read(get("/api/prompts/{id}", id), "$.starredAt")).isNull();
+        assertThat(value(get("/api/prompts/{id}", id), "$.starredAt")).isNull();
         assertThat(unstar(id)).hasStatus(204);
     }
 
@@ -69,8 +69,9 @@ class StarApiTest extends ApiTestSupport {
 
         var starred = get("/api/prompts/search?starred=true");
         assertThat(readLong(starred, "$.total")).isEqualTo(2);
-        assertThat((List<Integer>) read(starred, "$.items[*].id")).containsExactlyInAnyOrder((int) kafka, (int) spring);
-        assertThat((List<String>) read(starred, "$.items[*].starredAt")).allSatisfy(at -> assertThat(at).isNotBlank());
+        assertThat(list(starred, "$.items[*].id")).containsExactlyInAnyOrder((int) kafka, (int) spring);
+        assertThat(ApiTestSupport.<String>list(starred, "$.items[*].starredAt"))
+                .allSatisfy(at -> assertThat(at).isNotBlank());
 
         long alpha = readLong(get("/api/workspaces"), "$[0].id");
         assertThat(readLong(get("/api/prompts/search?starred=true&workspaceId=" + alpha), "$.total")).isEqualTo(1);
@@ -78,7 +79,7 @@ class StarApiTest extends ApiTestSupport {
         assertThat(readLong(get("/api/prompts/search?starred=false"), "$.total")).isEqualTo(3);
         var everything = get("/api/prompts/search");
         assertThat(readLong(everything, "$.total")).isEqualTo(3);
-        assertThat((List<Object>) read(everything, "$.items[?(@.starredAt == null)]")).hasSize(1);
+        assertThat(list(everything, "$.items[?(@.starredAt == null)]")).hasSize(1);
     }
 
     @Test
@@ -118,7 +119,7 @@ class StarApiTest extends ApiTestSupport {
         star(otherNow);
         assertThat(importGzip(export)).hasStatusOk();
         assertThat((String) read(get("/api/prompts/{id}", keptNow), "$.starredAt")).isEqualTo(starredAt);
-        assertThat((Object) read(get("/api/prompts/{id}", otherNow), "$.starredAt")).isNotNull();
+        assertThat(value(get("/api/prompts/{id}", otherNow), "$.starredAt")).isNotNull();
     }
 
     private MvcTestResult importGzip(byte[] body) {

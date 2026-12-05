@@ -19,8 +19,8 @@ class NotebookApiTest extends ApiTestSupport {
 
         postJson("/api/notes", Map.of("notebookId", id, "title", "n1", "content", "c1"));
         var list = get("/api/notebooks?workspaceId={ws}", ws);
-        assertThat((List<String>) read(list, "$[*].name")).containsExactly("Design");
-        assertThat((List<Integer>) read(list, "$[*].noteCount")).containsExactly(1);
+        assertThat(list(list, "$[*].name")).containsExactly("Design");
+        assertThat(list(list, "$[*].noteCount")).containsExactly(1);
 
         var renamed = putJson("/api/notebooks/" + id, Map.of("name", "Architecture"));
         assertThat(renamed).hasStatusOk();
