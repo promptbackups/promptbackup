@@ -130,6 +130,8 @@ const values = {
     YEAR: String(new Date().getFullYear()),
     DOCKER_IMAGE: escapeHtml(DOCKER_IMAGE),
     CSP: `    <meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy()}">`,
+    // one header for every page: the same entries in the same order wherever a visitor is
+    HEADER: readFileSync(join(src, 'header.html'), 'utf8').trimEnd(),
 };
 
 function fill(template, extra = {}) {

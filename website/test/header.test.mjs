@@ -1,44 +1,109 @@
-// The header of every page says PromptBackup is open source and takes a visitor to its code on GitHub in one click,
-// also on a phone, where the header hides the other plain links.
+// The header is firm: one header for every page (src/header.html, which the build puts on each page), with the same
+// entries in the same order at every width, signed in or not. Narrower screens move the plain links to a second row
+// instead of hiding them, and the account entry keeps its room while the sign-in state arrives, so nothing in the
+// header appears, disappears or moves after the page loads. It also says PromptBackup is open source and takes a
+// visitor to its code on GitHub in one click.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
-const read = name => readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8');
+const path = name => new URL(`../src/${name}`, import.meta.url);
+const read = name => readFileSync(path(name), 'utf8');
 const SOURCE = 'https://github.com/promptbackups/promptbackup';
+const HEADER = existsSync(path('header.html')) ? read('header.html') : '';
+const CSS = read('styles.css');
 
-function header(html) {
-    const match = /<header class="top">([\s\S]*?)<\/header>/.exec(html);
-    assert.ok(match, 'no <header class="top">');
-    return match[1];
+/** What a screen reader reads for a link: its label, or its text without the decorative icon. */
+function nameOf(attributes, inner) {
+    const label = /aria-label="([^"]*)"/.exec(attributes);
+    if (label) return label[1];
+    return inner.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
 }
 
-/** What a screen reader reads for a link: its text, without the decorative icon. */
-const accessibleText = html => html.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+/** The links of the header row in order, as [address, name]; the account menu's own links are not in the row. */
+const row = html => [...html.replace(/<div class="profile-menu"[\s\S]*?<\/div>/, '')
+    .matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)]
+    .map(([, attributes, inner]) => [/href="([^"]*)"/.exec(attributes)[1], nameOf(attributes, inner)]);
 
-describe('the header links the open source code on GitHub', () => {
+/** Every style rule as [selector, declarations], those inside @media blocks included. */
+const rules = css => [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .map(([, selector, body]) => [selector.trim(), body]);
+
+describe('one header for every page', () => {
     for (const template of ['index.html', 'page.html']) {
-        it(`${template}: one "Open source" link to the repository, read out as "Open source on GitHub"`, () => {
-            const links = [...header(read(template)).matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)]
-                .filter(([, attributes]) => attributes.includes(`href="${SOURCE}"`));
-            assert.equal(links.length, 1, 'one link to the repository in the header');
-            const [, attributes, inner] = links[0];
-            assert.match(attributes, /class="nav-source"/);
-            assert.equal(accessibleText(inner), 'Open source on GitHub');
-            assert.match(inner, /<svg[^>]*aria-hidden="true"/, 'the GitHub mark is decoration: the words name the link');
+        it(`${template} takes the shared header and has none of its own`, () => {
+            const html = read(template);
+            assert.equal(html.match(/\{\{HEADER\}\}/g)?.length, 1, 'one {{HEADER}}');
+            assert.doesNotMatch(html, /<header\b/, 'no header markup of its own');
         });
     }
 
-    it('stays in the header on a phone, as the GitHub mark, while the other plain links are hidden', () => {
-        const blocks = [...read('styles.css').matchAll(/@media \(max-width: (\d+)px\) \{([\s\S]*?)\n\}/g)]
-            .map(([, width, rules]) => ({ width: Number(width), rules }));
-        const phone = blocks.find(block => block.width === 620);
-        assert.ok(phone, 'the rules for phones');
-        const hiding = /\.top nav > a([^{]*)\{ display: none; \}/.exec(phone.rules);
-        assert.ok(hiding, 'the phone rule that hides plain links');
-        assert.match(hiding[1], /:not\(\.nav-source\)/);
-        assert.ok(blocks.some(block => block.width >= 620
-                && /\.nav-source \.nav-source-words \{[^}]*clip-path: inset\(50%\)/.test(block.rules)),
-            'on a phone the words are hidden from sight only, so screen readers still read them');
+    it('the same entries in the same order: the site, its pages, then Open source, Download and the account', () => {
+        assert.deepEqual(row(HEADER), [
+            ['/', 'PromptBackup home'],
+            ['/#how', 'How it works'],
+            ['/#specs', 'Features'],
+            ['/#install', 'Install'],
+            ['/#faq', 'Questions'],
+            ['/docker', 'Docker'],
+            ['/ideas', 'Ideas'],
+            [SOURCE, 'Open source on GitHub'],
+            ['/download', 'Download'],
+            ['/signin', 'Sign in'],
+        ]);
+    });
+
+    it('no Admin link in the row: admins find it in the account menu, so the row does not change for them', () => {
+        assert.ok(!row(HEADER).some(([href]) => href === '/admin'), 'no Admin in the row');
+        const menu = /<div class="profile-menu"[\s\S]*?<\/div>/.exec(HEADER)?.[0] ?? '';
+        assert.match(menu, /<a href="\/admin" id="profile-admin" hidden>Admin<\/a>/);
+    });
+
+    it('the GitHub mark is decoration: the words name the link', () => {
+        const link = /<a class="nav-source" href="([^"]*)">([\s\S]*?)<\/a>/.exec(HEADER);
+        assert.ok(link, 'the Open source link');
+        assert.equal(link[1], SOURCE);
+        assert.match(link[2], /<svg[^>]*aria-hidden="true"/);
+    });
+
+    for (const template of ['index.html', 'page.html']) {
+        it(`${template} loads the font early, so the header's words keep their width after the first paint`, () => {
+            assert.match(read(template),
+                /<link rel="preload" href="\/assets\/inter-latin-wght\.woff2" as="font" type="font\/woff2" crossorigin>/);
+        });
+    }
+});
+
+describe('nothing in the header moves after the page loads', () => {
+    it('"Sign in" and the profile icon both start hidden, so nobody sees the wrong one first', () => {
+        assert.match(HEADER, /<a class="nav-account" id="nav-account" href="\/signin" hidden>Sign in<\/a>/);
+        assert.match(HEADER, /<div class="profile" id="profile" hidden>/);
+    });
+
+    it('the account entry keeps its room, shown or not, whichever of the two it shows', () => {
+        const css = rules(CSS);
+        assert.ok(css.some(([selector, body]) => selector === '.account > *' && /grid-area: 1 \/ 1;/.test(body)),
+            '"Sign in" and the profile icon share one place');
+        assert.ok(css.some(([selector, body]) => selector === '.account > [hidden]'
+                && /display: block !important;/.test(body) && /visibility: hidden;/.test(body)),
+            'the hidden one still takes its room');
+    });
+});
+
+describe('the same entries at every width', () => {
+    it('no rule hides an entry of the header', () => {
+        const hiding = rules(CSS).filter(([selector, body]) =>
+            /\.top\b|\.brand|\.nav-|\.account|\.profile\b|\.avatar/.test(selector)
+            && selector !== '.account > [hidden]'
+            && /display: none|visibility: hidden/.test(body));
+        assert.deepEqual(hiding.map(([selector]) => selector), []);
+    });
+
+    it('one row on wide screens; narrower, the plain links take a second row, which scrolls sideways on a phone', () => {
+        const css = rules(CSS);
+        const has = (selector, pattern) => css.some(([s, body]) => s === selector && pattern.test(body));
+        assert.ok(has('.top-row', /grid-template-areas: "brand links actions";/), 'one row');
+        assert.ok(has('.top-row', /grid-template-areas: "brand actions" "links links";/), 'two rows');
+        assert.ok(has('.top-links', /overflow-x: auto;/), 'the second row scrolls when it does not fit');
     });
 });

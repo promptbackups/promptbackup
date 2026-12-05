@@ -24,8 +24,10 @@ export async function currentUser({ fresh = true } = {}) {
 }
 
 /**
- * The header: "Sign in" for visitors; for a signed-in account a profile icon (first letter of the name or email)
- * with a menu, plus an "Admin" link for the admin role. The role comes from /api/me once per browser session.
+ * The header's account entry: "Sign in" for visitors; for a signed-in account a profile icon (first letter of the
+ * name or email) with a menu, which has an "Admin" link for the admin role. Both start hidden in one place of the
+ * header that keeps its room, so the rest of the header never moves. The role comes from /api/me once per browser
+ * session.
  */
 export function showSignedIn(user) {
     const signIn = document.getElementById('nav-account');
@@ -44,10 +46,8 @@ export function showSignedIn(user) {
 }
 
 function showAdmin(on) {
-    for (const id of ['nav-admin', 'profile-admin']) {
-        const el = document.getElementById(id);
-        if (el) el.hidden = !on;
-    }
+    const link = document.getElementById('profile-admin');
+    if (link) link.hidden = !on;
 }
 
 const roleKey = uid => `pb-role-${uid}`;
