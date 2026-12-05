@@ -147,6 +147,10 @@ Scope (`scope`/`field`): prompt + response / prompt / response. Filters: workspa
 Snippets: `promptSnippet` / `responseSnippet` with `[[HL]]…[[/HL]]` markers (windows of 220 / 420 chars outside
 full-text). Page size 1–200.
 
+The calendar above the date filter shows, for the search on screen, on which days of a month there are chats (darker =
+more). Pick a day to see its chats; hold Shift to pick a range; the arrows jump to the nearest month with chats. Keys:
+arrows move by a day or a week, Home/End to the ends of the week, Page Up/Down by a month, Enter picks.
+
 Example: `kafka retry "dead letter" -spring ^@Transactional`
 
 ## REST API
@@ -165,6 +169,7 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | GET | `/api/prompts/{id}/thread` | → `{kind, conversationId, position, total, items}`: the exchange's conversation (same `conversationId` in the workspace) or, without one, its session (same `source`, < 1 hour apart), in the order asked; `single` when alone |
 | POST | `/api/prompts/bulk-delete` | `{ids:[…]}` → `{deleted}` |
 | GET | `/api/prompts/search` | `q, mode, scope/field, sort, workspaceId, model, tags/tag, from, to, starred, page, size` → `{items, total, page, size, tookMs}` |
+| GET | `/api/prompts/calendar` | `month` (`yyyy-MM`, default this month) + the search's `q, mode, scope/field, workspaceId, model, tags/tag, starred` (not the dates) → `{month, days: [{date, count}], total, previous, next}`: chats per local day (as the date filter counts them; days without chats left out), and the nearest days with chats before and after the month |
 | GET | `/api/prompts/facets` | `workspaceId` → models + tag counts (≤200) |
 | GET | `/api/code` | `q` (words or "phrases" that must all appear in the code, ignoring case; nothing else is special), `language` (a name or label: `py` = `python`), `workspaceId, starred, from, to, page, size` (≤100) → `{items, total, page, size, tookMs, languages, pending}`: the fenced code blocks of the answers, newest answer first; `languages` counts blocks per language without the language filter; `pending` = answers not read yet (saved before 1.7.0 or restored; read in the background); code over 20,000 characters is cut at a line end (`truncated`) |
 | GET | `/api/code/{id}` | → `{id, promptId, position, language, code, lines}`: the whole block, exactly as in the answer |

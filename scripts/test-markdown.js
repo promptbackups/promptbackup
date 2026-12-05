@@ -685,4 +685,77 @@ test('nothing backed up yet: says how to connect the AI tools, with the MCP addr
     assert.ok(!nothingBackedUpHtml('http://x"><img src=y>').includes('<img'), 'the address is text');
 });
 
+test('calendar: a month in weeks that start on the first day of the week, padded with blanks', () => {
+    const { calendarWeeks } = render;
+    // December 2026 starts on a Tuesday and has 31 days
+    const monday = calendarWeeks('2026-12', 1);
+    assert.deepEqual(monday[0], [null, '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06']);
+    assert.deepEqual(monday.at(-1), ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', null, null, null]);
+    assert.equal(monday.length, 5);
+    assert.deepEqual(calendarWeeks('2026-12', 7)[0],
+        [null, null, '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05']);
+    assert.equal(calendarWeeks('2027-02', 1).length, 4, '28 days from a Monday: four full weeks');
+    assert.equal(calendarWeeks('2028-02', 1).flat().filter(Boolean).length, 29, 'leap year');
+});
+
+test('calendar: the week starts where the language says it does', () => {
+    const { firstDayOfWeek } = render;
+    assert.equal(firstDayOfWeek('en-GB'), 1);
+    assert.equal(firstDayOfWeek('en-US'), 7);
+    assert.equal(firstDayOfWeek('not a language'), 1);
+});
+
+test('calendar: shading grows with the count, relative to the busiest day, and a few chats stay light', () => {
+    const { heatLevel } = render;
+    assert.equal(heatLevel(0, 10), 0);
+    assert.equal(heatLevel(1, 1), 1, 'a month of single chats is not painted dark');
+    assert.equal(heatLevel(1, 40), 1);
+    assert.equal(heatLevel(10, 40), 1);
+    assert.equal(heatLevel(11, 40), 2);
+    assert.equal(heatLevel(40, 40), 4);
+    assert.equal(heatLevel(4, 4), 4);
+});
+
+test('calendar: a click picks a day, a second click clears it, Shift+click stretches the range', () => {
+    const { pickDates } = render;
+    const none = { from: '', to: '' };
+    const day = d => ({ from: d, to: d });
+    assert.deepEqual(pickDates(none, '2026-12-05', false), day('2026-12-05'));
+    assert.deepEqual(pickDates(day('2026-12-05'), '2026-12-05', false), none);
+    assert.deepEqual(pickDates({ from: '2026-12-01', to: '2026-12-09' }, '2026-12-05', false), day('2026-12-05'));
+    assert.deepEqual(pickDates(day('2026-12-05'), '2026-12-09', true), { from: '2026-12-05', to: '2026-12-09' });
+    assert.deepEqual(pickDates({ from: '2026-12-05', to: '2026-12-09' }, '2026-12-02', true),
+        { from: '2026-12-02', to: '2026-12-09' });
+    assert.deepEqual(pickDates(none, '2026-12-05', true), day('2026-12-05'));
+    // a date typed in only one of the two fields: Shift+click makes the other end
+    assert.deepEqual(pickDates({ from: '2026-12-03', to: '' }, '2026-12-07', true), { from: '2026-12-03', to: '2026-12-07' });
+    assert.deepEqual(pickDates({ from: '', to: '2026-12-07' }, '2026-12-03', true), { from: '2026-12-03', to: '2026-12-07' });
+});
+
+test('calendar: moving by days and months for the arrow keys and Page Up/Down', () => {
+    const { shiftDay, shiftMonth } = render;
+    assert.equal(shiftDay('2026-12-31', 1), '2027-01-01');
+    assert.equal(shiftDay('2026-03-01', -1), '2026-02-28');
+    assert.equal(shiftDay('2028-03-01', -1), '2028-02-29');
+    assert.equal(shiftDay('2026-12-05', 7), '2026-12-12');
+    assert.equal(shiftMonth('2026-01-31', 1), '2026-02-28', 'the day is kept when the month has it, else the last day');
+    assert.equal(shiftMonth('2026-12-15', 1), '2027-01-15');
+    assert.equal(shiftMonth('2026-03-31', -1), '2026-02-28');
+});
+
+test('calendar: each day and the month say in words how many chats there are', () => {
+    const { calendarDayLabel, calendarTotal, monthTitle } = render;
+    const date = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+        timeZone: 'UTC' }).format(new Date(Date.UTC(2026, 11, 5)));
+    assert.match(date, /Saturday,? 5 December 2026/);
+    assert.equal(calendarDayLabel('2026-12-05', 12, 'en-GB'), `${date}: 12 chats`);
+    assert.match(calendarDayLabel('2026-12-06', 1, 'en-GB'), /^Sunday,? 6 December 2026: 1 chat$/);
+    assert.match(calendarDayLabel('2026-12-07', 0, 'en-GB'), /^Monday,? 7 December 2026: no chats$/);
+    assert.equal(monthTitle('2026-12', 'en-GB'), 'December 2026');
+    assert.equal(calendarTotal(1234, '2026-12', false, 'en-GB'), '1,234 chats in December');
+    assert.equal(calendarTotal(1, '2026-12', true, 'en-GB'), '1 matching chat in December');
+    assert.equal(calendarTotal(0, '2026-12', true, 'en-GB'), 'No matching chats in December');
+    assert.equal(calendarTotal(0, '2026-12', false, 'en-GB'), 'No chats in December');
+});
+
 console.log(`\n${passed} passed`);

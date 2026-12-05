@@ -80,6 +80,21 @@
 
         <section class="side-section filters">
             <div class="side-title"><span>Filters</span></div>
+            <div class="calendar" id="calendar" hidden>
+                <div class="cal-head">
+                    <button type="button" class="icon-btn" id="cal-prev" aria-label="Earlier chats">‹</button>
+                    <span class="cal-month" id="cal-month"></span>
+                    <button type="button" class="icon-btn" id="cal-next" aria-label="Later chats">›</button>
+                </div>
+                <table class="cal-grid" id="cal-grid" role="grid" aria-labelledby="cal-month" aria-multiselectable="true"
+                       aria-describedby="cal-hint"></table>
+                <p class="cal-total" id="cal-total"></p>
+                <p class="cal-hint" id="cal-hint">Pick a day to see its chats. Hold Shift to pick a range.</p>
+            </div>
+            <label class="field-label" for="from-filter">From</label>
+            <input type="date" id="from-filter" class="field">
+            <label class="field-label" for="to-filter">To</label>
+            <input type="date" id="to-filter" class="field">
             <label class="check-label star-filter" id="starred-label"><input type="checkbox" id="starred-filter"> Starred
                 only</label>
             <div class="field-label" id="language-label" hidden>Language</div>
@@ -90,10 +105,6 @@
             </select>
             <div class="field-label" id="tags-label">Tags <small>(all must match)</small></div>
             <div class="tag-cloud" id="tag-filter"><span class="muted small">No tags</span></div>
-            <label class="field-label" for="from-filter">From</label>
-            <input type="date" id="from-filter" class="field">
-            <label class="field-label" for="to-filter">To</label>
-            <input type="date" id="to-filter" class="field">
             <button type="button" class="link-btn" id="clear-filters">Clear filters</button>
         </section>
 

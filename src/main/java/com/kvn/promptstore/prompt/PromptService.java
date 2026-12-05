@@ -3,10 +3,16 @@ package com.kvn.promptstore.prompt;
 import com.kvn.promptstore.code.CodeService;
 import com.kvn.promptstore.secret.SecretService;
 import com.kvn.promptstore.tagging.Tagging;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.IntStream;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -286,6 +292,34 @@ public class PromptService {
     }
 
     private record Page(long total, List<PromptSummary> rows) {
+    }
+
+    /**
+     * Chats per local day of {@code month} that match the criteria (their dates, page and sort are ignored), plus the
+     * nearest days with matches before and after the month. A day starts at local midnight, as in the date filter.
+     */
+    public PromptCalendar calendar(SearchCriteria criteria, YearMonth month) {
+        ZoneId zone = ZoneId.systemDefault();
+        LocalDate first = month.atDay(1);
+        List<Instant> bounds = IntStream.rangeClosed(0, month.lengthOfMonth())
+                .mapToObj(d -> first.plusDays(d).atStartOfDay(zone).toInstant()).toList();
+        TextSearchSql.Parts parts = TextSearchSql.build(SearchTarget.PROMPTS, criteria, repository::tsQueryIsEmpty);
+        return readOnly.execute(status -> {
+            if (criteria.mode() == SearchMode.FUZZY) {
+                repository.useFuzzyThreshold();
+            }
+            Map<Integer, Long> counts = repository.countsBetween(parts, bounds);
+            List<PromptCalendar.Day> days = counts.entrySet().stream()
+                    .filter(e -> e.getKey() >= 1 && e.getKey() <= month.lengthOfMonth())
+                    .sorted(Map.Entry.comparingByKey())
+                    .map(e -> new PromptCalendar.Day(month.atDay(e.getKey()), e.getValue())).toList();
+            long total = days.stream().mapToLong(PromptCalendar.Day::count).sum();
+            LocalDate previous = repository.latestBefore(parts, bounds.getFirst())
+                    .map(at -> LocalDate.ofInstant(at, zone)).orElse(null);
+            LocalDate next = repository.earliestFrom(parts, bounds.getLast())
+                    .map(at -> LocalDate.ofInstant(at, zone)).orElse(null);
+            return new PromptCalendar(month.toString(), days, total, previous, next);
+        });
     }
 
     public Facets facets(Long workspaceId) {

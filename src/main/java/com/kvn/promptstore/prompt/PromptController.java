@@ -1,5 +1,7 @@
 package com.kvn.promptstore.prompt;
 
+import java.time.YearMonth;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -17,6 +19,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.kvn.promptstore.search.PageDto;
 import com.kvn.promptstore.search.PageResult;
 import com.kvn.promptstore.search.SearchCriteria;
+import com.kvn.promptstore.web.BadRequestException;
 
 @RestController
 @RequestMapping("/api/prompts")
@@ -109,10 +112,42 @@ class PromptController {
             @RequestParam(required = false) String from, @RequestParam(required = false) String to,
             @RequestParam(required = false) Integer page, @RequestParam(required = false) Integer size,
             @RequestParam(required = false) Boolean starred) {
-        List<String> allTags = tags == null ? tag : tag == null ? tags
-                : java.util.stream.Stream.concat(tags.stream(), tag.stream()).toList();
         return service.search(SearchCriteria.fromRequest(q, mode, scope != null ? scope : field, sort, workspaceId, model,
-                allTags, from, to, page, size, starred));
+                allTags(tags, tag), from, to, page, size, starred));
+    }
+
+    /**
+     * Chats per day of one month ({@code month}: yyyy-MM, default this month) for the calendar in the filters: the same
+     * search and filters as {@code /search} except {@code from}/{@code to}, which picking a day sets. Days are local
+     * days, as in the date filter; {@code previous}/{@code next} are the nearest days with chats outside the month.
+     */
+    @GetMapping("/calendar")
+    PromptCalendar calendar(@RequestParam(required = false) String month, @RequestParam(required = false) String q,
+            @RequestParam(required = false) String mode, @RequestParam(required = false) String scope,
+            @RequestParam(required = false) String field, @RequestParam(required = false) Long workspaceId,
+            @RequestParam(required = false) String model, @RequestParam(required = false) List<String> tags,
+            @RequestParam(required = false) List<String> tag, @RequestParam(required = false) Boolean starred) {
+        return service.calendar(SearchCriteria.fromRequest(q, mode, scope != null ? scope : field, null, workspaceId,
+                model, allTags(tags, tag), null, null, 0, 1, starred), month(month));
+    }
+
+    private static List<String> allTags(List<String> tags, List<String> tag) {
+        return tags == null ? tag : tag == null ? tags : java.util.stream.Stream.concat(tags.stream(), tag.stream()).toList();
+    }
+
+    private static YearMonth month(String value) {
+        if (value == null || value.isBlank()) {
+            return YearMonth.now();
+        }
+        try {
+            YearMonth month = YearMonth.parse(value.strip());
+            if (month.getYear() >= 1 && month.getYear() <= 9999) {
+                return month;
+            }
+        } catch (DateTimeParseException e) {
+            // explained below
+        }
+        throw new BadRequestException("Invalid month \"" + value + "\" (use yyyy-MM, for example 2026-12)");
     }
 
     @GetMapping("/facets")

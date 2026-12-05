@@ -294,6 +294,7 @@ const api = {
 
     searchPrompts: params => request('GET', `/api/prompts/search?${query(params)}`),
     promptFacets: workspaceId => request('GET', `/api/prompts/facets?${query({ workspaceId })}`),
+    promptCalendar: params => request('GET', `/api/prompts/calendar?${query(params)}`),
     getPrompt: id => request('GET', `/api/prompts/${id}`),
     relatedPrompts: id => request('GET', `/api/prompts/${id}/related?limit=5`),
     promptThread: id => request('GET', `/api/prompts/${id}/thread`),
@@ -536,6 +537,8 @@ const el = typeof document === 'undefined' ? {} : {
     model: $('#model-filter'), modelLabel: $('#model-label'), tagFilter: $('#tag-filter'), tagsLabel: $('#tags-label'),
     languageFilter: $('#language-filter'), languageLabel: $('#language-label'),
     from: $('#from-filter'), to: $('#to-filter'), clear: $('#clear-filters'),
+    calendar: $('#calendar'), calMonth: $('#cal-month'), calPrev: $('#cal-prev'), calNext: $('#cal-next'),
+    calGrid: $('#cal-grid'), calTotal: $('#cal-total'),
     starred: $('#starred-filter'), starredLabel: $('#starred-label'),
     stats: $('#result-stats'), bulk: $('#bulk-controls'), selectPage: $('#select-page'),
     deleteSelected: $('#delete-selected'), exportSelected: $('#export-selected'), results: $('#results'),
@@ -704,6 +707,7 @@ async function runSearch() {
         params.notebookId = state.notebookId;
     }
     writeUrl();
+    refreshCalendar();
     if (!state.result) {
         el.results.innerHTML = skeleton();
     }
@@ -1563,6 +1567,220 @@ function renderFacets() {
         }, { 'aria-pressed': state.tags.includes(tag) });
         return chip;
     }));
+}
+
+// ---------------------------------------------------------------- calendar (filters): chats per day of a month
+
+const LOCALE = typeof navigator === 'undefined' ? 'en-US' : navigator.language;
+/** The month on screen with its counts (for the search on screen), and the day that holds the keyboard focus. */
+const cal = { month: '', key: '', data: null, error: '', summary: '', focus: '', goto: '', seq: 0 };
+
+/**
+ * The month ('yyyy-MM') in weeks of seven: 'yyyy-MM-dd' for each day, null for the blanks before the 1st and after
+ * the last day. firstDay: 1 = Monday … 7 = Sunday, as Intl's week info counts.
+ */
+function calendarWeeks(month, firstDay = 1) {
+    const [year, m] = month.split('-').map(Number);
+    const days = new Date(Date.UTC(year, m, 0)).getUTCDate();
+    const weekday = new Date(Date.UTC(year, m - 1, 1)).getUTCDay() || 7;
+    const cells = Array((weekday - firstDay + 7) % 7).fill(null);
+    for (let d = 1; d <= days; d++) cells.push(`${month}-${String(d).padStart(2, '0')}`);
+    while (cells.length % 7) cells.push(null);
+    return Array.from({ length: cells.length / 7 }, (_, i) => cells.slice(i * 7, i * 7 + 7));
+}
+
+/** 1 = Monday … 7 = Sunday: where the week starts for a language (Monday when the browser can't say). */
+function firstDayOfWeek(locale) {
+    try {
+        const info = new Intl.Locale(locale);
+        return (info.getWeekInfo?.() ?? info.weekInfo)?.firstDay ?? 1;
+    } catch {
+        return 1;
+    }
+}
+
+/** Shade 0-4 for a day: relative to the busiest day, but a month of single chats is not painted dark. */
+function heatLevel(count, max) {
+    return count > 0 ? Math.min(4, Math.ceil(4 * count / Math.max(max, 4))) : 0;
+}
+
+/**
+ * The date filter after a pick ('yyyy-MM-dd' dates, compared as text): a click picks that one day, or clears it when
+ * it is the day already picked; Shift stretches the range to the day.
+ */
+function pickDates({ from, to }, day, extend) {
+    if (!extend || (!from && !to)) {
+        return from === day && to === day ? { from: '', to: '' } : { from: day, to: day };
+    }
+    const start = from || to;
+    const end = to || from;
+    return day < start ? { from: day, to: end } : { from: start, to: day };
+}
+
+function utcDay(date) {
+    const [y, m, d] = date.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d || 1));
+}
+
+function shiftDay(date, days) {
+    const day = utcDay(date);
+    day.setUTCDate(day.getUTCDate() + days);
+    return day.toISOString().slice(0, 10);
+}
+
+/** The same day some months on, or that month's last day when the month is shorter. */
+function shiftMonth(date, months) {
+    const [y, m, d] = date.split('-').map(Number);
+    const last = new Date(Date.UTC(y, m + months, 0)).getUTCDate();
+    return new Date(Date.UTC(y, m - 1 + months, Math.min(d, last))).toISOString().slice(0, 10);
+}
+
+function calendarDayLabel(date, count, locale) {
+    const day = new Intl.DateTimeFormat(locale, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+        timeZone: 'UTC' }).format(utcDay(date));
+    return `${day}: ${count ? plural(count, 'chat') : 'no chats'}`;
+}
+
+function monthTitle(month, locale) {
+    return new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(utcDay(month));
+}
+
+function calendarTotal(total, month, filtered, locale) {
+    const name = new Intl.DateTimeFormat(locale, { month: 'long', timeZone: 'UTC' }).format(utcDay(month));
+    const noun = filtered ? 'matching chat' : 'chat';
+    return total ? `${plural(total, noun)} in ${name}` : `No ${noun}s in ${name}`;
+}
+
+function localDay(date = new Date()) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Brings the calendar up to date with the search on screen. It counts again only when the search or the month changed
+ * (picking days changes neither); a new search opens the month of the date filter, else this month, or the month of
+ * its newest chats when this month has none.
+ */
+async function refreshCalendar(month) {
+    el.calendar.hidden = state.view !== 'prompts';
+    if (el.calendar.hidden) return;
+    const params = { q: state.q, mode: state.mode, scope: state.scope, workspaceId: state.workspaceId,
+        model: state.model, tags: state.tags, starred: state.starred || undefined };
+    const key = JSON.stringify(params);
+    const newSearch = key !== cal.key;
+    const dated = (state.from || state.to).slice(0, 7);
+    let target = month || cal.goto || (newSearch ? dated || localDay().slice(0, 7) : cal.month);
+    cal.goto = '';
+    if (!newSearch && target === cal.month && (cal.data || cal.error)) {
+        renderCalendar();
+        return;
+    }
+    const seq = ++cal.seq;
+    let data = null;
+    let error = '';
+    try {
+        data = await api.promptCalendar({ ...params, month: target });
+        if (newSearch && !month && !dated && data.total === 0 && data.previous) {
+            target = data.previous.slice(0, 7);
+            data = await api.promptCalendar({ ...params, month: target });
+        }
+    } catch {
+        error = 'The days can’t be counted for this search.';
+    }
+    if (seq !== cal.seq) return;
+    Object.assign(cal, { key, month: target, data, error });
+    renderCalendar();
+}
+
+function renderCalendar() {
+    const { month, data } = cal;
+    if (!month || el.calendar.hidden) return;
+    const focused = document.activeElement;
+    const onDay = el.calGrid.contains(focused); // checked before the redraw replaces the focused day
+    const counts = new Map((data?.days ?? []).map(d => [d.date, d.count]));
+    const max = Math.max(0, ...counts.values());
+    const today = localDay();
+    cal.focus = [cal.focus, state.from, state.to, today, data?.days?.[0]?.date, `${month}-01`]
+        .find(d => Boolean(d) && d.startsWith(`${month}-`));
+    const picked = d => Boolean(state.from || state.to) && (!state.from || d >= state.from) && (!state.to || d <= state.to);
+    const filtered = Boolean(state.q.trim() || state.model || state.tags.length || state.starred);
+
+    el.calMonth.textContent = monthTitle(month, LOCALE);
+    for (const [btn, day, word] of [[el.calPrev, data?.previous, 'Earlier'], [el.calNext, data?.next, 'Later']]) {
+        btn.disabled = !day;
+        const label = day ? `${word} chats: ${monthTitle(day.slice(0, 7), LOCALE)}` : `No ${word.toLowerCase()} chats`;
+        btn.title = label;
+        btn.setAttribute('aria-label', label);
+    }
+    cal.summary = cal.error || (data ? calendarTotal(data.total, month, filtered, LOCALE) : '');
+    el.calTotal.textContent = cal.summary;
+
+    const first = firstDayOfWeek(LOCALE);
+    const weekday = style => new Intl.DateTimeFormat(LOCALE, { weekday: style, timeZone: 'UTC' });
+    const head = Array.from({ length: 7 }, (_, i) => utcDay(`2024-01-0${(first - 1 + i) % 7 + 1}`)) // 1 Jan 2024: Monday
+        .map(d => `<th scope="col" abbr="${escapeHtml(weekday('long').format(d))}">${escapeHtml(weekday('short').format(d))}</th>`);
+    const rows = calendarWeeks(month, first).map(week => `<tr>${week.map(date => {
+        if (!date) return '<td></td>';
+        const count = counts.get(date) ?? 0;
+        const label = escapeHtml(calendarDayLabel(date, count, LOCALE));
+        return `<td role="gridcell" class="cal-day l${heatLevel(count, max)}${picked(date) ? ' picked' : ''}"`
+            + ` data-date="${date}" data-count="${count}" tabindex="${date === cal.focus ? 0 : -1}"`
+            + ` aria-selected="${picked(date)}"${date === today ? ' aria-current="date"' : ''} aria-label="${label}">`
+            + `${Number(date.slice(8))}</td>`;
+    }).join('')}</tr>`);
+    el.calGrid.innerHTML = `<thead><tr>${head.join('')}</tr></thead><tbody>${rows.join('')}</tbody>`;
+    // keep the keyboard where it was: on the day after a redraw, or on the days when a month button just went grey
+    if (onDay || focused?.disabled && (focused === el.calPrev || focused === el.calNext)) {
+        el.calGrid.querySelector('[tabindex="0"]')?.focus();
+    }
+}
+
+/** The line under the calendar names the day under the pointer or the keyboard, else the month's total. */
+function showCalendarDay(cell) {
+    el.calTotal.textContent = cell ? calendarDayLabel(cell.dataset.date, Number(cell.dataset.count), LOCALE)
+        : cal.summary ?? '';
+}
+
+function pickDay(date, extend) {
+    Object.assign(state, pickDates(state, date, extend));
+    cal.focus = date;
+    syncControls();
+    search();
+}
+
+/** Arrow keys move by a day or a week, Home/End to the ends of the week, Page Up/Down by a month; Enter picks. */
+function onCalendarKey(e) {
+    const cell = e.target.closest('.cal-day');
+    if (!cell) return;
+    const date = cell.dataset.date;
+    const steps = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+    let target;
+    if (e.key in steps) {
+        target = shiftDay(date, steps[e.key]);
+    } else if (e.key === 'PageUp' || e.key === 'PageDown') {
+        target = shiftMonth(date, e.key === 'PageUp' ? -1 : 1);
+    } else if (e.key === 'Home' || e.key === 'End') {
+        const week = [...cell.parentElement.querySelectorAll('.cal-day')];
+        target = (e.key === 'Home' ? week[0] : week.at(-1)).dataset.date;
+    } else if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        pickDay(date, e.shiftKey);
+        return;
+    } else {
+        return;
+    }
+    e.preventDefault();
+    cal.focus = target;
+    if (target.startsWith(`${cal.month}-`)) {
+        renderCalendar();
+    } else {
+        refreshCalendar(target.slice(0, 7));
+    }
+}
+
+function jumpCalendar(day) {
+    if (!day) return;
+    cal.focus = day;
+    refreshCalendar(day.slice(0, 7));
 }
 
 // ---------------------------------------------------------------- results
@@ -3186,9 +3404,23 @@ function bind() {
         [el.from, 'from'], [el.to, 'to']]) {
         control.addEventListener('change', () => {
             state[key] = control.value;
+            if ((key === 'from' || key === 'to') && control.value) cal.goto = control.value.slice(0, 7);
             search();
         });
     }
+    el.calGrid.addEventListener('click', e => {
+        const cell = e.target.closest('.cal-day');
+        if (cell) pickDay(cell.dataset.date, e.shiftKey);
+    });
+    el.calGrid.addEventListener('keydown', onCalendarKey);
+    el.calGrid.addEventListener('mouseover', e => showCalendarDay(e.target.closest('.cal-day')));
+    el.calGrid.addEventListener('focusin', e => showCalendarDay(e.target.closest('.cal-day')));
+    el.calGrid.addEventListener('mouseleave', () => showCalendarDay(el.calGrid.querySelector('.cal-day:focus')));
+    el.calGrid.addEventListener('focusout', e => {
+        if (!el.calGrid.contains(e.relatedTarget)) showCalendarDay(null);
+    });
+    el.calPrev.addEventListener('click', () => jumpCalendar(cal.data?.previous));
+    el.calNext.addEventListener('click', () => jumpCalendar(cal.data?.next));
     el.clear.addEventListener('click', () => {
         Object.assign(state, { model: '', tags: [], from: '', to: '', starred: false, language: '' });
         syncControls();
@@ -3338,8 +3570,9 @@ if (typeof document !== 'undefined') {
 }
 
 // Pure helpers for scripts/test-markdown.js (the browser ignores these exports).
-export { backupTotal, buildPrintDocument, codePattern, codeStats, defaultSearchName, defaultTemplateName,
-    describeSchedule, describeSearch, escapeHtml, fillTemplate, formatBytes, handoffSize, handoffText,
-    highlightPattern, importSummary, languageName, markdown, nothingBackedUpHtml, plural, relatedItemHtml, restoreLineEndings,
-    savedSearchState, searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shortenAnswer,
+export { backupTotal, buildPrintDocument, calendarDayLabel, calendarTotal, calendarWeeks, codePattern, codeStats,
+    defaultSearchName, defaultTemplateName, describeSchedule, describeSearch, escapeHtml, fillTemplate, firstDayOfWeek,
+    formatBytes, handoffSize, handoffText, heatLevel, highlightPattern, importSummary, languageName, markdown,
+    monthTitle, nothingBackedUpHtml, pickDates, plural, relatedItemHtml, restoreLineEndings, savedSearchState,
+    searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,
     sidebarTarget, snippetHtml, templateFields, threadNav, tokenEstimate };

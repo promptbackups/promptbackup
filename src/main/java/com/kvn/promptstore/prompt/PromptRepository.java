@@ -3,7 +3,9 @@ package com.kvn.promptstore.prompt;
 import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -299,6 +301,48 @@ class PromptRepository {
         try {
             return jdbc.sql("select count(*) from prompt_entry p where " + parts.where())
                     .params(parts.params()).query(Long.class).single();
+        } catch (DataAccessException e) {
+            throw TextSearchSql.translate(e);
+        }
+    }
+
+    /**
+     * Matches per bucket: bucket {@code i} (1-based) holds {@code bounds[i-1] <= created_at < bounds[i]}. The bounds
+     * come from Java so that they are the same instants the date filter uses (local midnights, also across DST).
+     */
+    Map<Integer, Long> countsBetween(TextSearchSql.Parts parts, List<Instant> bounds) {
+        TextSearchSql.Parts within = parts
+                .and("p.created_at >= :calFrom", "calFrom", bounds.getFirst().atOffset(ZoneOffset.UTC))
+                .and("p.created_at < :calTo", "calTo", bounds.getLast().atOffset(ZoneOffset.UTC));
+        Map<String, Object> params = new HashMap<>(within.params());
+        params.put("calBounds", bounds.stream().map(Instant::toString).toArray(String[]::new));
+        Map<Integer, Long> counts = new HashMap<>();
+        try {
+            jdbc.sql("select width_bucket(p.created_at, cast(:calBounds as timestamptz[])) as bucket, count(*) as n"
+                    + " from prompt_entry p where " + within.where() + " group by bucket")
+                    .params(params).query(rs -> {
+                        counts.put(rs.getInt("bucket"), rs.getLong("n"));
+                    });
+        } catch (DataAccessException e) {
+            throw TextSearchSql.translate(e);
+        }
+        return counts;
+    }
+
+    /** When the newest match before {@code before} was saved, if there is one. */
+    Optional<Instant> latestBefore(TextSearchSql.Parts parts, Instant before) {
+        return edge("max", parts.and("p.created_at < :calEdge", "calEdge", before.atOffset(ZoneOffset.UTC)));
+    }
+
+    /** When the oldest match at or after {@code from} was saved, if there is one. */
+    Optional<Instant> earliestFrom(TextSearchSql.Parts parts, Instant from) {
+        return edge("min", parts.and("p.created_at >= :calEdge", "calEdge", from.atOffset(ZoneOffset.UTC)));
+    }
+
+    private Optional<Instant> edge(String function, TextSearchSql.Parts parts) {
+        try {
+            return jdbc.sql("select " + function + "(p.created_at) from prompt_entry p where " + parts.where())
+                    .params(parts.params()).query(OffsetDateTime.class).optional().map(OffsetDateTime::toInstant);
         } catch (DataAccessException e) {
             throw TextSearchSql.translate(e);
         }
