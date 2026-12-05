@@ -289,8 +289,18 @@
                 <summary>Windows shows a warning when I open the setup</summary>
                 <p>PromptBackup is new and its setup isn't code-signed yet, so Windows may say "Windows protected your
                     PC". Check the download as shown below, then choose <strong>More info</strong> and
-                    <strong>Run anyway</strong>. If Smart App Control is turned on, Windows blocks setups that aren't
-                    signed.</p>
+                    <strong>Run anyway</strong>.</p>
+            </details>
+            <details>
+                <summary>The setup stops with "An Application Control policy has blocked this file"</summary>
+                <p>That's Smart App Control, a Windows 11 security feature. It blocks programs that aren't code-signed
+                    and that Microsoft doesn't know yet, and PromptBackup's setup isn't signed yet. The full message
+                    starts with "Unable to execute file in the temporary directory".</p>
+                <p>Smart App Control can't make an exception for one app. You can wait for the signed setup we're
+                    working on, or turn Smart App Control off in <strong>Windows Security → App &amp; browser control →
+                    Smart App Control settings</strong> and run the setup again; an up-to-date Windows 11 lets you turn
+                    it back on later. You can also run PromptBackup in <a href="/docker">Docker</a>. On a work
+                    computer the block may come from your company's own policy: ask your IT department.</p>
             </details>
             <details>
                 <summary>How do I check the download?</summary>
