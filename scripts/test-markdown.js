@@ -6,6 +6,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const STATIC = resolve(here, '../src/main/resources/static');
@@ -299,13 +300,13 @@ test('export: empty list is rejected', () => {
     assert.throws(() => buildPrintDocument([], { renderMarkdown: fakeMarkdown }));
 });
 
-// ---------------------------------------------------------------- page structure (spec: three files, no libraries)
-test('index.html loads only styles.css, markdown.js and app.js', () => {
+// ---------------------------------------------------------------- page structure (spec: our own files, no libraries)
+test('index.html loads only styles.css, theme.js (the theme, before the page is drawn), markdown.js and app.js', () => {
     const html = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
     const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map(m => m[1]);
     const styles = [...html.matchAll(/<link\b[^>]*>/g)].map(m => m[0]).filter(tag => /rel="stylesheet"/.test(tag))
         .map(tag => /href="([^"]+)"/.exec(tag)[1]);
-    assert.deepEqual(scripts, ['/markdown.js', '/app.js']);
+    assert.deepEqual(scripts, ['/theme.js', '/markdown.js', '/app.js']);
     assert.deepEqual(styles, ['/styles.css']);
     assert.ok(!/<style\b|webjars/i.test(html), 'no inline styles or library files');
 });
@@ -1799,7 +1800,7 @@ test('Quick actions: the places carry the sidebar\u2019s icons', () => {
     assert.deepEqual(icons, { Conversations: 'conversation', Starred: 'star', Code: 'code', Highlights: 'highlight',
         'Your 2026': 'year',
         'Keys and passwords': 'key', 'Recently deleted': 'trash', 'Notes in shop-api': 'folder',
-        'Kafka retries': 'search', 'Code review': 'template' });
+        'Kafka retries': 'search', 'Code review': 'template', 'Dark theme': 'moon' });
     assert.ok(all.every(e => typeof e.icon === 'string'));
 });
 
@@ -2135,6 +2136,157 @@ test('Reading on one page: R in an open chat, N and P while reading', () => {
     assert.ok(reading.keys.some(k => k.keys.join() === 'N,P'), JSON.stringify(reading));
     assert.ok(reading.keys.some(k => k.keys.includes('/')), JSON.stringify(reading));
     assert.equal(actionName({ text: 'Read on one page', keys: 'R' }), 'Read the whole conversation on one page');
+});
+
+// ---------------------------------------------------------------- the dark theme
+
+const STYLES = readFileSync(resolve(STATIC, 'styles.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+
+/** The custom properties the first rule with exactly this selector sets: {'--name': 'value'}. */
+function cssVars(selector) {
+    const at = STYLES.indexOf(`${selector} {`);
+    assert.ok(at >= 0, `no rule ${selector}`);
+    const body = STYLES.slice(STYLES.indexOf('{', at) + 1, STYLES.indexOf('}', at));
+    return Object.fromEntries([...body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map(m => [m[1], m[2].trim()]));
+}
+
+/** A theme's colour of a custom property, var() followed: the light rule's, or the dark rule's over it. */
+function themeColours(dark) {
+    const vars = { ...cssVars(':root'), ...(dark ? cssVars(':root[data-theme="dark"]') : {}) };
+    const colour = (name, seen = []) => {
+        assert.ok(vars[name] !== undefined, `${name} is not set`);
+        assert.ok(!seen.includes(name), `${name} refers to itself`);
+        const ref = /^var\((--[\w-]+)\)$/.exec(vars[name]);
+        return ref ? colour(ref[1], [...seen, name]) : vars[name];
+    };
+    return name => colour(name);
+}
+
+/** WCAG 2 contrast of two #rgb or #rrggbb colours. */
+function contrast(a, b) {
+    const luminance = hex => {
+        const h = hex.length === 4 ? hex.slice(1).replace(/./g, c => c + c) : hex.slice(1);
+        const [r, g, bl] = [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255)
+            .map(c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+        return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+    };
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+}
+
+test('Dark theme: the computer\'s theme until another is picked, kept only while it differs from the computer\'s', () => {
+    const { themeFor, nextThemeChoice, THEME_KEY } = render;
+    assert.equal(THEME_KEY, 'promptbackup.theme');
+    assert.equal(themeFor(null, false), 'light');
+    assert.equal(themeFor(null, true), 'dark');
+    assert.equal(themeFor('dark', false), 'dark');
+    assert.equal(themeFor('light', true), 'light');
+    assert.equal(themeFor('sepia', true), 'dark'); // anything else stored: the computer's
+    assert.equal(themeFor('sepia', false), 'light');
+    // the switch shows the other theme; it is remembered only when it is not the computer's anyway
+    assert.equal(nextThemeChoice('light', false), 'dark');
+    assert.equal(nextThemeChoice('dark', false), null);
+    assert.equal(nextThemeChoice('dark', true), 'light');
+    assert.equal(nextThemeChoice('light', true), null);
+});
+
+test('Dark theme: theme.js picks the same theme as the app, before anything is drawn', () => {
+    const { themeFor, THEME_KEY } = render;
+    const code = readFileSync(resolve(STATIC, 'theme.js'), 'utf8');
+    for (const stored of [null, 'dark', 'light', 'sepia', 'storage off']) {
+        for (const systemDark of [false, true]) {
+            const root = { dataset: {} };
+            vm.runInNewContext(code, {
+                document: { documentElement: root },
+                localStorage: { getItem: key => {
+                    if (stored === 'storage off') throw new Error('The storage is switched off');
+                    return key === THEME_KEY ? stored : null;
+                } },
+                matchMedia: query => ({ matches: systemDark && query === '(prefers-color-scheme: dark)' }),
+            });
+            assert.equal(root.dataset.theme, themeFor(stored === 'storage off' ? null : stored, systemDark),
+                `${stored}, computer ${systemDark ? 'dark' : 'light'}`);
+        }
+    }
+});
+
+test('Dark theme: the page runs theme.js before its styles, and the top bar has the switch', () => {
+    const html = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    const head = html.slice(0, html.indexOf('</head>'));
+    const script = head.indexOf('<script src="/theme.js"></script>'); // no defer, async or module: it runs at once
+    assert.ok(script > 0 && script < head.indexOf('<link rel="stylesheet"'), 'theme.js comes before the stylesheet');
+    const button = /<button[^>]*id="theme-btn"[^>]*>/.exec(html)?.[0];
+    assert.ok(button, 'the switch in the top bar');
+    assert.match(button, /aria-pressed="false"/);
+    assert.match(button, /aria-label="Dark theme"/);
+    assert.match(button, /title="Dark theme"/); // the same words: a screen reader hears them once
+});
+
+test('Dark theme: every colour of the light theme has a dark one, for the screen only', () => {
+    const light = cssVars(':root');
+    const dark = cssVars(':root[data-theme="dark"]');
+    const literal = value => /^#[0-9a-f]{3,8}$/i.test(value) || /^rgba?\(/.test(value) || /^\d+, *\d+, *\d+$/.test(value);
+    assert.deepEqual(Object.keys(light).filter(name => literal(light[name]) && !(name in dark)), []);
+    // native parts (scroll bars, date pickers, checkboxes) turn dark too; a printed page keeps the light colours
+    assert.match(STYLES, /@media screen\s*\{\s*:root\[data-theme="dark"\]\s*\{[^}]*color-scheme:\s*dark;/);
+    // the page's colour is never the colour of words: words on a teal fill are --on-fill, white in both themes
+    assert.deepEqual(STYLES.match(/(?:^|[\s;{])(?:color|outline)\s*:[^;]*var\(--white\)/g), null);
+});
+
+test('Dark theme: words, lines and focus rings stand out as much as WCAG AA asks', () => {
+    const BOTH = [
+        ['--text', '--white', 4.5], ['--text', '--teal-50', 4.5], ['--text', '--teal-100', 4.5],
+        ['--text', '--teal-200', 4.5], ['--teal-700', '--white', 4.5], ['--teal-700', '--teal-50', 4.5],
+        ['--teal-700', '--teal-100', 4.5], ['--teal-800', '--white', 4.5], ['--teal-800', '--teal-50', 4.5],
+        ['--teal-800', '--teal-100', 4.5], ['--danger', '--white', 4.5], ['--danger', '--danger-soft', 4.5],
+        ['--warn-text', '--white', 4.5], ['--warn-text', '--warn-soft', 4.5], ['--banner-text', '--banner', 4.5],
+        ['--text', '--hl', 4.5], ['--text', '--hl-soft', 4.5], ['--text', '--diff', 4.5],
+        ['--diff-edge', '--white', 3], ['--star-edge', '--white', 3], ['--teal-500', '--white', 3],
+        ['--teal-500', '--teal-50', 3], ['--on-fill', '--fill-strong', 4.5], ['--on-fill', '--fill-stronger', 4.5],
+        ['--on-fill', '--pop', 4.5], ['--hl-pen', '--pop', 3], ['--heat-text-1', '--heat-1', 4.5],
+        ['--heat-text-2', '--heat-2', 4.5], ['--heat-text-3', '--heat-3', 4.5], ['--heat-text-4', '--heat-4', 4.5],
+    ];
+    // the light theme's original palette is softer here (muted words 3.9:1, white on teal-500/600 3.7-4.3:1, a pale
+    // focus ring); the dark theme meets AA from the start
+    const DARK_ONLY = [
+        ['--muted', '--white', 4.5], ['--muted', '--teal-50', 4.5], ['--on-fill', '--bar', 4.5],
+        ['--on-fill', '--fill', 4.5], ['--on-fill', '--fill-hover', 4.5], ['--on-fill', '--fill-active', 4.5],
+        ['--ring', '--white', 3], ['--ring', '--teal-50', 3], ['--bar-ring', '--bar', 3],
+    ];
+    for (const [dark, pairs] of [[false, BOTH], [true, [...BOTH, ...DARK_ONLY]]]) {
+        const colour = themeColours(dark);
+        const low = pairs.map(([fore, back, least]) => ({ fore, back, least, ratio: contrast(colour(fore), colour(back)) }))
+            .filter(p => p.ratio < p.least).map(p => `${p.fore} on ${p.back}: ${p.ratio.toFixed(2)}:1`);
+        assert.deepEqual(low, [], dark ? 'the dark theme' : 'the light theme');
+    }
+});
+
+test('Dark theme: the light theme keeps the colours of its design, now by role', () => {
+    const colour = themeColours(false);
+    const roles = ['--bar', '--bar-ring', '--fill', '--fill-hover', '--fill-active', '--fill-strong', '--fill-stronger',
+        '--pop', '--hl-pen', '--ring', '--on-fill', '--heat-1', '--heat-2', '--heat-3', '--heat-4', '--heat-text-1',
+        '--heat-text-3'];
+    assert.deepEqual(Object.fromEntries(roles.map(role => [role, colour(role)])), {
+        '--bar': '#00897b', '--bar-ring': '#80cbc4', '--fill': '#009688', '--fill-hover': '#00897b',
+        '--fill-active': '#00897b', '--fill-strong': '#00796b', '--fill-stronger': '#00695c', '--pop': '#004d40',
+        '--hl-pen': '#ffe8a3', '--ring': '#e0f2f1', '--on-fill': '#ffffff', '--heat-1': '#b2dfdb',
+        '--heat-2': '#80cbc4', '--heat-3': '#00796b', '--heat-4': '#004d40', '--heat-text-1': '#004d40',
+        '--heat-text-3': '#ffffff',
+    });
+});
+
+test('Dark theme: Quick actions switches to the other theme', () => {
+    const { finderEntries } = render;
+    const screen = { view: 'prompts', starred: false, filtersOn: false, year: 2026, today: '2026-12-07', chats: 3,
+        secrets: 0, trash: 0, workspaces: [], savedSearches: [], templates: [], sources: [], models: [], tags: [],
+        windowTitle: '', windowActions: [], theme: 'light' };
+    const look = list => list.filter(e => e.group === 'Appearance');
+    const [toDark] = look(finderEntries(screen));
+    assert.equal(toDark.label, 'Dark theme');
+    assert.deepEqual(toDark.action, { theme: 'switch' });
+    assert.match(toDark.words, /dark mode/);
+    assert.match(toDark.words, /night/);
+    assert.deepEqual(look(finderEntries({ ...screen, theme: 'dark' })).map(e => e.label), ['Light theme']);
 });
 
 console.log(`\n${passed} passed`);

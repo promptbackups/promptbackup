@@ -215,6 +215,10 @@ const ICONS = {
     shrink: '<svg class="icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M9 4v5H4M20 9h-5V4'
         + 'M15 20v-5h5M4 15h5v5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" '
         + 'stroke-linejoin="round"/></svg>',
+    // the dark theme's switch: a crescent moon (filled while the dark theme is on)
+    moon: '<svg class="icon moon-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">'
+        + '<path d="M20 14.5A8 8 0 1 1 9.5 4a7.5 7.5 0 0 0 10.5 10.5Z" fill="none" stroke="currentColor" '
+        + 'stroke-width="2.2" stroke-linejoin="round"/></svg>',
 };
 
 /** How the code library names languages (the server keeps one lower-case id per language). */
@@ -826,6 +830,7 @@ const el = typeof document === 'undefined' ? {} : {
     sideFooter: $('#side-footer'),
     finder: $('#finder'), finderQ: $('#finder-q'), finderList: $('#finder-list'), finderStatus: $('#finder-status'),
     finderBtn: $('#finder-btn'),
+    themeBtn: $('#theme-btn'),
 };
 
 // ---------------------------------------------------------------- utilities
@@ -6898,6 +6903,78 @@ function placeIcons() {
     el.sideFooter.append(button('Backup & restore', 'text-btn', () => openBackupDialog()), feedback);
 }
 
+// ---------------------------------------------------------------- the light and the dark theme
+
+/** Where the theme picked with the top bar's moon is kept on this PC (theme.js reads it before the page is drawn). */
+const THEME_KEY = 'promptbackup.theme';
+const DARK_QUERY = '(prefers-color-scheme: dark)';
+/** The colour a browser may paint around the page, per theme: the top bar's. */
+const THEME_COLOURS = { light: '#00796b', dark: '#0b3f39' };
+
+/** The theme to show: the one picked here, else the computer's (anything else stored counts as nothing picked). */
+function themeFor(choice, systemDark) {
+    if (choice === 'dark' || choice === 'light') return choice;
+    return systemDark ? 'dark' : 'light';
+}
+
+/**
+ * What the moon keeps when pressed with {@code shown} on screen: the other theme, or nothing (null) when the other
+ * theme is the computer's anyway, so the page follows the computer again from then on.
+ */
+function nextThemeChoice(shown, systemDark) {
+    const other = shown === 'dark' ? 'light' : 'dark';
+    return other === (systemDark ? 'dark' : 'light') ? null : other;
+}
+
+/** The theme picked here; also kept in memory, for a browser whose storage is switched off. */
+let themeChoice = null;
+
+function systemDark() {
+    return typeof matchMedia === 'function' && matchMedia(DARK_QUERY).matches;
+}
+
+function storedTheme() {
+    try {
+        return localStorage.getItem(THEME_KEY);
+    } catch {
+        return null; // storage switched off: the computer's theme
+    }
+}
+
+/** Shows the picked theme, else the computer's, with the moon pressed while it is dark. */
+function applyTheme() {
+    const theme = themeFor(themeChoice, systemDark());
+    document.documentElement.dataset.theme = theme;
+    el.themeBtn.setAttribute('aria-pressed', String(theme === 'dark'));
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLOURS[theme]);
+}
+
+/** The moon (and Quick actions): the other theme, kept while it differs from the computer's. */
+function switchTheme() {
+    themeChoice = nextThemeChoice(document.documentElement.dataset.theme, systemDark());
+    try {
+        if (themeChoice) localStorage.setItem(THEME_KEY, themeChoice);
+        else localStorage.removeItem(THEME_KEY);
+    } catch {
+        // storage switched off: the theme lasts until the page is loaded again
+    }
+    applyTheme();
+}
+
+/** The moon in the top bar; the page also follows the computer's theme, and a switch made in another tab. */
+function bindTheme() {
+    themeChoice = storedTheme();
+    el.themeBtn.innerHTML = ICONS.moon;
+    el.themeBtn.addEventListener('click', switchTheme);
+    if (typeof matchMedia === 'function') matchMedia(DARK_QUERY).addEventListener('change', applyTheme);
+    window.addEventListener('storage', e => {
+        if (e.key !== THEME_KEY && e.key !== null) return;
+        themeChoice = storedTheme();
+        applyTheme();
+    });
+    applyTheme();
+}
+
 // ---------------------------------------------------------------- Quick actions (Ctrl+K) and keyboard shortcuts
 
 /** Every key the app answers to, for the "Keyboard shortcuts" sheet (aria-keyshortcuts names; a test keeps it whole). */
@@ -7157,6 +7234,8 @@ function finderEntries(s) {
     add('Backup and import', 'Import a ChatGPT or Claude export', { open: 'import-chats' },
         { words: 'zip json conversations file' });
     add('Backup and import', 'Import from Claude Code', { open: 'claude-code' }, { words: 'sessions jsonl folder' });
+    add('Appearance', s.theme === 'dark' ? 'Light theme' : 'Dark theme', { theme: 'switch' },
+        { words: 'dark mode light mode night day theme colours colors look', icon: 'moon' });
     add('Help', 'Keyboard shortcuts', { open: 'shortcuts' }, { keys: '?', words: 'keys keyboard hotkeys help' });
     return entries;
 }
@@ -7219,6 +7298,7 @@ function finderSnapshot() {
         sources: state.facets.sources ?? [], models: state.facets.models ?? [], tags: state.facets.tags ?? [],
         windowTitle: el.modal.open ? el.modalTitle.textContent : '',
         windowActions: actions.filter(a => a.name && a.name !== 'Close' && a.name !== 'Cancel'),
+        theme: document.documentElement.dataset.theme,
     };
 }
 
@@ -7347,6 +7427,11 @@ function finderAction(a) {
     const creates = { chat: () => openPromptForm(), note: () => openNoteForm(), workspace: () => openWorkspaceForm(),
         template: () => openTemplateForm() };
     if (a.create) return creates[a.create]?.();
+    if (a.theme) {
+        // typed, not clicked: say what changed (a screen reader does not see it)
+        switchTheme();
+        return toast(document.documentElement.dataset.theme === 'dark' ? 'Dark theme on' : 'Light theme on');
+    }
     if (a.search !== undefined) {
         state.q = a.search;
         syncControls();
@@ -7833,6 +7918,7 @@ async function checkHealth() {
 }
 
 if (typeof document !== 'undefined') {
+    bindTheme();
     readUrl();
     placeIcons();
     syncControls();
@@ -7863,4 +7949,5 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     conversationLineHtml, renamedMessage, threadPlaceHtml,
     conversationCardHtml, conversationSpan, conversationStats, conversationsEmptyHtml, cardButtonSelector,
     dayStarts, readerCurrent, readerCutLine, readerDayKey, readerFilter, readerMeta, readerOutlineHtml, readerShown,
-    readerTitle, readerTurnHtml };
+    readerTitle, readerTurnHtml,
+    nextThemeChoice, themeFor, THEME_KEY };

@@ -68,6 +68,9 @@ privately ([SECURITY.md](SECURITY.md)).
   `P` for the next and the one before; the box over it (`/`) keeps the questions that have the words typed; a long
   conversation comes in parts as you read on (**Show earlier questions** for the ones before); **Open chat** on any
   question for everything else,
+  **Dark theme** (follows the computer's light or dark setting; the moon at the right of the top bar, or Quick
+  actions, switches to the other one, kept on this PC until switched back; the same teal, with words, lines and focus
+  rings as clear as WCAG AA asks; printing stays light),
   notebooks, save-to-notes,
   **Export** from any prompt/note dialog (an answer's whole conversation, or the answer alone) or **Export selected**
   for several items: a **Markdown file** (.md) for Obsidian, Notion or any editor — YAML properties (title, dates,

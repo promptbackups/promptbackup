@@ -41,6 +41,35 @@
     --hl-soft: #fff7dc;   /* a highlighted passage quoted in the Highlights list */
     --diff: #ffdcd0;      /* words only one of two compared answers has: soft coral behind teal-900 text (7.7:1), */
     --diff-edge: #c4502b; /* underlined in a darker coral that keeps 4.5:1 against white (seen without the colour) */
+    /* roles the dark theme gives colours of their own (here the light theme's, as they always were) */
+    --on-fill: #ffffff;              /* words and icons on the teal fills below */
+    --bar: var(--teal-600);          /* the top bar and the popups' title bars */
+    --bar-ring: var(--teal-300);     /* focus around a field or button on the top bar */
+    --fill: var(--teal-500);         /* primary buttons, picked chips, + Add */
+    --fill-hover: var(--teal-600);
+    --fill-active: var(--teal-600);  /* the sidebar's current entry, messages at the bottom right */
+    --fill-strong: var(--teal-700);  /* Quick actions, language badges, + Add under the pointer */
+    --fill-stronger: var(--teal-800);
+    --pop: var(--teal-900);          /* the highlight bar, error messages */
+    --hl-pen: var(--hl);             /* the highlighter on that bar */
+    --ring: var(--teal-100);         /* focus around fields and buttons */
+    --heat-1: var(--teal-200);       /* the calendar's days, from a few chats to many, */
+    --heat-2: var(--teal-300);
+    --heat-3: var(--teal-700);
+    --heat-4: var(--teal-900);
+    --heat-text-1: var(--text);      /* and their numbers */
+    --heat-text-2: var(--text);
+    --heat-text-3: #ffffff;
+    --heat-text-4: #ffffff;
+    --danger-soft: #ffebee;          /* behind Delete under the pointer */
+    --warn-soft: #fdf0d5;            /* behind the counts and finds of keys and passwords */
+    --banner: #fff8e1;               /* the "Not connected" line */
+    --banner-text: #8d6e00;
+    --banner-edge: #ffe082;
+    --trash-edge: #9fb8b5;           /* a deleted chat's card */
+    --shade: 0, 77, 64;              /* shadows: rgba(var(--shade), alpha) */
+    --backdrop: rgba(0, 77, 64, .35); /* behind a popup */
+    --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23004d40' stroke-width='1.4'/%3E%3C/svg%3E");
     /* spec stack; Inter (served by the app) stands in for San Francisco where -apple-system does not exist */
     --font: -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", Roboto, sans-serif;
     --mono: ui-monospace, Menlo, Consolas, monospace;
@@ -74,13 +103,13 @@ input, select, textarea, .field, .form-field {
 input:not([type=checkbox]), select, .field, .form-field { padding: 7px 9px; }
 input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible, .side-item:focus-visible {
     outline: none;
-    box-shadow: 0 0 0 3px var(--teal-100);
+    box-shadow: 0 0 0 3px var(--ring);
 }
 input[type=checkbox] { accent-color: var(--teal-500); margin: 0; }
 select {
     appearance: none;
     padding-right: 26px;
-    background: var(--white) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23004d40' stroke-width='1.4'/%3E%3C/svg%3E") no-repeat right 9px center;
+    background: var(--white) var(--select-arrow) no-repeat right 9px center;
     cursor: pointer;
 }
 .btn {
@@ -101,11 +130,11 @@ select {
 }
 .btn:hover:not(:disabled) { background: var(--teal-50); }
 .btn-sm { padding: 4px 9px; font-size: 13px; }
-.btn-primary { background: var(--teal-500); border-color: var(--teal-500); color: var(--white); }
-.btn-primary:hover:not(:disabled) { background: var(--teal-600); }
+.btn-primary { background: var(--fill); border-color: var(--fill); color: var(--on-fill); }
+.btn-primary:hover:not(:disabled) { background: var(--fill-hover); }
 .btn-outline { font-weight: 500; }
 .btn-danger { color: var(--danger); font-weight: 500; }
-.btn-danger:hover:not(:disabled) { background: #ffebee; }
+.btn-danger:hover:not(:disabled) { background: var(--danger-soft); }
 .btn:disabled { opacity: .55; cursor: default; }
 .icon-btn {
     display: inline-flex;
@@ -151,14 +180,14 @@ select {
     gap: 14px;
     min-height: 58px;
     padding: 12px 18px;
-    background: var(--teal-600);
-    color: var(--white);
-    box-shadow: 0 2px 8px rgba(0, 77, 64, .3);
+    background: var(--bar);
+    color: var(--on-fill);
+    box-shadow: 0 2px 8px rgba(var(--shade), .3);
 }
 .topbar input:focus, .topbar select:focus, .topbar button:focus-visible, .topbar a:focus-visible {
-    box-shadow: 0 0 0 3px var(--teal-300);
+    box-shadow: 0 0 0 3px var(--bar-ring);
 }
-.brand { display: flex; align-items: center; gap: 9px; color: var(--white); text-decoration: none; font-size: 17px; white-space: nowrap; }
+.brand { display: flex; align-items: center; gap: 9px; color: var(--on-fill); text-decoration: none; font-size: 17px; white-space: nowrap; }
 .brand-mark {
     width: 30px;
     height: 30px;
@@ -175,11 +204,15 @@ select {
 .search input::placeholder { color: var(--muted); }
 .search select { border-color: var(--white); }
 .search .btn { border-color: var(--white); color: var(--teal-800); }
-#add-btn { background: var(--teal-500); border-color: rgba(255, 255, 255, .85); color: var(--white); }
-#add-btn:hover { background: var(--teal-700); }
+#add-btn { background: var(--fill); border-color: rgba(255, 255, 255, .85); color: var(--on-fill); }
+#add-btn:hover { background: var(--fill-strong); }
+/* the moon: the dark theme on and off (filled while it is on); as tall as the bar's other buttons */
+.theme-btn { width: 34px; height: 34px; color: var(--on-fill); }
+.theme-btn:hover { background: rgba(255, 255, 255, .16); color: var(--on-fill); }
+.theme-btn[aria-pressed="true"] .moon-icon path { fill: currentColor; }
 
 /* ---------- connection banner ---------- */
-.banner { padding: 8px 18px; background: #fff8e1; color: #8d6e00; border-bottom: 1px solid #ffe082; font-size: 13px; }
+.banner { padding: 8px 18px; background: var(--banner); color: var(--banner-text); border-bottom: 1px solid var(--banner-edge); font-size: 13px; }
 
 /* ---------- fixed desktop grid ---------- */
 .layout { display: grid; grid-template-columns: 270px minmax(0, 1fr); min-height: calc(100vh - 58px); }
@@ -219,10 +252,10 @@ select {
     user-select: none;
 }
 .side-item:hover { background: var(--teal-100); }
-.side-item.active { background: var(--teal-600); color: var(--white); }
+.side-item.active { background: var(--fill-active); color: var(--on-fill); }
 .side-item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-item .icon { width: 15px; height: 15px; color: var(--teal-700); }
-.side-item.active .icon { color: var(--white); }
+.side-item.active .icon { color: var(--on-fill); }
 .count {
     min-width: 22px;
     padding: 0 7px;
@@ -239,7 +272,7 @@ select {
 .side-actions { display: none; gap: 2px; }
 .side-item:hover .side-actions, .side-item:focus-within .side-actions { display: flex; }
 .side-item:hover .count, .side-item:focus-within .count { display: none; }
-.side-item.active .side-actions .icon-btn { color: var(--white); }
+.side-item.active .side-actions .icon-btn { color: var(--on-fill); }
 .side-item.active .side-actions .icon-btn:hover { background: rgba(255, 255, 255, .2); }
 
 /* "Templates" while there are none: what they are and where they come from */
@@ -271,10 +304,10 @@ select {
     user-select: none;
 }
 .cal-day:hover { box-shadow: inset 0 0 0 1px var(--teal-500); }
-.cal-day.l1 { background: var(--teal-200); }
-.cal-day.l2 { background: var(--teal-300); }
-.cal-day.l3 { background: var(--teal-700); color: var(--white); }
-.cal-day.l4 { background: var(--teal-900); color: var(--white); }
+.cal-day.l1 { background: var(--heat-1); color: var(--heat-text-1); }
+.cal-day.l2 { background: var(--heat-2); color: var(--heat-text-2); }
+.cal-day.l3 { background: var(--heat-3); color: var(--heat-text-3); }
+.cal-day.l4 { background: var(--heat-4); color: var(--heat-text-4); }
 .cal-day[aria-current="date"] { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
 /* a picked day is framed (white gap, dark ring outside the cell) so it shows on light and dark shades alike */
 .cal-day.picked { font-weight: 700; box-shadow: inset 0 0 0 2px var(--white), 0 0 0 2px var(--teal-900); }
@@ -299,7 +332,7 @@ select {
 }
 button.chip { cursor: pointer; }
 button.chip:hover { border-color: var(--teal-500); }
-button.chip.on { background: var(--teal-500); border-color: var(--teal-500); color: var(--white); }
+button.chip.on { background: var(--fill); border-color: var(--fill); color: var(--on-fill); }
 /* "Contains" chips carry the icon of the card line's kind */
 .contains-chip .icon { width: 12px; height: 12px; margin-right: 4px; flex: none; }
 mark { background: var(--teal-200); color: inherit; padding: 0 1px; border-radius: 2px; }
@@ -368,7 +401,7 @@ mark { background: var(--teal-200); color: inherit; padding: 0 1px; border-radiu
     position: absolute;
     left: 0; right: 0; bottom: 0;
     height: 32px;
-    background: linear-gradient(rgba(240, 251, 250, 0), var(--teal-50));
+    background: linear-gradient(transparent, var(--teal-50));
 }
 .card-response.md img, .card-response.md video { max-height: 110px; width: auto; }
 .card-response.empty { color: var(--muted); font-style: italic; }
@@ -458,19 +491,19 @@ dialog.modal {
     border-radius: 12px;
     background: var(--white);
     color: var(--text);
-    box-shadow: 0 10px 40px rgba(0, 77, 64, .25);
+    box-shadow: 0 10px 40px rgba(var(--shade), .25);
     overflow: hidden;
 }
 dialog.modal[open] { display: flex; flex-direction: column; }
 dialog.modal.narrow { width: min(520px, 94vw); }
-dialog.modal::backdrop { background: rgba(0, 77, 64, .35); }
-.modal-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px; background: var(--teal-600); color: var(--white); }
+dialog.modal::backdrop { background: var(--backdrop); }
+.modal-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px; background: var(--bar); color: var(--on-fill); }
 .modal-head h2 { margin: 0; flex: 1; min-width: 0; font-size: 16px; font-weight: 600; }
-.modal-head .close { color: var(--white); font-size: 20px; }
-.modal-head .close:hover { background: rgba(255, 255, 255, .2); color: var(--white); }
-.modal-head .full { color: var(--white); line-height: 0; }
-.modal-head .full:hover { background: rgba(255, 255, 255, .2); color: var(--white); }
-.modal-head .full:focus-visible, .modal-head .close:focus-visible { outline: 2px solid var(--white); outline-offset: 1px; }
+.modal-head .close { color: var(--on-fill); font-size: 20px; }
+.modal-head .close:hover { background: rgba(255, 255, 255, .2); color: var(--on-fill); }
+.modal-head .full { color: var(--on-fill); line-height: 0; }
+.modal-head .full:hover { background: rgba(255, 255, 255, .2); color: var(--on-fill); }
+.modal-head .full:focus-visible, .modal-head .close:focus-visible { outline: 2px solid var(--on-fill); outline-offset: 1px; }
 /* full screen: the popup fills the window and the answer gets the room (the body scrolls as one) */
 dialog.modal.full { width: 100%; height: 100%; max-width: 100%; max-height: 100%; margin: 0; border-radius: 0; }
 dialog.modal.full .modal-body { flex: 1; }
@@ -568,12 +601,12 @@ dialog.modal.full .template-preview { max-height: none; }
     max-width: 420px;
     padding: 10px 16px;
     border-radius: 8px;
-    background: var(--teal-600);
-    color: var(--white);
-    box-shadow: 0 6px 20px rgba(0, 77, 64, .25);
+    background: var(--fill-active);
+    color: var(--on-fill);
+    box-shadow: 0 6px 20px rgba(var(--shade), .25);
     font-size: 13px;
 }
-.toast.error { background: var(--teal-900); }
+.toast.error { background: var(--pop); }
 /* a toast that offers Undo: the message, then the button, white on the toast's teal (4.5:1 and more) */
 .toast-undo { display: flex; align-items: center; gap: 14px; }
 /* a long action under way: what it does, then how far it got */
@@ -585,7 +618,7 @@ dialog.modal.full .template-preview { max-height: none; }
     border: 0;
     border-radius: 4px;
     background: none;
-    color: var(--white);
+    color: var(--on-fill);
     font: inherit;
     font-weight: 700;
     text-decoration: underline;
@@ -593,7 +626,7 @@ dialog.modal.full .template-preview { max-height: none; }
     cursor: pointer;
 }
 .toast-btn:hover { background: rgba(255, 255, 255, .16); }
-.toast-btn:focus-visible { outline: 2px solid var(--white); outline-offset: 2px; }
+.toast-btn:focus-visible { outline: 2px solid var(--on-fill); outline-offset: 2px; }
 .file-row .chats-workspace { flex: 0 1 220px; min-width: 160px; }
 .chats-result { margin: 0; font-size: 13px; }
 /* Import from Claude Code: what the chosen folder holds, then how far the import got */
@@ -817,8 +850,8 @@ mark.diff.diff-current { outline: 2px solid var(--teal-700); outline-offset: 1px
 .lang-badge {
     padding: 2px 9px;
     border-radius: 10px;
-    background: var(--teal-700);
-    color: var(--white);
+    background: var(--fill-strong);
+    color: var(--on-fill);
     font-size: 12px;
     font-weight: 600;
     line-height: 1.4;
@@ -857,13 +890,13 @@ mark.diff.diff-current { outline: 2px solid var(--teal-700); outline-offset: 1px
 
 /* keys and passwords: a heads-up in dark amber, the values never shown */
 .side-item.secret-entry .icon { color: var(--warn-text); }
-.side-item.secret-entry .count { background: #fdf0d5; color: var(--warn-text); }
+.side-item.secret-entry .count { background: var(--warn-soft); color: var(--warn-text); }
 .secrets-intro { margin: 0 0 10px; color: var(--muted); }
 .secrets-headline { margin: 0 0 10px; font-weight: 600; }
 /* stays in view while the list scrolls, so Undo is at hand after "Not a secret" further down */
 .secret-notice {
     position: sticky; top: 0; z-index: 1; margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--teal-200);
-    border-radius: 8px; background: var(--teal-50); box-shadow: 0 2px 6px rgba(0, 77, 64, .12);
+    border-radius: 8px; background: var(--teal-50); box-shadow: 0 2px 6px rgba(var(--shade), .12);
 }
 .secret-notice .text-btn { margin-left: 4px; }
 .secret-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
@@ -880,7 +913,7 @@ mark.diff.diff-current { outline: 2px solid var(--teal-700); outline-offset: 1px
     white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .secret-context mark {
-    padding: 0 4px; border-radius: 3px; background: #fdf0d5; color: var(--warn-text); font-weight: 600;
+    padding: 0 4px; border-radius: 3px; background: var(--warn-soft); color: var(--warn-text); font-weight: 600;
 }
 .secret-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 
@@ -912,19 +945,19 @@ mark.hl.hl-target { outline: 3px solid var(--teal-300); outline-offset: 1px; }
 .hl-tip { margin: 0; color: var(--muted); font-size: 12.5px; }
 .hl-bar {
     position: fixed; z-index: 5; display: flex; gap: 2px; padding: 4px;
-    border-radius: 8px; background: var(--teal-900); box-shadow: 0 4px 14px rgba(0, 77, 64, .3);
+    border-radius: 8px; background: var(--pop); box-shadow: 0 4px 14px rgba(var(--shade), .3);
 }
 .hl-bar-btn {
     display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 0; border-radius: 6px;
-    background: none; color: var(--white); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+    background: none; color: var(--on-fill); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
 }
 .hl-bar-btn:hover { background: rgba(255, 255, 255, .16); }
-.hl-bar-btn:focus-visible { outline: 2px solid var(--white); outline-offset: -2px; }
-.hl-bar-btn .icon { color: var(--hl); }
+.hl-bar-btn:focus-visible { outline: 2px solid var(--on-fill); outline-offset: -2px; }
+.hl-bar-btn .icon { color: var(--hl-pen); }
 .hl-pop {
     position: fixed; z-index: 5; display: flex; flex-direction: column; gap: 6px; width: min(360px, 86vw);
     padding: 10px 12px; border: 1px solid var(--teal-200); border-radius: 8px; background: var(--white);
-    box-shadow: 0 6px 22px rgba(0, 77, 64, .25);
+    box-shadow: 0 6px 22px rgba(var(--shade), .25);
 }
 .hl-pop-label { font-size: 12px; font-weight: 700; color: var(--teal-800); }
 .hl-pop textarea { width: 100%; min-height: 66px; padding: 7px 9px; resize: vertical; font-size: 14px; line-height: 1.45; }
@@ -955,7 +988,7 @@ textarea.form-field.hl-note-field { min-height: 96px; font-family: inherit; font
     margin-bottom: 10px; color: var(--muted); font-size: 13px;
 }
 .trash-intro p { margin: 0; }
-.card.trash-card { grid-template-columns: minmax(0, 1fr); border-left-color: #9fb8b5; }
+.card.trash-card { grid-template-columns: minmax(0, 1fr); border-left-color: var(--trash-edge); }
 .card.trash-card > * { grid-column: 1; }
 .trash-card .card-actions { flex-wrap: wrap; } /* a narrow window: Delete forever goes under Restore */
 .trash-card .card-actions button { white-space: nowrap; }
@@ -965,7 +998,7 @@ textarea.form-field.hl-note-field { min-height: 96px; font-family: inherit; font
 }
 .trash-when { color: var(--muted); font-size: 12px; }
 .text-btn.trash-forever { color: var(--danger); }
-.text-btn.trash-forever:hover { background: #ffebee; }
+.text-btn.trash-forever:hover { background: var(--danger-soft); }
 
 /* Your year ("Your 2026 in AI chats"): one big number, then one teal hue for every chart (the busiest month, hour
    and day a step darker); the numbers that lead to chats are buttons that underline on hover */
@@ -1056,9 +1089,9 @@ button.recap-rank:hover .rank-name { text-decoration: underline; text-underline-
 /* ---------- Quick actions (Ctrl+K): type where to go or what to do; and the keyboard shortcuts sheet ---------- */
 /* white on teal-700 (5.3:1), teal-800 under the pointer (6.6:1) */
 #finder-btn { display: inline-flex; align-items: center; gap: 8px; border-color: rgba(255, 255, 255, .85);
-    background: var(--teal-700); color: var(--white); }
-#finder-btn:hover { background: var(--teal-800); }
-#finder-btn kbd { border-color: rgba(255, 255, 255, .6); background: rgba(255, 255, 255, .12); color: var(--white); }
+    background: var(--fill-strong); color: var(--on-fill); }
+#finder-btn:hover { background: var(--fill-stronger); }
+#finder-btn kbd { border-color: rgba(255, 255, 255, .6); background: rgba(255, 255, 255, .12); color: var(--on-fill); }
 dialog.finder {
     width: min(640px, 94vw);
     max-height: min(560px, 76vh);
@@ -1068,11 +1101,11 @@ dialog.finder {
     border-radius: 12px;
     background: var(--white);
     color: var(--text);
-    box-shadow: 0 10px 40px rgba(0, 77, 64, .25);
+    box-shadow: 0 10px 40px rgba(var(--shade), .25);
     overflow: hidden;
 }
 dialog.finder[open] { display: flex; flex-direction: column; }
-dialog.finder::backdrop { background: rgba(0, 77, 64, .35); }
+dialog.finder::backdrop { background: var(--backdrop); }
 .finder-box { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 2px solid var(--teal-100);
     color: var(--teal-700); }
 .finder-box:focus-within { border-bottom-color: var(--teal-500); }
@@ -1139,3 +1172,63 @@ mark.find-hit { box-shadow: inset 0 -2px 0 var(--teal-600); }
 /* a long name takes two lines before it is cut */
 .conv-name-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-width: 0; overflow: hidden; overflow-wrap: anywhere; }
 .conv-first { overflow: hidden; color: var(--muted); font-size: 13px; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
+
+/* ---------- the dark theme: the same teal, for a dark room ----------
+   theme.js sets data-theme before the page is drawn: the theme picked with the moon in the top bar, else the
+   computer's. The shades flip (the light tints 50-300 become dark surfaces and lines, the dark shades 500-900 light
+   words and edges), so the rules above need nothing more; the teal fills keep white words and get deeper instead.
+   Contrast as WCAG AA asks (scripts/test-markdown.js measures it). A printed page keeps the light colours. */
+@media screen {
+    :root[data-theme="dark"] {
+        color-scheme: dark;      /* scroll bars, date pickers and checkboxes too */
+        --white: #0f1a19;        /* the page, cards, fields and popups */
+        --teal-50: #142321;      /* the sidebar, tinted boxes, code */
+        --teal-100: #1c302d;     /* hover, quiet lines */
+        --teal-200: #2a4642;     /* borders */
+        --teal-300: #3c625d;
+        --teal-500: #3fa79c;     /* edges, outlines and bars: 6.1:1 on the page */
+        --teal-600: #5bbdb2;
+        --teal-700: #80cbc4;     /* links and icons: 9.5:1 */
+        --teal-800: #a6dcd5;     /* headings and small words */
+        --teal-900: #dcebe9;     /* the words: 14.5:1 */
+        --muted: #8fb0ab;        /* 7.6:1 */
+        --danger: #ff8a80;
+        --star: #f5b301;
+        --star-edge: #f5b301;
+        --warn-text: #ffcf70;
+        --hl: #5c4b14;           /* a highlighter's yellow, dimmed: the words keep 6.9:1 on it */
+        --hl-soft: #2b2612;
+        --diff: #5a2a20;
+        --diff-edge: #ff8f6b;
+        --on-fill: #ffffff;
+        --bar: #0b3f39;          /* white words 11.8:1 */
+        --bar-ring: #5bbdb2;
+        --fill: #00796b;         /* white words 5.3:1 */
+        --fill-hover: #00695c;
+        --fill-active: #00695c;
+        --fill-strong: #00695c;
+        --fill-stronger: #005a4f;
+        --pop: #22403b;
+        --hl-pen: #f2c94c;
+        --ring: #3fa79c;         /* focus: 6.1:1 on the page */
+        --heat-1: #1e3d39;       /* the calendar: dim to bright as the chats add up */
+        --heat-2: #2a6159;
+        --heat-3: #3d9a8f;
+        --heat-4: #8ad3ca;
+        --heat-text-1: #dcebe9;
+        --heat-text-2: #dcebe9;
+        --heat-text-3: #0f1a19;
+        --heat-text-4: #0f1a19;
+        --danger-soft: #3b1f1e;
+        --warn-soft: #3a2e12;
+        --banner: #2e2610;
+        --banner-text: #ffd666;
+        --banner-edge: #5c4a12;
+        --trash-edge: #5d7a76;
+        --shade: 0, 0, 0;
+        --backdrop: rgba(0, 0, 0, .6);
+        --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23dcebe9' stroke-width='1.4'/%3E%3C/svg%3E");
+    }
+    /* a picture with see-through parts (a diagram, a logo) keeps the white it was drawn on */
+    [data-theme="dark"] .md img { background: #ffffff; }
+}

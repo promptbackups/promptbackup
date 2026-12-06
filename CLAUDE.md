@@ -46,7 +46,9 @@ static UI at http://localhost:18080 (loopback only). Free software under GPL-3.0
   `src/main/resources/db/migration/V<n>__*.sql`: never edit a migration that has shipped. Full-text vectors must go
   through the `pb_*tsv` functions (they never overflow the 1 MB tsvector limit).
 - Prompt/response/note content is stored byte-for-byte: never trim or normalise it.
-- UI: `src/main/resources/static` — `index.html` loads only `styles.css`, `markdown.js` (dependency-free renderer)
-  and `app.js` (one vanilla ES module; the Inter font comes from a webjar).
+- UI: `src/main/resources/static` — `index.html` loads only `theme.js` (picks the light or dark theme before the page
+  is drawn), `styles.css`, `markdown.js` (dependency-free renderer) and `app.js` (one vanilla ES module; the Inter
+  font comes from a webjar). Colours are CSS variables: a new colour of `:root` needs its dark value in
+  `:root[data-theme="dark"]` too (`scripts/test-markdown.js` checks it and the contrast).
 - Keep the promises in `docs/legal/README.md`: the app never connects to the internet, the browser extension sends
   nothing without a click, and the website collects only what the privacy policy lists.
