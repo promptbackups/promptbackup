@@ -35,6 +35,11 @@ privately ([SECURITY.md](SECURITY.md)).
   `1 audio clip`, `1 highlight`; a picture or clip in a question shows as a short mark, not its long address), and
   **Contains** in the filters keeps the chats that hold code, images, video, audio or highlights (each with how many
   chats hold it; all picked must match; saved searches keep it),
+  **Your 2026** in the sidebar: the year in AI chats, counted on this PC (how many chats and on how many days, the
+  longest run of days in a row, the busiest day and month, the hours and days of the week you chat, the AI tools,
+  models, workspaces, topics and code languages, your first question of the year and the one you asked most often;
+  each number opens the chats behind it; any other year, or one workspace; **Copy summary** copies the numbers, never
+  your questions or workspace names; all through January it shows the year that just ended),
   notebooks, save-to-notes,
   **Export** from any prompt/note dialog (an answer's whole conversation, or the answer alone) or **Export selected**
   for several items: a **Markdown file** (.md) for Obsidian, Notion or any editor — YAML properties (title, dates,
@@ -200,6 +205,7 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | GET | `/api/prompts/search` | `q, mode, scope/field, sort, workspaceId, model, tags/tag, from, to, starred, contains, page, size` → `{items, total, page, size, tookMs}`; `contains` (repeated or comma-separated: `code`, `image`, `video`, `audio`, `highlight`) keeps the chats holding every kind named; each item says what's inside it: `contents` = `{codeBlocks, languages (≤3, most blocks first), images, videos, audio, highlights}` (media: stored files the chat shows, in its question or answer) |
 | GET | `/api/prompts/search/ids` | the search's parameters without `page, size`, plus `limit` (default and at most 10,000) → `{total, items: [{id, workspaceId, starred}]}`: every chat the search finds, not only one page, the first `limit` in the list's order, to act on a whole search at once (Select all) |
 | GET | `/api/prompts/calendar` | `month` (`yyyy-MM`, default this month) + the search's `q, mode, scope/field, workspaceId, model, tags/tag, starred, contains` (not the dates) → `{month, days: [{date, count}], total, previous, next}`: chats per local day (as the date filter counts them; days without chats left out), and the nearest days with chats before and after the month |
+| GET | `/api/recap` | `year` (default this year), `workspaceId` → `{year, total, previousYearTotal, previousYear, nextYear, activeDays, longestStreak: {days, from, to}, busiestDay: {date, count}, months (12), weekdays (7, Monday first), hours (24), tools, models, modelCount, workspaces, workspaceCount, topics, code: {blocks, languages, languageCount}, starred, highlights, first, mostAsked: {id, prompt, times}}`: the year's chats, counted on this PC in local time ("Your 2026") |
 | GET | `/api/prompts/facets` | `workspaceId` → models + tag counts (≤200) + `contents`: how many chats hold `code`, `image`, `video`, `audio`, `highlight` |
 | GET | `/api/code` | `q` (words or "phrases" that must all appear in the code, ignoring case; nothing else is special), `language` (a name or label: `py` = `python`), `workspaceId, starred, from, to, page, size` (≤100) → `{items, total, page, size, tookMs, languages, pending}`: the fenced code blocks of the answers, newest answer first; `languages` counts blocks per language without the language filter; `pending` = answers not read yet (saved before 1.7.0 or restored; read in the background); code over 20,000 characters is cut at a line end (`truncated`) |
 | GET | `/api/code/{id}` | → `{id, promptId, position, language, code, lines}`: the whole block, exactly as in the answer |

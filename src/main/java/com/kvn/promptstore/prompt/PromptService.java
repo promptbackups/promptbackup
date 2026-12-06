@@ -50,6 +50,11 @@ public class PromptService {
     public static final String DEFAULT_SOURCE = "manual";
     /** The most chats one "select all results" takes: a bigger search is acted on in rounds. */
     public static final int MAX_MATCHING = 10_000;
+    /**
+     * The fewest characters besides white space a question needs to be the same question as another ("Compare
+     * answers", the recap's most asked question): "continue" has 8, and means something else in every chat.
+     */
+    public static final int SAME_QUESTION_MIN = 16;
 
     /** Total time allowed for building one page of window snippets. */
     static final long SNIPPET_BUDGET_NANOS = 300_000_000L;

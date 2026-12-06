@@ -1324,4 +1324,126 @@ test('Select all: the answers of several rounds read as one', () => {
     assert.deepEqual(mergeResults([], ['restored', 'missing']), { restored: [], missing: [] });
 });
 
+const RECAP = {
+    year: 2026, workspaceId: null, total: 4312, previousYearTotal: 1203, previousYear: 2025, nextYear: null,
+    activeDays: 211, longestStreak: { days: 23, from: '2026-03-03', to: '2026-03-25' },
+    busiestDay: { date: '2026-10-14', count: 87 },
+    months: [120, 200, 412, 300, 280, 260, 390, 410, 380, 612, 560, 378],
+    weekdays: [600, 820, 700, 650, 600, 500, 442],
+    hours: [10, 5, 2, 0, 0, 0, 0, 20, 90, 300, 320, 310, 200, 280, 330, 310, 290, 260, 200, 180, 210, 260, 400, 135],
+    tools: [{ name: 'claude-code-mcp', count: 2100 }, { name: 'chrome-extension', count: 1500 },
+        { name: 'copilot-mcp', count: 712 }],
+    models: [{ name: 'claude-opus-5-5', count: 1900 }, { name: 'gpt-5', count: 1500 }, { name: 'gemini-3-pro', count: 600 },
+        { name: 'gpt-5-mini', count: 200 }, { name: 'claude-haiku-5-5', count: 100 }],
+    modelCount: 8,
+    workspaces: [{ id: 3, name: 'acme-billing', count: 3000 }, { id: 5, name: 'side-project', count: 1312 }],
+    workspaceCount: 2,
+    topics: [{ name: 'kafka', count: 300 }, { name: 'java', count: 250 }, { name: 'spring', count: 120 },
+        { name: 'sql', count: 90 }, { name: 'docker', count: 40 }],
+    code: { blocks: 1234, languages: [{ name: 'java', count: 500 }, { name: 'python', count: 300 },
+        { name: 'sql', count: 200 }, { name: 'shell', count: 100 }, { name: 'yaml', count: 34 }], languageCount: 18 },
+    starred: 45, highlights: 30,
+    first: { id: 17, prompt: 'Where do I start with the billing service?', createdAt: '2026-01-02T02:30:00Z' },
+    mostAsked: { id: 99, prompt: 'How do I retry a failed Kafka consumer?', times: 7 },
+};
+
+test('Your year: January still looks back at the year before', () => {
+    const { recapYear } = render;
+    assert.equal(recapYear(new Date(2027, 0, 5)), 2026);
+    assert.equal(recapYear(new Date(2027, 0, 31, 23, 59)), 2026);
+    assert.equal(recapYear(new Date(2027, 1, 1)), 2027);
+    assert.equal(recapYear(new Date(2026, 11, 6)), 2026);
+});
+
+test('Your year: the change on the year before, in words', () => {
+    const { recapChange } = render;
+    assert.equal(recapChange(4312, 1203, 2026), '3.6 times as many as in 2025');
+    assert.equal(recapChange(2000, 1000, 2026), '2 times as many as in 2025');
+    assert.equal(recapChange(1300, 1000, 2026), '30% more than in 2025');
+    assert.equal(recapChange(700, 1000, 2026), '30% fewer than in 2025');
+    assert.equal(recapChange(1002, 1000, 2026), 'as many as in 2025');
+    assert.equal(recapChange(0, 10, 2026), '100% fewer than in 2025');
+    assert.equal(recapChange(5, 0, 2026), '');
+});
+
+test('Your year: the peak is the first of the highest, bars grow from zero and a small one still shows', () => {
+    const { recapPeak, barShare, hourText } = render;
+    assert.equal(recapPeak([0, 3, 5, 5, 1]), 2);
+    assert.equal(recapPeak([0, 0, 0]), -1);
+    assert.equal(recapPeak([]), -1);
+    assert.equal(barShare(0, 10), 0);
+    assert.equal(barShare(10, 10), 100);
+    assert.equal(barShare(5, 10), 50);
+    assert.equal(barShare(1, 1000), 2);
+    assert.equal(barShare(0, 0), 0);
+    assert.deepEqual([0, 9, 12, 22].map(hourText), ['12:00 AM', '9:00 AM', '12:00 PM', '10:00 PM']);
+});
+
+test('Your year: the days it has had so far', () => {
+    const { daysSoFar } = render;
+    const today = new Date(2026, 11, 6, 10, 15);
+    assert.deepEqual(daysSoFar(2026, today), { days: 340, soFar: true });
+    assert.deepEqual(daysSoFar(2026, new Date(2026, 0, 1)), { days: 1, soFar: true });
+    assert.deepEqual(daysSoFar(2025, today), { days: 365, soFar: false });
+    assert.deepEqual(daysSoFar(2024, today), { days: 366, soFar: false });
+    assert.deepEqual(daysSoFar(2027, today), { days: 365, soFar: false });
+});
+
+test('Your year: every number opens the chats behind it', () => {
+    const { recapSearch } = render;
+    const all = { view: 'prompts', workspaceId: null };
+    const year = { from: '2026-01-01', to: '2026-12-31' };
+    assert.deepEqual(recapSearch(RECAP, { month: 2 }), { ...all, from: '2026-03-01', to: '2026-03-31' });
+    assert.deepEqual(recapSearch({ year: 2028, workspaceId: null }, { month: 1 }),
+        { ...all, from: '2028-02-01', to: '2028-02-29' });
+    assert.deepEqual(recapSearch(RECAP, { month: 11 }), { ...all, from: '2026-12-01', to: '2026-12-31' });
+    assert.deepEqual(recapSearch(RECAP, { day: '2026-10-14' }), { ...all, from: '2026-10-14', to: '2026-10-14' });
+    assert.deepEqual(recapSearch(RECAP, { from: '2026-03-03', to: '2026-03-25' }),
+        { ...all, from: '2026-03-03', to: '2026-03-25' });
+    assert.deepEqual(recapSearch(RECAP, { workspaceId: 5 }), { ...all, ...year, workspaceId: 5 });
+    assert.deepEqual(recapSearch(RECAP, { model: 'gpt-5' }), { ...all, ...year, model: 'gpt-5' });
+    assert.deepEqual(recapSearch(RECAP, { tag: 'kafka' }), { ...all, ...year, tags: ['kafka'] });
+    assert.deepEqual(recapSearch(RECAP, { starred: true }), { ...all, ...year, starred: true });
+    // one workspace's recap keeps to that workspace
+    assert.deepEqual(recapSearch({ ...RECAP, workspaceId: 3 }, { month: 0 }),
+        { view: 'prompts', workspaceId: 3, from: '2026-01-01', to: '2026-01-31' });
+});
+
+test('Your year: the summary to copy, without the questions or the workspace names', () => {
+    const { recapSummary } = render;
+    const text = recapSummary(RECAP);
+    assert.equal(text, [
+        'My 2026 in AI chats',
+        '4,312 chats on 211 days, 3.6 times as many as in 2025',
+        'Longest run: 23 days in a row, March 3 to March 25',
+        'Busiest day: Wednesday, October 14, 2026 (87 chats)',
+        'Busiest month: October (612 chats)',
+        'Most chats around 10:00 PM, and on Tuesdays',
+        'AI tools: claude-code-mcp (2,100), chrome-extension (1,500), copilot-mcp (712)',
+        'Models: claude-opus-5-5 (1,900), gpt-5 (1,500), gemini-3-pro (600), gpt-5-mini (200), claude-haiku-5-5 (100), and 3 more',
+        'Topics: kafka, java, spring, sql, docker',
+        'Code: 1,234 code blocks in 18 languages, most in Java, Python and SQL',
+        'Starred 45 chats and made 30 highlights',
+        'Counted on my PC by PromptBackup',
+    ].join('\n'));
+    for (const secret of ['billing', 'acme', 'side-project', 'retry']) assert.ok(!text.includes(secret), secret);
+    // a quieter year: no run of days, nothing to compare, one tool, no code, stars or highlights
+    const quiet = recapSummary({ ...RECAP, total: 1, previousYearTotal: 0, activeDays: 1,
+        longestStreak: { days: 1, from: '2026-05-01', to: '2026-05-01' }, busiestDay: { date: '2026-05-01', count: 1 },
+        months: [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], weekdays: [0, 0, 0, 0, 1, 0, 0],
+        hours: Array.from({ length: 24 }, (_, h) => (h === 9 ? 1 : 0)), tools: [{ name: 'manual', count: 1 }],
+        models: [], modelCount: 0, topics: [], code: { blocks: 0, languages: [], languageCount: 0 }, starred: 0,
+        highlights: 1 });
+    assert.equal(quiet, [
+        'My 2026 in AI chats',
+        '1 chat on 1 day',
+        'Busiest day: Friday, May 1, 2026 (1 chat)',
+        'Busiest month: May (1 chat)',
+        'Most chats around 9:00 AM, and on Fridays',
+        'AI tools: manual (1)',
+        'Made 1 highlight',
+        'Counted on my PC by PromptBackup',
+    ].join('\n'));
+});
+
 console.log(`\n${passed} passed`);

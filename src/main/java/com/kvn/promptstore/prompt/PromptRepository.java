@@ -169,7 +169,7 @@ class PromptRepository {
     }
 
     /** The fewest characters besides white space a question needs to have other answers: "continue" has 8. */
-    static final int SAME_QUESTION_MIN = 16;
+    static final int SAME_QUESTION_MIN = PromptService.SAME_QUESTION_MIN;
     /** Answers to one question listed at most (the newest, and the chat asked about). */
     static final int SAME_QUESTION_LIMIT = 50;
 

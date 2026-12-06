@@ -197,6 +197,10 @@ const ICONS = {
     trash: '<svg class="icon trash-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
         + '<path d="M4 6.5h16M9.5 6.5V4.5h5v2M6.5 6.5l1 13h9l1-13M10 10.5v5.5M14 10.5v5.5" fill="none" '
         + 'stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    // Your year: a year's columns, rising
+    year: '<svg class="icon year-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<path d="M5 20v-5M10 20V9.5M15 20v-7M20 20V4.5" fill="none" stroke="currentColor" stroke-width="2.8" '
+        + 'stroke-linecap="round"/></svg>',
     // the popup's full-screen toggle: corners pointing out, then in
     expand: '<svg class="icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5'
         + 'M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" '
@@ -402,6 +406,7 @@ const api = {
     matchingPrompts: params => request('GET', `/api/prompts/search/ids?${query(params)}`),
     promptFacets: workspaceId => request('GET', `/api/prompts/facets?${query({ workspaceId })}`),
     promptCalendar: params => request('GET', `/api/prompts/calendar?${query(params)}`),
+    recap: params => request('GET', `/api/recap?${query(params)}`),
     getPrompt: id => request('GET', `/api/prompts/${id}`),
     relatedPrompts: id => request('GET', `/api/prompts/${id}/related?limit=5`),
     promptThread: id => request('GET', `/api/prompts/${id}/thread`),
@@ -1113,6 +1118,10 @@ function renderSidebar() {
         sideItem({ name: 'Highlights', count: totalHighlights(), icon: 'highlight',
             title: 'Passages you highlighted in your chats, with your notes', active: marked && !state.workspaceId,
             data: { view: 'highlights', ws: '' } }),
+        // a look back at a year of chats, once there are some
+        ...(totalPrompts > 0 ? [sideItem({ name: `Your ${recapYear()}`, count: null, icon: 'year',
+            title: 'Your year with AI: chats per month, tools, models and topics, counted on this PC', active: false,
+            data: { recap: '1' } })] : []),
         // only while something was found: a list to act on, not a place to browse
         ...(state.secrets?.count > 0 ? [sideItem({ name: 'Keys and passwords', count: state.secrets.count, icon: 'key',
             title: 'Keys, tokens and passwords pasted into your chats: check them and blank them out', active: false,
@@ -1180,6 +1189,7 @@ function onSidebarClick(event) {
     const item = event.target.closest('.side-item');
     if (!item) return;
     if (item.dataset.secrets) return openSecrets();
+    if (item.dataset.recap) return openRecap();
     const action = event.target.closest('[data-action]')?.dataset.action;
     const wsId = item.dataset.ws ? Number(item.dataset.ws) : null;
     const notebookId = item.dataset.notebook ? Number(item.dataset.notebook) : null;
@@ -5738,6 +5748,388 @@ function placeIcons() {
     el.sideFooter.append(button('Backup & restore', 'text-btn', () => openBackupDialog()), feedback);
 }
 
+// ---------------------------------------------------------------- your year ("Your 2026 in AI chats")
+
+/** The recap's names and dates: its sentences are English, like the rest of the app's words. */
+const RECAP_MONTHS = Array.from({ length: 12 }, (_, m) => new Intl.DateTimeFormat('en-US',
+    { month: 'long', timeZone: 'UTC' }).format(Date.UTC(2026, m, 1)));
+const RECAP_WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const RECAP_DATE = new Intl.DateTimeFormat('en-US',
+    { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+const RECAP_DAY = new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
+const RECAP_MONTH_DAY = new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' });
+/** A moment of the year on this PC's clock (the first question). */
+const RECAP_LOCAL_DAY = new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+
+/** The year "Your year" opens on: all through January the year that just ended (the one people look back on), else this one. */
+function recapYear(now = new Date()) {
+    return now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear();
+}
+
+/** How the year compares with the one before it, in words; '' when that year had no chats to compare with. */
+function recapChange(total, before, year) {
+    if (!before) return '';
+    const last = year - 1;
+    const percent = Math.round((total - before) * 100 / before);
+    if (percent === 0) return `as many as in ${last}`;
+    if (total >= 2 * before) return `${Number((total / before).toFixed(1))} times as many as in ${last}`;
+    return percent > 0 ? `${percent}% more than in ${last}` : `${-percent}% fewer than in ${last}`;
+}
+
+/** Where the most chats are: the first of the highest values; -1 when there are none. */
+function recapPeak(values) {
+    let peak = -1;
+    values.forEach((value, i) => {
+        if (value > 0 && (peak < 0 || value > values[peak])) peak = i;
+    });
+    return peak;
+}
+
+/** A bar's length in percent of the longest: 0 draws nothing, anything more at least 2, so that it shows. */
+function barShare(value, max) {
+    if (!value || !max) return 0;
+    return Math.max(2, Math.round(value * 100 / max));
+}
+
+function hourText(hour) {
+    return `${hour % 12 || 12}:00 ${hour < 12 ? 'AM' : 'PM'}`;
+}
+
+/** The days to count the days with chats against: up to today while the year lasts, else all of them. */
+function daysSoFar(year, now = new Date()) {
+    const day = 86_400_000;
+    if (year !== now.getFullYear()) return { days: (Date.UTC(year + 1, 0, 1) - Date.UTC(year, 0, 1)) / day, soFar: false };
+    return { days: Math.round((Date.UTC(year, now.getMonth(), now.getDate()) - Date.UTC(year, 0, 1)) / day) + 1,
+        soFar: true };
+}
+
+/** What picking a number of the recap shows in the list: the chats behind it, as a fresh search without words. */
+function recapSearch(recap, pick) {
+    const year = String(recap.year).padStart(4, '0');
+    const search = { view: 'prompts', workspaceId: recap.workspaceId ?? null };
+    const wholeYear = { from: `${year}-01-01`, to: `${year}-12-31` };
+    if (pick.month !== undefined) {
+        const month = String(pick.month + 1).padStart(2, '0');
+        const last = new Date(Date.UTC(recap.year, pick.month + 1, 0)).getUTCDate();
+        return { ...search, from: `${year}-${month}-01`, to: `${year}-${month}-${String(last).padStart(2, '0')}` };
+    }
+    if (pick.day) return { ...search, from: pick.day, to: pick.day };
+    if (pick.from) return { ...search, from: pick.from, to: pick.to };
+    if (pick.workspaceId) return { ...search, ...wholeYear, workspaceId: pick.workspaceId };
+    if (pick.model) return { ...search, ...wholeYear, model: pick.model };
+    if (pick.tag) return { ...search, ...wholeYear, tags: [pick.tag] };
+    return { ...search, ...wholeYear, starred: true };
+}
+
+function andList(items) {
+    return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+}
+
+function recapCounts(items) {
+    return items.map(item => `${item.name} (${item.count.toLocaleString('en-US')})`).join(', ');
+}
+
+/**
+ * The year in a few lines to paste anywhere: numbers, AI tools, models and topics, never a question or a workspace
+ * name (they can tell more than someone means to share).
+ */
+function recapSummary(recap) {
+    const lines = [`My ${recap.year} in AI chats`];
+    const change = recapChange(recap.total, recap.previousYearTotal, recap.year);
+    lines.push(`${plural(recap.total, 'chat')} on ${plural(recap.activeDays, 'day')}${change ? `, ${change}` : ''}`);
+    const run = recap.longestStreak;
+    if (run?.days > 1) {
+        lines.push(`Longest run: ${run.days} days in a row, ${RECAP_MONTH_DAY.format(utcDay(run.from))} to `
+            + RECAP_MONTH_DAY.format(utcDay(run.to)));
+    }
+    if (recap.busiestDay) {
+        lines.push(`Busiest day: ${RECAP_DATE.format(utcDay(recap.busiestDay.date))} `
+            + `(${plural(recap.busiestDay.count, 'chat')})`);
+    }
+    const month = recapPeak(recap.months);
+    if (month >= 0) lines.push(`Busiest month: ${RECAP_MONTHS[month]} (${plural(recap.months[month], 'chat')})`);
+    const hour = recapPeak(recap.hours);
+    if (hour >= 0) {
+        lines.push(`Most chats around ${hourText(hour)}, and on ${RECAP_WEEKDAYS[recapPeak(recap.weekdays)]}s`);
+    }
+    if (recap.tools.length) lines.push(`AI tools: ${recapCounts(recap.tools)}`);
+    if (recap.models.length) {
+        const more = recap.modelCount - recap.models.length;
+        lines.push(`Models: ${recapCounts(recap.models)}${more > 0 ? `, and ${more} more` : ''}`);
+    }
+    if (recap.topics.length) lines.push(`Topics: ${recap.topics.map(topic => topic.name).join(', ')}`);
+    if (recap.code?.blocks > 0) {
+        const { blocks, languages, languageCount } = recap.code;
+        const most = languages.slice(0, 3).map(language => languageName(language.name));
+        lines.push(`Code: ${plural(blocks, 'code block')}${languageCount
+            ? ` in ${plural(languageCount, 'language')}${most.length ? `, most in ${andList(most)}` : ''}` : ''}`);
+    }
+    const kept = [];
+    if (recap.starred) kept.push(`starred ${plural(recap.starred, 'chat')}`);
+    if (recap.highlights) kept.push(`made ${plural(recap.highlights, 'highlight')}`);
+    if (kept.length) {
+        const line = kept.join(' and ');
+        lines.push(line.charAt(0).toUpperCase() + line.slice(1));
+    }
+    lines.push('Counted on my PC by PromptBackup');
+    return lines.join('\n');
+}
+
+/** "Your year" while it is open: the year and workspace on screen, and what the server counted for them. */
+const recapView = { year: null, workspaceId: null, data: null };
+
+/**
+ * Opens "Your 2026 in AI chats" (the year and workspace given; from the sidebar: the year people look back on, every
+ * workspace). Moving to another year or workspace keeps the old numbers on screen, dimmed, until the new ones are in;
+ * {@code focus} ('prev', 'next', 'where') puts the keyboard back where it was.
+ */
+async function openRecap({ year = recapYear(), workspaceId = null, focus = null } = {}) {
+    const shown = el.modal.open ? el.modalBody.querySelector('.recap') : null;
+    shown?.setAttribute('aria-busy', 'true');
+    let recap;
+    try {
+        recap = await api.recap({ year, workspaceId });
+    } catch (e) {
+        shown?.removeAttribute('aria-busy');
+        return toast(e.message, 'error');
+    }
+    Object.assign(recapView, { year, workspaceId, data: recap });
+    const note = document.createElement('span');
+    note.className = 'recap-note muted small';
+    note.textContent = 'Counted on this PC: nothing was sent anywhere.';
+    const spacer = document.createElement('span');
+    spacer.className = 'spacer';
+    const copy = button('Copy summary', 'btn btn-outline', () => copyRecap(recap));
+    openModal({ title: `Your ${recap.year} in AI chats`, body: fragment(recapHtml(recap, new Date())),
+        foot: [note, spacer, ...(recap.total ? [copy] : []), button('Close', 'btn btn-primary', closeModal)] });
+    const root = el.modalBody.querySelector('.recap');
+    root.addEventListener('click', onRecapClick);
+    root.addEventListener('change', onRecapWhere);
+    root.addEventListener('keydown', onRecapKey);
+    root.addEventListener('pointerover', onRecapPoint);
+    root.addEventListener('focusin', onRecapPoint);
+    root.addEventListener('pointerout', onRecapLeave);
+    root.addEventListener('focusout', onRecapLeave);
+    const where = root.querySelector('.recap-where select');
+    // at the first or the last year with chats, the other way is the one left to go
+    if (focus) (root.querySelector(`[data-dir="${focus}"]`) ?? (focus === 'where' ? null : root.querySelector('.recap-nav'))
+        ?? where).focus();
+}
+
+function recapHtml(recap, now) {
+    const options = state.workspaces.map(w => `<option value="${w.id}"${w.id === recap.workspaceId ? ' selected' : ''}>`
+        + `${escapeHtml(w.name)}</option>`).join('');
+    const nav = (year, dir) => (year == null ? '<span></span>'
+        : `<button type="button" class="btn btn-outline btn-sm recap-nav" data-year="${year}" data-dir="${dir}">`
+            + `${dir === 'prev' ? `‹ ${year}` : `${year} ›`}</button>`);
+    const bar = `<div class="recap-bar">${nav(recap.previousYear, 'prev')}
+        <label class="recap-where">Workspace <select class="form-field" name="recap-workspace">
+            <option value="">All workspaces</option>${options}</select></label>
+        ${nav(recap.nextYear, 'next')}</div>`;
+    if (!recap.total) {
+        return `<div class="recap">${bar}<p class="recap-empty">No chats were saved in ${recap.year}`
+            + `${recap.workspaceId ? ' in this workspace' : ''}.</p></div>`;
+    }
+    const change = recapChange(recap.total, recap.previousYearTotal, recap.year);
+    const hero = `<div class="recap-hero"><p class="recap-total"><span class="recap-number">`
+        + `${recap.total.toLocaleString('en-US')}</span> <span class="recap-unit">${recap.total === 1 ? 'chat' : 'chats'}`
+        + ` with AI in ${recap.year}</span></p>${change ? `<p class="recap-change">${change}</p>` : ''}</div>`;
+    return `<div class="recap">${bar}${hero}${recapFacts(recap, now)}
+        <section class="recap-section"><h3 class="recap-h">Month by month</h3>${recapMonths(recap)}</section>
+        <section class="recap-section"><h3 class="recap-h">When you chat</h3><div class="recap-when">
+            ${recapColumns(recap.hours, h => hourText(h), 'Chats per hour of the day', 'hours',
+                peak => `Most around ${hourText(peak)}`)}
+            ${recapColumns(recap.weekdays, d => RECAP_WEEKDAYS[d], 'Chats per day of the week', 'weekdays',
+                peak => `Most on ${RECAP_WEEKDAYS[peak]}s`)}</div></section>
+        <div class="recap-grid">${recapLists(recap)}</div>
+        ${recapMoments(recap)}</div>`;
+}
+
+/** A button that shows the chats behind a number (its pick goes to recapSearch). */
+function recapPick(pick, html, className = 'recap-link') {
+    return `<button type="button" class="${className}" data-pick="${escapeHtml(JSON.stringify(pick))}">${html}</button>`;
+}
+
+function recapFacts(recap, now) {
+    const span = daysSoFar(recap.year, now);
+    const facts = [`<span><span class="recap-fact-value">${plural(recap.activeDays, 'day')}</span> with chats</span>`
+        + `<span class="recap-fact-note">of ${span.days.toLocaleString('en-US')}${span.soFar ? ' so far' : ''}</span>`];
+    const run = recap.longestStreak;
+    if (run?.days > 1) {
+        facts.push(recapPick({ from: run.from, to: run.to },
+            `<span class="recap-fact-value">${run.days} days in a row</span>`)
+            + `<span class="recap-fact-note">${RECAP_MONTH_DAY.format(utcDay(run.from))} to `
+            + `${RECAP_MONTH_DAY.format(utcDay(run.to))}</span>`);
+    }
+    if (recap.busiestDay) {
+        facts.push(recapPick({ day: recap.busiestDay.date },
+            `<span class="recap-fact-value">${RECAP_DAY.format(utcDay(recap.busiestDay.date))}</span>`)
+            + `<span class="recap-fact-note">busiest day: ${plural(recap.busiestDay.count, 'chat')}</span>`);
+    }
+    if (recap.starred) {
+        facts.push(recapPick({ starred: true },
+            `<span class="recap-fact-value">${plural(recap.starred, 'starred chat')}</span>`)
+            + (recap.highlights ? `<span class="recap-fact-note">and ${plural(recap.highlights, 'highlight')}</span>` : ''));
+    } else if (recap.highlights) {
+        facts.push(`<span class="recap-fact-value">${plural(recap.highlights, 'highlight')}</span>`
+            + '<span class="recap-fact-note">in the year’s chats</span>');
+    }
+    return `<ul class="recap-facts">${facts.map(fact => `<li class="recap-fact">${fact}</li>`).join('')}</ul>`;
+}
+
+/** Twelve columns, one per month: each one shows that month's chats; the arrow keys move between them. */
+function recapMonths(recap) {
+    const max = Math.max(...recap.months);
+    const peak = recapPeak(recap.months);
+    const columns = recap.months.map((count, m) => {
+        const tip = `${RECAP_MONTHS[m]}: ${plural(count, 'chat')}`;
+        return `<button type="button" class="recap-col${m === peak ? ' peak' : ''}" data-pick="${escapeHtml(
+            JSON.stringify({ month: m }))}" data-tip="${tip}" aria-label="${tip}" tabindex="${m === Math.max(peak, 0)
+            ? 0 : -1}"><span class="col-track"><span class="col-bar" style="height:${barShare(count, max)}%">`
+            + `</span></span><span class="col-label" aria-hidden="true">${RECAP_MONTHS[m].slice(0, 3)}</span></button>`;
+    }).join('');
+    const most = `Most in ${RECAP_MONTHS[peak]}: ${plural(recap.months[peak], 'chat')}`;
+    return `<figure class="recap-chart"><div class="recap-cols recap-months" role="group"
+        aria-label="Chats per month: pick a month to see its chats">${columns}</div>
+        <figcaption class="recap-readout" data-default="${most}">${most}</figcaption></figure>`;
+}
+
+/** Columns to look at, not to pick: the hours of the day, the days of the week. */
+function recapColumns(values, name, label, kind, mostText) {
+    const max = Math.max(...values);
+    const peak = recapPeak(values);
+    const columns = values.map((count, i) => {
+        const tip = `${name(i)}: ${plural(count, 'chat')}`;
+        return `<li class="recap-col${i === peak ? ' peak' : ''}" data-tip="${tip}"><span class="col-track">`
+            + `<span class="col-bar" style="height:${barShare(count, max)}%"></span></span>`
+            + (kind === 'weekdays' ? `<span class="col-label" aria-hidden="true">${name(i).slice(0, 3)}</span>` : '')
+            + `<span class="sr-only">${tip}</span></li>`;
+    }).join('');
+    const axis = kind === 'hours' ? '<div class="recap-axis" aria-hidden="true"><span>12 AM</span><span>6 AM</span>'
+        + '<span>12 PM</span><span>6 PM</span></div>' : '';
+    const most = mostText(peak);
+    return `<figure class="recap-chart recap-${kind}"><ol class="recap-cols" aria-label="${label}">${columns}</ol>
+        ${axis}<figcaption class="recap-readout" data-default="${most}">${most}</figcaption></figure>`;
+}
+
+/** Most first, each with a bar as long as its share of the first; with {@code pick}, each one shows its chats. */
+function recapRanks(items, { label, name = item => item.name, unit = 'chat', pick = null }) {
+    const max = items[0]?.count ?? 0;
+    const rows = items.map(item => {
+        const inner = `<span class="rank-name" title="${escapeHtml(name(item))}">${escapeHtml(name(item))}</span>`
+            + `<span class="rank-track"><span class="rank-bar" style="width:${barShare(item.count, max)}%"></span></span>`
+            + `<span class="rank-count">${item.count.toLocaleString('en-US')}<span class="sr-only"> `
+            + `${item.count === 1 ? unit : `${unit}s`}</span></span>`;
+        return `<li>${pick ? recapPick(pick(item), inner, 'recap-rank') : `<div class="recap-rank">${inner}</div>`}</li>`;
+    }).join('');
+    return `<ol class="recap-ranks" aria-label="${escapeHtml(label)}">${rows}</ol>`;
+}
+
+function recapMore(more) {
+    return more > 0 ? `<p class="recap-more">and ${more.toLocaleString('en-US')} more</p>` : '';
+}
+
+function recapLists(recap) {
+    const sections = [`<section><h3 class="recap-h">AI tools</h3>${recapRanks(recap.tools,
+        { label: 'Chats per AI tool' })}</section>`];
+    if (recap.models.length) {
+        sections.push(`<section><h3 class="recap-h">Models</h3>${recapRanks(recap.models,
+            { label: 'Chats per model: pick one to see its chats', pick: m => ({ model: m.name }) })}`
+            + `${recapMore(recap.modelCount - recap.models.length)}</section>`);
+    }
+    if (recap.workspaceId == null && recap.workspaces.length) {
+        sections.push(`<section><h3 class="recap-h">Workspaces</h3>${recapRanks(recap.workspaces,
+            { label: 'Chats per workspace: pick one to see its chats', pick: w => ({ workspaceId: w.id }) })}`
+            + `${recapMore(recap.workspaceCount - recap.workspaces.length)}</section>`);
+    }
+    if (recap.topics.length) {
+        sections.push(`<section><h3 class="recap-h">Topics</h3><ul class="recap-topics" aria-label="Topics: pick one to `
+            + `see its chats">${recap.topics.map(topic => `<li>${recapPick({ tag: topic.name },
+                `${escapeHtml(topic.name)} <span class="recap-topic-count">${topic.count.toLocaleString('en-US')}`
+                + `<span class="sr-only"> ${topic.count === 1 ? 'chat' : 'chats'}</span></span>`, 'recap-topic')}</li>`)
+                .join('')}</ul></section>`);
+    }
+    if (recap.code.blocks > 0) {
+        const { blocks, languages, languageCount } = recap.code;
+        sections.push(`<section><h3 class="recap-h">Code</h3><p class="recap-code-line">${plural(blocks, 'code block')}`
+            + `${languageCount ? ` in ${plural(languageCount, 'language')}` : ''}</p>${recapRanks(languages,
+                { label: 'Code blocks per language', name: language => languageName(language.name),
+                    unit: 'code block' })}</section>`);
+    }
+    return sections.join('');
+}
+
+function recapMoments(recap) {
+    const moments = [];
+    if (recap.first) {
+        moments.push(`<div class="recap-moment"><h3 class="recap-h">Your first question of ${recap.year}</h3>`
+            + `<p class="recap-moment-when">${RECAP_LOCAL_DAY.format(new Date(recap.first.createdAt))}</p>`
+            + `<p class="recap-question">${escapeHtml(recap.first.prompt)}</p>`
+            + `<button type="button" class="btn btn-outline btn-sm" data-open="${recap.first.id}">Open chat</button></div>`);
+    }
+    if (recap.mostAsked) {
+        moments.push(`<div class="recap-moment"><h3 class="recap-h">Asked most often</h3>`
+            + `<p class="recap-moment-when">${recap.mostAsked.times} times in ${recap.year}</p>`
+            + `<p class="recap-question">${escapeHtml(recap.mostAsked.prompt)}</p>`
+            + `<button type="button" class="btn btn-outline btn-sm" data-open="${recap.mostAsked.id}">Open chat</button>`
+            + '</div>');
+    }
+    return moments.length ? `<div class="recap-moments">${moments.join('')}</div>` : '';
+}
+
+function onRecapClick(event) {
+    const nav = event.target.closest('[data-year]');
+    if (nav) return openRecap({ year: Number(nav.dataset.year), workspaceId: recapView.workspaceId, focus: nav.dataset.dir });
+    const open = event.target.closest('[data-open]');
+    if (open) return openPrompt(Number(open.dataset.open));
+    const pick = event.target.closest('[data-pick]');
+    if (!pick) return;
+    // the list shows the chats behind the number: a fresh search with those dates and filters
+    const search = recapSearch(recapView.data, JSON.parse(pick.dataset.pick));
+    closeModal();
+    applySavedSearch(search);
+}
+
+function onRecapWhere(event) {
+    if (!event.target.matches('.recap-where select')) return;
+    openRecap({ year: recapView.year, workspaceId: event.target.value ? Number(event.target.value) : null,
+        focus: 'where' });
+}
+
+/** Left and Right (Home, End) move between the months; Tab leaves the chart from the month it is on. */
+function onRecapKey(event) {
+    const column = event.target.closest('.recap-months .recap-col');
+    if (!column) return;
+    const columns = [...column.parentElement.children];
+    const at = columns.indexOf(column);
+    const next = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: columns.length - 1 }[event.key];
+    if (next === undefined || next < 0 || next >= columns.length) return;
+    event.preventDefault();
+    column.tabIndex = -1;
+    columns[next].tabIndex = 0;
+    columns[next].focus();
+}
+
+/** The line under a chart names the column under the pointer or the keyboard, else the chart's busiest one. */
+function onRecapPoint(event) {
+    const chart = event.target.closest('.recap-chart');
+    const column = event.target.closest('.recap-col');
+    if (chart && column) chart.querySelector('.recap-readout').textContent = column.dataset.tip;
+}
+
+function onRecapLeave(event) {
+    const chart = event.target.closest('.recap-chart');
+    if (!chart || chart.contains(event.relatedTarget)) return;
+    const readout = chart.querySelector('.recap-readout');
+    readout.textContent = readout.dataset.default;
+}
+
+function copyRecap(recap) {
+    navigator.clipboard.writeText(recapSummary(recap)).then(
+        () => toast('Summary copied: numbers, tools, models and topics, without your questions or workspace names'),
+        () => toast('The browser did not allow copying', 'error'));
+}
+
 // ---------------------------------------------------------------- connection status (banner while the server or DB is down)
 
 let healthTimer = null;
@@ -5789,4 +6181,5 @@ export { askedLine, backupTotal, buildPrintDocument, calendarDayLabel, calendarT
     restoredMessage, savedSearchState,
     searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,
     sidebarTarget, snippetHtml, templateFields, threadNav, toggleContains, tokenEstimate, trashStats,
-    deleteAllPlan, inChunks, mergeResults, selectAllLine, selectionKey };
+    deleteAllPlan, inChunks, mergeResults, selectAllLine, selectionKey,
+    barShare, daysSoFar, hourText, recapChange, recapPeak, recapSearch, recapSummary, recapYear };
