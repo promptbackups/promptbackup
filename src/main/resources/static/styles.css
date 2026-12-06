@@ -695,6 +695,54 @@ kbd { padding: 0 5px; border: 1px solid var(--teal-200); border-bottom-width: 2p
 .thread-q { flex: 1; min-width: 0; overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .thread-time { flex: none; color: var(--muted); font-size: 12px; }
 
+/* ---------- a conversation on one page: its outline beside its questions and answers, each part scrolling on its own ---------- */
+dialog.modal.reading { height: 92vh; }
+dialog.modal.reading.full { height: 100%; }
+dialog.modal.reading .modal-body { flex: 1; min-height: 0; overflow: hidden; }
+.reader { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; }
+.read-meta { margin: 0; }
+.read-cols { display: grid; flex: 1; grid-template-columns: minmax(200px, 280px) minmax(0, 1fr); gap: 18px; min-height: 0; }
+.read-toc {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 0;
+    padding: 8px;
+    border: 1px solid var(--teal-100);
+    border-radius: 8px;
+    background: var(--teal-50);
+}
+.read-toc-bar { display: flex; flex-direction: column; gap: 6px; }
+.read-toc-toggle { align-self: flex-start; color: var(--teal-800); font-weight: 600; }
+.read-filter { width: 100%; }
+.read-toc-list { display: flex; flex: 1; flex-direction: column; gap: 2px; min-height: 0; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.read-toc-day { padding: 8px 8px 2px; color: var(--teal-800); font-size: 12px; font-weight: 700; }
+.read-toc-day:first-child { padding-top: 2px; }
+.read-toc-note { margin: 0; font-size: 13px; }
+.reader.toc-closed .read-cols { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+.reader.toc-closed .read-toc { padding: 4px 8px; }
+.reader.toc-closed .read-filter, .reader.toc-closed .read-toc-list, .reader.toc-closed .read-toc-note { display: none; }
+.read-main { position: relative; display: flex; flex-direction: column; gap: 12px; min-height: 0; padding: 0 6px 0 2px; overflow: auto; }
+.read-turns { display: flex; flex-direction: column; gap: 26px; }
+.read-turn { display: flex; flex-direction: column; gap: 8px; }
+.read-day { margin: 4px 0 0; padding-bottom: 4px; border-bottom: 1px solid var(--teal-200); color: var(--teal-800); font-size: 14px; }
+.read-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.read-n { margin: 0; color: var(--teal-800); font-size: 13px; }
+.read-n:focus { outline: none; }
+.read-n:focus-visible { outline: 2px solid var(--teal-500); outline-offset: 2px; border-radius: 4px; }
+.read-star .star-icon { width: 14px; height: 14px; vertical-align: -2px; }
+.read-star .star-icon path { fill: var(--star); stroke: var(--star-edge); }
+.read-open { margin-left: auto; }
+.read-prompt { padding: 10px 14px; border: 1px solid var(--teal-100); border-radius: 10px; background: var(--teal-50); }
+.read-answer { padding: 0 2px; }
+.read-cut { margin: 0; padding: 6px 10px; border-left: 3px solid var(--teal-500); background: var(--teal-50); color: var(--teal-800); font-size: 13px; }
+.read-earlier, .read-later { align-self: center; }
+.read-end { align-self: center; margin: 6px 0 18px; font-size: 13px; }
+@media (max-width: 760px) {
+    .read-cols { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 10px; }
+    .read-toc { max-height: 45vh; }
+}
+
 /* ---------- compare answers: "Asked 3 times" in the open chat; two answers side by side, what only one has marked ---------- */
 .asked { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -2px 0 10px; font-size: 13px; }
 .asked-text { color: var(--teal-800); font-weight: 600; }

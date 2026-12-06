@@ -354,8 +354,20 @@ class PromptRepository {
      * on, oldest first, their texts cut to {@code cap} characters.
      */
     List<TurnRow> threadTurns(long id, ThreadSeed seed, int start, int count, int cap) {
+        return threadTurns(id, seed, "o.pos >= :edge order by o.pos", start, count, cap);
+    }
+
+    /**
+     * Up to {@code count} exchanges of this one's thread just before the 1-based {@code before}, the nearest first,
+     * their texts cut to {@code cap} characters.
+     */
+    List<TurnRow> threadTurnsBefore(long id, ThreadSeed seed, int before, int count, int cap) {
+        return threadTurns(id, seed, "o.pos < :edge order by o.pos desc", before, count, cap);
+    }
+
+    private List<TurnRow> threadTurns(long id, ThreadSeed seed, String where, int edge, int count, int cap) {
         Map<String, Object> params = threadParams(id, seed);
-        params.put("start", start);
+        params.put("edge", edge);
         params.put("count", count);
         params.put("cap", cap);
         String sql = """
@@ -368,14 +380,46 @@ class PromptRepository {
                        left(p.prompt, :cap) as prompt, length(p.prompt) as prompt_length,
                        left(p.response, :cap) as response, length(p.response) as response_length
                 from ordered o join prompt_entry p on p.id = o.id
-                where o.pos >= :start
-                order by o.pos
-                limit :count""".formatted(threadSql(seed));
+                where %s
+                limit :count""".formatted(threadSql(seed), where);
         return jdbc.sql(sql).params(params)
                 .query((rs, n) -> new TurnRow(rs.getInt("pos"), rs.getLong("id"), instant(rs, "created_at"),
                         rs.getString("model"), optionalInstant(rs, "starred_at"), rs.getString("prompt"),
                         rs.getInt("prompt_length"), rs.getString("response"), rs.getInt("response_length")))
                 .list();
+    }
+
+    /**
+     * The questions of this one's thread (all of it, however long), oldest first, at most {@code most}, each with its
+     * first words; with how many there are and where this one sits.
+     */
+    ConversationOutline threadOutline(long id, ThreadSeed seed, int most) {
+        Map<String, Object> params = threadParams(id, seed);
+        params.put("most", most);
+        String sql = """
+                with thread as (
+                    %s
+                ), ordered as (
+                    select t.id, t.created_at, t.head, t.starred_at,
+                           row_number() over (order by t.created_at, t.id) as pos, count(*) over () as total
+                    from thread t
+                )
+                select o.*, (select m.pos from ordered m where m.id = :self) as self
+                from ordered o
+                order by o.pos
+                limit :most""".formatted(threadSql(seed));
+        List<OutlineRow> rows = jdbc.sql(sql).params(params)
+                .query((rs, n) -> new OutlineRow(new ConversationOutline.Entry(rs.getInt("pos"), rs.getLong("id"),
+                        instant(rs, "created_at"), Text.preview(rs.getString("head"), THREAD_PREVIEW),
+                        optionalInstant(rs, "starred_at")), rs.getInt("total"), rs.getInt("self")))
+                .list();
+        return rows.isEmpty() ? new ConversationOutline(0, 0, List.of()) // deleted in the meantime
+                : new ConversationOutline(rows.getFirst().total(), rows.getFirst().self(),
+                        rows.stream().map(OutlineRow::entry).toList());
+    }
+
+    /** A question of an outline, with its thread's size and the place of the chat the outline was asked from. */
+    private record OutlineRow(ConversationOutline.Entry entry, int total, int self) {
     }
 
     /**

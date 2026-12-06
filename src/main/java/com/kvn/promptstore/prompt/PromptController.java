@@ -86,6 +86,23 @@ class PromptController {
     }
 
     /**
+     * A conversation (or session) on one page, from any of its chats: its questions and answers word for word, from
+     * the 1-based {@code from} on (negative: from the end), or the ones just before {@code before}, as many as fit in
+     * about {@code maxChars} characters; {@code next} says where the following part starts.
+     */
+    @GetMapping("/{id}/conversation")
+    ConversationPart conversation(@PathVariable long id, @RequestParam(required = false) Integer from,
+            @RequestParam(required = false) Integer before, @RequestParam(required = false) Integer maxChars) {
+        return service.readConversation(id, from, before, maxChars);
+    }
+
+    /** The questions of this chat's conversation (or session), numbered, with where this chat sits among them. */
+    @GetMapping("/{id}/conversation/outline")
+    ConversationOutline conversationOutline(@PathVariable long id) {
+        return service.outline(id);
+    }
+
+    /**
      * Names the conversation of this chat, for every chat of it in the workspace ({@code title} blank: no name); only
      * chats saved with a conversation have one.
      */

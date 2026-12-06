@@ -2029,4 +2029,112 @@ test('Conversations: the count above the list, and what an empty list offers', (
     assert.ok(here.includes('No conversations in this workspace yet') && here.includes('data-suggest="all"'), here);
 });
 
+const READ_TURN = { position: 3, id: 42, createdAt: '2026-12-01T10:02:00Z', model: 'gpt-5 <b>',
+    starredAt: '2026-12-02T00:00:00Z', prompt: 'How do I **retry**?', response: 'Use a `retry topic`.',
+    promptCut: 0, responseCut: 0 };
+
+test('Reading on one page: a question with its answer, numbered, its day, time, model and star', () => {
+    const { readerTurnHtml } = render;
+    const html = readerTurnHtml(READ_TURN, 'UTC').replace(/\s+/g, ' ');
+    assert.ok(html.includes('data-pos="3"') && html.includes('data-id="42"'), html);
+    assert.ok(html.includes('data-day="2026-12-01"') && html.includes('aria-labelledby="read-q-3"'), html);
+    assert.ok(html.includes('id="read-q-3" tabindex="-1">Question 3</h4>'), html);
+    assert.ok(html.includes('<h3 class="read-day">Tuesday, December 1, 2026</h3>'), html);
+    assert.ok(html.includes('10:02 AM') && html.includes('gpt-5 &lt;b&gt;') && !html.includes('gpt-5 <b>'), html);
+    assert.ok(html.includes('star-icon') && html.includes('<span class="sr-only">Starred</span>'), html);
+    assert.ok(html.includes('<strong>retry</strong>') && html.includes('<code>retry topic</code>'), html);
+    assert.ok(html.includes('data-read-open="42"') && html.includes('>Open chat</button>'), html);
+    assert.ok(!html.includes('read-cut'), html);
+    const plain = readerTurnHtml({ ...READ_TURN, starredAt: null, model: null, response: '' }, 'Asia/Kolkata');
+    assert.ok(plain.includes('3:32 PM') && !plain.includes('star-icon') && plain.includes('No answer stored'), plain);
+});
+
+test('Reading on one page: a question or an answer too long for a part says how much more there is', () => {
+    const { readerTurnHtml, readerCutLine } = render;
+    assert.equal(readerCutLine(READ_TURN), '');
+    assert.equal(readerCutLine({ ...READ_TURN, responseCut: 12345 }),
+        'The answer goes on for 12,345 more characters: open the chat to read all of it.');
+    assert.equal(readerCutLine({ ...READ_TURN, promptCut: 1, responseCut: 20 }),
+        'The question goes on for 1 more character and the answer for 20 more: open the chat to read all of it.');
+    assert.equal(readerCutLine({ ...READ_TURN, promptCut: 7 }),
+        'The question goes on for 7 more characters: open the chat to read all of it.');
+    const cut = readerTurnHtml({ ...READ_TURN, responseCut: 5 }, 'UTC');
+    assert.ok(cut.includes('<p class="read-cut">The answer goes on for 5 more characters'), cut);
+    assert.equal(cut.match(/data-read-open="42"/g).length, 2, 'Open chat right beside the line too');
+});
+
+test('Reading on one page: days, the reading line and what the page holds', () => {
+    const { readerDayKey, dayStarts, readerCurrent, readerShown } = render;
+    assert.equal(readerDayKey('2026-12-01T23:30:00Z', 'UTC'), '2026-12-01');
+    assert.equal(readerDayKey('2026-12-01T23:30:00Z', 'Asia/Kolkata'), '2026-12-02');
+    assert.deepEqual(dayStarts(['a', 'a', 'b', 'b', 'a']), [true, false, true, false, true]);
+    assert.deepEqual(dayStarts([]), []);
+    assert.equal(readerCurrent([0, 100, 250], 120), 1);
+    assert.equal(readerCurrent([0, 100, 250], 100), 1, 'a question whose top is on the line is the one being read');
+    assert.equal(readerCurrent([0, 100, 250], 99), 0);
+    assert.equal(readerCurrent([0, 100, 250], -5), 0);
+    assert.equal(readerCurrent([0, 100, 250], 1000), 2);
+    assert.equal(readerCurrent([], 50), -1);
+    assert.equal(readerShown(3, 7, 12), 'Questions 3–7 of 12');
+    assert.equal(readerShown(5, 5, 12), 'Question 5 of 12');
+    assert.equal(readerShown(110, 130, 130), 'Questions 110–130 of 130', 'the end of it is not all of it');
+    assert.equal(readerShown(1, 1200, 1200), 'All 1,200 questions');
+    assert.equal(readerShown(1, 1, 1), 'Question 1 of 1');
+});
+
+test('Reading on one page: the outline lists every question by day, the one being read marked', () => {
+    const { readerOutlineHtml } = render;
+    const items = [{ position: 1, id: 10, createdAt: '2026-12-01T10:00:00Z', prompt: 'First <q>', starredAt: null },
+        { position: 2, id: 11, createdAt: '2026-12-01T23:30:00Z', prompt: 'Second', starredAt: '2026-12-03T00:00:00Z' },
+        { position: 3, id: 12, createdAt: '2026-12-02T08:00:00Z', prompt: 'Third', starredAt: null }];
+    const utc = readerOutlineHtml(items, 2, 'UTC').replace(/\s+/g, ' ');
+    assert.equal(utc.match(/class="read-toc-day"/g).length, 2, utc);
+    assert.ok(utc.indexOf('Tue, Dec 1, 2026') < utc.indexOf('First'), utc);
+    assert.ok(utc.indexOf('Wed, Dec 2, 2026') > utc.indexOf('Second'), utc);
+    assert.ok(utc.includes('data-read-go="2" aria-current="true"'), utc);
+    assert.ok(!utc.includes('data-read-go="1" aria-current'), utc);
+    assert.ok(utc.includes('First &lt;q&gt;') && !utc.includes('<q>'), utc);
+    assert.ok(utc.includes('<span class="thread-n">3</span>'), utc);
+    assert.equal((utc.match(/star-icon/g) ?? []).length, 1, utc);
+    assert.ok(utc.includes('<span class="sr-only">, starred</span>'), utc);
+    const india = readerOutlineHtml(items, 1, 'Asia/Kolkata');
+    assert.ok(india.indexOf('Wed, Dec 2, 2026') < india.indexOf('Second'), 'asked on the 2nd there');
+    assert.equal(readerOutlineHtml([], 1, 'UTC'), '');
+});
+
+test('Reading on one page: the outline filter keeps the questions with every word typed, accents aside', () => {
+    const { readerFilter } = render;
+    const items = [{ position: 1, prompt: 'Café in Berlin' }, { position: 2, prompt: 'Cafe only' },
+        { position: 3, prompt: 'Berlin only' }];
+    assert.deepEqual(readerFilter(items, 'CAFE  ber').map(i => i.position), [1]);
+    assert.deepEqual(readerFilter(items, 'only').map(i => i.position), [2, 3]);
+    assert.deepEqual(readerFilter(items, 'tokyo'), []);
+    assert.equal(readerFilter(items, '   '), items);
+    assert.equal(readerFilter(items, ''), items);
+});
+
+test('Reading on one page: the title is the name, else the first question, and the line under it', () => {
+    const { readerTitle, readerMeta, conversationSpan, toolName } = render;
+    assert.equal(readerTitle({ title: '  Kafka retries  ' }, 'x'), 'Kafka retries');
+    assert.equal(readerTitle({ title: null }, 'How do I\n retry   a consumer?'), 'How do I retry a consumer?');
+    assert.ok(readerTitle({ title: '' }, 'word '.repeat(60)).length <= 91);
+    assert.equal(readerTitle({ title: null }, ''), 'Conversation');
+    const part = { kind: 'conversation', questions: 5, source: 'chatgpt-import', startedAt: '2026-12-01T10:00:00Z',
+        lastAt: '2026-12-02T09:00:00Z', workspace: 'alpha <x>' };
+    assert.equal(readerMeta(part, 'UTC'), ['Conversation', '5 questions', toolName('chatgpt-import'),
+        conversationSpan(part.startedAt, part.lastAt, 'UTC'), 'alpha &lt;x&gt;'].join(' · '));
+    assert.ok(readerMeta({ ...part, kind: 'session' }, 'UTC').startsWith('Session · 5 questions'));
+    assert.ok(readerMeta({ ...part, kind: 'single', questions: 1 }, 'UTC').startsWith('1 question · '));
+});
+
+test('Reading on one page: R in an open chat, N and P while reading', () => {
+    const { SHORTCUTS, actionName } = render;
+    const chat = SHORTCUTS.find(group => group.where === 'In an open chat');
+    assert.ok(chat.keys.some(k => k.keys.includes('R') && /one page/.test(k.what)));
+    const reading = SHORTCUTS.find(group => group.where === 'Reading a conversation');
+    assert.ok(reading.keys.some(k => k.keys.join() === 'N,P'), JSON.stringify(reading));
+    assert.ok(reading.keys.some(k => k.keys.includes('/')), JSON.stringify(reading));
+    assert.equal(actionName({ text: 'Read on one page', keys: 'R' }), 'Read the whole conversation on one page');
+});
+
 console.log(`\n${passed} passed`);

@@ -59,6 +59,8 @@ public class PromptService {
     public static final int CONVERSATION_PART_MAX = 60_000;
     /** The most questions one part holds, however short they are. */
     static final int CONVERSATION_PART_MOST = 50;
+    /** Questions a conversation's outline lists at most (its total still counts them all). */
+    public static final int CONVERSATION_OUTLINE_MOST = 5_000;
     /** The width of a found answer's snippet, and the time all the snippets of one find may take together. */
     static final int FIND_SNIPPET = 200;
     private static final long FIND_SNIPPETS_NANOS = 1_000_000_000L;
@@ -255,21 +257,46 @@ public class PromptService {
      * it, cut when it alone is longer, so reading part after part always moves on.
      */
     public ConversationPart readConversation(long id, Integer from, Integer maxChars) {
+        return readConversation(id, from, null, maxChars);
+    }
+
+    /**
+     * As {@link #readConversation(long, Integer, Integer)}, or, with {@code before} instead of {@code from}, the
+     * questions just before that 1-based one (one past the last: the last ones) in their order, as many as fit, the
+     * nearest always in: what reading a conversation on one page shows above the questions it holds.
+     */
+    public ConversationPart readConversation(long id, Integer from, Integer before, Integer maxChars) {
+        if (from != null && before != null) {
+            throw new BadRequestException("Give from or before, not both: from reads on from a question, before reads"
+                    + " the questions before one");
+        }
         PromptRepository.ThreadSeed seed = repository.threadSeed(id).orElseThrow(() -> notFound(id));
         int budget = maxChars == null ? CONVERSATION_PART
                 : Math.clamp(maxChars, CONVERSATION_PART_MIN, CONVERSATION_PART_MAX);
         return readOnly.execute(status -> {
             PromptRepository.ThreadSummary summary = repository.threadSummary(id, seed);
             int total = summary.total();
-            int asked = from == null ? 1 : from;
-            if (asked == 0 || asked > total) {
-                throw new BadRequestException("This conversation has " + plural(total, "question") + ": from can be 1"
-                        + (total > 1 ? " to " + total : "") + ", or -1" + (total > 1 ? " to -" + total : "")
-                        + " to count from the end");
+            int start;
+            List<ConversationPart.Turn> turns;
+            if (before != null) {
+                if (before < 2 || before > total + 1) {
+                    throw new BadRequestException("This conversation has " + plural(total, "question")
+                            + ": before can be 2" + (total > 1 ? " to " + (total + 1) : "")
+                            + ", to read the questions before that one");
+                }
+                turns = List.copyOf(fill(repository.threadTurnsBefore(id, seed, before, CONVERSATION_PART_MOST, budget),
+                        budget).reversed());
+                start = turns.isEmpty() ? before : turns.getFirst().position();
+            } else {
+                int asked = from == null ? 1 : from;
+                if (asked == 0 || asked > total) {
+                    throw new BadRequestException("This conversation has " + plural(total, "question")
+                            + ": from can be 1" + (total > 1 ? " to " + total : "") + ", or -1"
+                            + (total > 1 ? " to -" + total : "") + " to count from the end");
+                }
+                start = asked > 0 ? asked : Math.max(1, total + asked + 1);
+                turns = fill(repository.threadTurns(id, seed, start, CONVERSATION_PART_MOST, budget), budget);
             }
-            int start = asked > 0 ? asked : Math.max(1, total + asked + 1);
-            List<ConversationPart.Turn> turns = fill(
-                    repository.threadTurns(id, seed, start, CONVERSATION_PART_MOST, budget), budget);
             int to = turns.isEmpty() ? start - 1 : turns.getLast().position(); // empty: deleted in the meantime
             boolean conversation = seed.conversationId() != null;
             String title = conversation
@@ -278,6 +305,12 @@ public class PromptService {
             return new ConversationPart(kind, seed.conversationId(), title, summary.workspace(), summary.source(),
                     total, summary.startedAt(), summary.lastAt(), start, to, to < total ? to + 1 : null, turns);
         });
+    }
+
+    /** The outline of this chat's conversation (or session): its questions, numbered, to jump to (see the record). */
+    public ConversationOutline outline(long id) {
+        PromptRepository.ThreadSeed seed = repository.threadSeed(id).orElseThrow(() -> notFound(id));
+        return readOnly.execute(status -> repository.threadOutline(id, seed, CONVERSATION_OUTLINE_MOST));
     }
 
     /**

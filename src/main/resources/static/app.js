@@ -418,6 +418,8 @@ const api = {
     relatedPrompts: id => request('GET', `/api/prompts/${id}/related?limit=5`),
     promptThread: id => request('GET', `/api/prompts/${id}/thread`),
     findInThread: (id, q) => request('GET', `/api/prompts/${id}/thread/find?${query({ q })}`),
+    conversationPart: (id, params) => request('GET', `/api/prompts/${id}/conversation?${query(params)}`),
+    conversationOutline: id => request('GET', `/api/prompts/${id}/conversation/outline`),
     renameConversation: (id, title) => request('PUT', `/api/prompts/${id}/conversation-title`, { title }),
     sameQuestion: id => request('GET', `/api/prompts/${id}/answers`),
     createPrompt: body => request('POST', '/api/prompts', body),
@@ -3522,6 +3524,7 @@ function conversationCard(c) {
     card.className = 'card conv-card';
     card.dataset.first = c.firstId;
     card.dataset.last = c.lastId;
+    card.dataset.questions = c.questions;
     card.innerHTML = conversationCardHtml(c);
     return card;
 }
@@ -3562,12 +3565,387 @@ function renderConversations() {
     renderPager(total);
 }
 
+/** A conversation of several questions opens on one page, at its first question or its last; a question alone opens. */
 function onConversationCardClick(event, card) {
     const act = event.target.closest('[data-act]')?.dataset.act;
     if (act !== 'open-first' && act !== 'open-last') return;
     // a click on the name opens the conversation, but selecting some of its text doesn't
     if (!event.target.closest('button') && String(window.getSelection() ?? '')) return;
-    openPrompt(Number(act === 'open-last' ? card.dataset.last : card.dataset.first));
+    const last = act === 'open-last';
+    const id = Number(last ? card.dataset.last : card.dataset.first);
+    if (Number(card.dataset.questions) > 1) openReader(id, { last });
+    else openPrompt(id);
+}
+
+// ---------------------------------------------------------------- reading a conversation on one page
+
+/** Characters a part of a conversation holds while it is read on one page (the most the server gives at once). */
+const READ_PART = 60000;
+/** How far under the top of the page a question's top must have passed for it to be the one being read. */
+const READ_LINE = 48;
+
+/** The dates the page writes while reading: made once each (making one is slow, and an outline has thousands). */
+const READ_FORMATS = {
+    dayKey: ['en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }],
+    day: ['en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }],
+    shortDay: ['en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }],
+    clock: ['en-US', { hour: 'numeric', minute: '2-digit' }],
+};
+const readFormats = new Map();
+
+function readFormat(kind, timeZone) {
+    const key = `${kind} ${timeZone ?? ''}`;
+    if (!readFormats.has(key)) {
+        const [locale, options] = READ_FORMATS[kind];
+        readFormats.set(key, new Intl.DateTimeFormat(locale, { ...options, timeZone }));
+    }
+    return readFormats.get(key);
+}
+
+/** The day something happened, as yyyy-mm-dd in the reader's own time zone ({@code timeZone} is for the tests). */
+function readerDayKey(iso, timeZone = undefined) {
+    return readFormat('dayKey', timeZone).format(new Date(iso));
+}
+
+/** "Tuesday, December 1, 2026": the heading over the first question of each day. */
+function readerDayLabel(iso, timeZone = undefined) {
+    return readFormat('day', timeZone).format(new Date(iso));
+}
+
+/** For each of the days in order: whether a new day starts there. */
+function dayStarts(days) {
+    return days.map((day, i) => i === 0 || day !== days[i - 1]);
+}
+
+/** "10:02 AM", the same in every browser (some put a narrow space before AM). */
+function clockTime(iso, timeZone = undefined) {
+    const parts = readFormat('clock', timeZone).formatToParts(new Date(iso));
+    const part = type => parts.find(p => p.type === type)?.value ?? '';
+    return `${part('hour')}:${part('minute')} ${part('dayPeriod')}`.trim();
+}
+
+/** Under a question or an answer too long for one part: how much more there is, and where to read all of it. */
+function readerCutLine({ promptCut = 0, responseCut = 0 }) {
+    const more = n => `${n.toLocaleString('en-US')} more character${n === 1 ? '' : 's'}`;
+    let what;
+    if (promptCut > 0 && responseCut > 0) {
+        what = `The question goes on for ${more(promptCut)} and the answer for ${
+            responseCut.toLocaleString('en-US')} more`;
+    } else if (promptCut > 0) {
+        what = `The question goes on for ${more(promptCut)}`;
+    } else if (responseCut > 0) {
+        what = `The answer goes on for ${more(responseCut)}`;
+    } else {
+        return '';
+    }
+    return `${what}: open the chat to read all of it.`;
+}
+
+/**
+ * One question of a conversation read on one page, with its answer: its number (a heading, to jump between them),
+ * time, model and star, and Open chat for everything else; over it the day, shown when a new day starts.
+ */
+function readerTurnHtml(turn, timeZone = undefined) {
+    const n = Number(turn.position);
+    const id = Number(turn.id);
+    const cut = readerCutLine(turn); // a code block the cut leaves open ends with the box: it takes nothing after it
+    const day = readerDayKey(turn.createdAt, timeZone);
+    return `<article class="read-turn" data-pos="${n}" data-id="${id}" data-day="${day}" aria-labelledby="read-q-${n}">
+        <h3 class="read-day">${escapeHtml(readerDayLabel(turn.createdAt, timeZone))}</h3>
+        <div class="read-head">
+            <h4 class="read-n" id="read-q-${n}" tabindex="-1">Question ${n}</h4>
+            <span class="card-meta">${meta(clockTime(turn.createdAt, timeZone), turn.model)}</span>${turn.starredAt
+                ? `<span class="read-star">${ICONS.star}<span class="sr-only">Starred</span></span>` : ''}
+            <button type="button" class="text-btn read-open" data-read-open="${id}"
+                aria-describedby="read-q-${n}">Open chat</button>
+        </div>
+        <div class="read-prompt md">${markdown(turn.prompt ?? '')}</div>
+        <div class="read-answer md">${turn.response ? markdown(turn.response)
+            : '<p class="muted">No answer stored</p>'}</div>
+        ${cut ? `<p class="read-cut">${escapeHtml(cut)} <button type="button" class="text-btn" data-read-open="${id
+            }" aria-describedby="read-q-${n}">Open chat</button></p>` : ''}
+    </article>`;
+}
+
+/** The outline: every question, numbered, under the day it was asked on; {@code current}: the one being read. */
+function readerOutlineHtml(items, current, timeZone = undefined) {
+    const day = readFormat('shortDay', timeZone);
+    const starts = dayStarts(items.map(item => readerDayKey(item.createdAt, timeZone)));
+    return items.map((item, i) => {
+        const n = Number(item.position);
+        const dayLine = starts[i]
+            ? `<li class="read-toc-day">${escapeHtml(day.format(new Date(item.createdAt)))}</li>` : '';
+        const starred = item.starredAt ? '<span class="sr-only">, starred</span>' : '';
+        return `${dayLine}<li><button type="button" class="thread-item read-toc-item" data-read-go="${n}"${
+            item.position === current ? ' aria-current="true"' : ''}><span class="thread-n">${n}</span><span
+            class="related-star">${item.starredAt ? ICONS.star : ''}</span><span class="thread-q">${
+            escapeHtml(item.prompt)}</span>${starred}</button></li>`;
+    }).join('');
+}
+
+/** The questions of the outline that have every word typed, in any case and without accents; all of them for none. */
+function readerFilter(items, text) {
+    const words = finderFold(text).folded.split(/\s+/).filter(Boolean);
+    if (!words.length) return items;
+    return items.filter(item => {
+        const folded = finderFold(item.prompt).folded;
+        return words.every(word => folded.includes(word));
+    });
+}
+
+/** Which question is being read: the last whose top is at or above the reading line ({@code tops} ascending). */
+function readerCurrent(tops, line) {
+    let found = tops.length ? 0 : -1;
+    let lo = 0;
+    let hi = tops.length - 1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (tops[mid] <= line) {
+            found = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return found;
+}
+
+/** What the page holds, said to screen readers after a part loads: "Questions 3–7 of 12". */
+function readerShown(from, to, total) {
+    const n = value => value.toLocaleString('en-US');
+    if (from === 1 && to === total && total > 1) return `All ${plural(total, 'question')}`;
+    return from === to ? `Question ${n(from)} of ${n(total)}` : `Questions ${n(from)}–${n(to)} of ${n(total)}`;
+}
+
+/** The page's title: the conversation's name, else its first question (a session has no name). */
+function readerTitle(part, firstQuestion) {
+    const name = String(part?.title ?? '').trim();
+    if (name) return name;
+    const question = String(firstQuestion ?? '').replace(/\s+/g, ' ').trim();
+    return question ? cutAtWord(question, 90) : 'Conversation';
+}
+
+/** The line under the title: what it is, how many questions, the AI tool, when it went on and the workspace. */
+function readerMeta(part, timeZone = undefined) {
+    const kind = { conversation: 'Conversation', session: 'Session' }[part.kind] ?? '';
+    return meta(kind, plural(part.questions, 'question'), toolName(part.source),
+        conversationSpan(part.startedAt, part.lastAt, timeZone), part.workspace);
+}
+
+/**
+ * A conversation (or session) on one page: its questions with their answers in order, the day over the first of each
+ * day, and beside them its outline, every question numbered to jump to, the one being read marked as the page
+ * scrolls. Parts of about {@link READ_PART} characters load as they are needed: the next when the end comes near,
+ * earlier ones on request, any other from the outline. {@code id}: any chat of it, read from where it sits;
+ * {@code last}: read from the end instead.
+ */
+async function openReader(id, { last = false } = {}) {
+    let outline;
+    let part;
+    try {
+        outline = await api.conversationOutline(id);
+        part = await api.conversationPart(id, last ? { before: outline.total + 1, maxChars: READ_PART }
+            : { from: Math.max(1, outline.position), maxChars: READ_PART });
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    const what = part.kind === 'session' ? 'session' : 'conversation';
+    const root = fragment(`
+        <div class="reader">
+            <p class="read-meta card-meta">${readerMeta(part)}</p>
+            <div class="read-cols">
+                <nav class="read-toc" aria-label="Questions of this ${what}">
+                    <div class="read-toc-bar">
+                        <button type="button" class="text-btn read-toc-toggle" aria-expanded="true"
+                            aria-controls="read-toc-list">Questions (${part.questions.toLocaleString('en-US')})</button>
+                        <input class="form-field read-filter" type="search" name="read-filter" autocomplete="off"
+                            placeholder="Filter the questions" aria-label="Filter the questions" aria-keyshortcuts="/">
+                    </div>
+                    <ol class="read-toc-list" id="read-toc-list"></ol>
+                    <p class="read-toc-note muted" hidden></p>
+                </nav>
+                <div class="read-main">
+                    <button type="button" class="btn btn-outline btn-sm read-earlier"
+                        hidden>Show earlier questions</button>
+                    <div class="read-turns"></div>
+                    <button type="button" class="btn btn-outline btn-sm read-later" hidden>Show later questions</button>
+                    <p class="read-end muted" hidden>End of the ${what}.</p>
+                </div>
+            </div>
+            <p class="sr-only read-status" role="status"></p>
+        </div>`).firstElementChild;
+    const reader = { from: part.from, to: part.to, next: part.next, total: part.questions, current: 0, busy: false,
+        shownAt: -1 };
+    const find = selector => root.querySelector(selector);
+    const [main, turnsBox, list, filter, note, earlier, later, end, status, toggle] = ['.read-main', '.read-turns',
+        '.read-toc-list', '.read-filter', '.read-toc-note', '.read-earlier', '.read-later', '.read-end', '.read-status',
+        '.read-toc-toggle'].map(find);
+    const turnAt = pos => turnsBox.querySelector(`.read-turn[data-pos="${Number(pos)}"]`);
+    const insert = (loaded, atStart) => {
+        const holder = fragment(loaded.items.map(turn => readerTurnHtml(turn)).join(''));
+        const nodes = [...holder.children];
+        nodes.forEach(node => node.querySelectorAll('.md')
+            .forEach(box => addCopyButtons(box, () => toast('Code copied'))));
+        if (atStart) turnsBox.prepend(...nodes);
+        else turnsBox.append(...nodes);
+        const turns = [...turnsBox.querySelectorAll('.read-turn')];
+        const starts = dayStarts(turns.map(turn => turn.dataset.day));
+        turns.forEach((turn, i) => { turn.querySelector('.read-day').hidden = !starts[i]; });
+        return nodes;
+    };
+    const showEnds = () => {
+        earlier.hidden = reader.from <= 1;
+        later.hidden = reader.next == null;
+        end.hidden = reader.next != null;
+        status.textContent = readerShown(reader.from, reader.to, reader.total);
+    };
+    const renderOutline = () => {
+        const shown = readerFilter(outline.items, filter.value);
+        list.innerHTML = readerOutlineHtml(shown, reader.current);
+        const words = filter.value.trim();
+        note.textContent = words && !shown.length ? 'No question has these words.'
+            : !words && outline.total > outline.items.length
+                ? `The first ${plural(outline.items.length, 'question')} are listed.` : '';
+        note.hidden = !note.textContent;
+    };
+    const revealCurrent = () => { // the question being read stays in view in the outline, nothing else moves
+        const item = list.querySelector('[aria-current]');
+        if (!item) return;
+        const r = item.getBoundingClientRect();
+        const box = list.getBoundingClientRect();
+        if (r.top < box.top) list.scrollTop -= box.top - r.top;
+        else if (r.bottom > box.bottom) list.scrollTop += r.bottom - box.bottom;
+    };
+    const setCurrent = pos => {
+        if (pos === reader.current) return;
+        reader.current = pos;
+        list.querySelector('[aria-current]')?.removeAttribute('aria-current');
+        list.querySelector(`[data-read-go="${pos}"]`)?.setAttribute('aria-current', 'true');
+        revealCurrent();
+    };
+    const show = (pos, focus = true) => {
+        const turn = turnAt(pos);
+        if (!turn) return;
+        main.scrollTop = turn.offsetTop - 12;
+        reader.shownAt = main.scrollTop; // a short question near the end can't scroll to the top: it stays the one read
+        setCurrent(pos);
+        if (focus) turn.querySelector('.read-n').focus({ preventScroll: true });
+    };
+    const load = async (params, apply) => {
+        if (reader.busy) return false;
+        reader.busy = true;
+        let done = false;
+        try {
+            const loaded = await api.conversationPart(id, { ...params, maxChars: READ_PART });
+            if (root.isConnected) {
+                apply(loaded);
+                showEnds();
+                done = true;
+            }
+        } catch (e) {
+            toast(e.message, 'error');
+        } finally {
+            reader.busy = false;
+        }
+        if (done) requestAnimationFrame(track); // a page that isn't full yet takes the next part too
+        return done;
+    };
+    const loadLater = () => load({ from: reader.next }, loaded => {
+        insert(loaded, false);
+        reader.to = loaded.to;
+        reader.next = loaded.next;
+    });
+    const loadEarlier = () => load({ before: reader.from }, loaded => {
+        const top = turnsBox.firstElementChild;
+        const was = top ? top.offsetTop - main.scrollTop : 0;
+        insert(loaded, true);
+        reader.from = loaded.from;
+        if (top) main.scrollTop = top.offsetTop - was; // what was on screen stays where it was
+    });
+    const loadAt = pos => load({ from: pos }, loaded => {
+        turnsBox.replaceChildren();
+        insert(loaded, false);
+        reader.from = loaded.from;
+        reader.to = loaded.to;
+        reader.next = loaded.next;
+    });
+    /** To a question: from the page when it holds it, else the part next to the page's, else a new part from it. */
+    const go = async pos => {
+        if (pos < 1 || pos > reader.total) return;
+        if (!turnAt(pos)) {
+            if (pos === reader.next) await loadLater();
+            else if (pos === reader.from - 1) await loadEarlier();
+            else await loadAt(pos);
+        }
+        show(pos);
+    };
+    const track = () => {
+        const turns = [...turnsBox.querySelectorAll('.read-turn')];
+        if (turns.length && Math.abs(main.scrollTop - reader.shownAt) >= 2) {
+            // the question whose top passed the line just under the top of the page; at the very end, the last one
+            const atEnd = reader.next == null && main.scrollTop + main.clientHeight >= main.scrollHeight - 4;
+            const at = atEnd ? turns.length - 1
+                : readerCurrent(turns.map(turn => turn.offsetTop), main.scrollTop + READ_LINE);
+            setCurrent(Number(turns[at].dataset.pos));
+        }
+        // the next part loads before the end of the page is reached
+        if (!later.hidden && later.offsetTop - (main.scrollTop + main.clientHeight) < 800) loadLater();
+    };
+    let ticking = false;
+    main.addEventListener('scroll', () => {
+        if (ticking) return;
+        ticking = true;
+        requestAnimationFrame(() => {
+            ticking = false;
+            track();
+        });
+    });
+    earlier.addEventListener('click', async () => {
+        const first = reader.from;
+        if (await loadEarlier()) show(first - 1); // the question just before where the page began
+    });
+    later.addEventListener('click', async () => {
+        const next = reader.next;
+        if (await loadLater()) show(next);
+    });
+    const setOutline = open => {
+        toggle.setAttribute('aria-expanded', String(open));
+        root.classList.toggle('toc-closed', !open);
+        if (open) revealCurrent();
+    };
+    const small = () => Boolean(window.matchMedia?.('(max-width: 760px)').matches);
+    list.addEventListener('click', e => {
+        const item = e.target.closest('[data-read-go]');
+        if (!item) return;
+        if (small()) setOutline(false); // on a small window the outline would leave little room to read
+        go(Number(item.dataset.readGo));
+    });
+    turnsBox.addEventListener('click', e => {
+        const open = e.target.closest('[data-read-open]');
+        if (open) openPrompt(Number(open.dataset.readOpen), { focusTitle: true });
+    });
+    filter.addEventListener('input', renderOutline);
+    filter.addEventListener('keydown', e => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            const first = list.querySelector('[data-read-go]');
+            if (first) go(Number(first.dataset.readGo));
+        } else if (e.key === 'Escape' && filter.value) {
+            e.preventDefault(); // clears the words; the next Escape closes
+            filter.value = '';
+            renderOutline();
+        }
+    });
+    toggle.addEventListener('click', () => setOutline(toggle.getAttribute('aria-expanded') !== 'true'));
+    root.addEventListener('reader-step', e => go((reader.current || reader.from) + e.detail));
+    if (small()) setOutline(false); // a small window: the outline waits behind its button
+    insert(part, false);
+    showEnds();
+    renderOutline();
+    openModal({ title: readerTitle(part, outline.items[0]?.prompt), body: root, reader: true,
+        foot: [button('Close', 'btn btn-primary', closeModal)] });
+    show(last ? part.to : part.from);
+    requestAnimationFrame(track);
 }
 
 // ---------------------------------------------------------------- modal + confirm
@@ -3625,11 +4003,12 @@ function cardButtonSelector(cardData, act) {
         ? `#results .card[data-${key}="${cardData[key]}"] [data-act="${act}"]` : null;
 }
 
-function openModal({ title, body, foot = [], narrow = false, form = false }) {
+function openModal({ title, body, foot = [], narrow = false, form = false, reader = false }) {
     el.modalTitle.textContent = title;
     el.modalBody.replaceChildren(...(Array.isArray(body) ? body : [body]));
     el.modalFoot.replaceChildren(...foot);
     el.modal.classList.toggle('narrow', narrow);
+    el.modal.classList.toggle('reading', reader); // a conversation on one page: the page takes the popup's height
     el.modalFull.hidden = narrow; // short questions (confirmations) stay small
     setFullScreen(!narrow && wantsFullScreen(), false);
     if (!el.modal.open) {
@@ -3902,6 +4281,9 @@ async function showThread(id, bar, chat = null, findFocus = null) {
             title="Name this conversation, for each of its chats">${chat.entry.conversationTitle ? 'Rename' : 'Name it'
             }</button>` : ''}
         <button type="button" class="text-btn thread-toggle" aria-expanded="false">All ${thread.total} questions</button>
+        <button type="button" class="text-btn read-btn" aria-keyshortcuts="R" title="${
+            `Every question and answer of this ${thread.kind} on one page, with its questions to jump to (R)`
+            }">Read on one page</button>
         <ol class="thread-list" hidden>${thread.items.map((item, i) => `<li><button type="button" class="thread-item"
             data-thread-go="${Number(item.id)}"${item.id === id ? ' aria-current="true"' : ''}><span class="thread-n">${first + i
             }</span><span class="related-star">${item.starredAt ? ICONS.star : ''}</span><span class="thread-q">${
@@ -3909,6 +4291,10 @@ async function showThread(id, bar, chat = null, findFocus = null) {
             .join('')}</ol>
         ${chat ? threadFindHtml(thread.kind) : ''}`;
     bar.addEventListener('click', e => {
+        if (e.target.closest('.read-btn')) {
+            openReader(id);
+            return;
+        }
         const toggle = e.target.closest('.thread-toggle');
         if (toggle) {
             const list = bar.querySelector('.thread-list:not(.find-list)');
@@ -6414,9 +6800,10 @@ function bind() {
         // / in an open chat: find in its conversation
         if (e.key === '/' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
             && !document.querySelector('dialog[open][role="alertdialog"]')) {
-            const find = document.querySelector('dialog[open] .find-q');
+            const find = document.querySelector('dialog[open] .find-q, dialog[open] .read-filter');
             if (find) {
                 e.preventDefault();
+                find.closest('.toc-closed')?.querySelector('.read-toc-toggle')?.click(); // the outline opens first
                 find.focus();
                 find.select();
             }
@@ -6462,6 +6849,24 @@ function bind() {
             if (step) {
                 e.preventDefault();
                 step.click();
+            }
+        }
+        // N and P while a conversation is read on one page: the next and the previous question
+        if ((e.key.toLowerCase() === 'n' || e.key.toLowerCase() === 'p') && !typing && !e.ctrlKey && !e.metaKey
+            && !e.altKey && !document.querySelector('dialog[open][role="alertdialog"]')) {
+            const reading = document.querySelector('dialog[open] .reader');
+            if (reading) {
+                e.preventDefault();
+                reading.dispatchEvent(new CustomEvent('reader-step', { detail: e.key.toLowerCase() === 'n' ? 1 : -1 }));
+            }
+        }
+        // R: the open chat's whole conversation on one page
+        if (e.key.toLowerCase() === 'r' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
+            && !document.querySelector('dialog[open][role="alertdialog"]')) {
+            const read = document.querySelector('dialog[open] .read-btn');
+            if (read) {
+                e.preventDefault();
+                read.click();
             }
         }
         // H: highlight the text selected in the open chat
@@ -6512,11 +6917,16 @@ const SHORTCUTS = [
         { keys: ['F'], what: 'Full screen, and back' },
         { keys: ['ArrowLeft', 'ArrowRight'], what: 'The question before or after it in its conversation' },
         { keys: ['/'], what: 'Find in this conversation: every question and answer of it' },
+        { keys: ['R'], what: 'Read its whole conversation on one page' },
     ] },
     { where: 'Finding in a conversation', keys: [
         { keys: ['Enter'], what: 'The next question with the words' },
         { keys: ['Shift+Enter'], what: 'The question before, with the words' },
         { keys: ['Escape'], what: 'Clear the words; pressed again, close the chat' },
+    ] },
+    { where: 'Reading a conversation', keys: [
+        { keys: ['N', 'P'], what: 'The next or the previous question' },
+        { keys: ['/'], what: 'Filter the questions of the outline' },
     ] },
     { where: 'Comparing two answers', keys: [
         { keys: ['N', 'P'], what: 'The next or the previous difference' },
@@ -6753,7 +7163,8 @@ function finderEntries(s) {
 
 /** Names for buttons whose words only make sense beside them (their key says which). */
 const KEYED_ACTIONS = { ArrowLeft: 'Previous question in this conversation',
-    ArrowRight: 'Next question in this conversation', N: 'Next difference', P: 'Previous difference' };
+    ArrowRight: 'Next question in this conversation', N: 'Next difference', P: 'Previous difference',
+    R: 'Read the whole conversation on one page' };
 
 /** What Quick actions calls a button of the open popup: its words without the symbols around them. */
 function actionName({ text = '', label = '', keys = '', pressed = null }) {
@@ -7450,4 +7861,6 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     SHORTCUTS, windowOrder,
     findListHtml, findMoreLine, findSteps, findSummary, findTermsPattern, markTermsHtml, threadFindHtml,
     conversationLineHtml, renamedMessage, threadPlaceHtml,
-    conversationCardHtml, conversationSpan, conversationStats, conversationsEmptyHtml, cardButtonSelector };
+    conversationCardHtml, conversationSpan, conversationStats, conversationsEmptyHtml, cardButtonSelector,
+    dayStarts, readerCurrent, readerCutLine, readerDayKey, readerFilter, readerMeta, readerOutlineHtml, readerShown,
+    readerTitle, readerTurnHtml };
