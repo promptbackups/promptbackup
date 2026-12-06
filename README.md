@@ -171,13 +171,15 @@ everywhere. Details: [integrations/claude-code](integrations/claude-code/README.
 
 The instruction files tell the agent to call `backup_prompt` after every answer with the prompt and its full answer
 verbatim (identical exchanges are deduplicated per workspace), to save notes only when asked, and to use the search
-tools for recall. Eleven tools: `backup_prompt`, `search_prompts`, `get_prompt`, `list_workspaces`, `list_notebooks`,
+tools for recall. Thirteen tools: `backup_prompt`, `search_prompts`, `get_prompt`, `list_workspaces`, `list_notebooks`,
 `save_note`, `search_notes`, `get_note`, `promote_prompt_to_note`, `star_prompt`, `search_code` (code blocks of earlier
-answers, exactly, so an agent can reuse them) — no delete tools (deleting is UI/API
-only). Every prompt template is also an MCP prompt, which AI tools offer as a slash command (Claude Code:
-`/mcp__prompt-backup__<name>`, e.g. `/mcp__prompt-backup__security-review src/App.java`); its `{{fields}}` are the
-prompt's arguments, and a field left out keeps its placeholder. `/sse` clients hear when the list changes; `/mcp`
-clients see changes when they next connect.
+answers, exactly, so an agent can reuse them), `list_conversations` and `get_conversation` (an earlier conversation
+from any AI tool, found by its name or first question and read word for word, oldest question first, in parts of about
+30,000 characters; `from: -5` reads its last five questions, so an agent can pick up where it left off) — no delete
+tools (deleting is UI/API only). Every prompt template is also an MCP prompt, which AI tools offer as a slash command
+(Claude Code: `/mcp__prompt-backup__<name>`, e.g. `/mcp__prompt-backup__security-review src/App.java`); its
+`{{fields}}` are the prompt's arguments, and a field left out keeps its placeholder. `/sse` clients hear when the list
+changes; `/mcp` clients see changes when they next connect.
 Every client is set up with streamable HTTP (`"type": "http"`, `http://localhost:18080/mcp`; stateless, so connections
 survive app restarts); the setup also switches older SSE entries over. SSE (`/sse`) stays available only for clients
 without streamable HTTP.

@@ -18,6 +18,8 @@ The `prompt-backup` MCP server keeps every chat turn verbatim, per workspace, pl
   e.g. "Backed up as #12", or from `search_prompts`); `starred: false` removes the star. Starred answers wait in the
   Starred view in PromptBackup, and `search_prompts` with `starred: true` looks only at them.
 - To recall earlier work use `search_prompts` / `get_prompt` and `search_notes` / `get_note` / `list_notebooks`; pass
-  `workspace` to stay within the current project.
+  `workspace` to stay within the current project. When the user refers to an earlier conversation ("continue our
+  Kafka conversation", "what did we decide yesterday?"), from any AI tool, find it with `list_conversations` and read
+  it with `get_conversation` (`from: -5` for its last five questions).
 - If the tools are unavailable, say once that PromptBackup is offline (the Windows service `PromptBackup`, or
   `mvn spring-boot:run` in prompt-store), then carry on normally. Never mention the backup otherwise.

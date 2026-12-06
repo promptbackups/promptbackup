@@ -10,12 +10,15 @@ import tools.jackson.databind.json.JsonMapper;
 import com.kvn.promptstore.code.CodePage;
 import com.kvn.promptstore.code.CodeQuery;
 import com.kvn.promptstore.code.CodeService;
+import com.kvn.promptstore.conversation.ConversationPage;
+import com.kvn.promptstore.conversation.ConversationService;
 import com.kvn.promptstore.note.NoteInput;
 import com.kvn.promptstore.note.NoteService;
 import com.kvn.promptstore.notebook.Notebook;
 import com.kvn.promptstore.notebook.NotebookService;
 import com.kvn.promptstore.note.NoteSummary;
 import com.kvn.promptstore.prompt.BackupResult;
+import com.kvn.promptstore.prompt.ConversationPart;
 import com.kvn.promptstore.prompt.PromptInput;
 import com.kvn.promptstore.prompt.PromptService;
 import com.kvn.promptstore.prompt.PromptSummary;
@@ -42,15 +45,17 @@ public class PromptBackupTools {
     private final WorkspaceService workspaces;
     private final NotebookService notebooks;
     private final CodeService code;
+    private final ConversationService conversations;
     private final JsonMapper json;
 
     PromptBackupTools(PromptService prompts, NoteService notes, WorkspaceService workspaces, NotebookService notebooks,
-            CodeService code, JsonMapper json) {
+            CodeService code, ConversationService conversations, JsonMapper json) {
         this.prompts = prompts;
         this.notes = notes;
         this.workspaces = workspaces;
         this.notebooks = notebooks;
         this.code = code;
+        this.conversations = conversations;
         this.json = json;
     }
 
@@ -119,7 +124,10 @@ public class PromptBackupTools {
 
     @McpTool(name = "search_code", title = "Search code from earlier answers",
             description = """
-                    Find code blocks in backed-up answers, newest first: every word of the query must appear in the                     code, ignoring case ("a phrase" in quotes; no other syntax, so -flags and % are code). Returns the                     code exactly, its language and the answer it came from (get_prompt for the whole answer). Use it to                     reuse code from earlier work instead of writing it again.""",
+                    Find code blocks in backed-up answers, newest first: every word of the query must appear in the \
+                    code, ignoring case ("a phrase" in quotes; no other syntax, so -flags and % are code). Returns the \
+                    code exactly, its language and the answer it came from (get_prompt for the whole answer). Use it \
+                    to reuse code from earlier work instead of writing it again.""",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
                     openWorldHint = false))
     public String searchCode(
@@ -200,6 +208,71 @@ public class PromptBackupTools {
     public String getPrompt(@McpToolParam(description = "Prompt entry id (from search_prompts)") long id) {
         return ToolErrors.plain("getPrompt", () -> {
             return json.writeValueAsString(prompts.get(id));
+        });
+    }
+
+    @McpTool(name = "list_conversations", title = "List earlier conversations",
+            description = """
+                    List the user's earlier conversations, one entry each, the last used first: its name (or its first \
+                    question), how many questions it has, the AI tool, the workspace and when it started and was last \
+                    used. Every AI tool PromptBackup keeps is in it (ChatGPT, Claude, Gemini, imports); a Claude Code \
+                    or Copilot session counts as one conversation. `query` finds conversations by the words of their \
+                    name or first question. Use it when the user refers to an earlier conversation ("continue our \
+                    Kafka conversation", "what did we decide yesterday?"), then read it with get_conversation.""",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
+                    openWorldHint = false))
+    public String listConversations(
+            @McpToolParam(required = false, description = "Words or \"a phrase\" of the conversation's name or first "
+                    + "question, in any case") String query,
+            @McpToolParam(required = false, description = "Limit to this workspace name") String workspace,
+            @McpToolParam(required = false, description = "recent (the last used first, default), started (the newest "
+                    + "first), questions (the most first) or name") String sort,
+            @McpToolParam(required = false, description = "Max results, default 10, max 50") Integer limit) {
+        return ToolErrors.plain("listConversations", () -> {
+            Optional<Long> workspaceId = workspaceFilter(workspace);
+            if (workspaceId.isEmpty()) {
+                return emptyResult();
+            }
+            ConversationPage page = conversations.list(query, workspaceId.get() < 0 ? null : workspaceId.get(), sort,
+                    0, Math.min(limit(limit), 50));
+            return json.writeValueAsString(Map.of("total", page.total(), "items", page.items().stream()
+                    .map(c -> compact("id", c.firstId(), "name", c.title(), "firstQuestion", c.question(),
+                            "kind", c.kind(), "questions", c.questions(), "workspace", c.workspace(),
+                            "source", c.source(), "startedAt", c.startedAt().toString(),
+                            "lastAt", c.lastAt().toString(), "starred", c.starred() > 0 ? c.starred() : null))
+                    .toList()));
+        });
+    }
+
+    @McpTool(name = "get_conversation", title = "Read an earlier conversation",
+            description = """
+                    Read an earlier conversation word for word: every question with its answer, oldest first, and the \
+                    conversation's name, AI tool, workspace and dates. `id` is any chat of it, from list_conversations \
+                    or search_prompts. A long conversation comes in parts of about maxChars characters: `next` is \
+                    where the next part starts (call again with from=next); from=-5 reads its last five questions, to \
+                    pick up where it left off. A question or answer longer than a whole part is cut: promptCut and \
+                    responseCut say how many characters were left out (get_prompt has it whole).""",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
+                    openWorldHint = false))
+    public String getConversation(
+            @McpToolParam(description = "Id of any chat of the conversation (from list_conversations or "
+                    + "search_prompts)") long id,
+            @McpToolParam(required = false, description = "Position of the first question to read: 1 = the first "
+                    + "(default), next from the previous part, or negative to count from the end: -5 = the last five")
+            Integer from,
+            @McpToolParam(required = false, description = "About how many characters of questions and answers to "
+                    + "return: default 30000, at least 1000, at most 60000") Integer maxChars) {
+        return ToolErrors.plain("getConversation", () -> {
+            ConversationPart part = prompts.readConversation(id, from, maxChars);
+            return json.writeValueAsString(compact("kind", part.kind(), "name", part.title(),
+                    "workspace", part.workspace(), "source", part.source(), "questions", part.questions(),
+                    "startedAt", part.startedAt().toString(), "lastAt", part.lastAt().toString(),
+                    "from", part.from(), "to", part.to(), "next", part.next(),
+                    "items", part.items().stream().map(t -> compact("position", t.position(), "id", t.id(),
+                            "createdAt", t.createdAt().toString(), "model", t.model(),
+                            "starred", t.starredAt() != null ? Boolean.TRUE : null, "prompt", t.prompt(),
+                            "response", t.response(), "promptCut", t.promptCut() > 0 ? t.promptCut() : null,
+                            "responseCut", t.responseCut() > 0 ? t.responseCut() : null)).toList()));
         });
     }
 

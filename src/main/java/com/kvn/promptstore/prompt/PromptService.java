@@ -50,6 +50,15 @@ public class PromptService {
     public static final int FIND_LIMIT = 200;
     /** The longest name a conversation may have (an imported one is cut to it). */
     public static final int MAX_CONVERSATION_TITLE = 200;
+    /**
+     * How many characters of questions and answers one part of a conversation read in full holds, unless asked for
+     * more or fewer within the bounds: about 8,000 tokens, below what AI tools take from a tool at once.
+     */
+    public static final int CONVERSATION_PART = 30_000;
+    public static final int CONVERSATION_PART_MIN = 1_000;
+    public static final int CONVERSATION_PART_MAX = 60_000;
+    /** The most questions one part holds, however short they are. */
+    static final int CONVERSATION_PART_MOST = 50;
     /** The width of a found answer's snippet, and the time all the snippets of one find may take together. */
     static final int FIND_SNIPPET = 200;
     private static final long FIND_SNIPPETS_NANOS = 1_000_000_000L;
@@ -237,6 +246,77 @@ public class PromptService {
                 row.inAnswer() ? Snippets.window(row.answer(), words, FIND_SNIPPET, deadline) : null, row.starredAt()))
                 .toList();
         return new ThreadFind(terms, rows.isEmpty() ? 0 : rows.getFirst().matches(), items);
+    }
+
+    /**
+     * A conversation (or session) word for word, from any of its chats: the questions from the 1-based {@code from}
+     * on (negative counts from the end: -5 = the last five; default the first) with their answers, as many as fit in
+     * about {@code maxChars} characters (see {@link ConversationPart}). The first question of a part is always in
+     * it, cut when it alone is longer, so reading part after part always moves on.
+     */
+    public ConversationPart readConversation(long id, Integer from, Integer maxChars) {
+        PromptRepository.ThreadSeed seed = repository.threadSeed(id).orElseThrow(() -> notFound(id));
+        int budget = maxChars == null ? CONVERSATION_PART
+                : Math.clamp(maxChars, CONVERSATION_PART_MIN, CONVERSATION_PART_MAX);
+        return readOnly.execute(status -> {
+            PromptRepository.ThreadSummary summary = repository.threadSummary(id, seed);
+            int total = summary.total();
+            int asked = from == null ? 1 : from;
+            if (asked == 0 || asked > total) {
+                throw new BadRequestException("This conversation has " + plural(total, "question") + ": from can be 1"
+                        + (total > 1 ? " to " + total : "") + ", or -1" + (total > 1 ? " to -" + total : "")
+                        + " to count from the end");
+            }
+            int start = asked > 0 ? asked : Math.max(1, total + asked + 1);
+            List<ConversationPart.Turn> turns = fill(
+                    repository.threadTurns(id, seed, start, CONVERSATION_PART_MOST, budget), budget);
+            int to = turns.isEmpty() ? start - 1 : turns.getLast().position(); // empty: deleted in the meantime
+            boolean conversation = seed.conversationId() != null;
+            String title = conversation
+                    ? repository.conversationTitle(seed.workspaceId(), seed.conversationId()).orElse(null) : null;
+            String kind = conversation ? "conversation" : total < 2 ? "single" : "session";
+            return new ConversationPart(kind, seed.conversationId(), title, summary.workspace(), summary.source(),
+                    total, summary.startedAt(), summary.lastAt(), start, to, to < total ? to + 1 : null, turns);
+        });
+    }
+
+    /**
+     * The questions, in order, that fit whole in {@code budget} characters; when the first alone is longer, it is
+     * cut: its question keeps at least half the budget when it needs it, the answer the rest.
+     */
+    private static List<ConversationPart.Turn> fill(List<PromptRepository.TurnRow> rows, int budget) {
+        List<ConversationPart.Turn> turns = new ArrayList<>();
+        int left = budget;
+        for (PromptRepository.TurnRow row : rows) {
+            int size = row.promptLength() + row.responseLength();
+            if (size <= left) {
+                turns.add(turn(row, row.promptLength(), row.responseLength()));
+                left -= size;
+                continue;
+            }
+            if (turns.isEmpty()) {
+                int promptKeep = Math.min(row.promptLength(), Math.max(budget - row.responseLength(), budget / 2));
+                turns.add(turn(row, promptKeep, Math.min(row.responseLength(), budget - promptKeep)));
+            }
+            break;
+        }
+        return turns;
+    }
+
+    private static ConversationPart.Turn turn(PromptRepository.TurnRow row, int promptKeep, int responseKeep) {
+        return new ConversationPart.Turn(row.position(), row.id(), row.createdAt(), row.model(), row.starredAt(),
+                firstCharacters(row.prompt(), promptKeep), firstCharacters(row.response(), responseKeep),
+                row.promptLength() - promptKeep, row.responseLength() - responseKeep);
+    }
+
+    /** The first {@code count} characters as people count them (an emoji is one, never cut in two). */
+    private static String firstCharacters(String text, int count) {
+        int length = text.codePointCount(0, text.length());
+        return count >= length ? text : text.substring(0, text.offsetByCodePoints(0, count));
+    }
+
+    private static String plural(int count, String noun) {
+        return count + " " + noun + (count == 1 ? "" : "s");
     }
 
     /** The terms as one pattern that ignores case, the longest first so a phrase is marked whole. */

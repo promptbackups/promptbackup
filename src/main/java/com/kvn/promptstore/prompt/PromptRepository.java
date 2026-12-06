@@ -298,20 +298,84 @@ class PromptRepository {
                 "to", at.plusHours(24));
     }
 
+    /** The rows of an exchange's whole thread: its conversation, or its session. */
+    private static String threadSql(ThreadSeed seed) {
+        return seed.conversationId() != null ? CONVERSATION_ROWS : SESSION_ROWS;
+    }
+
+    /** What {@link #threadSql(ThreadSeed)} needs, for the exchange {@code id}: a new map, so more can be added. */
+    private static Map<String, Object> threadParams(long id, ThreadSeed seed) {
+        Map<String, Object> params = new HashMap<>(seed.conversationId() != null
+                ? Map.of("ws", seed.workspaceId(), "conversation", seed.conversationId())
+                : sessionParams(seed.workspaceId(), seed.source(), seed.createdAt()));
+        params.put("self", id);
+        return params;
+    }
+
     /**
      * Every exchange of this one's thread, oldest first: its conversation, or its session (only itself when it has
      * neither, nothing when it doesn't exist). Unlike the thread view, the whole thread however long.
      */
     List<Long> threadIds(long id) {
-        return threadSeed(id).map(seed -> {
-            boolean conversation = seed.conversationId() != null;
-            Map<String, Object> params = new HashMap<>(conversation
-                    ? Map.of("ws", seed.workspaceId(), "conversation", seed.conversationId())
-                    : sessionParams(seed.workspaceId(), seed.source(), seed.createdAt()));
-            params.put("self", id);
-            return jdbc.sql("select id from (" + (conversation ? CONVERSATION_ROWS : SESSION_ROWS)
-                    + ") t order by created_at, id").params(params).query(Long.class).list();
-        }).orElse(List.of());
+        return threadSeed(id).map(seed -> jdbc.sql("select id from (" + threadSql(seed)
+                + ") t order by created_at, id").params(threadParams(id, seed)).query(Long.class).list())
+                .orElse(List.of());
+    }
+
+    /** A whole thread: its size, its first and last times, its first exchange's AI tool and its workspace. */
+    record ThreadSummary(int total, Instant startedAt, Instant lastAt, String source, String workspace) {
+    }
+
+    ThreadSummary threadSummary(long id, ThreadSeed seed) {
+        String sql = """
+                with thread as (
+                    %s
+                )
+                select count(*) as total, min(t.created_at) as started_at, max(t.created_at) as last_at,
+                       (array_agg(p.source order by t.created_at, t.id))[1] as source,
+                       (select w.name from workspace w where w.id = :ws) as workspace
+                from thread t join prompt_entry p on p.id = t.id""".formatted(threadSql(seed));
+        return jdbc.sql(sql).params(threadParams(id, seed))
+                .query((rs, n) -> new ThreadSummary(rs.getInt("total"), instant(rs, "started_at"),
+                        instant(rs, "last_at"), rs.getString("source"), rs.getString("workspace")))
+                .single();
+    }
+
+    /**
+     * An exchange of a thread in full: its 1-based position, and its question and answer, each at most the
+     * characters asked for, with how many characters each has in all.
+     */
+    record TurnRow(int position, long id, Instant createdAt, String model, Instant starredAt, String prompt,
+            int promptLength, String response, int responseLength) {
+    }
+
+    /**
+     * Up to {@code count} exchanges of this one's thread (all of it, however long) from the 1-based {@code start}
+     * on, oldest first, their texts cut to {@code cap} characters.
+     */
+    List<TurnRow> threadTurns(long id, ThreadSeed seed, int start, int count, int cap) {
+        Map<String, Object> params = threadParams(id, seed);
+        params.put("start", start);
+        params.put("count", count);
+        params.put("cap", cap);
+        String sql = """
+                with thread as (
+                    %s
+                ), ordered as (
+                    select t.id, row_number() over (order by t.created_at, t.id) as pos from thread t
+                )
+                select o.pos, p.id, p.created_at, p.model, p.starred_at,
+                       left(p.prompt, :cap) as prompt, length(p.prompt) as prompt_length,
+                       left(p.response, :cap) as response, length(p.response) as response_length
+                from ordered o join prompt_entry p on p.id = o.id
+                where o.pos >= :start
+                order by o.pos
+                limit :count""".formatted(threadSql(seed));
+        return jdbc.sql(sql).params(params)
+                .query((rs, n) -> new TurnRow(rs.getInt("pos"), rs.getLong("id"), instant(rs, "created_at"),
+                        rs.getString("model"), optionalInstant(rs, "starred_at"), rs.getString("prompt"),
+                        rs.getInt("prompt_length"), rs.getString("response"), rs.getInt("response_length")))
+                .list();
     }
 
     /**
@@ -328,11 +392,7 @@ class PromptRepository {
      * most {@code limit}.
      */
     List<FoundRow> findInThread(long id, ThreadSeed seed, List<String> terms, int limit) {
-        boolean conversation = seed.conversationId() != null;
-        Map<String, Object> params = new HashMap<>(conversation
-                ? Map.of("ws", seed.workspaceId(), "conversation", seed.conversationId())
-                : sessionParams(seed.workspaceId(), seed.source(), seed.createdAt()));
-        params.put("self", id);
+        Map<String, Object> params = threadParams(id, seed);
         params.put("limit", limit);
         StringBuilder where = new StringBuilder("true");
         StringBuilder inAnswer = new StringBuilder("false");
@@ -353,8 +413,7 @@ class PromptRepository {
                 from ordered o join prompt_entry p on p.id = o.id
                 where %s
                 order by o.pos
-                limit :limit""".formatted(conversation ? CONVERSATION_ROWS : SESSION_ROWS, inAnswer,
-                Snippets.SCAN_CAP + 1, where);
+                limit :limit""".formatted(threadSql(seed), inAnswer, Snippets.SCAN_CAP + 1, where);
         return jdbc.sql(sql).params(params)
                 .query((rs, n) -> new FoundRow(rs.getLong("id"), rs.getInt("pos"), instant(rs, "created_at"),
                         rs.getString("head"), optionalInstant(rs, "starred_at"), rs.getBoolean("in_answer"),

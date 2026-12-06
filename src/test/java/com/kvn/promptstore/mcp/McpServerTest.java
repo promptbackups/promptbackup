@@ -8,6 +8,8 @@ import io.modelcontextprotocol.client.McpSyncClient;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
 import io.modelcontextprotocol.spec.McpSchema;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
@@ -52,17 +54,214 @@ class McpServerTest extends ApiTestSupport {
     }
 
     @Test
-    void listsAllElevenTools() {
+    void listsAllThirteenTools() {
         List<String> names = client.listTools().tools().stream().map(McpSchema.Tool::name).toList();
         assertThat(names).containsExactlyInAnyOrder("backup_prompt", "search_prompts", "get_prompt", "list_workspaces",
                 "list_notebooks", "save_note", "search_notes", "get_note", "promote_prompt_to_note", "star_prompt",
-                "search_code");
+                "search_code", "list_conversations", "get_conversation");
+    }
+
+    @Test
+    void toolDescriptionsReadAsPlainSentences() {
+        // a description is what the agent reads to choose a tool: no runs of spaces from the source's line breaks
+        assertThat(client.listTools().tools()).allSatisfy(tool -> assertThat(tool.description()).as(tool.name())
+                .doesNotContain("  ").doesNotContain("\n"));
     }
 
     @Test
     void instructionsCoverBackupNotesAndRecall() {
         assertThat(init.instructions()).contains("every", "verbatim", "only when the user explicitly asks", "search_prompts",
-                "list_workspaces", "list_notebooks", "search_code");
+                "list_workspaces", "list_notebooks", "search_code", "list_conversations", "get_conversation");
+    }
+
+    private String toolError(String tool, Map<String, Object> args) {
+        McpSchema.CallToolResult result = client.callTool(
+                McpSchema.CallToolRequest.builder(tool).arguments(args).build());
+        assertThat(result.isError()).as("expected a tool error from %s", tool).isTrue();
+        return ((McpSchema.TextContent) result.content().getFirst()).text();
+    }
+
+    /** A chat saved the way an AI tool or an import saves it, at a given time. */
+    private long chat(String workspace, String prompt, String response, String source, String conversationId,
+            String title, String at) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("workspace", workspace);
+        body.put("prompt", prompt);
+        body.put("response", response);
+        body.put("model", "gpt-5");
+        body.put("source", source);
+        body.put("conversationId", conversationId);
+        body.put("conversationTitle", title);
+        body.put("capturedAt", at);
+        return readLong(postJson("/api/prompts", body), "$.id");
+    }
+
+    @Test
+    void listConversationsFindsAnEarlierConversationOfAnyAiToolByItsName() {
+        long kafka = chat("alpha", "How do I retry a Kafka consumer?", "Use a retry topic.", "chatgpt-export", "c1",
+                "Kafka retry strategies", "2026-12-01T10:00:00Z");
+        long delay = chat("alpha", "And with a delay?", "Back off.", "chatgpt-export", "c1", null,
+                "2026-12-01T10:05:00Z");
+        long session = chat("beta", "Set up the project", "Done.", "claude-code-mcp", null, null,
+                "2026-12-02T09:00:00Z");
+        chat("beta", "Now add tests", "Added JUnit 5.", "claude-code-mcp", null, null, "2026-12-02T09:40:00Z");
+        mvc.put().uri("/api/prompts/{id}/star", delay).exchange();
+
+        String all = call("list_conversations", Map.of());
+        assertThat(JsonPath.<Integer>read(all, "$.total")).isEqualTo(2);
+        // the last used first; the id is the first chat's, for get_conversation
+        assertThat(JsonPath.<List<Integer>>read(all, "$.items[*].id")).containsExactly((int) session, (int) kafka);
+        assertThat(JsonPath.<String>read(all, "$.items[0].kind")).isEqualTo("session");
+        assertThat(JsonPath.<String>read(all, "$.items[0].firstQuestion")).isEqualTo("Set up the project");
+        assertThat(JsonPath.<String>read(all, "$.items[0].source")).isEqualTo("claude-code-mcp");
+        assertThat(JsonPath.<List<String>>read(all, "$.items[*].name")).containsExactly("Kafka retry strategies");
+        assertThat(all).doesNotContain("\"null\"");
+
+        String found = call("list_conversations", Map.of("query", "KAFKA retry"));
+        assertThat(JsonPath.<Integer>read(found, "$.total")).isEqualTo(1);
+        assertThat(JsonPath.<String>read(found, "$.items[0].name")).isEqualTo("Kafka retry strategies");
+        assertThat(JsonPath.<String>read(found, "$.items[0].firstQuestion"))
+                .isEqualTo("How do I retry a Kafka consumer?");
+        assertThat(JsonPath.<String>read(found, "$.items[0].kind")).isEqualTo("conversation");
+        assertThat(JsonPath.<Integer>read(found, "$.items[0].questions")).isEqualTo(2);
+        assertThat(JsonPath.<Integer>read(found, "$.items[0].starred")).isEqualTo(1);
+        assertThat(JsonPath.<String>read(found, "$.items[0].workspace")).isEqualTo("alpha");
+        assertThat(JsonPath.<String>read(found, "$.items[0].source")).isEqualTo("chatgpt-export");
+        assertThat(JsonPath.<String>read(found, "$.items[0].startedAt")).isEqualTo("2026-12-01T10:00:00Z");
+        assertThat(JsonPath.<String>read(found, "$.items[0].lastAt")).isEqualTo("2026-12-01T10:05:00Z");
+        assertThat(JsonPath.<Integer>read(call("list_conversations", Map.of("query", "delay")), "$.total"))
+                .as("only the name and the first question are looked in").isZero();
+
+        String beta = call("list_conversations", Map.of("workspace", "Beta"));
+        assertThat(JsonPath.<List<Integer>>read(beta, "$.items[*].id")).containsExactly((int) session);
+        String nowhere = call("list_conversations", Map.of("workspace", "nowhere"));
+        assertThat(JsonPath.<Integer>read(nowhere, "$.total")).isZero();
+        String byName = call("list_conversations", Map.of("sort", "name", "limit", 1));
+        assertThat(JsonPath.<Integer>read(byName, "$.total")).isEqualTo(2);
+        assertThat(JsonPath.<List<Integer>>read(byName, "$.items[*].id")).containsExactly((int) kafka);
+        assertThat(toolError("list_conversations", Map.of("sort", "size"))).contains("recent", "name");
+    }
+
+    @Test
+    void getConversationReadsAWholeConversationWordForWordFromAnyOfItsChats() {
+        String answer = "## Retry\r\n\nUse `@RetryableTopic` 🚀\n";
+        // saved in another order than asked (an import, a backup restored): the questions go by time
+        long second = chat("alpha", "And with a delay?", "Back off.", "chatgpt-web", "c1", null,
+                "2026-12-01T10:05:00Z");
+        long first = chat("alpha", "How do I retry a Kafka consumer?", answer, "chatgpt-export", "c1",
+                "Kafka retry strategies", "2026-12-01T10:00:00Z");
+        long budget = chat("alpha", "Another conversation", "Elsewhere.", "chatgpt-export", "c2", "Budget",
+                "2026-12-01T10:06:00Z");
+        mvc.put().uri("/api/prompts/{id}/star", second).exchange();
+
+        String read = call("get_conversation", Map.of("id", second));
+        assertThat(JsonPath.<String>read(read, "$.kind")).isEqualTo("conversation");
+        assertThat(JsonPath.<String>read(read, "$.name")).isEqualTo("Kafka retry strategies");
+        assertThat(JsonPath.<String>read(read, "$.workspace")).isEqualTo("alpha");
+        assertThat(JsonPath.<String>read(read, "$.source")).as("the AI tool of its first question")
+                .isEqualTo("chatgpt-export");
+        assertThat(JsonPath.<Integer>read(read, "$.questions")).isEqualTo(2);
+        assertThat(JsonPath.<String>read(read, "$.startedAt")).isEqualTo("2026-12-01T10:00:00Z");
+        assertThat(JsonPath.<String>read(read, "$.lastAt")).isEqualTo("2026-12-01T10:05:00Z");
+        assertThat(JsonPath.<Integer>read(read, "$.from")).isEqualTo(1);
+        assertThat(JsonPath.<Integer>read(read, "$.to")).isEqualTo(2);
+        assertThat(JsonPath.<List<Integer>>read(read, "$.items[*].position")).containsExactly(1, 2);
+        assertThat(JsonPath.<List<Integer>>read(read, "$.items[*].id")).containsExactly((int) first, (int) second);
+        assertThat(JsonPath.<String>read(read, "$.items[0].prompt")).isEqualTo("How do I retry a Kafka consumer?");
+        assertThat(JsonPath.<String>read(read, "$.items[0].response")).isEqualTo(answer);
+        assertThat(JsonPath.<String>read(read, "$.items[0].createdAt")).isEqualTo("2026-12-01T10:00:00Z");
+        assertThat(JsonPath.<String>read(read, "$.items[0].model")).isEqualTo("gpt-5");
+        assertThat(JsonPath.<List<Boolean>>read(read, "$.items[*].starred")).containsExactly(true); // the second only
+        assertThat(read).doesNotContain("\"next\"").doesNotContain("Cut").doesNotContain("\"null\"");
+        // a conversation of one question is still a conversation, with its name
+        String one = call("get_conversation", Map.of("id", budget));
+        assertThat(JsonPath.<String>read(one, "$.kind")).isEqualTo("conversation");
+        assertThat(JsonPath.<String>read(one, "$.name")).isEqualTo("Budget");
+
+        // a Claude Code session, and a question on its own
+        long setUp = chat("beta", "Set up the project", "Done.", "claude-code-mcp", null, null, "2026-12-02T09:00:00Z");
+        chat("beta", "Now add tests", "Added JUnit 5.", "claude-code-mcp", null, null, "2026-12-02T09:40:00Z");
+        String session = call("get_conversation", Map.of("id", setUp));
+        assertThat(JsonPath.<String>read(session, "$.kind")).isEqualTo("session");
+        assertThat(JsonPath.<String>read(session, "$.workspace")).isEqualTo("beta");
+        assertThat(JsonPath.<List<String>>read(session, "$.items[*].prompt"))
+                .containsExactly("Set up the project", "Now add tests");
+        assertThat(session).doesNotContain("\"name\"");
+        long alone = chat("beta", "A question on its own", "An answer.", "copilot-mcp", null, null,
+                "2026-12-02T09:50:00Z");
+        String single = call("get_conversation", Map.of("id", alone));
+        assertThat(JsonPath.<String>read(single, "$.kind")).isEqualTo("single");
+        assertThat(JsonPath.<List<String>>read(single, "$.items[*].response")).containsExactly("An answer.");
+    }
+
+    @Test
+    void aLongConversationComesInPartsAndANegativeFromCountsFromTheEnd() {
+        List<Long> ids = new ArrayList<>();
+        for (int i = 1; i <= 5; i++) { // 10 + 1,500 characters a question: two fit in 4,000
+            ids.add(chat("alpha", "Question " + i, String.valueOf((char) ('a' + i)).repeat(1_500), "chatgpt-export",
+                    "c1", null, "2026-12-01T10:0" + i + ":00Z"));
+        }
+        String part = call("get_conversation", Map.of("id", ids.get(2), "maxChars", 4_000));
+        assertThat(JsonPath.<List<Integer>>read(part, "$.items[*].position")).containsExactly(1, 2);
+        assertThat(JsonPath.<Integer>read(part, "$.to")).isEqualTo(2);
+        assertThat(JsonPath.<Integer>read(part, "$.next")).isEqualTo(3);
+        part = call("get_conversation", Map.of("id", ids.get(0), "maxChars", 4_000, "from", 3));
+        assertThat(JsonPath.<List<Integer>>read(part, "$.items[*].position")).containsExactly(3, 4);
+        assertThat(JsonPath.<Integer>read(part, "$.next")).isEqualTo(5);
+        part = call("get_conversation", Map.of("id", ids.get(0), "maxChars", 4_000, "from", 5));
+        assertThat(JsonPath.<List<Integer>>read(part, "$.items[*].position")).containsExactly(5);
+        assertThat(part).doesNotContain("\"next\"");
+        // the last two, to pick up where it left off
+        part = call("get_conversation", Map.of("id", ids.get(0), "maxChars", 4_000, "from", -2));
+        assertThat(JsonPath.<Integer>read(part, "$.from")).isEqualTo(4);
+        assertThat(JsonPath.<List<String>>read(part, "$.items[*].prompt")).containsExactly("Question 4", "Question 5");
+        // more than there are: from the first; the default part holds all five
+        part = call("get_conversation", Map.of("id", ids.get(4), "from", -50));
+        assertThat(JsonPath.<Integer>read(part, "$.from")).isEqualTo(1);
+        assertThat(JsonPath.<Integer>read(part, "$.to")).isEqualTo(5);
+    }
+
+    @Test
+    void aQuestionLongerThanAWholePartIsCutAndSaysHowMuchIsLeftOut() {
+        String rocket = "🚀";
+        long log = chat("alpha", "Paste the log", rocket.repeat(10_000), "chatgpt-export", "c1", null,
+                "2026-12-01T10:00:00Z");
+        long pasted = chat("alpha", "p".repeat(5_000), "r".repeat(5_000), "chatgpt-export", "c1", null,
+                "2026-12-01T10:01:00Z");
+
+        // the question whole, the answer cut between characters (an emoji is one), and the next part after it
+        String part = call("get_conversation", Map.of("id", log, "maxChars", 3_000));
+        assertThat(JsonPath.<List<Integer>>read(part, "$.items[*].id")).containsExactly((int) log);
+        assertThat(JsonPath.<String>read(part, "$.items[0].prompt")).isEqualTo("Paste the log");
+        assertThat(JsonPath.<String>read(part, "$.items[0].response")).isEqualTo(rocket.repeat(3_000 - 13));
+        assertThat(JsonPath.<Integer>read(part, "$.items[0].responseCut")).isEqualTo(10_000 - (3_000 - 13));
+        assertThat(part).doesNotContain("promptCut");
+        assertThat(JsonPath.<Integer>read(part, "$.next")).isEqualTo(2);
+
+        // a long question and a long answer share the part
+        part = call("get_conversation", Map.of("id", pasted, "from", 2, "maxChars", 3_000));
+        assertThat(JsonPath.<String>read(part, "$.items[0].prompt")).isEqualTo("p".repeat(1_500));
+        assertThat(JsonPath.<Integer>read(part, "$.items[0].promptCut")).isEqualTo(3_500);
+        assertThat(JsonPath.<String>read(part, "$.items[0].response")).isEqualTo("r".repeat(1_500));
+        assertThat(JsonPath.<Integer>read(part, "$.items[0].responseCut")).isEqualTo(3_500);
+
+        // a part is never smaller than 1,000 characters, so every call moves on, nor bigger than 60,000
+        part = call("get_conversation", Map.of("id", log, "maxChars", 1));
+        assertThat(JsonPath.<String>read(part, "$.items[0].response")).isEqualTo(rocket.repeat(1_000 - 13));
+        chat("alpha", "And the whole trace?", "z".repeat(70_000), "chatgpt-export", "c1", null, "2026-12-01T10:02:00Z");
+        part = call("get_conversation", Map.of("id", log, "from", 3, "maxChars", 1_000_000));
+        assertThat(JsonPath.<String>read(part, "$.items[0].response"))
+                .hasSize(60_000 - "And the whole trace?".length());
+    }
+
+    @Test
+    void readingAConversationThatIsGoneOrPastItsEndIsAToolErrorThatSaysWhy() {
+        long only = chat("alpha", "How do I retry?", "Use a DLT.", "chatgpt-export", "c1", null,
+                "2026-12-01T10:00:00Z");
+
+        assertThat(toolError("get_conversation", Map.of("id", 999_999))).contains("#999999");
+        assertThat(toolError("get_conversation", Map.of("id", only, "from", 2))).contains("1 question", "-1");
+        assertThat(toolError("get_conversation", Map.of("id", only, "from", 0))).contains("1 question");
     }
 
     @Test

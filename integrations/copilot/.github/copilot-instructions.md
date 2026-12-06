@@ -66,6 +66,9 @@ When the user asks to star or favourite an answer, call `star_prompt` with its `
 To recall earlier conversations, use the `search_prompts` / `get_prompt` tools (`mode`: `fulltext` default, `fuzzy`,
 `exact`, `regex`; `scope`: `all`, `prompt`, `response`; full-text syntax `"exact phrase"`, `-exclude`, `OR`,
 `^@Literal`).
+When the user refers to an earlier conversation as a whole ("continue our Kafka conversation"), from any AI tool, find
+it with `list_conversations` (by the words of its name or first question) and read it with `get_conversation` (parts
+of about 30,000 characters; `from: -5` for its last five questions).
 To look up saved knowledge, use `search_notes` (no query lists the newest notes; filter by `notebook` and `tags`) /
 `get_note` / `list_notebooks`; pass `workspace` to keep results scoped to the current project — omit it to search
 all workspaces.
