@@ -48,6 +48,8 @@ public class PromptService {
     public static final int MAX_SOURCE = 64;
     public static final int MAX_CONVERSATION = 255;
     public static final String DEFAULT_SOURCE = "manual";
+    /** The most chats one "select all results" takes: a bigger search is acted on in rounds. */
+    public static final int MAX_MATCHING = 10_000;
 
     /** Total time allowed for building one page of window snippets. */
     static final long SNIPPET_BUDGET_NANOS = 300_000_000L;
@@ -308,6 +310,22 @@ public class PromptService {
     }
 
     private record Page(long total, List<PromptSummary> rows) {
+    }
+
+    /**
+     * Every chat the search finds (its page and page size are ignored): how many, and the first {@code limit} of them
+     * in the list's order (none, zero or less, or more than {@value #MAX_MATCHING}: {@value #MAX_MATCHING}).
+     */
+    public MatchingChats matching(SearchCriteria criteria, Integer limit) {
+        int most = limit == null || limit <= 0 ? MAX_MATCHING : Math.min(limit, MAX_MATCHING);
+        TextSearchSql.Parts parts = TextSearchSql.build(SearchTarget.PROMPTS, criteria, repository::tsQueryIsEmpty);
+        return readOnly.execute(status -> {
+            if (criteria.mode() == SearchMode.FUZZY) {
+                repository.useFuzzyThreshold();
+            }
+            long total = repository.count(parts);
+            return new MatchingChats(total, total == 0 ? List.of() : repository.matching(parts, criteria.sort(), most));
+        });
     }
 
     /**

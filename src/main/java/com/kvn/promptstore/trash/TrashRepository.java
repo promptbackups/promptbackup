@@ -151,6 +151,12 @@ class TrashRepository {
         return bind(jdbc.sql("select count(*)" + FROM + where(terms)), terms).query(Long.class).single();
     }
 
+    /** The ids of the first {@code limit} deleted chats that have every term, in the order of the bin's pages. */
+    List<Long> ids(List<String> terms, int limit) {
+        return bind(jdbc.sql("select d.id" + FROM + where(terms) + " order by d.deleted_at desc, d.id desc limit :limit"),
+                terms).param("limit", limit).query(Long.class).list();
+    }
+
     /** One page of the deleted chats that have every term in the question or the answer, last deleted first. */
     List<TrashPage.Item> page(List<String> terms, int limit, long offset, int keepDays) {
         String sql = """

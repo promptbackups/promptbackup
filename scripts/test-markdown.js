@@ -1212,4 +1212,116 @@ test("What's inside: a question shows a stored file as a short mark, not its add
     assert.equal(promptPreviewHtml(''), '');
 });
 
+async function testAsync(name, fn) {
+    await fn();
+    passed++;
+    console.log(`ok - ${name}`);
+}
+
+test('Select all: a whole page selected offers every result of the search', () => {
+    const { selectAllLine } = render;
+    // nothing to offer: part of the page, a list that fits on one page, nothing found
+    assert.equal(selectAllLine({ onPage: 20, total: 3412, selected: 19, all: null }), null);
+    assert.equal(selectAllLine({ onPage: 7, total: 7, selected: 7, all: null }), null);
+    assert.equal(selectAllLine({ onPage: 0, total: 0, selected: 0, all: null }), null);
+    assert.deepEqual(selectAllLine({ onPage: 20, total: 3412, selected: 20, all: null }),
+        { text: 'All 20 on this page are selected.', action: 'Select all 3,412 results' });
+    assert.deepEqual(selectAllLine({ onPage: 1, total: 21, selected: 1, all: null }),
+        { text: 'The one on this page is selected.', action: 'Select all 21 results' });
+    // more than one round can take: the first ones, and the line says so
+    assert.deepEqual(selectAllLine({ onPage: 20, total: 30412, selected: 20, all: null }),
+        { text: 'All 20 on this page are selected.', action: 'Select the first 10,000 results' });
+    assert.deepEqual(selectAllLine({ onPage: 20, total: 10000, selected: 20, all: null }),
+        { text: 'All 20 on this page are selected.', action: 'Select all 10,000 results' });
+});
+
+test('Select all: once taken, the line says how many are selected and offers to clear it', () => {
+    const { selectAllLine } = render;
+    const all = { total: 3412, found: 3412 };
+    assert.deepEqual(selectAllLine({ onPage: 20, total: 3412, selected: 3412, all }),
+        { text: 'All 3,412 results are selected.', action: 'Clear selection' });
+    // one left out by hand, or a chat saved since
+    assert.deepEqual(selectAllLine({ onPage: 20, total: 3412, selected: 3411, all }),
+        { text: '3,411 of 3,412 results are selected.', action: 'Clear selection' });
+    assert.deepEqual(selectAllLine({ onPage: 20, total: 3413, selected: 3412, all }),
+        { text: '3,412 of 3,413 results are selected.', action: 'Clear selection' });
+    assert.deepEqual(selectAllLine({ onPage: 20, total: 3412, selected: 1, all }),
+        { text: '1 of 3,412 results is selected.', action: 'Clear selection' });
+    const first = { total: 30412, found: 10000 };
+    assert.deepEqual(selectAllLine({ onPage: 20, total: 30412, selected: 10000, all: first }),
+        { text: 'The first 10,000 of 30,412 results are selected.', action: 'Clear selection' });
+    assert.deepEqual(selectAllLine({ onPage: 20, total: 30412, selected: 9999, all: first }),
+        { text: '9,999 of 30,412 results are selected.', action: 'Clear selection' });
+    // whatever the page shows meanwhile (a later page, or one card unticked there)
+    assert.deepEqual(selectAllLine({ onPage: 12, total: 3412, selected: 3412, all }),
+        { text: 'All 3,412 results are selected.', action: 'Clear selection' });
+});
+
+test('Select all: the selection outlives a page change, not a new search', () => {
+    const { selectionKey } = render;
+    const search = { q: 'kafka', mode: 'fulltext', workspaceId: 3, tags: ['ops'], page: 0, size: 20 };
+    assert.equal(selectionKey({ ...search, page: 7 }), selectionKey(search));
+    assert.notEqual(selectionKey({ ...search, q: 'kafka retry' }), selectionKey(search));
+    assert.notEqual(selectionKey({ ...search, tags: ['ops', 'prod'] }), selectionKey(search));
+    assert.notEqual(selectionKey({ ...search, sort: 'oldest' }), selectionKey(search));
+    assert.notEqual(selectionKey({ ...search, workspaceId: undefined }), selectionKey(search));
+});
+
+test('Select all: deleting them keeps the starred ones unless told otherwise', () => {
+    const { deleteAllPlan } = render;
+    const ids = [1, 2, 3, 4, 5];
+    const starred = new Set([2, 5, 99]);
+    assert.deepEqual(deleteAllPlan(ids, starred, true),
+        { ids: [1, 3, 4], kept: 2, label: 'Delete 3 chats' });
+    assert.deepEqual(deleteAllPlan(ids, starred, false),
+        { ids: [1, 2, 3, 4, 5], kept: 0, label: 'Delete 5 chats' });
+    assert.deepEqual(deleteAllPlan([7, 2], starred, true), { ids: [7], kept: 1, label: 'Delete 1 chat' });
+    assert.deepEqual(deleteAllPlan([2, 5], starred, true), { ids: [], kept: 2, label: 'Delete 0 chats' });
+    assert.deepEqual(deleteAllPlan(Array.from({ length: 3400 }, (_, i) => i + 100), starred, true).label,
+        'Delete 3,400 chats');
+});
+
+await testAsync('Select all: big actions go in rounds, one after another, and stop at the first failure', async () => {
+    const { inChunks } = render;
+    const calls = [];
+    const progress = [];
+    const ok = await inChunks([1, 2, 3, 4, 5, 6, 7], 3, async chunk => {
+        calls.push(chunk);
+        return chunk.length * 10;
+    }, (done, total) => progress.push(`${done}/${total}`));
+    assert.deepEqual(calls, [[1, 2, 3], [4, 5, 6], [7]]);
+    assert.deepEqual(ok, { results: [30, 30, 10], error: null, done: 7 });
+    assert.deepEqual(progress, ['3/7', '6/7', '7/7']);
+
+    let running = 0;
+    let most = 0;
+    const failed = await inChunks([1, 2, 3, 4, 5], 2, async chunk => {
+        most = Math.max(most, ++running);
+        await new Promise(r => setTimeout(r, 5));
+        running--;
+        if (chunk[0] === 3) throw new Error('database unavailable');
+        return chunk;
+    });
+    assert.equal(most, 1);
+    assert.deepEqual(failed.results, [[1, 2]]);
+    assert.equal(failed.error.message, 'database unavailable');
+    assert.equal(failed.done, 2);
+    assert.deepEqual(await inChunks([], 3, async () => assert.fail('nothing to do')), { results: [], error: null, done: 0 });
+});
+
+test('Select all: the answers of several rounds read as one', () => {
+    const { mergeResults } = render;
+    const moves = [
+        { workspaceId: 4, workspace: 'beta', moved: [{ id: 1, from: 2 }], alreadyThere: [5], duplicates: [], missing: [] },
+        { workspaceId: 4, workspace: 'beta', moved: [{ id: 7, from: 3 }], alreadyThere: [], duplicates: [8], missing: [9] },
+    ];
+    assert.deepEqual(mergeResults(moves, ['moved', 'alreadyThere', 'duplicates', 'missing']), {
+        workspaceId: 4, workspace: 'beta', moved: [{ id: 1, from: 2 }, { id: 7, from: 3 }], alreadyThere: [5],
+        duplicates: [8], missing: [9],
+    });
+    const restores = [{ restored: [{ id: 1 }], missing: [] }, { restored: [], missing: [4] }];
+    assert.deepEqual(mergeResults(restores, ['restored', 'missing']), { restored: [{ id: 1 }], missing: [4] });
+    assert.deepEqual(mergeResults([], ['restored', 'missing']), { restored: [], missing: [] });
+});
+
 console.log(`\n${passed} passed`);

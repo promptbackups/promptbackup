@@ -399,6 +399,7 @@ const api = {
     deleteWorkspace: id => request('DELETE', `/api/workspaces/${id}`),
 
     searchPrompts: params => request('GET', `/api/prompts/search?${query(params)}`),
+    matchingPrompts: params => request('GET', `/api/prompts/search/ids?${query(params)}`),
     promptFacets: workspaceId => request('GET', `/api/prompts/facets?${query({ workspaceId })}`),
     promptCalendar: params => request('GET', `/api/prompts/calendar?${query(params)}`),
     getPrompt: id => request('GET', `/api/prompts/${id}`),
@@ -413,6 +414,7 @@ const api = {
     trash: params => request('GET', `/api/trash?${query(params)}`),
     trashSummary: () => request('GET', '/api/trash/summary'),
     restoreTrash: ids => request('POST', '/api/trash/restore', { ids }),
+    trashIds: params => request('GET', `/api/trash/ids?${query(params)}`),
     deleteForever: id => request('DELETE', `/api/trash/${id}`),
     emptyTrash: () => request('DELETE', '/api/trash'),
     promotePrompt: (id, body) => request('POST', `/api/prompts/${id}/promote`, body),
@@ -767,7 +769,9 @@ const state = {
     trash: null,            // sidebar "Recently deleted": { count, keepDays } or null before the first look
     facets: { models: [], tags: [] },
     result: null,
+    shown: null,            // the search on screen: { key, params } (its page aside)
     selected: new Set(),
+    everything: null,       // after "Select all N results": { key, total, order, workspaceOf, starred } (see selectEverything)
     seq: 0,
 };
 
@@ -787,6 +791,7 @@ const el = typeof document === 'undefined' ? {} : {
     stats: $('#result-stats'), bulk: $('#bulk-controls'), selectPage: $('#select-page'),
     deleteSelected: $('#delete-selected'), exportSelected: $('#export-selected'), results: $('#results'),
     continueSelected: $('#continue-selected'), moveSelected: $('#move-selected'), compareSelected: $('#compare-selected'),
+    selectAll: $('#select-all'), selectAllText: $('#select-all-text'), selectAllBtn: $('#select-all-btn'),
     pager: $('#pager'),
     modal: $('#modal'), modalBox: $('#modal'), modalTitle: $('#modal-title'), modalBody: $('#modal-body'),
     modalFoot: $('#modal-foot'), modalClose: $('#modal-close'), modalFull: $('#modal-full'), toasts: $('#toasts'),
@@ -976,7 +981,8 @@ async function refreshFacets() {
     renderFacets();
 }
 
-async function runSearch() {
+/** keepSelection: a page change keeps a "Select all N results" selection; any other search starts without one. */
+async function runSearch({ keepSelection = false } = {}) {
     const seq = ++state.seq;
     clearTimeout(state.codeRetry);
     let params = {
@@ -1012,15 +1018,21 @@ async function runSearch() {
         if (seq !== state.seq) return;
         if (result.items.length === 0 && result.total > 0 && state.page > 0) {
             state.page = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
-            return runSearch();
+            return runSearch({ keepSelection });
         }
+        const key = selectionKey({ view: state.view, ...params });
         state.result = result;
-        state.selected.clear();
+        state.shown = { key, params };
+        if (!keepSelection || state.everything?.key !== key) {
+            state.selected = new Set();
+            state.everything = null;
+        }
         el.results.removeAttribute('aria-busy');
         renderResults();
     } catch (e) {
         if (seq !== state.seq) return;
         state.result = null;
+        renderSelectAll();
         el.results.removeAttribute('aria-busy');
         el.results.innerHTML = '<div class="empty-state"><h3>Search failed</h3><p></p></div>';
         el.results.querySelector('p').textContent = e.message;
@@ -2129,6 +2141,7 @@ function hasFilters() {
 }
 
 function renderResults() {
+    renderSelectAll(); // also gone from the views without a selection
     if (state.view === 'code') return renderCode();
     if (state.view === 'highlights') return renderHighlights();
     if (state.view === 'trash') return renderTrash();
@@ -2137,7 +2150,6 @@ function renderResults() {
     const summary = [plural(total, noun) + (state.q ? ` for “${state.q}”` : ''), `${tookMs} ms`];
     if (state.q && state.view === 'prompts') summary.push(el.scope.selectedOptions[0]?.textContent ?? '');
     el.stats.textContent = summary.filter(Boolean).join(' · ');
-    el.selectPage.checked = false;
     updateBulk();
     renderSidebar(); // the saved search on screen, if any, and whether "Save search" is offered
 
@@ -2467,6 +2479,8 @@ function onResultsClick(event) {
     if (event.target.classList.contains('sel')) {
         event.target.checked ? state.selected.add(id) : state.selected.delete(id);
         card.classList.toggle('selected', event.target.checked);
+        if (state.everything && event.target.checked) takeIntoEverything(id);
+        if (state.everything && state.selected.size === 0) state.everything = null;
         updateBulk();
         return;
     }
@@ -3020,6 +3034,7 @@ async function setStar(id, starred, workspaceId) {
         el.results.querySelector(`.card[data-id="${id}"]`)?.classList.toggle('unstarred', state.starred && !on);
         const item = state.result?.items.find(i => i.id === id);
         if (item) item.starredAt = on ? (item.starredAt ?? new Date().toISOString()) : null;
+        if (state.everything?.workspaceOf.has(id)) state.everything.starred[on ? 'add' : 'delete'](id);
         const ws = state.workspaces.find(w => w.id === workspaceId);
         if (ws) {
             ws.starredCount = Math.max(0, (ws.starredCount ?? 0) + (on ? 1 : -1));
@@ -3042,20 +3057,256 @@ async function setStar(id, starred, workspaceId) {
 
 function updateBulk() {
     const count = state.selected.size;
+    const many = state.everything !== null; // the whole search, beyond this page
+    const n = count.toLocaleString('en-US');
     el.deleteSelected.disabled = count === 0;
-    el.deleteSelected.querySelector('.label').textContent = count ? `Delete selected (${count})` : 'Delete selected';
+    el.deleteSelected.querySelector('.label').textContent = count ? `Delete selected (${n})` : 'Delete selected';
     el.exportSelected.disabled = count === 0;
-    el.exportSelected.querySelector('.label').textContent = count ? `Export selected (${count})` : 'Export selected';
-    el.continueSelected.disabled = count === 0;
-    el.continueSelected.querySelector('.label').textContent = count ? `Continue in new chat (${count})`
+    el.exportSelected.querySelector('.label').textContent = count ? `Export selected (${n})` : 'Export selected';
+    el.continueSelected.disabled = count === 0 || many;
+    el.continueSelected.querySelector('.label').textContent = count && !many ? `Continue in new chat (${n})`
         : 'Continue in new chat';
+    el.continueSelected.title = many ? 'Continue in new chat takes the chats of one page: select them there'
+        : 'Copy the selected items as one message, to carry on in a new chat in any AI tool';
     el.moveSelected.disabled = count === 0;
-    el.moveSelected.querySelector('.label').textContent = count ? `Move selected (${count})` : 'Move selected';
-    el.compareSelected.disabled = count !== 2;
-    el.compareSelected.title = count === 2 ? 'See the two selected answers side by side, with the differences marked'
+    el.moveSelected.querySelector('.label').textContent = count ? `Move selected (${n})` : 'Move selected';
+    el.compareSelected.disabled = count !== 2 || many;
+    el.compareSelected.title = count === 2 && !many ? 'See the two selected answers side by side, with the differences marked'
         : 'Select two chats to see their answers side by side';
-    const onPage = state.result?.items.length ?? 0;
-    el.selectPage.checked = onPage > 0 && count === onPage;
+    const items = state.result?.items ?? [];
+    el.selectPage.checked = items.length > 0 && items.every(item => state.selected.has(item.id));
+    renderSelectAll();
+}
+
+// ---------------------------------------------------------------- select all results
+
+/** The most chats one "Select all" takes (PromptService.MAX_MATCHING): a bigger search is acted on in rounds. */
+const SELECT_ALL_MOST = 10_000;
+/** Chats per request when a big selection moves (the server takes at most 1,000 at a time) or comes back. */
+const MOVE_ROUND = 1000;
+const RESTORE_ROUND = 500;
+
+/**
+ * The line under the buttons: once a whole page is selected, the offer to select every result of the search (the
+ * first 10,000 when there are more); once taken, how many are selected, and the way back. null: nothing to say.
+ * all: { total, found } of the select-all (found: how many the server gave).
+ */
+function selectAllLine({ onPage, total, selected, all }) {
+    const count = n => n.toLocaleString('en-US');
+    if (all) {
+        const text = selected === total ? `All ${count(total)} results are selected.`
+            : all.found < all.total && selected === all.found
+                ? `The first ${count(all.found)} of ${count(all.total)} results are selected.`
+                : `${count(selected)} of ${count(total)} results ${selected === 1 ? 'is' : 'are'} selected.`;
+        return { text, action: 'Clear selection' };
+    }
+    if (onPage === 0 || selected !== onPage || total <= onPage) return null;
+    return {
+        text: onPage === 1 ? 'The one on this page is selected.' : `All ${count(onPage)} on this page are selected.`,
+        action: total > SELECT_ALL_MOST ? `Select the first ${count(SELECT_ALL_MOST)} results`
+            : `Select all ${count(total)} results`,
+    };
+}
+
+/** What makes two searches the same selection-wise: everything but the page. */
+function selectionKey(params) {
+    return JSON.stringify({ ...params, page: undefined, size: undefined });
+}
+
+/** A delete of many chats: the starred ones stay unless keep is off. */
+function deleteAllPlan(ids, starred, keep) {
+    const going = keep ? ids.filter(id => !starred.has(id)) : [...ids];
+    return { ids: going, kept: ids.length - going.length, label: `Delete ${plural(going.length, 'chat')}` };
+}
+
+/**
+ * Runs run(chunk) for each piece of size items, one after another; progress(done, total) after each. Stops at the
+ * first failure: { results (of the pieces done), error, done (items done) }.
+ */
+async function inChunks(list, size, run, progress = () => {}) {
+    const results = [];
+    let done = 0;
+    for (let i = 0; i < list.length; i += size) {
+        const chunk = list.slice(i, i + size);
+        try {
+            results.push(await run(chunk));
+        } catch (error) {
+            return { results, error, done };
+        }
+        done += chunk.length;
+        progress(done, list.length);
+    }
+    return { results, error: null, done };
+}
+
+/** The answers of several rounds as one: the first one's other fields, the lists named in keys joined. */
+function mergeResults(results, keys) {
+    const merged = { ...(results[0] ?? {}) };
+    for (const key of keys) merged[key] = results.flatMap(result => result[key] ?? []);
+    return merged;
+}
+
+function renderSelectAll() {
+    const items = state.result?.items ?? [];
+    const line = state.view === 'prompts' && state.result ? selectAllLine({
+        onPage: items.length, total: state.result.total, selected: state.selected.size,
+        all: state.everything && { total: state.everything.total, found: state.everything.order.length },
+    }) : null;
+    // the line stays in the page (empty) so that screen readers hear it when it changes
+    el.selectAll.classList.toggle('on', Boolean(line));
+    el.selectAllText.textContent = line?.text ?? '';
+    el.selectAllBtn.hidden = !line;
+    if (line) el.selectAllBtn.textContent = line.action;
+}
+
+/** The cards on screen show what is selected. */
+function syncCardChecks() {
+    el.results.querySelectorAll('.card').forEach(card => {
+        const on = state.selected.has(Number(card.dataset.id));
+        card.classList.toggle('selected', on);
+        const box = card.querySelector('.sel');
+        if (box) box.checked = on;
+    });
+}
+
+/** "Select all N results": every chat the search on screen finds (up to 10,000), whatever page shows. */
+async function selectEverything() {
+    if (el.selectAllBtn.getAttribute('aria-busy') === 'true') return;
+    const { key, params } = state.shown;
+    const { page, size, ...search } = params;
+    el.selectAllBtn.setAttribute('aria-busy', 'true');
+    let found;
+    try {
+        found = await api.matchingPrompts(search);
+    } catch (e) {
+        return toast(e.message, 'error');
+    } finally {
+        el.selectAllBtn.removeAttribute('aria-busy');
+    }
+    if (state.shown?.key !== key) return; // another search came meanwhile
+    state.everything = {
+        key, total: found.total, order: found.items.map(item => item.id),
+        workspaceOf: new Map(found.items.map(item => [item.id, item.workspaceId])),
+        starred: new Set(found.items.filter(item => item.starred).map(item => item.id)),
+    };
+    state.selected = new Set(state.everything.order);
+    syncCardChecks();
+    updateBulk();
+}
+
+/** A card ticked while the whole search is selected (a chat saved since, say) joins it. */
+function takeIntoEverything(id) {
+    const all = state.everything;
+    const item = state.result?.items.find(i => i.id === id);
+    if (all.workspaceOf.has(id) || !item) return;
+    all.order.push(id);
+    all.workspaceOf.set(id, item.workspaceId);
+    if (item.starredAt) all.starred.add(id);
+}
+
+function clearSelection() {
+    state.selected = new Set();
+    state.everything = null;
+    syncCardChecks();
+    updateBulk();
+}
+
+/** The selected chats in the order of the list (the whole search's order after "Select all"). */
+function selectedInOrder() {
+    const order = state.everything?.order ?? (state.result?.items ?? []).map(item => item.id);
+    return order.filter(id => state.selected.has(id));
+}
+
+/** A toast that stays while a long action runs: what it does (said once to screen readers), then how far it got. */
+function progressToast(message, total) {
+    const node = document.createElement('div');
+    node.className = 'toast toast-progress';
+    node.setAttribute('role', 'status');
+    const text = document.createElement('span');
+    text.textContent = message;
+    const count = document.createElement('span');
+    count.className = 'toast-count';
+    count.setAttribute('aria-hidden', 'true');
+    node.append(text, count);
+    el.toasts.append(node);
+    return {
+        update: done => { count.textContent = `${done.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}`; },
+        close: () => node.remove(),
+    };
+}
+
+/**
+ * Asks before deleting chats the page doesn't show: how many, where they go, and (when some are starred) whether the
+ * starred ones stay, which they do unless unticked. Resolves to deleteAllPlan's answer, or null for Cancel.
+ */
+function confirmDeleteAll(ids, starred) {
+    return new Promise(resolve => {
+        const stars = ids.filter(id => starred.has(id)).length;
+        const keepDays = state.trash?.keepDays ?? 30;
+        const dialog = document.createElement('dialog');
+        dialog.className = 'modal narrow';
+        dialog.setAttribute('role', 'alertdialog');
+        dialog.setAttribute('aria-labelledby', 'delete-all-title');
+        dialog.setAttribute('aria-describedby', 'delete-all-body');
+        dialog.innerHTML = `<header class="modal-head"><h2 id="delete-all-title"></h2></header>
+            <div class="modal-body"><p id="delete-all-body">They go to Recently deleted, where they wait ${keepDays} days
+            before they are gone for good.</p>${stars ? `<label class="check-label delete-all-keep"><input type="checkbox"
+            checked> Keep the ${stars === 1 ? 'starred chat' : `${plural(stars, 'starred chat')}`}</label>` : ''}</div>
+            <footer class="modal-foot"></footer>`;
+        dialog.querySelector('h2').textContent = `Delete ${plural(ids.length, 'chat')}?`;
+        const keep = dialog.querySelector('.delete-all-keep input');
+        let answer = null;
+        const ok = button('', 'btn btn-danger', () => {
+            answer = deleteAllPlan(ids, starred, keep?.checked ?? false);
+            dialog.close();
+        });
+        const show = () => {
+            const plan = deleteAllPlan(ids, starred, keep?.checked ?? false);
+            ok.textContent = plan.label;
+            ok.disabled = plan.ids.length === 0;
+        };
+        keep?.addEventListener('change', show);
+        show();
+        dialog.querySelector('.modal-foot').append(button('Cancel', 'btn btn-outline', () => dialog.close()), ok);
+        dialog.addEventListener('close', () => { dialog.remove(); resolve(answer); });
+        document.body.append(dialog);
+        dialog.showModal();
+        (ok.disabled ? keep : ok).focus();
+    });
+}
+
+/** Delete of a whole search: asked first (the page shows only some of them), then Undo as for any delete. */
+async function deleteEverything() {
+    const plan = await confirmDeleteAll(selectedInOrder(), state.everything.starred);
+    if (!plan?.ids.length) return;
+    const progress = progressToast(`Deleting ${plural(plan.ids.length, 'chat')}…`, plan.ids.length);
+    let moved;
+    try {
+        moved = (await api.bulkDeletePrompts(plan.ids)).deleted;
+    } catch (e) {
+        return toast(e.message, 'error');
+    } finally {
+        progress.close();
+    }
+    clearSelection();
+    undoToast(deletedMessage(moved) + (plan.kept ? `; kept ${plural(plan.kept, 'starred chat')}` : ''),
+        () => restoreChats(plan.ids));
+    await refreshAll();
+    el.selectPage.focus();
+}
+
+/** Moves in rounds of 1,000 (what the server takes at a time); the answers read as one. */
+async function moveInRounds(ids, target, wholeThread, progress) {
+    if (ids.length <= MOVE_ROUND) return api.movePrompts(ids, { ...target, wholeThread });
+    let to = target;
+    const { results, error, done } = await inChunks(ids, MOVE_ROUND, async chunk => {
+        const result = await api.movePrompts(chunk, { ...to, wholeThread });
+        to = { workspaceId: result.workspaceId }; // a new workspace is made once
+        return result;
+    }, progress);
+    if (error && !results.length) throw error;
+    if (error) toast(`Stopped after ${plural(done, 'chat')}: ${error.message}`, 'error');
+    return mergeResults(results, ['moved', 'alreadyThere', 'duplicates', 'missing']);
 }
 
 function renderPager(total) {
@@ -3068,7 +3319,7 @@ function renderPager(total) {
     info.textContent = `Page ${state.page + 1} of ${pages}`;
     const go = page => () => {
         state.page = page;
-        runSearch();
+        runSearch({ keepSelection: true });
         window.scrollTo({ top: 0, behavior: 'smooth' });
     };
     const prev = button('‹ Prev', 'btn btn-outline btn-sm', go(state.page - 1));
@@ -3163,7 +3414,7 @@ function fragment(html) {
 }
 
 /** Confirmation in a native dialog (never window.confirm). Resolves true when confirmed; Escape cancels. */
-function confirmDialog(message, confirmLabel = 'Delete') {
+function confirmDialog(message, confirmLabel = 'Delete', confirmClass = 'btn btn-danger') {
     return new Promise(resolve => {
         const dialog = document.createElement('dialog');
         dialog.className = 'modal narrow';
@@ -3173,7 +3424,7 @@ function confirmDialog(message, confirmLabel = 'Delete') {
         dialog.innerHTML = `<header class="modal-head"><h2 id="confirm-title">Please confirm</h2></header>
             <div class="modal-body" id="confirm-body">${escapeHtml(message)}</div><footer class="modal-foot"></footer>`;
         let confirmed = false;
-        const ok = button(confirmLabel, 'btn btn-danger', () => { confirmed = true; dialog.close(); });
+        const ok = button(confirmLabel, confirmClass, () => { confirmed = true; dialog.close(); });
         dialog.querySelector('.modal-foot').append(button('Cancel', 'btn btn-outline', () => dialog.close()), ok);
         dialog.addEventListener('close', () => { dialog.remove(); resolve(confirmed); });
         document.body.append(dialog);
@@ -3616,12 +3867,14 @@ function openMove({ what = null, count = 1, now, current, suggestFrom, load, bac
         moveButton.disabled = true;
         try {
             const { ids, wholeThread = false } = await load(form.elements.what ? form.elements.what.value === 'all' : false);
-            await done(await api.movePrompts(ids, { ...(known ? { workspaceId: known.id } : { workspace: name }),
-                wholeThread }));
+            await done(await moveInRounds(ids, known ? { workspaceId: known.id } : { workspace: name }, wholeThread,
+                (moved, total) => { moveButton.textContent = `Moving… ${moved.toLocaleString('en-US')} of ${
+                    total.toLocaleString('en-US')}`; }));
         } catch (err) {
             error.textContent = err.message;
             error.hidden = false;
             moveButton.disabled = false;
+            moveButton.textContent = 'Move';
         }
     });
     const picks = form.querySelector('.move-suggest');
@@ -3660,6 +3913,7 @@ async function movePrompt(entry) {
 
 /** Move of the selected chats. */
 function moveSelected() {
+    if (state.everything) return moveEverything();
     const shown = state.result?.items ?? [];
     const items = shown.filter(item => state.selected.has(item.id));
     if (!items.length) return;
@@ -3672,6 +3926,22 @@ function moveSelected() {
         suggestFrom: items.map(item => item.id),
         load: async () => ({ ids: items.map(item => item.id) }),
         done: result => afterMove(result, { focusAt: first }),
+    });
+}
+
+/** Move of a whole search ("Select all N results"): where they are comes from the select-all, not the page. */
+function moveEverything() {
+    const ids = selectedInOrder();
+    const current = new Set(ids.map(id => state.everything.workspaceOf.get(id)));
+    const names = [...current].map(workspaceName);
+    openMove({
+        count: ids.length,
+        now: names.length === 1 ? `Now in <b>${escapeHtml(names[0])}</b>`
+            : `Now in ${names.length.toLocaleString('en-US')} workspaces`,
+        current,
+        suggestFrom: ids,
+        load: async () => ({ ids }),
+        done: result => afterMove(result, { focusAt: 0 }),
     });
 }
 
@@ -4209,18 +4479,44 @@ function restoredMessage({ restored, missing }) {
     return text;
 }
 
-/** Brings chats back from Recently deleted (Undo after a delete, or Restore in the list) and says where they went. */
+/**
+ * Brings chats back from Recently deleted (Undo after a delete, Restore in the list, or Restore all) and says where
+ * they went; many come back in rounds of 500, with how far it got.
+ */
 async function restoreChats(ids) {
-    let result;
-    try {
-        result = await api.restoreTrash(ids);
-    } catch (e) {
-        toast(e.message, 'error');
+    if (!ids.length) return null;
+    const progress = ids.length > RESTORE_ROUND ? progressToast(`Restoring ${plural(ids.length, 'chat')}…`, ids.length)
+        : null;
+    const { results, error, done } = await inChunks(ids, RESTORE_ROUND, chunk => api.restoreTrash(chunk),
+        moved => progress?.update(moved));
+    progress?.close();
+    if (!results.length) {
+        toast(error.message, 'error');
         return null;
     }
+    const result = mergeResults(results, ['restored', 'missing']);
     toast(restoredMessage(result));
+    if (error) toast(`Stopped after ${plural(done, 'chat')}: ${error.message}`, 'error');
     await refreshAll();
     return result;
+}
+
+/** Restore all in Recently deleted: every deleted chat its search finds (up to 10,000), asked first. */
+async function restoreEverything() {
+    let found;
+    try {
+        found = await api.trashIds({ q: state.q });
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    const n = found.ids.length;
+    if (!n) return toast('Nothing to restore: Recently deleted changed meanwhile');
+    const what = found.total > n ? `the ${plural(n, 'chat')} deleted last (of ${found.total.toLocaleString('en-US')})`
+        : n === 1 ? 'the 1 chat' : `all ${plural(n, 'chat')}`;
+    if (!await confirmDialog(`Restore ${what}${state.q ? ` that match “${state.q}”` : ''}? Each goes back to the `
+        + 'workspace it was in, with its star, tags and highlights.', 'Restore', 'btn btn-primary')) return;
+    await restoreChats(found.ids);
+    el.q.focus();
 }
 
 function renderTrash() {
@@ -4235,7 +4531,9 @@ function renderTrash() {
     const intro = document.createElement('div');
     intro.className = 'trash-intro';
     intro.innerHTML = `<p>Deleted chats stay here for ${keepDays} days, then they are gone for good.</p>`;
-    intro.append(button('Empty Recently deleted', 'btn btn-outline btn-sm btn-danger', emptyTrash));
+    intro.append(button(state.q ? 'Restore all found' : 'Restore all', 'btn btn-outline btn-sm', restoreEverything,
+        { title: state.q ? `Bring back the ${plural(total, 'chat')} this search finds` : 'Bring back every deleted chat' }),
+    button('Empty Recently deleted', 'btn btn-outline btn-sm btn-danger', emptyTrash));
     el.results.replaceChildren(intro, ...items.map(trashCard));
     el.results.querySelectorAll('.trash-a').forEach(box => {
         if (box.scrollHeight > box.clientHeight + 2) box.classList.add('long'); // fades out at the bottom
@@ -4931,9 +5229,10 @@ function handoffSize(text, count, noun = 'question') {
 }
 
 /** Fetches items in full, 8 at a time, in the order given; any that fail (deleted meanwhile) are left out. */
-async function fetchInFull(ids, fetchOne) {
+async function fetchInFull(ids, fetchOne, progress = () => {}) {
     const out = new Array(ids.length);
     let next = 0;
+    let done = 0;
     const worker = async () => {
         while (next < ids.length) {
             const at = next++;
@@ -4942,6 +5241,7 @@ async function fetchInFull(ids, fetchOne) {
             } catch {
                 // left out; the dialog says how many could not be loaded
             }
+            progress(++done, ids.length);
         }
     };
     await Promise.all(Array.from({ length: Math.min(8, ids.length) }, worker));
@@ -4969,7 +5269,7 @@ async function continueConversation(entry) {
 /** "Continue in new chat" for the selected results: fetched in full, oldest first. */
 async function continueSelected() {
     const ids = (state.result?.items ?? []).map(i => i.id).filter(id => state.selected.has(id));
-    if (!ids.length) return;
+    if (!ids.length || state.everything) return;
     const notes = state.view === 'notes';
     if (ids.length > 20) toast(`Gathering ${plural(ids.length, notes ? 'note' : 'answer')}…`);
     const { items, missing } = await fetchInFull(ids, notes
@@ -5143,10 +5443,19 @@ function openExport({ what = null, count = 1, noun = 'chat', load, back = null }
         const as = form.elements.as.value;
         const whole = form.elements.what ? form.elements.what.value === 'all' : false;
         localStorage.setItem(EXPORT_FORMAT, as);
-        saveButton.disabled = true;
         error.hidden = true;
+        if (as === 'pdf' && count > EXPORT_PDF_MOST) {
+            error.textContent = `A PDF takes up to ${plural(EXPORT_PDF_MOST, noun)} at a time: choose Markdown, or `
+                + 'select fewer';
+            error.hidden = false;
+            return;
+        }
+        saveButton.disabled = true;
         try {
-            const { items, missing } = await load(whole);
+            const { items, missing } = await load(whole, (done, total) => {
+                if (total > 50) saveButton.textContent = `Gathering… ${done.toLocaleString('en-US')} of ${
+                    total.toLocaleString('en-US')}`;
+            });
             if (!items.length) throw new Error('Nothing could be loaded: it may have been deleted');
             if (as === 'pdf') {
                 printHtml(buildPrintDocument(items, { renderMarkdown: markdown }));
@@ -5160,6 +5469,7 @@ function openExport({ what = null, count = 1, noun = 'chat', load, back = null }
             error.textContent = err.message;
             error.hidden = false;
             saveButton.disabled = false;
+            saveButton.textContent = 'Save';
         }
     });
     openModal({ title: 'Export', body, narrow: true,
@@ -5186,16 +5496,19 @@ async function exportPrompt(entry) {
     });
 }
 
-/** Export of the selected results, fetched in full (search rows only carry previews), in the order shown. */
+/** A PDF of more than this many chats is more than a browser prints well: Markdown takes any number. */
+const EXPORT_PDF_MOST = 1000;
+
+/** Export of the selected results (the whole search after "Select all"), fetched in full, in the order shown. */
 function exportSelected() {
-    const ids = (state.result?.items ?? []).map(i => i.id).filter(id => state.selected.has(id));
+    const ids = selectedInOrder();
     if (!ids.length) return;
     const notes = state.view === 'notes';
     openExport({
         count: ids.length,
         noun: notes ? 'note' : 'chat',
-        load: () => fetchInFull(ids, notes ? async id => ({ kind: 'note', ...await api.getNote(id) })
-            : async id => ({ kind: 'prompt', ...await api.getPrompt(id) })),
+        load: (whole, progress) => fetchInFull(ids, notes ? async id => ({ kind: 'note', ...await api.getNote(id) })
+            : async id => ({ kind: 'prompt', ...await api.getPrompt(id) }), progress),
     });
 }
 
@@ -5263,22 +5576,32 @@ function bind() {
     el.addBtn.addEventListener('click', () => state.view === 'notes' ? openNoteForm() : openPromptForm());
     el.results.addEventListener('click', onResultsClick);
     el.selectPage.addEventListener('change', () => {
-        const ids = state.result?.items.map(i => i.id) ?? [];
-        state.selected = el.selectPage.checked ? new Set(ids) : new Set();
-        el.results.querySelectorAll('.card').forEach(card => {
-            const on = state.selected.has(Number(card.dataset.id));
-            card.classList.toggle('selected', on);
-            const box = card.querySelector('.sel');
-            if (box) box.checked = on;
-        });
+        if (el.selectPage.checked) {
+            for (const item of state.result?.items ?? []) {
+                state.selected.add(item.id);
+                if (state.everything) takeIntoEverything(item.id);
+            }
+        } else { // unticking clears the whole selection, also one beyond this page
+            state.selected = new Set();
+            state.everything = null;
+        }
+        syncCardChecks();
         updateBulk();
     });
     el.exportSelected.addEventListener('click', exportSelected);
     el.continueSelected.addEventListener('click', continueSelected);
     el.moveSelected.addEventListener('click', moveSelected);
     el.compareSelected.addEventListener('click', compareSelected);
-    el.deleteSelected.addEventListener('click', () => state.view === 'notes'
-        ? deleteNotes([...state.selected]) : deletePrompts([...state.selected]));
+    el.deleteSelected.addEventListener('click', () => state.view === 'notes' ? deleteNotes([...state.selected])
+        : state.everything ? deleteEverything() : deletePrompts([...state.selected]));
+    el.selectAllBtn.addEventListener('click', () => {
+        if (state.everything) {
+            clearSelection();
+            el.selectPage.focus(); // the line and its button are gone
+        } else {
+            selectEverything();
+        }
+    });
     el.modalClose.addEventListener('click', () => leaveModal());
     el.modalFull.addEventListener('click', toggleFullScreen);
     // a double-click on the title bar does the same, as on a desktop window
@@ -5465,4 +5788,5 @@ export { askedLine, backupTotal, buildPrintDocument, calendarDayLabel, calendarT
     nothingBackedUpHtml, pickDates, plural, promptPreviewHtml, relatedItemHtml, restoreLineEndings,
     restoredMessage, savedSearchState,
     searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,
-    sidebarTarget, snippetHtml, templateFields, threadNav, toggleContains, tokenEstimate, trashStats };
+    sidebarTarget, snippetHtml, templateFields, threadNav, toggleContains, tokenEstimate, trashStats,
+    deleteAllPlan, inChunks, mergeResults, selectAllLine, selectionKey };

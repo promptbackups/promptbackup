@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.kvn.promptstore.code.CodeService;
 import com.kvn.promptstore.highlight.HighlightService;
+import com.kvn.promptstore.prompt.PromptService;
 import com.kvn.promptstore.search.SearchCriteria;
 import com.kvn.promptstore.secret.SecretService;
 import com.kvn.promptstore.support.AdvisoryLocks;
@@ -74,21 +75,42 @@ public class TrashService {
         return new Summary(repository.count(List.of()), KEEP_DAYS);
     }
 
+    /** How many deleted chats the bin's search finds, and the ids of the first ones, last deleted first. */
+    public record Ids(long total, List<Long> ids) {
+    }
+
     /** The deleted chats that have every word or "quoted phrase" of {@code q} in the question or the answer. */
     @Transactional(readOnly = true)
     public TrashPage page(String q, Integer page, Integer size) {
-        String text = q == null ? "" : q;
-        if (text.length() > SearchCriteria.MAX_QUERY) {
-            throw new BadRequestException("The search text is too long (" + text.length() + " characters): use at most "
-                    + SearchCriteria.MAX_QUERY + ". A few words of the question or the answer are enough to find it.");
-        }
-        List<String> terms = SearchTerms.of(text);
+        List<String> terms = terms(q);
         int pageNumber = page == null ? 0 : Math.max(0, page);
         int pageSize = size == null || size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
         long total = repository.count(terms);
         List<TrashPage.Item> items = total == 0 ? List.of()
                 : repository.page(terms, pageSize, (long) pageNumber * pageSize, KEEP_DAYS);
         return new TrashPage(items, total, pageNumber, pageSize, KEEP_DAYS);
+    }
+
+    /**
+     * Every deleted chat the same search finds, not only one page, to restore them all at once: how many, and the
+     * first {@code limit} of them (none, zero or less, or more than {@value PromptService#MAX_MATCHING}:
+     * {@value PromptService#MAX_MATCHING}), last deleted first.
+     */
+    @Transactional(readOnly = true)
+    public Ids ids(String q, Integer limit) {
+        List<String> terms = terms(q);
+        int most = limit == null || limit <= 0 ? PromptService.MAX_MATCHING : Math.min(limit, PromptService.MAX_MATCHING);
+        long total = repository.count(terms);
+        return new Ids(total, total == 0 ? List.of() : repository.ids(terms, most));
+    }
+
+    private static List<String> terms(String q) {
+        String text = q == null ? "" : q;
+        if (text.length() > SearchCriteria.MAX_QUERY) {
+            throw new BadRequestException("The search text is too long (" + text.length() + " characters): use at most "
+                    + SearchCriteria.MAX_QUERY + ". A few words of the question or the answer are enough to find it.");
+        }
+        return SearchTerms.of(text);
     }
 
     /**

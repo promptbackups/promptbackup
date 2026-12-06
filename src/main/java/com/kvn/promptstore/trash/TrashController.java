@@ -35,6 +35,15 @@ class TrashController {
         return service.summary();
     }
 
+    /**
+     * Every deleted chat the bin's search ({@code q}) finds, not only one page: how many, and the ids of the first
+     * {@code limit} (at most and by default 10,000), last deleted first, to restore them all at once.
+     */
+    @GetMapping("/ids")
+    TrashService.Ids ids(@RequestParam(required = false) String q, @RequestParam(required = false) Integer limit) {
+        return service.ids(q, limit);
+    }
+
     @PostMapping("/restore")
     RestoreResult restore(@RequestBody IdsRequest request) {
         return service.restore(request.ids());

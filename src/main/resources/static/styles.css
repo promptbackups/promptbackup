@@ -313,6 +313,19 @@ mark { background: var(--teal-200); color: inherit; padding: 0 1px; border-radiu
 .save-search-what { margin: 12px 0 4px; padding: 8px 10px; border-left: 3px solid var(--teal-300); background: var(--teal-50);
     border-radius: 0 6px 6px 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+/* "Select all N results": a teal band under the buttons once a whole page is selected; empty (and flat) otherwise, so
+   that screen readers hear it when it changes */
+.select-all { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 13px; color: var(--text); }
+.select-all:not(.on) { height: 0; overflow: hidden; }
+.select-all.on { margin: -2px 0 12px; padding: 8px 12px; background: var(--teal-50); border: 1px solid var(--teal-200);
+    border-radius: 8px; }
+.select-all-btn { padding: 2px 6px; border: 0; border-radius: 4px; background: none; color: var(--teal-700); font: inherit;
+    font-weight: 600; text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.select-all-btn:hover { background: var(--teal-100); color: var(--teal-800); }
+/* the usual teal-100 ring would vanish on the band */
+.select-all-btn:focus-visible { box-shadow: none; outline: 2px solid var(--teal-700); outline-offset: 1px; }
+.select-all-btn[aria-busy="true"] { cursor: progress; opacity: .7; }
+.delete-all-keep { margin-top: 12px; }
 .check-label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
 .results { display: flex; flex-direction: column; }
 .results[aria-busy="true"] .card:not(.skeleton) { opacity: .6; }
@@ -562,6 +575,9 @@ dialog.modal.full .template-preview { max-height: none; }
 .toast.error { background: var(--teal-900); }
 /* a toast that offers Undo: the message, then the button, white on the toast's teal (4.5:1 and more) */
 .toast-undo { display: flex; align-items: center; gap: 14px; }
+/* a long action under way: what it does, then how far it got */
+.toast-progress { display: flex; align-items: center; gap: 14px; }
+.toast-count { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; opacity: .9; }
 .toast-btn {
     margin-left: auto;
     padding: 2px 6px;

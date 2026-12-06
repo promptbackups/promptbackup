@@ -142,6 +142,24 @@ class PromptController {
     }
 
     /**
+     * Every chat a search finds, not only one page: how many ({@code total}) and the first {@code limit} (at most and
+     * by default {@value PromptService#MAX_MATCHING}) in the order of the list, each with its workspace and whether it
+     * is starred, to act on all of them at once. The same search and filters as {@code /search}, without page and size.
+     */
+    @GetMapping("/search/ids")
+    MatchingChats matching(@RequestParam(required = false) String q,
+            @RequestParam(required = false) String mode, @RequestParam(required = false) String scope,
+            @RequestParam(required = false) String field, @RequestParam(required = false) String sort,
+            @RequestParam(required = false) Long workspaceId, @RequestParam(required = false) String model,
+            @RequestParam(required = false) List<String> tags, @RequestParam(required = false) List<String> tag,
+            @RequestParam(required = false) String from, @RequestParam(required = false) String to,
+            @RequestParam(required = false) Boolean starred, @RequestParam(required = false) List<String> contains,
+            @RequestParam(required = false) Integer limit) {
+        return service.matching(SearchCriteria.fromRequest(q, mode, scope != null ? scope : field, sort, workspaceId,
+                model, allTags(tags, tag), from, to, 0, 1, starred).withContains(ContentKind.parse(contains)), limit);
+    }
+
+    /**
      * Chats per day of one month ({@code month}: yyyy-MM, default this month) for the calendar in the filters: the same
      * search and filters as {@code /search} except {@code from}/{@code to}, which picking a day sets. Days are local
      * days, as in the date filter; {@code previous}/{@code next} are the nearest days with chats outside the month.

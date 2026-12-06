@@ -281,6 +281,38 @@ class TrashApiTest extends ApiTestSupport {
     }
 
     @Test
+    void theBinGivesTheIdsOfEveryChatItFindsSoTheyCanAllComeBackAtOnce() {
+        List<Long> kafka = new ArrayList<>();
+        for (int i = 0; i < 25; i++) {
+            kafka.add(chat("alpha", "Kafka question " + i, "Answer " + i));
+        }
+        long spring = chat("beta", "Spring question", "Answer");
+        postJson("/api/prompts/bulk-delete", Map.of("ids", kafka));
+        delete(spring); // deleted last, so it comes first
+
+        MvcTestResult all = get("/api/trash/ids");
+        assertThat(all).hasStatusOk();
+        assertThat(readLong(all, "$.total")).isEqualTo(26);
+        assertThat(ids(all, "$.ids")).isEqualTo(ids(bin("size", "100"), "$.items[*].id")).hasSize(26)
+                .startsWith(spring);
+
+        MvcTestResult found = mvc.get().uri("/api/trash/ids").param("q", "KAFKA").exchange();
+        assertThat(found).hasStatusOk();
+        assertThat(ids(found, "$.ids")).isEqualTo(ids(bin("q", "kafka", "size", "100"), "$.items[*].id"))
+                .containsExactlyInAnyOrderElementsOf(kafka);
+
+        MvcTestResult first = mvc.get().uri("/api/trash/ids").param("q", "kafka").param("limit", "5").exchange();
+        assertThat(readLong(first, "$.total")).isEqualTo(25);
+        assertThat(ids(first, "$.ids")).isEqualTo(ids(found, "$.ids").subList(0, 5));
+        MvcTestResult unlimited = mvc.get().uri("/api/trash/ids").param("limit", "0").exchange();
+        assertThat(ids(unlimited, "$.ids")).hasSize(26);
+
+        restore(ids(found, "$.ids").toArray());
+        assertThat(ids(get("/api/trash/ids"), "$.ids")).containsExactly(spring);
+        assertThat(mvc.get().uri("/api/trash/ids").param("q", "a".repeat(2001)).exchange()).hasStatus(400);
+    }
+
+    @Test
     void imagesOfARecentlyDeletedChatAreKeptUntilItIsGoneForGood() {
         String sha = "ab".repeat(32);
         jdbc.sql("insert into attachment (sha256, content_type, filename, size_bytes, data, created_at) "

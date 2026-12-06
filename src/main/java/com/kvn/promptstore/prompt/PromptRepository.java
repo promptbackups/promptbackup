@@ -371,6 +371,24 @@ class PromptRepository {
         }
     }
 
+    /** The first {@code limit} matches in the list's order: only what acting on them needs, no text. */
+    List<MatchingChats.Item> matching(TextSearchSql.Parts parts, SortOrder sort, int limit) {
+        String sql = """
+                select p.id, p.workspace_id, p.starred_at is not null as starred, %s as score
+                from prompt_entry p
+                where %s
+                order by %s
+                limit :limit""".formatted(parts.scoreExpression(), parts.where(), parts.orderBy(sort));
+        try {
+            return jdbc.sql(sql).params(parts.params()).param("limit", limit)
+                    .query((rs, row) -> new MatchingChats.Item(rs.getLong("id"), rs.getLong("workspace_id"),
+                            rs.getBoolean("starred")))
+                    .list();
+        } catch (DataAccessException e) {
+            throw TextSearchSql.translate(e);
+        }
+    }
+
     /**
      * Matches per bucket: bucket {@code i} (1-based) holds {@code bounds[i-1] <= created_at < bounds[i]}. The bounds
      * come from Java so that they are the same instants the date filter uses (local midnights, also across DST).
