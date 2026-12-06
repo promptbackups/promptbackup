@@ -1831,4 +1831,82 @@ test('Shortcuts: every key the app answers to is on the keyboard shortcuts sheet
     for (const key of ['ArrowLeft', 'ArrowRight', '?', 'Control+/', 'Escape']) assert.ok(listed.has(key), key);
 });
 
+test('Find in a conversation: the words as one pattern, the longest first, nothing in them special', () => {
+    const { findTermsPattern } = render;
+    assert.equal(findTermsPattern([]), null);
+    assert.equal(findTermsPattern(undefined), null);
+    const words = findTermsPattern(['retry', 'retry topic', 'a.b', '100%']);
+    assert.deepEqual('A Retry Topic, retry, axb, a.b and 100%'.match(words), ['Retry Topic', 'retry', 'a.b', '100%']);
+    assert.deepEqual('(x) [y] {z} a|b'.match(findTermsPattern(['(x)', '[y]', '{z}', 'a|b'])), ['(x)', '[y]', '{z}', 'a|b']);
+    assert.deepEqual('\u00c9l dijo \u00c9L'.match(findTermsPattern(['\u00e9l'])), ['\u00c9l', '\u00c9L']);
+});
+
+test('Find in a conversation: the words marked in a question, the rest escaped', () => {
+    const { markTermsHtml } = render;
+    assert.equal(markTermsHtml('Use <b> & Kafka', ['kafka', '<b>']), 'Use <mark>&lt;b&gt;</mark> &amp; <mark>Kafka</mark>');
+    assert.equal(markTermsHtml('No words <i>', []), 'No words &lt;i&gt;');
+    assert.equal(markTermsHtml('', ['x']), '');
+    assert.equal(markTermsHtml(null, ['x']), '');
+});
+
+test('Find in a conversation: Enter goes to the next question with the words, Shift+Enter to the one before', () => {
+    const { findSteps } = render;
+    const items = [{ id: 11, position: 1 }, { id: 12, position: 2 }, { id: 14, position: 4 }];
+    assert.deepEqual(findSteps(items, 3), { index: -1, next: 14, prev: 12 });
+    assert.deepEqual(findSteps(items, 2), { index: 1, next: 14, prev: 11 });
+    assert.deepEqual(findSteps(items, 4), { index: 2, next: 11, prev: 12 }); // after the last: back to the first
+    assert.deepEqual(findSteps(items, 1), { index: 0, next: 12, prev: 14 }); // before the first: round to the last
+    assert.deepEqual(findSteps(items, 9), { index: -1, next: 11, prev: 14 });
+    assert.deepEqual(findSteps([{ id: 5, position: 5 }], 5), { index: 0, next: null, prev: null }); // only this one
+    assert.deepEqual(findSteps([{ id: 5, position: 5 }], 3), { index: -1, next: 5, prev: 5 });
+    assert.deepEqual(findSteps([], 3), { index: -1, next: null, prev: null });
+    assert.deepEqual(findSteps(undefined, 3), { index: -1, next: null, prev: null });
+});
+
+test('Find in a conversation: what the count beside the box says', () => {
+    const { findSummary, findMoreLine } = render;
+    assert.equal(findSummary(null), '');
+    assert.equal(findSummary({ matches: 0, index: -1 }), 'Not found');
+    assert.equal(findSummary({ matches: 3, index: 1 }), '2 of 3');
+    assert.equal(findSummary({ matches: 3, index: -1 }), '3 found');
+    assert.equal(findSummary({ matches: 1204, index: 9 }), '10 of 1,204');
+    assert.equal(findSummary({ matches: 1204, index: -1 }), '1,204 found');
+    assert.equal(findMoreLine({ matches: 640, items: new Array(200) }),
+        'The first 200 of 640 are listed: add a word to narrow them down.');
+    assert.equal(findMoreLine({ matches: 3, items: new Array(3) }), '');
+    assert.equal(findMoreLine(null), '');
+});
+
+test('Find in a conversation: the list of the questions that have the words', () => {
+    const { findListHtml } = render;
+    const result = { terms: ['kafka'], matches: 2, items: [
+        { id: 11, position: 1, createdAt: '2026-12-01T10:00:00Z', prompt: 'How do I retry a <Kafka> consumer?',
+            snippet: '\u2026use a [[HL]]Kafka[[/HL]] topic & retry\u2026', starredAt: null },
+        { id: 14, position: 4, createdAt: '2026-12-01T10:12:00Z', prompt: 'Kafka Streams?', snippet: null,
+            starredAt: '2026-12-02T08:00:00Z' },
+    ] };
+    const html = findListHtml(result, 14);
+    const [first, second] = html.split('<li>').slice(1);
+    assert.ok(first.includes('data-find-go="11"') && second.includes('data-find-go="14"'), html);
+    assert.ok(first.includes('<span class="thread-n">1</span>') && second.includes('<span class="thread-n">4</span>'), html);
+    assert.ok(first.includes('How do I retry a &lt;<mark>Kafka</mark>&gt; consumer?'), first);
+    assert.ok(first.includes('<span class="find-snippet">\u2026use a <mark>Kafka</mark> topic &amp; retry\u2026</span>'), first);
+    assert.ok(!second.includes('find-snippet'), 'only the question has the words: no snippet');
+    assert.equal((html.match(/aria-current="true"/g) ?? []).length, 1);
+    assert.ok(/data-find-go="14" aria-current="true"/.test(second), second);
+    assert.ok(second.includes('star-icon') && !first.includes('star-icon'), 'the starred one shows its star');
+    assert.ok(first.includes('class="thread-time"'), first);
+    assert.equal(findListHtml({ terms: ['x'], matches: 0, items: [] }, 1), '');
+    assert.equal(findListHtml(null, 1), '');
+});
+
+test('Find in a conversation: its keys are on the keyboard shortcuts sheet', () => {
+    const { SHORTCUTS, shortcutsHtml } = render;
+    const chat = SHORTCUTS.find(group => group.where === 'In an open chat');
+    assert.ok(chat.keys.some(k => k.keys.includes('/') && /Find in this conversation/.test(k.what)), chat.keys);
+    const find = SHORTCUTS.find(group => group.where === 'Finding in a conversation');
+    assert.deepEqual(find.keys.map(k => k.keys.join(' ')), ['Enter', 'Shift+Enter', 'Escape']);
+    assert.ok(shortcutsHtml().includes('<kbd>Shift</kbd>+<kbd>Enter</kbd>'));
+});
+
 console.log(`\n${passed} passed`);

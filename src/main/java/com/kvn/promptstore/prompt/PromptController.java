@@ -76,6 +76,15 @@ class PromptController {
         return service.thread(id);
     }
 
+    /**
+     * Find in this conversation: the exchanges of this one's conversation (or session), all of it, whose question or
+     * answer has every word and "quoted phrase" of {@code q}, ignoring case, in the order they were asked.
+     */
+    @GetMapping("/{id}/thread/find")
+    ThreadFind findInThread(@PathVariable long id, @RequestParam(required = false) String q) {
+        return service.findInThread(id, q);
+    }
+
     /** Earlier answers to similar questions, most alike first ({@code limit} 1..20, default 5). */
     @GetMapping("/{id}/related")
     List<PromptSummary> related(@PathVariable long id, @RequestParam(defaultValue = "5") int limit) {

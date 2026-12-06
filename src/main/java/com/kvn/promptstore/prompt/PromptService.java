@@ -9,9 +9,11 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -28,6 +30,7 @@ import com.kvn.promptstore.search.Snippets;
 import com.kvn.promptstore.search.SortOrder;
 import com.kvn.promptstore.search.TextSearchSql;
 import com.kvn.promptstore.support.AdvisoryLocks;
+import com.kvn.promptstore.support.SearchTerms;
 import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.web.BadRequestException;
 import com.kvn.promptstore.web.ConflictException;
@@ -43,6 +46,11 @@ import com.kvn.promptstore.workspace.WorkspaceService;
 public class PromptService {
 
     public static final int PROMPT_PREVIEW = 300;
+    /** The most exchanges "find in this conversation" lists (it counts them all). */
+    public static final int FIND_LIMIT = 200;
+    /** The width of a found answer's snippet, and the time all the snippets of one find may take together. */
+    static final int FIND_SNIPPET = 200;
+    private static final long FIND_SNIPPETS_NANOS = 1_000_000_000L;
     public static final int RESPONSE_PREVIEW = 700;
     public static final int MAX_MODEL = 128;
     public static final int MAX_SOURCE = 64;
@@ -192,6 +200,40 @@ public class PromptService {
         String kind = total < 2 ? "single" : conversation ? "conversation" : "session";
         return new ThreadView(kind, seed.conversationId(), position, total,
                 rows.stream().map(PromptRepository.ThreadRow::item).toList());
+    }
+
+    /**
+     * "Find in this conversation": the exchanges of this one's thread, all of it, that have every word and "quoted
+     * phrase" of {@code q} in the question or the answer, ignoring case (see {@link ThreadFind}).
+     */
+    public ThreadFind findInThread(long id, String q) {
+        String text = q == null ? "" : q;
+        if (text.length() > SearchCriteria.MAX_QUERY) {
+            throw new BadRequestException("The search text is too long (" + text.length() + " characters): use at most "
+                    + SearchCriteria.MAX_QUERY + ". A few words of the question or the answer are enough to find it.");
+        }
+        PromptRepository.ThreadSeed seed = repository.threadSeed(id).orElseThrow(() -> notFound(id));
+        List<String> terms = SearchTerms.of(text);
+        if (terms.isEmpty()) {
+            return new ThreadFind(List.of(), 0, List.of());
+        }
+        List<PromptRepository.FoundRow> rows = readOnly.execute(status ->
+                repository.findInThread(id, seed, terms, FIND_LIMIT));
+        Pattern words = wordsPattern(terms);
+        long deadline = System.nanoTime() + FIND_SNIPPETS_NANOS;
+        List<ThreadFind.Item> items = rows.stream().map(row -> new ThreadFind.Item(row.id(), row.position(),
+                row.createdAt(), Text.preview(row.head(), PromptRepository.THREAD_PREVIEW),
+                row.inAnswer() ? Snippets.window(row.answer(), words, FIND_SNIPPET, deadline) : null, row.starredAt()))
+                .toList();
+        return new ThreadFind(terms, rows.isEmpty() ? 0 : rows.getFirst().matches(), items);
+    }
+
+    /** The terms as one pattern that ignores case, the longest first so a phrase is marked whole. */
+    private static Pattern wordsPattern(List<String> terms) {
+        List<String> quoted = new ArrayList<>();
+        terms.stream().sorted(Comparator.comparingInt(String::length).reversed())
+                .forEach(term -> quoted.add(Pattern.quote(term)));
+        return Pattern.compile(String.join("|", quoted), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     }
 
     /** Stars the exchange so it shows in the Starred view; starring again keeps the first time. Not an edit. */

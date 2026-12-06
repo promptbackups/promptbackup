@@ -91,8 +91,11 @@ function highlightPattern(q, mode) {
     return new RegExp(`(${usable.join('|')})`, 'giu');
 }
 
-/** Wraps matches of {@code pattern} inside text nodes of {@code root} in <mark> (never touches markup). */
-function highlight(root, pattern) {
+/**
+ * Wraps matches of {@code pattern} inside text nodes of {@code root} in <mark> (never touches markup), with
+ * {@code className} when given.
+ */
+function highlight(root, pattern, className = '') {
     if (!root || !pattern) return;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
         // a highlight the user made is no search hit: the words it holds are still marked inside it
@@ -116,6 +119,7 @@ function highlight(root, pattern) {
             }
             frag.append(text.slice(last, m.index));
             const mark = document.createElement('mark');
+            if (className) mark.className = className;
             mark.textContent = m[0];
             frag.append(mark);
             last = m.index + m[0].length;
@@ -410,6 +414,7 @@ const api = {
     getPrompt: id => request('GET', `/api/prompts/${id}`),
     relatedPrompts: id => request('GET', `/api/prompts/${id}/related?limit=5`),
     promptThread: id => request('GET', `/api/prompts/${id}/thread`),
+    findInThread: (id, q) => request('GET', `/api/prompts/${id}/thread/find?${query({ q })}`),
     sameQuestion: id => request('GET', `/api/prompts/${id}/answers`),
     createPrompt: body => request('POST', '/api/prompts', body),
     updatePrompt: (id, body) => request('PUT', `/api/prompts/${id}`, body),
@@ -3567,8 +3572,11 @@ function errorSpan() {
 
 // ---------------------------------------------------------------- prompts: view / edit / add / delete
 
-/** Opens an answer; {@code code}: a block of the code library to scroll to and mark. */
-async function openPrompt(id, { focusTitle = false, code = null, highlightId = null } = {}) {
+/**
+ * Opens an answer; {@code code}: a block of the code library to scroll to and mark; {@code find}: the words "Find in
+ * this conversation" looked for, carried to this question of the same conversation, with where the focus goes.
+ */
+async function openPrompt(id, { focusTitle = false, code = null, highlightId = null, find = null } = {}) {
     let entry;
     let highlights;
     try {
@@ -3598,7 +3606,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
             <div class="section-label">Related answers</div>
             <ul class="related-list"></ul>
         </section>`);
-    const chat = { entry, highlights, raw: false,
+    const chat = { entry, highlights, raw: false, find: find?.result ? { q: find.q, result: find.result } : null,
         boxes: { prompt: body.querySelector('.prompt-full'), response: body.querySelector('.response-full') } };
     const responseBox = chat.boxes.response;
     const show = (field, raw) => {
@@ -3620,7 +3628,8 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
         box.innerHTML = text ? markdown(text) : `<span class="muted">${field === 'prompt' ? '' : 'No response stored'}</span>`;
         addCopyButtons(box, () => toast('Code copied'));
         if (text) paintHighlights(box, chat.highlights.filter(h => h.field === field));
-        highlight(box, highlightPattern(state.q, state.mode));
+        const words = findTermsPattern(chat.find?.result.terms); // found in the conversation, else the list's search
+        highlight(box, words ?? highlightPattern(state.q, state.mode), words ? 'find-hit' : '');
         box.scrollTop = top;
     };
     const render = raw => {
@@ -3689,7 +3698,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
     }
     if (code) revealCode(responseBox, code);
     if (highlightId) revealHighlight(highlightId);
-    showThread(entry.id, body.querySelector('.thread'));
+    showThread(entry.id, body.querySelector('.thread'), chat, find?.focus ?? null);
     showAsked(entry, body.querySelector('.asked'));
     showRelated(entry.id, body.querySelector('.related'));
 }
@@ -3715,7 +3724,7 @@ const THREAD_HINT = {
  * keys), and every question of the thread, numbered, to jump to. Loaded after the answer shows; left out when the
  * answer stands alone or the thread can't be loaded.
  */
-async function showThread(id, bar) {
+async function showThread(id, bar, chat = null, findFocus = null) {
     let thread;
     try {
         thread = await api.promptThread(id);
@@ -3736,20 +3745,198 @@ async function showThread(id, bar) {
             data-thread-go="${Number(item.id)}"${item.id === id ? ' aria-current="true"' : ''}><span class="thread-n">${first + i
             }</span><span class="related-star">${item.starredAt ? ICONS.star : ''}</span><span class="thread-q">${
             escapeHtml(item.prompt)}</span><span class="thread-time">${escapeHtml(formatDate(item.createdAt))}</span></button></li>`)
-            .join('')}</ol>`;
+            .join('')}</ol>
+        ${chat ? threadFindHtml(thread.kind) : ''}`;
     bar.addEventListener('click', e => {
         const toggle = e.target.closest('.thread-toggle');
         if (toggle) {
-            const list = bar.querySelector('.thread-list');
+            const list = bar.querySelector('.thread-list:not(.find-list)');
             list.hidden = !list.hidden;
             toggle.setAttribute('aria-expanded', String(!list.hidden));
             if (!list.hidden) list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' });
             return;
         }
         const to = Number(e.target.closest('[data-thread-go]')?.dataset.threadGo);
-        if (to && to !== id) openPrompt(to, { focusTitle: true });
+        if (to && to !== id) openPrompt(to, { focusTitle: true, find: chat?.find });
     });
     bar.hidden = false;
+    if (chat) bindThreadFind(bar, thread, chat, findFocus);
+}
+
+// ---------------------------------------------------------------- find in this conversation
+
+/** How long the box waits for more typing before it looks. */
+const FIND_DELAY = 200;
+
+/** The words looked for as one pattern that ignores case, the longest first so a phrase is marked whole; null for none. */
+function findTermsPattern(terms) {
+    const words = (terms ?? []).filter(Boolean);
+    if (!words.length) return null;
+    const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp([...words].sort((a, b) => b.length - a.length).map(escapeRe).join('|'), 'giu');
+}
+
+/** The text as HTML, with each of the words looked for in a mark. */
+function markTermsHtml(text, terms) {
+    const value = String(text ?? '');
+    const pattern = findTermsPattern(terms);
+    if (!pattern) return escapeHtml(value);
+    let html = '';
+    let last = 0;
+    for (const m of value.matchAll(pattern)) {
+        html += `${escapeHtml(value.slice(last, m.index))}<mark>${escapeHtml(m[0])}</mark>`;
+        last = m.index + m[0].length;
+    }
+    return html + escapeHtml(value.slice(last));
+}
+
+/**
+ * Where Enter and Shift+Enter go from the question at {@code position}: the next question with the words and the one
+ * before, round from the last to the first; null when that would be this question itself. {@code index}: this
+ * question's place among them, -1 when it hasn't the words.
+ */
+function findSteps(items, position) {
+    const list = items ?? [];
+    const away = item => (item && item.position !== position ? item.id : null);
+    return {
+        index: list.findIndex(item => item.position === position),
+        next: away(list.find(item => item.position > position) ?? list[0]),
+        prev: away(list.findLast(item => item.position < position) ?? list[list.length - 1]),
+    };
+}
+
+/** The count beside the box: "2 of 17" while the open question has the words, else "17 found", or "Not found". */
+function findSummary(find) {
+    if (!find) return '';
+    if (!find.matches) return 'Not found';
+    const total = find.matches.toLocaleString('en-US');
+    return find.index >= 0 ? `${(find.index + 1).toLocaleString('en-US')} of ${total}` : `${total} found`;
+}
+
+/** Under a long list: it shows the first of the questions that have the words. */
+function findMoreLine(result) {
+    const shown = result?.items?.length ?? 0;
+    return result && result.matches > shown ? `The first ${shown.toLocaleString('en-US')} of ${
+        result.matches.toLocaleString('en-US')} are listed: add a word to narrow them down.` : '';
+}
+
+/** The questions that have the words, numbered as in the whole conversation, the open one marked current. */
+function findListHtml(result, currentId) {
+    return (result?.items ?? []).map(item => `<li><button type="button" class="thread-item find-item" data-find-go="${
+        Number(item.id)}"${item.id === currentId ? ' aria-current="true"' : ''}><span class="thread-n">${
+        Number(item.position)}</span><span class="related-star">${item.starredAt ? ICONS.star : ''}</span><span
+        class="thread-q">${markTermsHtml(item.prompt, result.terms)}</span><span class="thread-time">${
+        escapeHtml(formatDate(item.createdAt))}</span>${item.snippet
+        ? `<span class="find-snippet">${snippetHtml(item.snippet)}</span>` : ''}</button></li>`).join('');
+}
+
+/** The open chat's "Find in this conversation" box (or session), its count and steps, and the list of what it finds. */
+function threadFindHtml(kind) {
+    const where = kind === 'conversation' ? 'this conversation' : 'this session';
+    return `<div class="thread-find" role="search">
+        <input type="search" class="find-q" name="find-in-thread" aria-label="Find in ${where}"
+            placeholder="Find in ${where}" aria-keyshortcuts="/" aria-describedby="find-count" autocomplete="off"
+            spellcheck="false" maxlength="2000">
+        <button type="button" class="btn btn-outline btn-sm find-step" data-find-step="-1"
+            aria-label="The question before, with these words (Shift+Enter)"
+            title="The question before, with these words (Shift+Enter)"
+            disabled>&uarr;</button>
+        <button type="button" class="btn btn-outline btn-sm find-step" data-find-step="1"
+            aria-label="The next question with these words (Enter)"
+            title="The next question with these words (Enter)"
+            disabled>&darr;</button>
+        <span class="find-count" id="find-count" role="status"></span>
+    </div>
+    <ol class="thread-list find-list" aria-label="Questions with these words" hidden></ol>
+    <p class="find-more" hidden></p>`;
+}
+
+/**
+ * Binds the open chat's "Find in this conversation" (see threadFindHtml): its words look through every question and
+ * answer of the conversation (or session) on this PC, however long; the questions that have them are listed under
+ * the box and the words are marked in the open one. Enter and Shift+Enter in the box, or the arrows beside it, open
+ * the next one and the one before; the words go along to every question opened from the bar; Esc clears them.
+ * {@code focus}: where the focus goes once the bar is drawn, after a step ("box", "prev", "next" or "item").
+ */
+function bindThreadFind(bar, thread, chat, focus) {
+    const id = chat.entry.id;
+    const box = bar.querySelector('.find-q');
+    const list = bar.querySelector('.find-list');
+    const more = bar.querySelector('.find-more');
+    const count = bar.querySelector('.find-count');
+    const [prev, next] = bar.querySelectorAll('[data-find-step]');
+    let timer = 0;
+    let asked = 0;
+    const steps = () => findSteps(chat.find?.result?.items, thread.position);
+    const show = () => {
+        const result = chat.find?.result ?? null;
+        const where = steps();
+        count.textContent = result ? findSummary({ matches: result.matches, index: where.index }) : '';
+        list.innerHTML = findListHtml(result, id);
+        list.hidden = !list.innerHTML;
+        more.textContent = findMoreLine(result);
+        more.hidden = !more.textContent;
+        prev.disabled = !where.prev;
+        next.disabled = !where.next;
+        const current = list.querySelector('[aria-current]');
+        if (current) list.scrollTop = current.offsetTop - (list.clientHeight - current.offsetHeight) / 2;
+    };
+    const search = async q => {
+        clearTimeout(timer);
+        const ask = ++asked;
+        let found = null;
+        if (q.trim()) {
+            try {
+                found = { q, result: await api.findInThread(id, q) };
+            } catch (e) {
+                if (ask === asked && bar.isConnected) count.textContent = e.message;
+                return;
+            }
+        }
+        if (ask !== asked || !bar.isConnected) return;
+        chat.find = found;
+        show();
+        if (!chat.raw) ['prompt', 'response'].forEach(field => chat.repaint(field)); // the words marked, or not
+    };
+    const go = (to, then) => {
+        if (to && to !== id) openPrompt(to, { focusTitle: true, find: { ...chat.find, focus: then } });
+    };
+    box.value = chat.find?.q ?? '';
+    show();
+    box.addEventListener('input', () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => search(box.value), FIND_DELAY);
+    });
+    box.addEventListener('keydown', async e => {
+        if (e.key === 'Enter' && !e.isComposing) {
+            e.preventDefault();
+            if (box.value !== (chat.find?.q ?? '')) await search(box.value); // typed faster than the list came
+            const where = steps();
+            go(e.shiftKey ? where.prev : where.next, 'box');
+        } else if (e.key === 'Escape' && box.value) {
+            e.preventDefault(); // the words go; the chat stays open
+            box.value = '';
+            search('');
+        }
+    });
+    prev.addEventListener('click', () => go(steps().prev, 'prev'));
+    next.addEventListener('click', () => go(steps().next, 'next'));
+    list.addEventListener('click', e => {
+        const to = Number(e.target.closest('[data-find-go]')?.dataset.findGo);
+        if (to === id) revealFind(chat);
+        else go(to, 'item');
+    });
+    if (focus) {
+        const target = { prev, next, item: list.querySelector('[aria-current]') }[focus];
+        (target && !target.disabled ? target : box).focus({ preventScroll: true });
+        revealFind(chat);
+    }
+}
+
+/** Scrolls the open chat to the first of the words looked for. */
+function revealFind(chat) {
+    (chat.boxes.prompt.querySelector('mark.find-hit') ?? chat.boxes.response.querySelector('mark.find-hit'))
+        ?.scrollIntoView({ block: 'center' });
 }
 
 /**
@@ -5973,6 +6160,16 @@ function bind() {
             e.preventDefault();
             el.q.focus();
         }
+        // / in an open chat: find in its conversation
+        if (e.key === '/' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
+            && !document.querySelector('dialog[open][role="alertdialog"]')) {
+            const find = document.querySelector('dialog[open] .find-q');
+            if (find) {
+                e.preventDefault();
+                find.focus();
+                find.select();
+            }
+        }
         if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
             && !e.shiftKey) {
             const step = document.querySelector(`dialog[open] .thread [aria-keyshortcuts="${e.key}"]:not([disabled])`);
@@ -6063,6 +6260,12 @@ const SHORTCUTS = [
         { keys: ['H'], what: 'Highlight the words you selected' },
         { keys: ['F'], what: 'Full screen, and back' },
         { keys: ['ArrowLeft', 'ArrowRight'], what: 'The question before or after it in its conversation' },
+        { keys: ['/'], what: 'Find in this conversation: every question and answer of it' },
+    ] },
+    { where: 'Finding in a conversation', keys: [
+        { keys: ['Enter'], what: 'The next question with the words' },
+        { keys: ['Shift+Enter'], what: 'The question before, with the words' },
+        { keys: ['Escape'], what: 'Clear the words; pressed again, close the chat' },
     ] },
     { where: 'Comparing two answers', keys: [
         { keys: ['N', 'P'], what: 'The next or the previous difference' },
@@ -6990,4 +7193,5 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     deleteAllPlan, inChunks, mergeResults, selectAllLine, selectionKey,
     barShare, daysSoFar, hourText, recapChange, recapPeak, recapSearch, recapSummary, recapYear,
     datePick, finderEntries, finderLabelHtml, finderMatch, finderOptionHtml, finderResults, keyCaps, shortcutsHtml,
-    SHORTCUTS, windowOrder };
+    SHORTCUTS, windowOrder,
+    findListHtml, findMoreLine, findSteps, findSummary, findTermsPattern, markTermsHtml, threadFindHtml };

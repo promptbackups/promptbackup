@@ -312,6 +312,54 @@ class PromptRepository {
         }).orElse(List.of());
     }
 
+    /**
+     * An exchange of a thread that has the words looked for: its 1-based position in the whole thread, whether its
+     * answer has any of them, the start of the answer (for a snippet) and how many exchanges of the thread match.
+     */
+    record FoundRow(long id, int position, Instant createdAt, String head, Instant starredAt, boolean inAnswer,
+            String answer, long matches) {
+    }
+
+    /**
+     * The exchanges of this one's thread (its conversation, or its session: all of it, however long) that have every
+     * term in the question or the answer, ignoring case, nothing in a term special; in the order they were asked, at
+     * most {@code limit}.
+     */
+    List<FoundRow> findInThread(long id, ThreadSeed seed, List<String> terms, int limit) {
+        boolean conversation = seed.conversationId() != null;
+        Map<String, Object> params = new HashMap<>(conversation
+                ? Map.of("ws", seed.workspaceId(), "conversation", seed.conversationId())
+                : sessionParams(seed.workspaceId(), seed.source(), seed.createdAt()));
+        params.put("self", id);
+        params.put("limit", limit);
+        StringBuilder where = new StringBuilder("true");
+        StringBuilder inAnswer = new StringBuilder("false");
+        for (int i = 0; i < terms.size(); i++) {
+            params.put("t" + i, terms.get(i));
+            where.append(" and (strpos(lower(p.prompt), lower(:t").append(i).append(")) > 0")
+                    .append(" or strpos(lower(p.response), lower(:t").append(i).append(")) > 0)");
+            inAnswer.append(" or strpos(lower(p.response), lower(:t").append(i).append(")) > 0");
+        }
+        String sql = """
+                with thread as (
+                    %s
+                ), ordered as (
+                    select t.id, row_number() over (order by t.created_at, t.id) as pos from thread t
+                )
+                select o.pos, p.id, p.created_at, left(p.prompt, 400) as head, p.starred_at,
+                       (%s) as in_answer, left(p.response, %d) as answer, count(*) over () as matches
+                from ordered o join prompt_entry p on p.id = o.id
+                where %s
+                order by o.pos
+                limit :limit""".formatted(conversation ? CONVERSATION_ROWS : SESSION_ROWS, inAnswer,
+                Snippets.SCAN_CAP + 1, where);
+        return jdbc.sql(sql).params(params)
+                .query((rs, n) -> new FoundRow(rs.getLong("id"), rs.getInt("pos"), instant(rs, "created_at"),
+                        rs.getString("head"), optionalInstant(rs, "starred_at"), rs.getBoolean("in_answer"),
+                        rs.getString("answer"), rs.getLong("matches")))
+                .list();
+    }
+
     private List<ThreadRow> threadRows(String rows, Map<String, Object> params, long id) {
         String sql = """
                 with thread as (
