@@ -17,7 +17,8 @@ class SavedSearchRepository {
 
     private static final String SELECT = """
             select s.id, s.name, s.target, s.workspace_id, w.name as workspace, s.notebook_id, nb.name as notebook, s.q,
-                   s.mode, s.scope, s.sort, s.model, s.tags, s.date_from, s.date_to, s.starred, s.created_at
+                   s.mode, s.scope, s.sort, s.model, s.tags, s.date_from, s.date_to, s.starred, s.content_kinds,
+                   s.created_at
             from saved_search s
             left join workspace w on w.id = s.workspace_id
             left join notebook nb on nb.id = s.notebook_id
@@ -50,14 +51,14 @@ class SavedSearchRepository {
     Optional<Long> insert(SavedSearchValues v, Instant createdAt) {
         return jdbc.sql("""
                 insert into saved_search(name, target, workspace_id, notebook_id, q, mode, scope, sort, model, tags,
-                                         date_from, date_to, starred, created_at)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::text[], cast(? as date), cast(? as date), ?,
+                                         date_from, date_to, starred, content_kinds, created_at)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::text[], cast(? as date), cast(? as date), ?, ?::text[],
                         coalesce(cast(? as timestamptz), now()))
                 on conflict ((lower(name))) do nothing
                 returning id""")
                 .params(v.name(), v.view(), v.workspaceId(), v.notebookId(), v.q(), v.mode(), v.scope(), v.sort(),
                         v.model(), v.tags().toArray(String[]::new), v.from(), v.to(), v.starred(),
-                        createdAt == null ? null : createdAt.atOffset(ZoneOffset.UTC))
+                        v.contains().toArray(String[]::new), createdAt == null ? null : createdAt.atOffset(ZoneOffset.UTC))
                 .query(Long.class).optional();
     }
 
@@ -71,6 +72,7 @@ class SavedSearchRepository {
 
     private static SavedSearch map(ResultSet rs, int row) throws SQLException {
         Array tags = rs.getArray("tags");
+        Array contains = rs.getArray("content_kinds");
         LocalDate from = rs.getObject("date_from", LocalDate.class);
         LocalDate to = rs.getObject("date_to", LocalDate.class);
         return new SavedSearch(rs.getLong("id"), rs.getString("name"), rs.getString("target"),
@@ -79,6 +81,7 @@ class SavedSearchRepository {
                 rs.getString("mode"), rs.getString("scope"), rs.getString("sort"), rs.getString("model"),
                 tags == null ? List.of() : List.of((String[]) tags.getArray()), from == null ? null : from.toString(),
                 to == null ? null : to.toString(), rs.getBoolean("starred"),
+                contains == null ? List.of() : List.of((String[]) contains.getArray()),
                 rs.getObject("created_at", OffsetDateTime.class).toInstant());
     }
 }

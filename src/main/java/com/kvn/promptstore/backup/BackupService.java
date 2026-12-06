@@ -31,6 +31,7 @@ import com.kvn.promptstore.notebook.NotebookService;
 import com.kvn.promptstore.prompt.PromptService;
 import com.kvn.promptstore.savedsearch.SavedSearchRequest;
 import com.kvn.promptstore.savedsearch.SavedSearchService;
+import com.kvn.promptstore.search.ContentKind;
 import com.kvn.promptstore.support.AdvisoryLocks;
 import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.tagging.Tagging;
@@ -273,7 +274,8 @@ public class BackupService {
                 notebookId = nb.id();
             }
             boolean added = savedSearches.restore(new SavedSearchRequest(s.name(), s.view(), workspaceId, notebookId,
-                    s.q(), s.mode(), s.scope(), s.sort(), s.model(), s.tags(), s.from(), s.to(), s.starred()),
+                    s.q(), s.mode(), s.scope(), s.sort(), s.model(), s.tags(), s.from(), s.to(), s.starred(),
+                    ContentKind.ids(ContentKind.known(s.contains()))),
                     s.createdAt());
             if (added) {
                 savedSearchesImported++;

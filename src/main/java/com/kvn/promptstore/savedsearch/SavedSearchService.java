@@ -11,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.kvn.promptstore.notebook.Notebook;
 import com.kvn.promptstore.notebook.NotebookService;
 import com.kvn.promptstore.prompt.PromptService;
+import com.kvn.promptstore.search.ContentKind;
 import com.kvn.promptstore.search.SearchCriteria;
 import com.kvn.promptstore.search.SearchMode;
 import com.kvn.promptstore.search.SearchScope;
@@ -137,8 +138,10 @@ public class SavedSearchService {
             workspaceId = nb.workspaceId();
             notebookId = nb.id();
         }
+        // notes hold no code library, stored media or highlights of their own to look for
+        List<String> contains = notes ? List.of() : ContentKind.ids(ContentKind.parse(r.contains()));
         return new SavedSearchValues(name, view, workspaceId, notebookId, q, mode, scope, sort, model,
-                Text.normalizeTags(r.tags()), from, to, !notes && Boolean.TRUE.equals(r.starred()));
+                Text.normalizeTags(r.tags()), from, to, !notes && Boolean.TRUE.equals(r.starred()), contains);
     }
 
     private static String view(String value) {

@@ -182,6 +182,17 @@ const ICONS = {
         + '<path d="M14.6 3.6 19.4 8.4 11 16.8H6.2V12z" fill="none" stroke="currentColor" stroke-width="2.2" '
         + 'stroke-linejoin="round"/><path d="M3.5 20.5h17" stroke="currentColor" stroke-width="2.6" '
         + 'stroke-linecap="round"/></svg>',
+    // what's inside a chat: a picture (a frame with a hill and the sun), a video (a frame with a play mark), audio
+    image: '<svg class="icon image-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<rect x="3.5" y="5" width="17" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="2.2"/>'
+        + '<path d="M6.5 16.2l3.8-4.3 2.9 2.9 1.9-1.9 2.6 3.3" fill="none" stroke="currentColor" stroke-width="2" '
+        + 'stroke-linecap="round" stroke-linejoin="round"/><circle cx="15.6" cy="9.4" r="1.6" fill="currentColor"/></svg>',
+    video: '<svg class="icon video-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<rect x="3" y="5.5" width="18" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="2.2"/>'
+        + '<path d="M10.2 9.1v5.8l4.9-2.9z" fill="currentColor"/></svg>',
+    audio: '<svg class="icon audio-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<path d="M4.5 10.5v3M8.25 7.5v9M12 4.5v15M15.75 8v8M19.5 10.5v3" fill="none" stroke="currentColor" '
+        + 'stroke-width="2.4" stroke-linecap="round"/></svg>',
     // Recently deleted: a bin
     trash: '<svg class="icon trash-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
         + '<path d="M4 6.5h16M9.5 6.5V4.5h5v2M6.5 6.5l1 13h9l1-13M10 10.5v5.5M14 10.5v5.5" fill="none" '
@@ -208,6 +219,91 @@ const LANGUAGE_NAMES = {
 function languageName(id) {
     if (!id) return LANGUAGE_NAMES.text;
     return LANGUAGE_NAMES[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
+}
+
+/** What a chat can hold besides its words: the "Contains" filter and the line on each card, in this order. */
+const CONTENT_KINDS = ['code', 'image', 'video', 'audio', 'highlight'];
+const CONTENT_LABELS = { code: 'Code', image: 'Images', video: 'Video', audio: 'Audio', highlight: 'Highlights' };
+/** The kinds in a sentence: "with code + images", "containing video". */
+const CONTENT_WORDS = { code: 'code', image: 'images', video: 'video', audio: 'audio', highlight: 'highlights' };
+
+/**
+ * The line at the foot of a chat's card: what's inside it, one item per kind it holds ("3 code blocks · Python, SQL",
+ * "2 images", "1 audio clip", "1 highlight"). Empty when it holds none, or when the list didn't say.
+ */
+function insideItems(contents) {
+    if (!contents) return [];
+    const items = [];
+    if (contents.codeBlocks > 0) {
+        const languages = (contents.languages ?? []).map(languageName);
+        items.push({ kind: 'code',
+            text: plural(contents.codeBlocks, 'code block') + (languages.length ? ` · ${languages.join(', ')}` : '') });
+    }
+    if (contents.images > 0) items.push({ kind: 'image', text: plural(contents.images, 'image') });
+    if (contents.videos > 0) items.push({ kind: 'video', text: plural(contents.videos, 'video') });
+    if (contents.audio > 0) items.push({ kind: 'audio', text: plural(contents.audio, 'audio clip') });
+    if (contents.highlights > 0) items.push({ kind: 'highlight', text: plural(contents.highlights, 'highlight') });
+    return items;
+}
+
+/**
+ * The "Contains" chips: the kinds some chat here holds, with how many chats hold them, plus any picked kind (so it can
+ * be unpicked even where no chat holds it).
+ */
+function containsChoices(counts, picked) {
+    return CONTENT_KINDS.filter(kind => (counts?.[kind] ?? 0) > 0 || picked.includes(kind))
+        .map(kind => ({ kind, label: CONTENT_LABELS[kind], count: counts?.[kind] ?? 0, on: picked.includes(kind) }));
+}
+
+/** Picks or unpicks one kind; the list stays in the filters' order, each kind once. */
+function toggleContains(picked, kind) {
+    const next = picked.includes(kind) ? picked.filter(k => k !== kind) : [...picked, kind];
+    return CONTENT_KINDS.filter(k => next.includes(k));
+}
+
+/** The kinds named in the address ("contains=image,code"): known ones only, in the filters' order. */
+function parseContains(text) {
+    const words = String(text ?? '').split(',').map(w => w.trim().toLowerCase());
+    return CONTENT_KINDS.filter(kind => words.includes(kind));
+}
+
+/** A stored image, video or audio clip in Markdown (markdown.js IMAGE with an ATTACHMENT_URL); group 2 or 3: the address. */
+const PROMPT_MEDIA = /!\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\(\s*(?:<[ \t]*(\/api\/attachments\/[0-9a-f]{64}(?:\/[\w.-]+)?)[ \t]*>|(\/api\/attachments\/[0-9a-f]{64}(?:\/[\w.-]+)?))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/gi;
+/** The same, cut short by the list's preview, which then ends in "…". */
+const PROMPT_MEDIA_CUT = /!\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\(\s*<?[ \t]*(\/[\w./-]*)…$/i;
+const MEDIA_NAMES = { image: 'image', video: 'video', audio: 'audio clip' };
+
+/** What markdown.js shows a stored file as: a video or audio clip by its name's extension, else a picture. */
+function mediaKind(url) {
+    if (/\.(?:mp4|m4v|webm|mov|ogv|mkv)$/i.test(url)) return 'video';
+    if (/\.(?:mp3|m4a|aac|ogg|oga|wav|weba|flac|opus)$/i.test(url)) return 'audio';
+    return 'image';
+}
+
+function mediaMark(words, url) {
+    const kind = mediaKind(url);
+    return `<span class="prompt-media">${ICONS[kind]}${escapeHtml(words.trim() || MEDIA_NAMES[kind])}</span>`;
+}
+
+/**
+ * A chat's question on its card: its text, with each stored image, video or audio clip as a small mark with its words
+ * (else what it is) instead of a long address; the line at the foot of the card counts them.
+ */
+function promptPreviewHtml(text) {
+    const source = String(text ?? '');
+    let html = '';
+    let last = 0;
+    for (const m of source.matchAll(PROMPT_MEDIA)) {
+        html += escapeHtml(source.slice(last, m.index)) + mediaMark(m[1], m[2] ?? m[3]);
+        last = m.index + m[0].length;
+    }
+    const rest = source.slice(last);
+    const cut = PROMPT_MEDIA_CUT.exec(rest);
+    const address = cut?.[2].toLowerCase() ?? '';
+    if (cut && (address.startsWith('/api/attachments/') || '/api/attachments/'.startsWith(address))) {
+        return `${html}${escapeHtml(rest.slice(0, cut.index))}${mediaMark(cut[1], cut[2])}…`;
+    }
+    return html + escapeHtml(rest);
 }
 
 /** The result line of the code library, e.g. "3 Python blocks in shop matching “docker” · 12 ms". */
@@ -662,6 +758,7 @@ const state = {
     q: '', mode: 'fulltext', scope: 'all', sort: 'auto',
     model: '', tags: [], from: '', to: '',
     starred: false,         // prompts view: only starred answers
+    contains: [],           // prompts view: only chats holding all of these (CONTENT_KINDS, in that order)
     page: 0,
     workspaces: [],
     savedSearches: [],      // sidebar "Saved searches", sorted by name
@@ -686,6 +783,7 @@ const el = typeof document === 'undefined' ? {} : {
     calendar: $('#calendar'), calMonth: $('#cal-month'), calPrev: $('#cal-prev'), calNext: $('#cal-next'),
     calGrid: $('#cal-grid'), calTotal: $('#cal-total'),
     starred: $('#starred-filter'), starredLabel: $('#starred-label'),
+    contains: $('#contains-filter'), containsLabel: $('#contains-label'),
     stats: $('#result-stats'), bulk: $('#bulk-controls'), selectPage: $('#select-page'),
     deleteSelected: $('#delete-selected'), exportSelected: $('#export-selected'), results: $('#results'),
     continueSelected: $('#continue-selected'), moveSelected: $('#move-selected'), compareSelected: $('#compare-selected'),
@@ -795,6 +893,7 @@ function readUrl() {
     state.from = p.get('from') ?? '';
     state.to = p.get('to') ?? '';
     state.starred = p.get('starred') === '1';
+    state.contains = state.view === 'prompts' ? parseContains(p.get('contains')) : [];
     state.page = Math.max(0, Number(p.get('page') ?? 1) - 1) || 0;
 }
 
@@ -817,6 +916,7 @@ function writeUrl() {
     if (!marked && state.from) p.set('from', state.from);
     if (!marked && state.to) p.set('to', state.to);
     if (state.starred && state.view !== 'notes' && !marked) p.set('starred', '1');
+    if (state.view === 'prompts' && state.contains.length) p.set('contains', state.contains.join(','));
     if (state.page > 0) p.set('page', state.page + 1);
     const qs = p.toString();
     history.replaceState(null, '', qs ? `?${qs}` : location.pathname);
@@ -842,6 +942,7 @@ function syncControls() {
     el.languageFilter.hidden = el.languageLabel.hidden = !code;
     el.starred.checked = state.starred;
     el.starredLabel.hidden = notes;
+    renderContains();
     el.filters.hidden = marked;
     el.bulk.hidden = code || marked;
     el.moveSelected.hidden = notes; // notes stay in their notebooks
@@ -893,6 +994,7 @@ async function runSearch() {
         params.scope = state.scope;
         params.model = state.model;
         params.starred = state.starred || undefined;
+        params.contains = state.contains;
     } else if (state.notebookId) {
         params.notebookId = state.notebookId;
     }
@@ -931,13 +1033,16 @@ async function runSearch() {
 async function refreshAll() {
     cal.data = null; // the calendar counts the days again: chats may have come or gone
     cal.error = '';
+    let facets = null;
     try {
         await refreshWorkspaces();
-        await refreshFacets();
+        // the filters' choices and counts load beside the list, not before it: counting stored media takes a moment
+        facets = refreshFacets().catch(e => toast(e.message, 'error'));
     } catch (e) {
         toast(e.message, 'error');
     }
     await runSearch();
+    await facets;
 }
 
 function search({ resetPage = true } = {}) {
@@ -1292,7 +1397,8 @@ function searchKey(s) {
     const notes = s.view === 'notes';
     return JSON.stringify([notes ? 'notes' : 'prompts', s.workspaceId ?? null, notes ? (s.notebookId ?? null) : null,
         s.q ?? '', s.mode || 'fulltext', notes ? 'all' : (s.scope || 'all'), s.sort || 'auto',
-        notes ? '' : (s.model || ''), [...(s.tags ?? [])].sort(), s.from || '', s.to || '', !notes && !!s.starred]);
+        notes ? '' : (s.model || ''), [...(s.tags ?? [])].sort(), s.from || '', s.to || '', !notes && !!s.starred,
+        notes ? [] : CONTENT_KINDS.filter(kind => (s.contains ?? []).includes(kind))]);
 }
 
 /** The search a saved search stands for, on its first page. */
@@ -1302,7 +1408,8 @@ function savedSearchState(s) {
         view: notes ? 'notes' : 'prompts', workspaceId: s.workspaceId ?? null,
         notebookId: notes ? (s.notebookId ?? null) : null, q: s.q ?? '', mode: s.mode || 'fulltext',
         scope: s.scope || 'all', sort: s.sort || 'auto', model: notes ? '' : (s.model ?? ''), tags: [...(s.tags ?? [])],
-        from: s.from ?? '', to: s.to ?? '', starred: !notes && !!s.starred, page: 0,
+        from: s.from ?? '', to: s.to ?? '', starred: !notes && !!s.starred,
+        contains: notes ? [] : CONTENT_KINDS.filter(kind => (s.contains ?? []).includes(kind)), page: 0,
     };
 }
 
@@ -1313,7 +1420,7 @@ function searchRequest(s, name) {
         name, view: notes ? 'notes' : 'prompts', workspaceId: s.workspaceId ?? null,
         notebookId: notes ? (s.notebookId ?? null) : null, q: s.q, mode: s.mode, scope: s.scope, sort: s.sort,
         model: notes ? null : (s.model || null), tags: [...s.tags], from: s.from || null, to: s.to || null,
-        starred: !notes && !!s.starred,
+        starred: !notes && !!s.starred, contains: notes ? [] : [...(s.contains ?? [])],
     };
 }
 
@@ -1332,6 +1439,9 @@ function defaultSearchName(s, workspace = '', notebook = '') {
     if (!what) {
         const parts = [];
         if (!notes && s.starred) parts.push('Starred');
+        if (!notes && s.contains?.length) {
+            parts.push(`${parts.length ? 'with' : 'With'} ${s.contains.map(k => CONTENT_WORDS[k]).join(' + ')}`);
+        }
         if (!notes && s.model) parts.push(s.model);
         if (s.tags.length) parts.push(`tagged ${s.tags.join(' + ')}`);
         const dates = dateRangeText(s.from, s.to);
@@ -1357,6 +1467,7 @@ function describeSearch(s) {
     text += s.workspace ? ` in ${s.workspace}${notes && s.notebook ? ` › ${s.notebook}` : ''}` : ' in every workspace';
     const extras = [];
     if (!notes && s.starred) extras.push('starred only');
+    if (!notes && s.contains?.length) extras.push(`containing ${s.contains.map(k => CONTENT_WORDS[k]).join(' + ')}`);
     if (!notes && s.model) extras.push(`model ${s.model}`);
     if (s.tags?.length) extras.push(`tags ${s.tags.join(' + ')}`);
     const dates = dateRangeText(s.from, s.to);
@@ -1753,7 +1864,25 @@ async function deleteTemplate(t) {
 
 // ---------------------------------------------------------------- filters
 
+/**
+ * The "Contains" chips (the answers view only): what the chats here hold, with counts. A click picks or unpicks a kind;
+ * the keyboard focus stays on that chip although the chips are drawn again.
+ */
+function renderContains() {
+    const choices = state.view === 'prompts' ? containsChoices(state.facets.contents, state.contains) : [];
+    const focused = el.contains.contains(document.activeElement) ? document.activeElement.dataset.kind : null;
+    el.contains.hidden = el.containsLabel.hidden = !choices.length;
+    el.contains.replaceChildren(...choices.map(({ kind, label, count, on }) => button(
+        `${label} · ${count.toLocaleString('en-US')}`, `chip contains-chip${on ? ' on' : ''}`, () => {
+            state.contains = toggleContains(state.contains, kind);
+            renderContains();
+            search();
+        }, { 'aria-pressed': on, 'data-kind': kind }, kind)));
+    if (focused) el.contains.querySelector(`[data-kind="${focused}"]`)?.focus();
+}
+
 function renderFacets() {
+    renderContains();
     const models = state.facets.models ?? [];
     el.model.replaceChildren(new Option('Any', ''), ...models.map(m => new Option(m, m)));
     if (state.model && !models.includes(state.model)) el.model.append(new Option(state.model, state.model));
@@ -1870,7 +1999,7 @@ async function refreshCalendar(month) {
     el.calendar.hidden = state.view !== 'prompts';
     if (el.calendar.hidden) return;
     const params = { q: state.q, mode: state.mode, scope: state.scope, workspaceId: state.workspaceId,
-        model: state.model, tags: state.tags, starred: state.starred || undefined };
+        model: state.model, tags: state.tags, starred: state.starred || undefined, contains: state.contains };
     const key = JSON.stringify(params);
     const newSearch = key !== cal.key;
     const dated = (state.from || state.to).slice(0, 7);
@@ -1908,7 +2037,8 @@ function renderCalendar() {
     cal.focus = [cal.focus, state.from, state.to, today, data?.days?.[0]?.date, `${month}-01`]
         .find(d => Boolean(d) && d.startsWith(`${month}-`));
     const picked = d => Boolean(state.from || state.to) && (!state.from || d >= state.from) && (!state.to || d <= state.to);
-    const filtered = Boolean(state.q.trim() || state.model || state.tags.length || state.starred);
+    const filtered = Boolean(state.q.trim() || state.model || state.tags.length || state.starred
+        || state.contains.length);
 
     el.calMonth.textContent = monthTitle(month, LOCALE);
     for (const [btn, day, word] of [[el.calPrev, data?.previous, 'Earlier'], [el.calNext, data?.next, 'Later']]) {
@@ -1995,7 +2125,7 @@ function hasFilters() {
     if (state.view === 'code') return Boolean(state.q || state.language || state.from || state.to || state.starred);
     if (state.view === 'highlights' || state.view === 'trash') return Boolean(state.q);
     return state.q || state.model || state.tags.length || state.from || state.to
-        || (state.view === 'prompts' && state.starred);
+        || (state.view === 'prompts' && (state.starred || state.contains.length));
 }
 
 function renderResults() {
@@ -2058,7 +2188,7 @@ function emptyState() {
             <div class="suggestions">${suggestion('New note', 'add')}</div></div>`;
     }
     if (state.view === 'prompts' && state.starred && !state.q && !state.model && !state.tags.length && !state.from
-        && !state.to) {
+        && !state.to && !state.contains.length) {
         return `<div class="empty-state"><h3>No starred answers${state.workspaceId ? ' in this workspace' : ''} yet</h3>
             <p>Click the star on an answer, or press <kbd>S</kbd> while it's open, to keep it here, one click away.</p>
             ${state.workspaceId ? `<div class="suggestions">${suggestion('Starred answers from every workspace', 'all')}</div>`
@@ -2067,7 +2197,8 @@ function emptyState() {
     const tips = [];
     if (state.mode !== 'fuzzy' && state.q) tips.push(suggestion('Try fuzzy search (tolerates typos)', 'fuzzy'));
     if (state.view === 'prompts' && state.scope !== 'all') tips.push(suggestion('Search prompt + response', 'scope'));
-    if (state.model || state.tags.length || state.from || state.to || (state.view === 'prompts' && state.starred)) {
+    if (state.model || state.tags.length || state.from || state.to
+        || (state.view === 'prompts' && (state.starred || state.contains.length))) {
         tips.push(suggestion('Clear filters', 'clear'));
     }
     if (state.workspaceId) tips.push(suggestion('Search everywhere', 'all'));
@@ -2082,7 +2213,7 @@ function onSuggestion(action) {
     if (action === 'scope') state.scope = 'all';
     if (action === 'any-language') state.language = '';
     if (action === 'clear') {
-        Object.assign(state, { model: '', tags: [], from: '', to: '', starred: false, language: '' });
+        Object.assign(state, { model: '', tags: [], from: '', to: '', starred: false, contains: [], language: '' });
         renderSidebar();
     }
     if (action === 'all') {
@@ -2123,12 +2254,21 @@ function promptCard(p) {
         </div>
         ${p.promptSnippet != null
             ? `<div class="card-prompt snippet" data-act="open">${snippetHtml(p.promptSnippet)}</div>`
-            : `<div class="card-prompt" data-act="open">${escapeHtml(p.promptPreview)}</div>`}
+            : `<div class="card-prompt" data-act="open">${promptPreviewHtml(p.promptPreview)}</div>`}
         ${p.responseLength === 0 ? '<div class="card-response empty" data-act="open">No response stored</div>'
             : p.responseSnippet != null
                 ? `<div class="card-response snippet" data-act="open">${snippetHtml(p.responseSnippet)}</div>`
-                : `<div class="card-response md" data-act="open">${markdown(p.responsePreview)}</div>`}`;
+                : `<div class="card-response md" data-act="open">${markdown(p.responsePreview)}</div>`}
+        ${insideHtml(p.contents)}`;
     return card;
+}
+
+/** The card's "what's inside" line; a click on it opens the chat, like a click on the preview. */
+function insideHtml(contents) {
+    const items = insideItems(contents);
+    if (!items.length) return '';
+    return `<ul class="card-inside" data-act="open" aria-label="Inside this chat">${items.map(({ kind, text }) =>
+        `<li class="inside-${kind}">${ICONS[kind]}<span>${escapeHtml(text)}</span></li>`).join('')}</ul>`;
 }
 
 const STAR_TITLE = { on: 'Starred: click to remove the star', off: 'Star this answer to find it in Starred' };
@@ -5094,7 +5234,7 @@ function bind() {
     el.calPrev.addEventListener('click', () => jumpCalendar(cal.data?.previous));
     el.calNext.addEventListener('click', () => jumpCalendar(cal.data?.next));
     el.clear.addEventListener('click', () => {
-        Object.assign(state, { model: '', tags: [], from: '', to: '', starred: false, language: '' });
+        Object.assign(state, { model: '', tags: [], from: '', to: '', starred: false, contains: [], language: '' });
         syncControls();
         renderFacets();
         renderSidebar();
@@ -5317,12 +5457,12 @@ if (typeof document !== 'undefined') {
 
 // Pure helpers for scripts/test-markdown.js (the browser ignores these exports).
 export { askedLine, backupTotal, buildPrintDocument, calendarDayLabel, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
-    compareView, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
+    compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate,
     findHighlight, firstDayOfWeek, formatBytes, handoffSize, handoffText, heatLevel, highlightAnchor, highlightPattern,
-    highlightRanges, highlightStats, importSummary, languageName, readableQuote,
+    highlightRanges, highlightStats, importSummary, insideItems, languageName, parseContains, readableQuote,
     markdown, markdownDocument, monthTitle, movedBackMessage, movedMessage, moveSuggestions, moveThreadChoice,
-    nothingBackedUpHtml, pickDates, plural, relatedItemHtml, restoreLineEndings,
+    nothingBackedUpHtml, pickDates, plural, promptPreviewHtml, relatedItemHtml, restoreLineEndings,
     restoredMessage, savedSearchState,
     searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,
-    sidebarTarget, snippetHtml, templateFields, threadNav, tokenEstimate, trashStats };
+    sidebarTarget, snippetHtml, templateFields, threadNav, toggleContains, tokenEstimate, trashStats };

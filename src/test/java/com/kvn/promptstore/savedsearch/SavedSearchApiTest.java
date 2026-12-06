@@ -64,6 +64,7 @@ class SavedSearchApiTest extends ApiTestSupport {
         body.put("from", "2026-11-01");
         body.put("to", "2026-11-30");
         body.put("starred", true);
+        body.put("contains", List.of("image", "Code", "code"));
 
         MvcTestResult saved = save(body);
 
@@ -83,6 +84,7 @@ class SavedSearchApiTest extends ApiTestSupport {
         assertThat((String) read(saved, "$.from")).isEqualTo("2026-11-01");
         assertThat((String) read(saved, "$.to")).isEqualTo("2026-11-30");
         assertThat((Boolean) read(saved, "$.starred")).isTrue();
+        assertThat(list(saved, "$.contains")).containsExactly("code", "image"); // one of each, in the filters' order
         assertThat((String) read(saved, "$.createdAt")).isNotBlank();
         assertThat(names()).containsExactly("Kafka retries");
     }
@@ -103,6 +105,7 @@ class SavedSearchApiTest extends ApiTestSupport {
         assertThat(value(saved, "$.from")).isNull();
         assertThat(value(saved, "$.to")).isNull();
         assertThat((Boolean) read(saved, "$.starred")).isFalse();
+        assertThat(list(saved, "$.contains")).isEmpty();
     }
 
     @Test
@@ -136,6 +139,7 @@ class SavedSearchApiTest extends ApiTestSupport {
         refused(Map.of("name", "a", "from", "2026-11-30", "to", "2026-11-01"), 400, "after");
         refused(Map.of("name", "a", "q", "x".repeat(2_001)), 400, "too long");
         refused(Map.of("name", "a", "workspaceId", 999), 404, "#999");
+        refused(Map.of("name", "a", "contains", List.of("code", "pdf")), 400, "pdf");
         assertThat(names()).isEmpty();
     }
 
@@ -145,7 +149,7 @@ class SavedSearchApiTest extends ApiTestSupport {
         long kafka = notebook(alpha, "Kafka");
 
         MvcTestResult saved = save(Map.of("name", "retry notes", "view", "notes", "notebookId", kafka, "q", "retry",
-                "scope", "response", "model", "gpt-5.1", "starred", true, "sort", "newest"));
+                "scope", "response", "model", "gpt-5.1", "starred", true, "sort", "newest", "contains", List.of("code")));
 
         assertThat(saved).hasStatus(201);
         assertThat((String) read(saved, "$.view")).isEqualTo("notes");
@@ -156,6 +160,7 @@ class SavedSearchApiTest extends ApiTestSupport {
         assertThat((String) read(saved, "$.scope")).isEqualTo("all");
         assertThat(value(saved, "$.model")).isNull();
         assertThat((Boolean) read(saved, "$.starred")).isFalse();
+        assertThat(list(saved, "$.contains")).isEmpty(); // notes hold no code blocks of their own to filter by
 
         // a search of answers has no notebook
         assertThat(value(save(Map.of("name", "answers", "notebookId", kafka)), "$.notebookId")).isNull();
@@ -223,7 +228,8 @@ class SavedSearchApiTest extends ApiTestSupport {
         long alpha = workspace("alpha");
         long kafka = notebook(alpha, "Kafka");
         saveId(Map.of("name", "everywhere", "q", "kafka", "tags", List.of("retry"), "from", "2026-11-01"));
-        saveId(Map.of("name", "alpha starred", "workspaceId", alpha, "starred", true, "sort", "newest"));
+        saveId(Map.of("name", "alpha starred", "workspaceId", alpha, "starred", true, "sort", "newest", "contains",
+                List.of("highlight", "code")));
         saveId(Map.of("name", "kafka notes", "view", "notes", "notebookId", kafka, "q", "dlt"));
         byte[] export = mvc.get().uri("/api/backup/export").exchange().getResponse().getContentAsByteArray();
 
@@ -240,6 +246,8 @@ class SavedSearchApiTest extends ApiTestSupport {
         assertThat((String) read(list, "$[0].workspace")).isEqualTo("alpha");
         assertThat((Boolean) read(list, "$[0].starred")).isTrue();
         assertThat((String) read(list, "$[0].sort")).isEqualTo("newest");
+        assertThat(list(list, "$[0].contains")).containsExactly("code", "highlight");
+        assertThat(list(list, "$[1].contains")).isEmpty();
         assertThat(value(list, "$[1].workspaceId")).isNull();
         assertThat(list(list, "$[1].tags")).containsExactly("retry");
         assertThat((String) read(list, "$[1].from")).isEqualTo("2026-11-01");

@@ -285,8 +285,13 @@ public class PromptService {
                 repository.useFuzzyThreshold();
             }
             long total = repository.count(parts);
-            return new Page(total, total == 0 || criteria.offset() >= total ? List.of()
-                    : repository.search(parts, criteria.sort(), criteria.size(), criteria.offset()));
+            if (total == 0 || criteria.offset() >= total) {
+                return new Page(total, List.of());
+            }
+            List<PromptSummary> rows = repository.search(parts, criteria.sort(), criteria.size(), criteria.offset());
+            Map<Long, PromptSummary.Contents> inside = repository.contents(rows.stream().map(PromptSummary::id).toList());
+            return new Page(total, rows.stream()
+                    .map(p -> p.withContents(inside.getOrDefault(p.id(), PromptSummary.Contents.NONE))).toList());
         });
         List<PromptSummary> items = page.rows();
         if (parts.snippets() == TextSearchSql.SnippetKind.WINDOW) {
@@ -334,7 +339,8 @@ public class PromptService {
     }
 
     public Facets facets(Long workspaceId) {
-        return new Facets(repository.models(workspaceId), repository.tagCounts(workspaceId));
+        return readOnly.execute(status -> new Facets(repository.models(workspaceId), repository.tagCounts(workspaceId),
+                repository.contentCounts(workspaceId)));
     }
 
     private static void validate(PromptInput in, String prefix) {

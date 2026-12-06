@@ -368,7 +368,7 @@ test('thread: an answer on its own gets no thread bar', () => {
 
 // ---------------------------------------------------------------- saved searches
 const SEARCH = { view: 'prompts', workspaceId: null, notebookId: null, q: '', mode: 'fulltext', scope: 'all',
-    sort: 'auto', model: '', tags: [], from: '', to: '', starred: false, page: 0 };
+    sort: 'auto', model: '', tags: [], from: '', to: '', starred: false, contains: [], page: 0 };
 
 test('saved search: the key ignores the page and the order tags were picked in', () => {
     const search = { ...SEARCH, workspaceId: 3, q: 'kafka', tags: ['retry', 'kafka'], starred: true, page: 4 };
@@ -377,12 +377,17 @@ test('saved search: the key ignores the page and the order tags were picked in',
     assert.notEqual(render.searchKey(search), render.searchKey({ ...search, starred: false }));
     assert.notEqual(render.searchKey(search), render.searchKey({ ...search, workspaceId: null }));
     assert.notEqual(render.searchKey(search), render.searchKey({ ...search, mode: 'fuzzy' }));
+    const inside = { ...search, contains: ['image', 'code'] };
+    assert.equal(render.searchKey(inside), render.searchKey({ ...search, contains: ['code', 'image'] }));
+    assert.notEqual(render.searchKey(inside), render.searchKey(search));
+    assert.equal(render.searchKey(search), render.searchKey({ ...search, contains: undefined }));
 });
 
 test('saved search: a notes search ignores what only answers have, an answers search the notebook', () => {
     const notes = { ...SEARCH, view: 'notes', workspaceId: 3, notebookId: 8, q: 'dlt', scope: 'response', model: 'gpt',
-        starred: true };
-    assert.equal(render.searchKey(notes), render.searchKey({ ...notes, scope: 'all', model: '', starred: false }));
+        starred: true, contains: ['code'] };
+    assert.equal(render.searchKey(notes), render.searchKey({ ...notes, scope: 'all', model: '', starred: false,
+        contains: [] }));
     assert.notEqual(render.searchKey(notes), render.searchKey({ ...notes, notebookId: 9 }));
     assert.notEqual(render.searchKey(notes), render.searchKey({ ...notes, view: 'prompts' }));
     const answers = { ...notes, view: 'prompts' };
@@ -391,18 +396,23 @@ test('saved search: a notes search ignores what only answers have, an answers se
 
 test('saved search: what is saved, applied again, is the same search on page one', () => {
     const search = { ...SEARCH, workspaceId: 3, notebookId: 5, q: 'kafka retry ', mode: 'fuzzy', scope: 'response',
-        sort: 'newest', model: 'gpt-5.1', tags: ['kafka'], from: '2026-11-01', starred: true, page: 2 };
+        sort: 'newest', model: 'gpt-5.1', tags: ['kafka'], from: '2026-11-01', starred: true, contains: ['image'],
+        page: 2 };
     const request = render.searchRequest(search, 'Kafka');
     assert.deepEqual(request, { name: 'Kafka', view: 'prompts', workspaceId: 3, notebookId: null, q: 'kafka retry ',
         mode: 'fuzzy', scope: 'response', sort: 'newest', model: 'gpt-5.1', tags: ['kafka'], from: '2026-11-01',
-        to: null, starred: true });
+        to: null, starred: true, contains: ['image'] });
     const saved = { id: 1, ...request, workspace: 'alpha', notebook: null, createdAt: '2026-12-03T07:00:00Z' };
     const applied = render.savedSearchState(saved);
     assert.equal(applied.page, 0);
     assert.equal(render.searchKey(applied), render.searchKey(search));
     assert.deepEqual(render.savedSearchState({ ...saved, view: 'notes', notebookId: 8, model: null, to: null }),
         { view: 'notes', workspaceId: 3, notebookId: 8, q: 'kafka retry ', mode: 'fuzzy', scope: 'response',
-            sort: 'newest', model: '', tags: ['kafka'], from: '2026-11-01', to: '', starred: false, page: 0 });
+            sort: 'newest', model: '', tags: ['kafka'], from: '2026-11-01', to: '', starred: false, contains: [],
+            page: 0 });
+    // a saved search from before "Contains" existed, or a notes search, contains nothing in particular
+    assert.deepEqual(render.savedSearchState({ ...saved, contains: undefined }).contains, []);
+    assert.deepEqual(render.searchRequest({ ...search, view: 'notes' }, 'n').contains, []);
 });
 
 test('saved search: the suggested name is the search text, else what the filters pick', () => {
@@ -417,6 +427,9 @@ test('saved search: the suggested name is the search text, else what the filters
         'gpt-5.1, tagged kafka + retry');
     assert.equal(render.defaultSearchName({ ...SEARCH, from: '2026-11-01', to: '2026-11-30' }), '2026-11-01 to 2026-11-30');
     assert.equal(render.defaultSearchName({ ...SEARCH, to: '2026-11-30' }), 'until 2026-11-30');
+    assert.equal(render.defaultSearchName({ ...SEARCH, contains: ['code', 'image'] }), 'With code + images');
+    assert.equal(render.defaultSearchName({ ...SEARCH, starred: true, contains: ['video'], workspaceId: 3 }, 'alpha'),
+        'Starred, with video in alpha');
     assert.equal(render.defaultSearchName({ ...SEARCH, view: 'notes', q: 'dlt', workspaceId: 3, notebookId: 8 }, 'alpha',
         'Kafka'), 'dlt in alpha › Kafka');
     assert.equal(render.defaultSearchName({ ...SEARCH, view: 'notes', q: 'dlt', workspaceId: 3 }, 'alpha'),
@@ -431,9 +444,9 @@ test('saved search: the description says in plain words what it finds', () => {
     assert.equal(render.describeSearch({ ...SEARCH, q: 'kafka retry', workspace: 'prompt-store' }),
         'Answers matching “kafka retry” in prompt-store');
     assert.equal(render.describeSearch({ ...SEARCH, mode: 'fuzzy', scope: 'response', sort: 'newest', model: 'gpt-5.1',
-        tags: ['kafka', 'retry'], from: '2026-11-01', to: '2026-11-30', starred: true }),
-        'Answers in every workspace: starred only, model gpt-5.1, tags kafka + retry, 2026-11-01 to 2026-11-30, '
-        + 'fuzzy, response only, newest first');
+        tags: ['kafka', 'retry'], from: '2026-11-01', to: '2026-11-30', starred: true, contains: ['code', 'highlight'] }),
+        'Answers in every workspace: starred only, containing code + highlights, model gpt-5.1, tags kafka + retry, '
+        + '2026-11-01 to 2026-11-30, fuzzy, response only, newest first');
     assert.equal(render.describeSearch({ ...SEARCH, view: 'notes', q: 'dlt', workspace: 'alpha', notebook: 'Kafka',
         mode: 'regex', scope: 'response', model: 'x', starred: true }), 'Notes matching “dlt” in alpha › Kafka: regular expression');
     assert.equal(render.describeSearch({ ...SEARCH, view: 'notes', from: '2026-11-01' }),
@@ -1127,6 +1140,76 @@ test('Compare: how often a question was asked, and by which models', () => {
         'Asked 3 times · gpt-5, claude-opus-5-5');
     assert.equal(askedLine({ total: 1200, answers: ['m1', 'm2', 'm1', 'm3', 'm4', 'm5'].map(answer) }),
         'Asked 1,200 times · m1, m2, m3 and 2 more');
+});
+
+// ---------------------------------------------------------------- what's inside
+test("What's inside: the card's line names the code, the media and the highlights", () => {
+    const { insideItems } = render;
+    assert.deepEqual(insideItems({ codeBlocks: 3, languages: ['python', 'sql'], images: 2, videos: 1, audio: 1,
+        highlights: 1 }), [
+        { kind: 'code', text: '3 code blocks · Python, SQL' },
+        { kind: 'image', text: '2 images' },
+        { kind: 'video', text: '1 video' },
+        { kind: 'audio', text: '1 audio clip' },
+        { kind: 'highlight', text: '1 highlight' },
+    ]);
+    assert.deepEqual(insideItems({ codeBlocks: 1, languages: [], images: 0, videos: 0, audio: 2, highlights: 0 }),
+        [{ kind: 'code', text: '1 code block' }, { kind: 'audio', text: '2 audio clips' }]);
+    assert.deepEqual(insideItems({ codeBlocks: 0, languages: [], images: 0, videos: 0, audio: 0, highlights: 0 }), []);
+    assert.deepEqual(insideItems(null), []);
+    assert.deepEqual(insideItems(undefined), []);
+    // a language the app has no name for keeps its own, capitalised
+    assert.equal(insideItems({ codeBlocks: 2, languages: ['zig', 'csharp'] })[0].text, '2 code blocks · Zig, C#');
+    assert.equal(insideItems({ images: 1200 })[0].text, '1,200 images');
+});
+
+test("What's inside: the filter offers the kinds the chats hold, and keeps a picked one", () => {
+    const { containsChoices } = render;
+    const counts = { code: 412, image: 3, video: 0, audio: 0, highlight: 7 };
+    assert.deepEqual(containsChoices(counts, []), [
+        { kind: 'code', label: 'Code', count: 412, on: false },
+        { kind: 'image', label: 'Images', count: 3, on: false },
+        { kind: 'highlight', label: 'Highlights', count: 7, on: false },
+    ]);
+    assert.deepEqual(containsChoices(counts, ['video', 'code']).map(c => [c.kind, c.on]),
+        [['code', true], ['image', false], ['video', true], ['highlight', false]]);
+    assert.deepEqual(containsChoices(null, []), []);
+    assert.deepEqual(containsChoices(null, ['audio']), [{ kind: 'audio', label: 'Audio', count: 0, on: true }]);
+});
+
+test("What's inside: picked kinds stay in the filters' order, once each, whatever the address says", () => {
+    const { toggleContains, parseContains } = render;
+    assert.deepEqual(toggleContains([], 'image'), ['image']);
+    assert.deepEqual(toggleContains(['image'], 'code'), ['code', 'image']);
+    assert.deepEqual(toggleContains(['code', 'image'], 'code'), ['image']);
+    assert.deepEqual(toggleContains(['highlight'], 'video'), ['video', 'highlight']);
+    assert.deepEqual(parseContains('image,code,pdf,code'), ['code', 'image']);
+    assert.deepEqual(parseContains(''), []);
+    assert.deepEqual(parseContains(null), []);
+});
+
+test("What's inside: a question shows a stored file as a short mark, not its address", () => {
+    const { promptPreviewHtml } = render;
+    const sha = 'a'.repeat(64);
+    const html = promptPreviewHtml(`Why? ![checkout error](/api/attachments/${sha}/checkout-error.png) <b>`);
+    assert.ok(html.startsWith('Why? <span class="prompt-media">'), html);
+    assert.ok(html.includes('image-icon'));
+    assert.ok(html.endsWith('checkout error</span> &lt;b&gt;'), html);
+    assert.ok(!html.includes('/api/attachments/'));
+    // without words, what it is; angle brackets, a title and upper-case ids as markdown.js allows them
+    assert.ok(promptPreviewHtml(`![](/api/attachments/${sha}/memo.m4a)`).includes('audio-icon'));
+    assert.ok(promptPreviewHtml(`![](/api/attachments/${sha}/memo.m4a)`).endsWith('audio clip</span>'));
+    assert.ok(promptPreviewHtml(`![ ](</api/attachments/${sha.toUpperCase()}/talk.webm> "Talk")`).endsWith('video</span>'));
+    assert.equal((promptPreviewHtml(`![a](/api/attachments/${sha}) and ![b](/api/attachments/${sha}/b.gif)`)
+        .match(/prompt-media/g) ?? []).length, 2);
+    // a picture on the web, a link to a stored file and an address with more after it stay as typed
+    assert.equal(promptPreviewHtml('![logo](https://example.com/a.png)'), '![logo](https://example.com/a.png)');
+    assert.equal(promptPreviewHtml(`[clip](/api/attachments/${sha}/c.mp4)`), `[clip](/api/attachments/${sha}/c.mp4)`);
+    assert.ok(promptPreviewHtml(`![x](/api/attachments/${sha}/x.png#top)`).includes('/api/attachments/'));
+    // cut short by the list's preview
+    assert.equal(promptPreviewHtml(`Look ![screen](/api/attachments/${sha.slice(0, 20)}…`).replace(/<svg.*?<\/svg>/, ''),
+        'Look <span class="prompt-media">screen</span>…');
+    assert.equal(promptPreviewHtml(''), '');
 });
 
 console.log(`\n${passed} passed`);

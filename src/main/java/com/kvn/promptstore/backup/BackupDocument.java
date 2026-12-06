@@ -46,7 +46,7 @@ public record BackupDocument(String format, Integer version, Instant exportedAt,
      */
     public record SavedSearchRow(long id, String name, String view, Long workspaceId, Long notebookId, String q,
             String mode, String scope, String sort, String model, List<String> tags, String from, String to,
-            Boolean starred, Instant createdAt) {
+            Boolean starred, List<String> contains, Instant createdAt) {
     }
 
     /** A prompt template, its text verbatim. */

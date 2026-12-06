@@ -1,15 +1,19 @@
 package com.kvn.promptstore.search;
 
 import java.time.Instant;
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 import com.kvn.promptstore.support.Text;
 
 /**
  * Normalised search request (defaults applied, page size clamped to 1..200, tags normalised). {@code starred}: only
- * starred items (prompts; notes have no stars).
+ * starred items (prompts; notes have no stars). {@code contains}: only chats that hold every one of these kinds of
+ * content (prompts; never null).
  */
 public record SearchCriteria(String q, SearchMode mode, SearchScope scope, SortOrder sort, Long workspaceId, String model,
-        List<String> tags, Instant from, Instant to, int page, int size, boolean starred) {
+        List<String> tags, Instant from, Instant to, int page, int size, boolean starred, Set<ContentKind> contains) {
 
     public static final int DEFAULT_SIZE = 20;
     public static final int MAX_SIZE = 200;
@@ -33,12 +37,20 @@ public record SearchCriteria(String q, SearchMode mode, SearchScope scope, SortO
         tags = Text.normalizeTags(tags);
         page = Math.max(0, page);
         size = size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
+        contains = contains == null || contains.isEmpty() ? Set.of()
+                : Collections.unmodifiableSet(EnumSet.copyOf(contains));
+    }
+
+    /** Criteria without the contents filter. */
+    public SearchCriteria(String q, SearchMode mode, SearchScope scope, SortOrder sort, Long workspaceId, String model,
+            List<String> tags, Instant from, Instant to, int page, int size, boolean starred) {
+        this(q, mode, scope, sort, workspaceId, model, tags, from, to, page, size, starred, Set.of());
     }
 
     /** Criteria without the starred filter. */
     public SearchCriteria(String q, SearchMode mode, SearchScope scope, SortOrder sort, Long workspaceId, String model,
             List<String> tags, Instant from, Instant to, int page, int size) {
-        this(q, mode, scope, sort, workspaceId, model, tags, from, to, page, size, false);
+        this(q, mode, scope, sort, workspaceId, model, tags, from, to, page, size, false, Set.of());
     }
 
     /** Builds criteria from raw request strings; invalid mode/scope/sort/dates raise a 400. */
@@ -51,5 +63,10 @@ public record SearchCriteria(String q, SearchMode mode, SearchScope scope, SortO
 
     public long offset() {
         return (long) page * size;
+    }
+
+    /** The same search, keeping only the chats that hold every kind in {@code kinds}. */
+    public SearchCriteria withContains(Set<ContentKind> kinds) {
+        return new SearchCriteria(q, mode, scope, sort, workspaceId, model, tags, from, to, page, size, starred, kinds);
     }
 }

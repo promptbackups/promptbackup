@@ -15,7 +15,8 @@ import com.kvn.promptstore.web.BadRequestException;
 
 /**
  * Builds the WHERE clause, relevance expression, named parameters and snippet strategy for a search. All user input
- * travels as bind parameters; only fixed column names from {@link SearchTarget} are concatenated into SQL.
+ * travels as bind parameters; only fixed column names from {@link SearchTarget} and the fixed conditions of
+ * {@link ChatContents} are concatenated into SQL.
  *
  * <ul>
  * <li>FULLTEXT: queries with a quote, a standalone OR or a {@code -term} use {@code websearch_to_tsquery}; otherwise
@@ -107,6 +108,11 @@ public final class TextSearchSql {
         }
         if (t.hasStars() && c.starred()) {
             where.add(a + ".starred_at is not null");
+        }
+        if (t.hasContents()) {
+            for (ContentKind kind : c.contains()) {
+                where.add(ChatContents.condition(kind, a));
+            }
         }
 
         String rank = null;

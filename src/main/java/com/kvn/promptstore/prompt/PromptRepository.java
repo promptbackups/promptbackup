@@ -13,6 +13,8 @@ import java.util.Optional;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import com.kvn.promptstore.search.ChatContents;
+import com.kvn.promptstore.search.ContentKind;
 import com.kvn.promptstore.search.SearchScope;
 import com.kvn.promptstore.search.Snippets;
 import com.kvn.promptstore.search.SortOrder;
@@ -473,7 +475,62 @@ class PromptRepository {
                 Text.preview(rs.getString("response_head"), PromptService.RESPONSE_PREVIEW),
                 rs.getInt("prompt_len"), rs.getInt("response_len"), rs.getString("model"), rs.getString("source"),
                 tags(rs), instant(rs, "created_at"), instant(rs, "updated_at"), score, promptSnippet, responseSnippet,
-                optionalInstant(rs, "starred_at"));
+                optionalInstant(rs, "starred_at"), null);
+    }
+
+    /**
+     * What's inside each of these chats (a page of results): one statement, reading the chats' code blocks,
+     * highlights and text. Chats that don't exist are left out.
+     */
+    Map<Long, PromptSummary.Contents> contents(List<Long> ids) {
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        String sql = """
+                select p.id,
+                       (select count(*) from code_block cb where cb.prompt_id = p.id) as code_blocks,
+                       array(select cb.language from code_block cb where cb.prompt_id = p.id and cb.language <> 'text'
+                             group by cb.language order by count(*) desc, min(cb.position)
+                             limit %d) as languages,
+                       (select count(*) from highlight hl where hl.prompt_id = p.id) as highlights,
+                       %s as images, %s as videos, %s as audio
+                from prompt_entry p
+                where p.id = any(cast(:ids as bigint[]))""".formatted(PromptSummary.Contents.LANGUAGES,
+                ChatContents.count(ContentKind.IMAGE, "p"), ChatContents.count(ContentKind.VIDEO, "p"),
+                ChatContents.count(ContentKind.AUDIO, "p"));
+        Map<Long, PromptSummary.Contents> found = new HashMap<>();
+        jdbc.sql(sql).param("ids", ids.toArray(Long[]::new)).query(rs -> {
+            Array languages = rs.getArray("languages");
+            found.put(rs.getLong("id"), new PromptSummary.Contents(rs.getInt("code_blocks"),
+                    languages == null ? List.of() : List.of((String[]) languages.getArray()), rs.getInt("images"),
+                    rs.getInt("videos"), rs.getInt("audio"), rs.getInt("highlights")));
+        });
+        return found;
+    }
+
+    /** How many chats (of one workspace, or all) hold each kind of content: the counts beside the "Contains" filter. */
+    Facets.ContentCounts contentCounts(Long workspaceId) {
+        var spec = jdbc.sql(contentCountsSql(workspaceId != null));
+        return (workspaceId == null ? spec : spec.param("ws", workspaceId))
+                .query((rs, row) -> new Facets.ContentCounts(rs.getLong("code"), rs.getLong("image"),
+                        rs.getLong("video"), rs.getLong("audio"), rs.getLong("highlight")))
+                .single();
+    }
+
+    /**
+     * The statement behind {@link #contentCounts} ({@code :ws} when for one workspace). The media are matched only in
+     * the chats the trigram indexes find holding a file address: matching every chat would read all of their text.
+     */
+    static String contentCountsSql(boolean oneWorkspace) {
+        String ws = oneWorkspace ? "p.workspace_id = :ws and " : "";
+        return "select (select count(*) from prompt_entry p where " + ws
+                + ChatContents.condition(ContentKind.CODE, "p") + ") as code, "
+                + "(select count(*) from prompt_entry p where " + ws + ChatContents.condition(ContentKind.HIGHLIGHT, "p")
+                + ") as highlight, media.image, media.video, media.audio "
+                + "from (select count(*) filter (where " + ChatContents.shows(ContentKind.IMAGE, "p") + ") as image, "
+                + "count(*) filter (where " + ChatContents.shows(ContentKind.VIDEO, "p") + ") as video, "
+                + "count(*) filter (where " + ChatContents.shows(ContentKind.AUDIO, "p") + ") as audio "
+                + "from prompt_entry p where " + ws + ChatContents.mayHoldMedia("p") + ") media";
     }
 
     static PromptEntry mapEntry(ResultSet rs, int row) throws SQLException {

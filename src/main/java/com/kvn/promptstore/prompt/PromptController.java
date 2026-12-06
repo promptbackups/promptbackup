@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import com.kvn.promptstore.search.ContentKind;
 import com.kvn.promptstore.search.PageDto;
 import com.kvn.promptstore.search.PageResult;
 import com.kvn.promptstore.search.SearchCriteria;
@@ -124,7 +125,8 @@ class PromptController {
      * {@code scope}: all | prompt | response. {@code sort}: auto | relevance | newest | oldest.
      * {@code tags} / repeated {@code tag}: all must match. {@code field} is an alias of {@code scope}.
      * {@code from}/{@code to}: yyyy-MM-dd (whole days, inclusive) or ISO-8601. {@code starred=true}: only starred
-     * exchanges. Size 1..200.
+     * exchanges. {@code contains} (repeated or comma-separated): only chats holding every kind named: code, image,
+     * video, audio, highlight. Size 1..200. Each result says what's inside it ({@code contents}).
      */
     @GetMapping("/search")
     PageResult<PromptSummary> search(@RequestParam(required = false) String q,
@@ -134,9 +136,9 @@ class PromptController {
             @RequestParam(required = false) List<String> tags, @RequestParam(required = false) List<String> tag,
             @RequestParam(required = false) String from, @RequestParam(required = false) String to,
             @RequestParam(required = false) Integer page, @RequestParam(required = false) Integer size,
-            @RequestParam(required = false) Boolean starred) {
+            @RequestParam(required = false) Boolean starred, @RequestParam(required = false) List<String> contains) {
         return service.search(SearchCriteria.fromRequest(q, mode, scope != null ? scope : field, sort, workspaceId, model,
-                allTags(tags, tag), from, to, page, size, starred));
+                allTags(tags, tag), from, to, page, size, starred).withContains(ContentKind.parse(contains)));
     }
 
     /**
@@ -149,9 +151,11 @@ class PromptController {
             @RequestParam(required = false) String mode, @RequestParam(required = false) String scope,
             @RequestParam(required = false) String field, @RequestParam(required = false) Long workspaceId,
             @RequestParam(required = false) String model, @RequestParam(required = false) List<String> tags,
-            @RequestParam(required = false) List<String> tag, @RequestParam(required = false) Boolean starred) {
+            @RequestParam(required = false) List<String> tag, @RequestParam(required = false) Boolean starred,
+            @RequestParam(required = false) List<String> contains) {
         return service.calendar(SearchCriteria.fromRequest(q, mode, scope != null ? scope : field, null, workspaceId,
-                model, allTags(tags, tag), null, null, 0, 1, starred), month(month));
+                model, allTags(tags, tag), null, null, 0, 1, starred).withContains(ContentKind.parse(contains)),
+                month(month));
     }
 
     private static List<String> allTags(List<String> tags, List<String> tag) {
