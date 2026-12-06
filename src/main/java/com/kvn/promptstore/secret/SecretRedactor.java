@@ -89,7 +89,7 @@ public class SecretRedactor {
             }
             try {
                 prompts.update(entry.id(), new PromptInput(null, null, promptChanged ? prompt.toString() : null,
-                        responseChanged ? response.toString() : null, null, null, null, null, null, null));
+                        responseChanged ? response.toString() : null, null, null, null, null, null, null, null));
                 highlights.blankOut(entry.id(), values);
                 removed += done;
                 answers++;

@@ -1909,4 +1909,34 @@ test('Find in a conversation: its keys are on the keyboard shortcuts sheet', () 
     assert.ok(shortcutsHtml().includes('<kbd>Shift</kbd>+<kbd>Enter</kbd>'));
 });
 
+test('Conversation titles: a card names its conversation, also to a screen reader', () => {
+    const { conversationLineHtml } = render;
+    assert.equal(conversationLineHtml(null), '');
+    assert.equal(conversationLineHtml(undefined), '');
+    assert.equal(conversationLineHtml('   '), '');
+    const html = conversationLineHtml('Kafka <retry> & backoff');
+    assert.ok(html.startsWith('<p class="card-conv" data-act="open">'), html);
+    assert.ok(html.includes('<span class="sr-only">Conversation: </span>'), html);
+    assert.ok(html.includes('<span class="card-conv-name">Kafka &lt;retry&gt; &amp; backoff</span>'), html);
+    assert.ok(html.includes('aria-hidden="true"'), 'the icon is not read out');
+    assert.ok(!html.includes('<retry>'));
+});
+
+test('Conversation titles: the thread bar says the name and where the question is in it', () => {
+    const { threadPlaceHtml } = render;
+    const thread = { kind: 'conversation', position: 5, total: 320 };
+    assert.equal(threadPlaceHtml('Conversation \u00b7 5 of 320', thread, 'Kafka & co'),
+        '<span class="thread-title">Kafka &amp; co</span> \u00b7 5 of 320');
+    assert.equal(threadPlaceHtml('Conversation \u00b7 5 of 320', thread, null), 'Conversation \u00b7 5 of 320');
+    assert.equal(threadPlaceHtml('Conversation \u00b7 5 of 320', thread, '  '), 'Conversation \u00b7 5 of 320');
+    assert.equal(threadPlaceHtml('Same <session> \u00b7 2 of 3', { kind: 'session', position: 2, total: 3 }, 'A name'),
+        'Same &lt;session&gt; \u00b7 2 of 3', 'a session has no name of its own');
+});
+
+test('Conversation titles: what the page says after a rename', () => {
+    const { renamedMessage } = render;
+    assert.equal(renamedMessage('Kafka retries'), 'Named \u201cKafka retries\u201d');
+    assert.equal(renamedMessage(null), 'Name removed');
+});
+
 console.log(`\n${passed} passed`);

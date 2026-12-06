@@ -97,12 +97,37 @@ class ClaudeCodeSessionTest {
         return json(m);
     }
 
+    /** A line naming the session: "ai-title" (Claude's name for it) or "custom-title" (the name its user gave). */
+    private static String titleLine(String type, String field, String title) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("type", type);
+        m.put(field, title);
+        m.put("sessionId", "s-1");
+        return json(m);
+    }
+
     private static ClaudeCodeSession.Contents read(Instant now, String... lines) throws IOException {
         return ClaudeCodeSession.read(new BufferedReader(new StringReader(String.join("\n", lines))), now);
     }
 
     private static List<String> prompts(ClaudeCodeSession.Contents contents) {
         return contents.exchanges().stream().map(e -> e.chat().prompt()).toList();
+    }
+
+    @Test
+    void aSessionIsNamedByItsTitleLinesTheNameItsUserGaveFirst() throws IOException {
+        var named = read(LATER, titleLine("ai-title", "aiTitle", "Parser fix"), prompt("Fix the parser"),
+                text("Fixed."), turnEnd(), titleLine("custom-title", "customTitle", "CSV parser"),
+                titleLine("ai-title", "aiTitle", "Parser fix, again"));
+        assertThat(named.exchanges()).extracting(e -> e.chat().title()).containsExactly("CSV parser");
+
+        var latest = read(LATER, titleLine("ai-title", "aiTitle", "First name"), prompt("Fix the parser"),
+                text("Fixed."), turnEnd(), titleLine("ai-title", "aiTitle", "  Second name  "));
+        assertThat(latest.exchanges()).extracting(e -> e.chat().title()).containsExactly("Second name");
+
+        var unnamed = read(LATER, prompt("Fix the parser"), text("Fixed."), turnEnd(),
+                titleLine("custom-title", "customTitle", "   "));
+        assertThat(unnamed.exchanges()).extracting(e -> e.chat().title()).containsOnlyNulls();
     }
 
     @Test

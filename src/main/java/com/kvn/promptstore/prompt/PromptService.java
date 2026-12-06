@@ -48,6 +48,8 @@ public class PromptService {
     public static final int PROMPT_PREVIEW = 300;
     /** The most exchanges "find in this conversation" lists (it counts them all). */
     public static final int FIND_LIMIT = 200;
+    /** The longest name a conversation may have (an imported one is cut to it). */
+    public static final int MAX_CONVERSATION_TITLE = 200;
     /** The width of a found answer's snippet, and the time all the snippets of one find may take together. */
     static final int FIND_SNIPPET = 200;
     private static final long FIND_SNIPPETS_NANOS = 1_000_000_000L;
@@ -111,15 +113,19 @@ public class PromptService {
 
         // the given tags plus tags worked out from the prompt and answer (on this PC)
         Tagging.Tags tags = tagging.forNew(in.tags(), in.prompt(), response);
+        String conversation = Text.meta(in.conversationId(), MAX_CONVERSATION);
+        String title = conversation == null ? null : name(in.conversationTitle());
         Optional<Long> inserted = repository.insertIfAbsent(ws.id(), in.prompt(), response,
-                Text.meta(in.model(), MAX_MODEL), source, Text.meta(in.conversationId(), MAX_CONVERSATION),
-                tags, hash, in.capturedAt());
+                Text.meta(in.model(), MAX_MODEL), source, conversation, title, tags, hash, in.capturedAt());
         if (inserted.isPresent()) {
             code.index(inserted.get(), response); // the code library, in the same transaction
             secrets.index(inserted.get(), in.prompt(), response); // keys and passwords pasted into it
             return BackupResult.created(inserted.get(), ws.id(), ws.name());
         }
         long existing = repository.findIdByHash(ws.id(), hash).orElseThrow();
+        if (title != null) {
+            repository.fillConversationTitle(existing, title); // saved before titles were kept; a rename stays
+        }
         return BackupResult.duplicate(existing, ws.id(), ws.name());
     }
 
@@ -234,6 +240,53 @@ public class PromptService {
         terms.stream().sorted(Comparator.comparingInt(String::length).reversed())
                 .forEach(term -> quoted.add(Pattern.quote(term)));
         return Pattern.compile(String.join("|", quoted), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    }
+
+    /**
+     * Names the conversation of this chat: every chat of it in the workspace gets the name ({@code title} blank: no
+     * name). Only a chat saved with a conversation id belongs to one. Not an edit: the chats' times stay.
+     */
+    @Transactional
+    public ConversationTitle renameConversation(long id, String title) {
+        String name = name(title);
+        PromptRepository.ThreadSeed seed = repository.threadSeed(id).orElseThrow(() -> notFound(id));
+        if (seed.conversationId() == null) {
+            throw new BadRequestException("Prompt #" + id + " was saved without a conversation, so it has no "
+                    + "conversation to name");
+        }
+        return new ConversationTitle(name, repository.renameConversation(seed.workspaceId(), seed.conversationId(),
+                name));
+    }
+
+    /** A conversation's name and how many chats carry it. */
+    public record ConversationTitle(String title, int chats) {
+    }
+
+    /**
+     * A conversation's title as an import or a restore keeps it: stripped, cut to
+     * {@value #MAX_CONVERSATION_TITLE} characters (nothing is left out for a long title); null when blank.
+     */
+    public static String cutConversationTitle(String title) {
+        if (title == null || title.isBlank()) {
+            return null;
+        }
+        String name = title.strip();
+        return name.codePointCount(0, name.length()) <= MAX_CONVERSATION_TITLE ? name
+                : name.substring(0, name.offsetByCodePoints(0, MAX_CONVERSATION_TITLE)).strip();
+    }
+
+    /** A conversation's name as kept: stripped, null when blank; longer than allowed is refused. */
+    private static String name(String title) {
+        if (title == null || title.isBlank()) {
+            return null;
+        }
+        String name = title.strip();
+        int length = name.codePointCount(0, name.length());
+        if (length > MAX_CONVERSATION_TITLE) {
+            throw new BadRequestException("The conversation's name is too long (" + length + " characters): use at most "
+                    + MAX_CONVERSATION_TITLE);
+        }
+        return name;
     }
 
     /** Stars the exchange so it shows in the Starred view; starring again keeps the first time. Not an edit. */

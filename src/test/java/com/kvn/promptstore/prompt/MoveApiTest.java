@@ -258,7 +258,7 @@ class MoveApiTest extends ApiTestSupport {
             List<Future<MvcTestResult>> moving = new ArrayList<>();
             backup.executeWithoutResult(status -> {
                 prompts.backup(new PromptInput("beta", null, "Twin question", ANSWER, null, null, null, null, null,
-                        null));
+                        null, null));
                 // the move starts while this backup's transaction is still open
                 moving.add(pool.submit(() -> move(Map.of("ids", List.of(copy), "workspaceId", beta))));
                 try {

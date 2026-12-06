@@ -30,7 +30,8 @@ class TrashRepository {
      * {@code prompt_entry} must be named here, or a deleted chat would come back without it (a test checks).
      */
     static final List<String> CHAT_COLUMNS = List.of("model", "source", "conversation_id", "tags", "content_hash",
-            "created_at", "updated_at", "auto_tags", "tagged_version", "starred_at", "code_version", "secret_version");
+            "created_at", "updated_at", "auto_tags", "tagged_version", "starred_at", "code_version", "secret_version",
+            "conversation_title");
 
     /**
      * Deletes the chats and keeps them in the bin, with their highlights and the notes made from them, in one

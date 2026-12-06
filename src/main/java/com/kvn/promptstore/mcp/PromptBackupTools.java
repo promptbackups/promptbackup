@@ -77,7 +77,7 @@ public class PromptBackupTools {
             String workspacePath) {
         return ToolErrors.plain("backupPrompt", () -> {
             BackupResult result = prompts.backup(new PromptInput(workspace, null, prompt, response, model, source, tags,
-                    conversationId, null, workspacePath), "mcp");
+                    conversationId, null, workspacePath, null), "mcp");
             return result.duplicate()
                     ? "Already backed up as #" + result.id() + " in workspace \"" + result.workspace() + "\" (duplicate ignored)."
                     : "Backed up as #" + result.id() + " in workspace \"" + result.workspace() + "\".";

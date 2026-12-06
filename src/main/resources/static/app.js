@@ -206,6 +206,9 @@ const ICONS = {
         + '<path d="M5 20v-5M10 20V9.5M15 20v-7M20 20V4.5" fill="none" stroke="currentColor" stroke-width="2.8" '
         + 'stroke-linecap="round"/></svg>',
     // the popup's full-screen toggle: corners pointing out, then in
+    conversation: '<svg class="icon conv-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">'
+        + '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" '
+        + 'd="M4.5 5.5h15v10h-8l-4.5 3.5v-3.5h-2.5Z"/></svg>',
     expand: '<svg class="icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 9V4h5M15 4h5v5'
         + 'M20 15v5h-5M9 20H4v-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" '
         + 'stroke-linejoin="round"/></svg>',
@@ -415,6 +418,7 @@ const api = {
     relatedPrompts: id => request('GET', `/api/prompts/${id}/related?limit=5`),
     promptThread: id => request('GET', `/api/prompts/${id}/thread`),
     findInThread: (id, q) => request('GET', `/api/prompts/${id}/thread/find?${query({ q })}`),
+    renameConversation: (id, title) => request('PUT', `/api/prompts/${id}/conversation-title`, { title }),
     sameQuestion: id => request('GET', `/api/prompts/${id}/answers`),
     createPrompt: body => request('POST', '/api/prompts', body),
     updatePrompt: (id, body) => request('PUT', `/api/prompts/${id}`, body),
@@ -2366,6 +2370,7 @@ function promptCard(p) {
                 <button type="button" class="btn btn-outline btn-sm" data-act="delete">Delete</button>
             </span>
         </div>
+        ${conversationLineHtml(p.conversationTitle)}
         ${p.promptSnippet != null
             ? `<div class="card-prompt snippet" data-act="open">${snippetHtml(p.promptSnippet)}</div>`
             : `<div class="card-prompt" data-act="open">${promptPreviewHtml(p.promptPreview)}</div>`}
@@ -3738,8 +3743,12 @@ async function showThread(id, bar, chat = null, findFocus = null) {
     const step = (to, label, key) => `<button type="button" class="btn btn-outline btn-sm" data-thread-go="${to ?? ''}"
         aria-keyshortcuts="${key}"${to ? '' : ' disabled'}>${label}</button>`;
     bar.innerHTML = `${step(nav.prev, '‹ Previous', 'ArrowLeft')}
-        <span class="thread-pos" title="${THREAD_HINT[thread.kind]}">${escapeHtml(nav.label)}</span>
+        <span class="thread-pos" title="${THREAD_HINT[thread.kind]}">${
+            threadPlaceHtml(nav.label, thread, chat?.entry.conversationTitle)}</span>
         ${step(nav.next, 'Next ›', 'ArrowRight')}
+        ${chat && thread.kind === 'conversation' ? `<button type="button" class="text-btn thread-rename"
+            title="Name this conversation, for each of its chats">${chat.entry.conversationTitle ? 'Rename' : 'Name it'
+            }</button>` : ''}
         <button type="button" class="text-btn thread-toggle" aria-expanded="false">All ${thread.total} questions</button>
         <ol class="thread-list" hidden>${thread.items.map((item, i) => `<li><button type="button" class="thread-item"
             data-thread-go="${Number(item.id)}"${item.id === id ? ' aria-current="true"' : ''}><span class="thread-n">${first + i
@@ -3760,6 +3769,7 @@ async function showThread(id, bar, chat = null, findFocus = null) {
         if (to && to !== id) openPrompt(to, { focusTitle: true, find: chat?.find });
     });
     bar.hidden = false;
+    if (chat && thread.kind === 'conversation') bindRename(bar, thread, chat, nav.label);
     if (chat) bindThreadFind(bar, thread, chat, findFocus);
 }
 
@@ -3937,6 +3947,87 @@ function bindThreadFind(bar, thread, chat, focus) {
 function revealFind(chat) {
     (chat.boxes.prompt.querySelector('mark.find-hit') ?? chat.boxes.response.querySelector('mark.find-hit'))
         ?.scrollIntoView({ block: 'center' });
+}
+
+// ---------------------------------------------------------------- conversation titles
+
+/** A card's line naming its conversation, as the AI tool or its user named it; nothing when it has no name. */
+function conversationLineHtml(title) {
+    const name = String(title ?? '').trim();
+    if (!name) return '';
+    return `<p class="card-conv" data-act="open">${ICONS.conversation}<span class="sr-only">Conversation: </span>`
+        + `<span class="card-conv-name">${escapeHtml(name)}</span></p>`;
+}
+
+/** The thread bar's place: the conversation's name and where this question is in it, else the plain label. */
+function threadPlaceHtml(label, thread, title) {
+    const name = String(title ?? '').trim();
+    return thread.kind === 'conversation' && name
+        ? `<span class="thread-title">${escapeHtml(name)}</span> \u00b7 ${thread.position} of ${thread.total}`
+        : escapeHtml(label);
+}
+
+/** What the page says after a rename. */
+function renamedMessage(title) {
+    return title ? `Named \u201c${title}\u201d` : 'Name removed';
+}
+
+/**
+ * The thread bar's Rename ("Name it" while the conversation has none): the name becomes a box with Save and Cancel;
+ * Enter saves, Esc cancels and keeps the chat open. Every chat of the conversation gets the name, and the list behind
+ * shows it at once.
+ */
+function bindRename(bar, thread, chat, label) {
+    const place = bar.querySelector('.thread-pos');
+    const start = bar.querySelector('.thread-rename');
+    start.addEventListener('click', () => {
+        const form = document.createElement('span');
+        form.className = 'thread-rename-form';
+        form.innerHTML = `<input type="text" class="thread-name" name="conversation-name" maxlength="200"
+            aria-label="Name of this conversation" placeholder="Name of this conversation" autocomplete="off">
+            <button type="button" class="btn btn-primary btn-sm" data-name-save>Save</button>
+            <button type="button" class="btn btn-outline btn-sm" data-name-cancel>Cancel</button>`;
+        const box = form.querySelector('input');
+        box.value = chat.entry.conversationTitle ?? '';
+        place.hidden = true;
+        start.hidden = true;
+        place.after(form);
+        box.focus();
+        box.select();
+        const close = () => {
+            form.remove();
+            place.hidden = false;
+            start.hidden = false;
+            start.focus();
+        };
+        const save = async () => {
+            let result;
+            try {
+                result = await api.renameConversation(chat.entry.id, box.value);
+            } catch (e) {
+                toast(e.message, 'error');
+                box.focus();
+                return;
+            }
+            chat.entry.conversationTitle = result.title;
+            place.innerHTML = threadPlaceHtml(label, thread, result.title);
+            start.textContent = result.title ? 'Rename' : 'Name it';
+            close();
+            toast(renamedMessage(result.title));
+            runSearch({ keepSelection: true }); // the cards behind show the new name
+        };
+        form.querySelector('[data-name-save]').addEventListener('click', save);
+        form.querySelector('[data-name-cancel]').addEventListener('click', close);
+        box.addEventListener('keydown', e => {
+            if (e.key === 'Enter' && !e.isComposing) {
+                e.preventDefault();
+                save();
+            } else if (e.key === 'Escape') {
+                e.preventDefault(); // the name stays as it was; the chat stays open
+                close();
+            }
+        });
+    });
 }
 
 /**
@@ -7194,4 +7285,5 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     barShare, daysSoFar, hourText, recapChange, recapPeak, recapSearch, recapSummary, recapYear,
     datePick, finderEntries, finderLabelHtml, finderMatch, finderOptionHtml, finderResults, keyCaps, shortcutsHtml,
     SHORTCUTS, windowOrder,
-    findListHtml, findMoreLine, findSteps, findSummary, findTermsPattern, markTermsHtml, threadFindHtml };
+    findListHtml, findMoreLine, findSteps, findSummary, findTermsPattern, markTermsHtml, threadFindHtml,
+    conversationLineHtml, renamedMessage, threadPlaceHtml };

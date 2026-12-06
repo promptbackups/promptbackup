@@ -85,6 +85,19 @@ class PromptController {
         return service.findInThread(id, q);
     }
 
+    /**
+     * Names the conversation of this chat, for every chat of it in the workspace ({@code title} blank: no name); only
+     * chats saved with a conversation have one.
+     */
+    @PutMapping("/{id}/conversation-title")
+    PromptService.ConversationTitle renameConversation(@PathVariable long id, @RequestBody TitleRequest request) {
+        return service.renameConversation(id, request == null ? null : request.title());
+    }
+
+    /** The body of a conversation rename. */
+    record TitleRequest(String title) {
+    }
+
     /** Earlier answers to similar questions, most alike first ({@code limit} 1..20, default 5). */
     @GetMapping("/{id}/related")
     List<PromptSummary> related(@PathVariable long id, @RequestParam(defaultValue = "5") int limit) {

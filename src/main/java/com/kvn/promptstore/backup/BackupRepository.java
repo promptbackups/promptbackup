@@ -48,12 +48,13 @@ class BackupRepository {
     List<PromptRow> prompts() {
         return jdbc.sql("""
                 select id, workspace_id, prompt, response, model, source, conversation_id, tags, created_at, updated_at,
-                       auto_tags, tagged_version, starred_at
+                       auto_tags, tagged_version, starred_at, conversation_title
                 from prompt_entry order by id""")
                 .query((rs, n) -> new PromptRow(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("prompt"),
                         rs.getString("response"), rs.getString("model"), rs.getString("source"),
                         rs.getString("conversation_id"), tags(rs), instant(rs, "created_at"), instant(rs, "updated_at"),
-                        strings(rs, "auto_tags"), rs.getShort("tagged_version"), instant(rs, "starred_at")))
+                        strings(rs, "auto_tags"), rs.getShort("tagged_version"), instant(rs, "starred_at"),
+                        rs.getString("conversation_title")))
                 .list();
     }
 
@@ -94,14 +95,16 @@ class BackupRepository {
     Optional<Long> insertPrompt(long workspaceId, PromptRow p, String hash) {
         return jdbc.sql("""
                 insert into prompt_entry(workspace_id, prompt, response, model, source, conversation_id, tags,
-                                         content_hash, created_at, updated_at, auto_tags, tagged_version, starred_at)
+                                         content_hash, created_at, updated_at, auto_tags, tagged_version, starred_at,
+                                         conversation_title)
                 values (?, ?, ?, ?, coalesce(?, 'manual'), ?, ?::text[], ?, coalesce(cast(? as timestamptz), now()),
-                        coalesce(cast(? as timestamptz), now()), ?::text[], ?, cast(? as timestamptz))
+                        coalesce(cast(? as timestamptz), now()), ?::text[], ?, cast(? as timestamptz), ?)
                 on conflict (workspace_id, content_hash) do nothing
                 returning id""")
                 .params(workspaceId, p.prompt(), p.response() == null ? "" : p.response(), p.model(), p.source(),
                         p.conversationId(), array(p.tags()), hash, odt(p.createdAt()), odt(p.updatedAt()),
-                        array(p.autoTags()), p.taggedVersion() == null ? 0 : p.taggedVersion(), odt(p.starredAt()))
+                        array(p.autoTags()), p.taggedVersion() == null ? 0 : p.taggedVersion(), odt(p.starredAt()),
+                        p.conversationTitle())
                 .query(Long.class).optional();
     }
 

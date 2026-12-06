@@ -1072,3 +1072,12 @@ mark.finder-match { padding: 0; background: none; color: var(--teal-900); font-w
 .find-snippet { flex-basis: 100%; padding-left: calc(2ch + 10px); color: var(--teal-800); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .find-more { flex-basis: 100%; margin: 0; color: var(--teal-800); font-size: 12px; }
 mark.find-hit { box-shadow: inset 0 -2px 0 var(--teal-600); }
+
+/* ---------- conversation titles: the name on each card, and in the open chat's thread bar with Rename ---------- */
+.card-conv { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0; color: var(--teal-800); font-size: 12px; font-weight: 600; cursor: pointer; }
+.card-conv .conv-icon { flex: none; }
+.card-conv-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-title { color: var(--teal-900); font-weight: 700; }
+.thread-rename-form { display: inline-flex; flex: 1 1 20em; flex-wrap: wrap; align-items: center; gap: 6px; }
+.thread-rename-form .thread-name { flex: 1 1 14em; min-width: 0; padding: 5px 9px; font: inherit; font-size: 13px; }
+.thread-rename-form .thread-name:focus { border-color: var(--teal-600); box-shadow: 0 0 0 2px var(--teal-200); }

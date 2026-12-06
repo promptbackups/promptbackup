@@ -224,12 +224,19 @@ final class ClaudeCodeSession {
         int unreadable;
         Instant last;
         Turn turn;
+        /** The session's names: the one Claude gave it ("ai-title") and the one its user gave it ("custom-title"). */
+        String aiTitle;
+        String customTitle;
 
         void line(String text) {
             JsonNode line;
             String type;
             try {
                 type = typeOf(text);
+                if ("ai-title".equals(type) || "custom-title".equals(type)) {
+                    title(JSON.readTree(text), "custom-title".equals(type));
+                    return;
+                }
                 if (!"user".equals(type) && !"assistant".equals(type) && !"system".equals(type)) {
                     return;
                 }
@@ -256,6 +263,19 @@ final class ClaudeCodeSession {
             }
             if (turn != null && at != null) {
                 turn.lastAt = at;
+            }
+        }
+
+        /** The last name of each kind wins: a session renamed later says so in a later line. */
+        private void title(JsonNode line, boolean custom) {
+            String name = ChatGptExport.text(line.get(custom ? "customTitle" : "aiTitle"));
+            if (name == null || name.isBlank()) {
+                return;
+            }
+            if (custom) {
+                customTitle = name.strip();
+            } else {
+                aiTitle = name.strip();
             }
         }
 
@@ -361,6 +381,7 @@ final class ClaudeCodeSession {
         }
 
         Contents finish(Instant now) {
+            String title = customTitle != null ? customTitle : aiTitle; // the name its user gave first
             List<Exchange> exchanges = new ArrayList<>();
             int savedByTool = 0;
             int inProgress = 0;
@@ -376,7 +397,7 @@ final class ClaudeCodeSession {
                         continue; // /model, /clear, …: run on the PC, not a chat with Claude
                     }
                     String model = done.textModel != null ? done.textModel : done.anyModel;
-                    exchanges.add(new Exchange(new ChatExchange(done.session, null, done.prompt, response, model,
+                    exchanges.add(new Exchange(new ChatExchange(done.session, title, done.prompt, response, model,
                             done.at), done.cwd, done.lastAt != null ? done.lastAt : done.at));
                 }
             }

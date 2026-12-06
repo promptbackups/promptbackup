@@ -117,7 +117,7 @@ public class BackupService {
     static PromptRow withTagState(PromptRow p, List<String> auto, Short version) {
         TagState s = tagState(p.tags(), auto, version);
         return new PromptRow(p.id(), p.workspaceId(), p.prompt(), p.response(), p.model(), p.source(), p.conversationId(),
-                p.tags(), p.createdAt(), p.updatedAt(), s.auto(), s.version(), p.starredAt());
+                p.tags(), p.createdAt(), p.updatedAt(), s.auto(), s.version(), p.starredAt(), p.conversationTitle());
     }
 
     static NoteRow withTagState(NoteRow n, List<String> auto, Short version) {
@@ -206,10 +206,11 @@ public class BackupService {
             String response = p.response() == null ? "" : p.response();
             String hash = Text.sha256(p.prompt(), response);
             locks.lock("prompt:" + ws.id() + ":" + hash);
+            String conversation = Text.meta(p.conversationId(), PromptService.MAX_CONVERSATION);
             PromptRow clean = new PromptRow(p.id(), p.workspaceId(), p.prompt(), response,
                     Text.meta(p.model(), PromptService.MAX_MODEL), Text.meta(p.source(), PromptService.MAX_SOURCE),
-                    Text.meta(p.conversationId(), PromptService.MAX_CONVERSATION), Text.normalizeTags(p.tags()),
-                    p.createdAt(), p.updatedAt(), null, null, p.starredAt());
+                    conversation, Text.normalizeTags(p.tags()), p.createdAt(), p.updatedAt(), null, null, p.starredAt(),
+                    conversation == null ? null : PromptService.cutConversationTitle(p.conversationTitle()));
             clean = withTagState(clean, p.autoTags(), p.taggedVersion());
             var inserted = repository.insertPrompt(ws.id(), clean, hash);
             if (inserted.isPresent()) {

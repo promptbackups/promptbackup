@@ -209,7 +209,7 @@ class PromptApiTest extends ApiTestSupport {
             futures.add(pool.submit(() -> {
                 start.await();
                 return service.backup(new PromptInput("Race-WS", null, "same prompt", "same response", null, null,
-                        List.of(), null, null, null));
+                        List.of(), null, null, null, null));
             }));
         }
         start.countDown();

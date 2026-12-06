@@ -142,7 +142,7 @@ public class ChatImportService {
         try {
             BackupResult result = prompts.backup(new PromptInput(workspace, null, exchange.prompt(),
                     exchange.response(), exchange.model(), service.source(), List.of(), exchange.conversationId(),
-                    exchange.at(), path), service.source());
+                    exchange.at(), path, PromptService.cutConversationTitle(exchange.title())), service.source());
             if (result.duplicate()) {
                 tally.alreadyThere++;
             } else {

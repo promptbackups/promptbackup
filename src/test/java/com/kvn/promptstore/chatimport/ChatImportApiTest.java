@@ -96,6 +96,59 @@ class ChatImportApiTest extends ApiTestSupport {
         assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isEqualTo(3);
     }
 
+    /** Each conversation of the workspace and the title its chats carry. */
+    private Map<String, String> titles(String workspace) {
+        Map<String, String> titles = new java.util.TreeMap<>();
+        for (Map<String, Object> row : jdbc.sql("""
+                select distinct p.conversation_id, p.conversation_title
+                from prompt_entry p join workspace w on w.id = p.workspace_id where w.name = ?""")
+                .param(workspace).query().listOfRows()) {
+            titles.put((String) row.get("conversation_id"), (String) row.get("conversation_title"));
+        }
+        return titles;
+    }
+
+    @Test
+    void conversationsKeepTheirTitlesAndAnImportAgainFillsMissingOnesButNeverARename() throws IOException {
+        upload(null, ZIP, chatGptDownload());
+        assertThat(titles("ChatGPT")).containsEntry("c1", "Kafka retries").containsEntry("c2", "Budget");
+
+        jdbc.sql("update prompt_entry set conversation_title = null").update(); // imported before titles were kept
+        long budget = jdbc.sql("select id from prompt_entry where conversation_id = 'c2'").query(Long.class).single();
+        assertThat(putJson("/api/prompts/" + budget + "/conversation-title", Map.of("title", "Household budget")))
+                .hasStatusOk();
+        MvcTestResult again = upload(null, ZIP, chatGptDownload());
+        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(3);
+        assertThat(titles("ChatGPT")).containsEntry("c1", "Kafka retries").containsEntry("c2", "Household budget");
+        assertThat(jdbc.sql("select count(distinct conversation_title) from prompt_entry where conversation_id = 'c1'")
+                .query(Long.class).single()).isEqualTo(1);
+    }
+
+    @Test
+    void aLongTitleIsCutNotRefused() throws IOException {
+        String title = "t".repeat(240) + "\uD83D\uDE00";
+        MvcTestResult result = upload(null, ZIP, zip(Map.of("conversations.json", "[" + gpt("c9", title, "Q?", "A.")
+                + "]")));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(titles("ChatGPT").get("c9")).isEqualTo("t".repeat(
+                com.kvn.promptstore.prompt.PromptService.MAX_CONVERSATION_TITLE));
+    }
+
+    @Test
+    void claudeConversationsKeepTheirNames() {
+        String claude = """
+                [{"uuid": "k7", "name": "Essay plan", "created_at": "2026-02-01T09:00:00Z", "chat_messages": [
+                  {"uuid": "m1", "sender": "human", "created_at": "2026-02-01T09:00:01Z",
+                   "content": [{"type": "text", "text": "Outline an essay on tides"}]},
+                  {"uuid": "m2", "sender": "assistant", "created_at": "2026-02-01T09:00:09Z",
+                   "content": [{"type": "text", "text": "1. Intro"}]}]}]""";
+
+        assertThat(upload("Research", MediaType.APPLICATION_JSON, claude.getBytes(StandardCharsets.UTF_8)))
+                .hasStatusOk();
+        assertThat(titles("Research")).containsEntry("k7", "Essay plan");
+    }
+
     @Test
     void importsClaudeIntoTheChosenWorkspace() {
         String claude = """

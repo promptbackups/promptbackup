@@ -52,6 +52,10 @@ privately ([SECURITY.md](SECURITY.md)).
   in every question and answer of that conversation (or session), however long, ignoring case; the questions that
   have them are listed with the words in their answer, and marked in the open one; `Enter` and `Shift+Enter` open the
   next one and the one before, and the words stay while you read on; `Esc` clears them,
+  **Conversation titles** (each conversation keeps its name from ChatGPT, Claude or Claude Code, where the name you
+  gave a session comes before the one Claude gave it; cards show it above the question, and the open chat's
+  conversation bar says "Kafka retry strategies · 5 of 320"; **Rename** names every chat of the conversation at once;
+  importing a history again adds the names to chats imported before, and never undoes a rename),
   notebooks, save-to-notes,
   **Export** from any prompt/note dialog (an answer's whole conversation, or the answer alone) or **Export selected**
   for several items: a **Markdown file** (.md) for Obsidian, Notion or any editor — YAML properties (title, dates,
@@ -201,7 +205,8 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 |--------|------|-------|
 | GET | `/api/workspaces`, `/api/workspaces/{id}` | alphabetical, with `promptCount`, `noteCount`, `starredCount`, `path` (the list also `codeCount` and `highlightCount`) |
 | POST / PUT / DELETE | `/api/workspaces[/{id}]` | `{name, description, path}` (name ≤255, unique ignoring case); delete cascades |
-| POST | `/api/prompts` | `{workspace or workspaceId, workspacePath, prompt, response, model, source, tags, conversationId, capturedAt}` → 201 `Backed up` / 200 `Already backed up` |
+| POST | `/api/prompts` | `{workspace or workspaceId, workspacePath, prompt, response, model, source, tags, conversationId, conversationTitle, capturedAt}` → 201 `Backed up` / 200 `Already backed up` (`conversationTitle`: the conversation's name, ≤200 characters, kept only with a `conversationId`; an exchange already there gets it when it has none) |
+| PUT | `/api/prompts/{id}/conversation-title` | `{title}` → `{title, chats}`: names every chat of that chat's conversation in its workspace (blank: no name; at most 200 characters); 400 for a chat saved without a conversation; not an edit (the chats' times stay) |
 | POST | `/api/prompts/bulk` | `{items:[…]}` — all validated first, atomic → `{received, created, duplicates, results}` |
 | GET | `/api/prompts` | `workspaceId, page, size` → Spring-Page JSON, newest first |
 | GET / PUT / DELETE | `/api/prompts/{id}` | PUT is partial (null = keep); DELETE moves the chat to Recently deleted (`/api/trash`) |

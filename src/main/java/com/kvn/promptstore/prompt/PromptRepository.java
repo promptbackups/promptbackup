@@ -28,7 +28,7 @@ class PromptRepository {
 
     static final String SELECT_FULL = """
             select p.id, p.workspace_id, w.name as workspace, p.prompt, p.response, p.model, p.source,
-                   p.conversation_id, p.tags, p.created_at, p.updated_at, p.starred_at
+                   p.conversation_id, p.tags, p.created_at, p.updated_at, p.starred_at, p.conversation_title
             from prompt_entry p join workspace w on w.id = p.workspace_id
             """;
 
@@ -40,17 +40,19 @@ class PromptRepository {
 
     /** Inserts the exchange unless the same content already exists in the workspace; returns the new id if inserted. */
     Optional<Long> insertIfAbsent(long workspaceId, String prompt, String response, String model, String source,
-            String conversationId, Tagging.Tags tags, String hash, java.time.Instant capturedAt) {
+            String conversationId, String conversationTitle, Tagging.Tags tags, String hash,
+            java.time.Instant capturedAt) {
         java.time.OffsetDateTime created = capturedAt == null ? null : capturedAt.atOffset(java.time.ZoneOffset.UTC);
         return jdbc.sql("""
-                insert into prompt_entry(workspace_id, prompt, response, model, source, conversation_id, tags,
-                                         auto_tags, tagged_version, content_hash, created_at, updated_at)
-                values (?, ?, ?, ?, ?, ?, ?::text[], ?::text[], ?, ?, coalesce(cast(? as timestamptz), now()),
+                insert into prompt_entry(workspace_id, prompt, response, model, source, conversation_id,
+                                         conversation_title, tags, auto_tags, tagged_version, content_hash, created_at,
+                                         updated_at)
+                values (?, ?, ?, ?, ?, ?, ?, ?::text[], ?::text[], ?, ?, coalesce(cast(? as timestamptz), now()),
                         coalesce(cast(? as timestamptz), now()))
                 on conflict (workspace_id, content_hash) do nothing
                 returning id""")
-                .params(workspaceId, prompt, response, model, source, conversationId, array(tags.all()),
-                        array(tags.auto()), tags.version(), hash, created, created)
+                .params(workspaceId, prompt, response, model, source, conversationId, conversationTitle,
+                        array(tags.all()), array(tags.auto()), tags.version(), hash, created, created)
                 .query(Long.class).optional();
     }
 
@@ -159,7 +161,7 @@ class PromptRepository {
                 select p.id, p.workspace_id, w.name as workspace,
                        left(p.prompt, %d) as prompt_head, length(p.prompt) as prompt_len,
                        left(p.response, %d) as response_head, length(p.response) as response_len,
-                       p.model, p.source, p.tags, p.created_at, p.updated_at, p.starred_at,
+                       p.model, p.source, p.tags, p.created_at, p.updated_at, p.starred_at, p.conversation_title,
                        s.shared::float8 / q.n as score, null as prompt_snippet, null as response_snippet
                 from scored s join prompt_entry p on p.id = s.id join workspace w on w.id = p.workspace_id cross join q
                 where s.shared >= least(2, q.n)
@@ -382,6 +384,20 @@ class PromptRepository {
                 .list();
     }
 
+    /** Gives a chat its conversation's title when it has none yet (an import of a history saved before titles). */
+    void fillConversationTitle(long id, String title) {
+        jdbc.sql("""
+                update prompt_entry set conversation_title = ?
+                where id = ? and conversation_title is null and conversation_id is not null""")
+                .params(title, id).update();
+    }
+
+    /** Names every chat of the conversation in the workspace (null: no name); how many. Not an edit of the chats. */
+    int renameConversation(long workspaceId, String conversationId, String title) {
+        return jdbc.sql("update prompt_entry set conversation_title = ? where workspace_id = ? and conversation_id = ?")
+                .params(title, workspaceId, conversationId).update();
+    }
+
     /** Stars the exchange, keeping the first time if it already was one; empty when it doesn't exist. Not an edit. */
     Optional<java.time.Instant> star(long id) {
         return jdbc.sql("update prompt_entry set starred_at = coalesce(starred_at, now()) where id = ? returning starred_at")
@@ -542,7 +558,8 @@ class PromptRepository {
                 select p.id, p.workspace_id, w.name as workspace,
                        left(p.prompt, %d) as prompt_head, length(p.prompt) as prompt_len,
                        left(p.response, %d) as response_head, length(p.response) as response_len,
-                       p.model, p.source, p.tags, p.created_at, p.updated_at, p.starred_at, page.score as score,
+                       p.model, p.source, p.tags, p.created_at, p.updated_at, p.starred_at, p.conversation_title,
+                       page.score as score,
                        %s as prompt_snippet, %s as response_snippet
                 from page join prompt_entry p on p.id = page.id join workspace w on w.id = p.workspace_id
                 order by %s""".formatted(parts.scoreExpression(), parts.where(), parts.orderBy(sort),
@@ -568,7 +585,7 @@ class PromptRepository {
                 Text.preview(rs.getString("response_head"), PromptService.RESPONSE_PREVIEW),
                 rs.getInt("prompt_len"), rs.getInt("response_len"), rs.getString("model"), rs.getString("source"),
                 tags(rs), instant(rs, "created_at"), instant(rs, "updated_at"), score, promptSnippet, responseSnippet,
-                optionalInstant(rs, "starred_at"), null);
+                optionalInstant(rs, "starred_at"), null, rs.getString("conversation_title"));
     }
 
     /**
@@ -630,7 +647,7 @@ class PromptRepository {
         return new PromptEntry(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("workspace"),
                 rs.getString("prompt"), rs.getString("response"), rs.getString("model"), rs.getString("source"),
                 rs.getString("conversation_id"), tags(rs), instant(rs, "created_at"), instant(rs, "updated_at"),
-                optionalInstant(rs, "starred_at"));
+                optionalInstant(rs, "starred_at"), rs.getString("conversation_title"));
     }
 
     static List<String> tags(ResultSet rs) throws SQLException {
