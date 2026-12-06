@@ -363,7 +363,7 @@ public class PromptService {
 
     public Facets facets(Long workspaceId) {
         return readOnly.execute(status -> new Facets(repository.models(workspaceId), repository.tagCounts(workspaceId),
-                repository.contentCounts(workspaceId)));
+                repository.contentCounts(workspaceId), repository.sourceCounts(workspaceId)));
     }
 
     private static void validate(PromptInput in, String prefix) {

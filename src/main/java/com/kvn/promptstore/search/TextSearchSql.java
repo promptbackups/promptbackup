@@ -94,6 +94,10 @@ public final class TextSearchSql {
             where.add(a + ".model = :model");
             params.put("model", c.model());
         }
+        if (t.hasModel() && c.source() != null) { // chats only, like the model
+            where.add(a + ".source = :source");
+            params.put("source", c.source());
+        }
         if (!c.tags().isEmpty()) {
             where.add(a + ".tags @> cast(:tags as text[])");
             params.put("tags", c.tags().toArray(String[]::new));

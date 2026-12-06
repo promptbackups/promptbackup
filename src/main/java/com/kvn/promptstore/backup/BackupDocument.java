@@ -42,11 +42,12 @@ public record BackupDocument(String format, Integer version, Instant exportedAt,
 
     /**
      * A saved search with the search box's values ({@code view} prompts or notes, dates yyyy-MM-dd). Its workspace and
-     * notebook ids link to rows of the file; null means every workspace or every notebook.
+     * notebook ids link to rows of the file; null means every workspace or every notebook. {@code source}: the AI tool
+     * its chats come from (null: every tool, and in files made before the AI tool filter).
      */
     public record SavedSearchRow(long id, String name, String view, Long workspaceId, Long notebookId, String q,
             String mode, String scope, String sort, String model, List<String> tags, String from, String to,
-            Boolean starred, List<String> contains, Instant createdAt) {
+            Boolean starred, List<String> contains, String source, Instant createdAt) {
     }
 
     /** A prompt template, its text verbatim. */

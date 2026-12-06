@@ -343,6 +343,15 @@ class PromptRepository {
 
     static final int TAG_FACET_LIMIT = 200;
 
+    /** The AI tools that saved chats (in one workspace), most chats first, then by id. Every chat has one. */
+    List<Facets.SourceCount> sourceCounts(Long workspaceId) {
+        String where = workspaceId == null ? "" : " where workspace_id = ?";
+        var spec = jdbc.sql("select source, count(*) as n from prompt_entry" + where
+                + " group by source order by n desc, source limit " + TAG_FACET_LIMIT);
+        return (workspaceId == null ? spec : spec.param(workspaceId))
+                .query((rs, row) -> new Facets.SourceCount(rs.getString("source"), rs.getLong("n"))).list();
+    }
+
     /** True when the tsquery has no lexemes (stop words / punctuation only); errors count as empty → substring fallback. */
     boolean tsQueryIsEmpty(String function, String text) {
         String sql = switch (function) {

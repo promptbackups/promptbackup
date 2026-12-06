@@ -186,7 +186,7 @@ public class NoteService {
 
     /** Tag usage counts for the sidebar (notes have no model); count desc then tag, at most 100. */
     public Facets facets(Long workspaceId) {
-        return new Facets(List.of(), repository.tagCounts(workspaceId), null);
+        return new Facets(List.of(), repository.tagCounts(workspaceId), null, List.of());
     }
 
     private Notebook place(Long notebookId, String notebookName, Long workspaceId, String workspaceName) {

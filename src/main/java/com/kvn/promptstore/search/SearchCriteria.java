@@ -10,10 +10,12 @@ import com.kvn.promptstore.support.Text;
 /**
  * Normalised search request (defaults applied, page size clamped to 1..200, tags normalised). {@code starred}: only
  * starred items (prompts; notes have no stars). {@code contains}: only chats that hold every one of these kinds of
- * content (prompts; never null).
+ * content (prompts; never null). {@code source}: only chats saved by this AI tool, its id exactly as saved (prompts;
+ * null: every tool).
  */
 public record SearchCriteria(String q, SearchMode mode, SearchScope scope, SortOrder sort, Long workspaceId, String model,
-        List<String> tags, Instant from, Instant to, int page, int size, boolean starred, Set<ContentKind> contains) {
+        List<String> tags, Instant from, Instant to, int page, int size, boolean starred, Set<ContentKind> contains,
+        String source) {
 
     public static final int DEFAULT_SIZE = 20;
     public static final int MAX_SIZE = 200;
@@ -34,6 +36,7 @@ public record SearchCriteria(String q, SearchMode mode, SearchScope scope, SortO
         scope = scope == null ? SearchScope.ALL : scope;
         sort = sort == null ? SortOrder.AUTO : sort;
         model = model == null || model.isBlank() ? null : model.strip();
+        source = source == null || source.isBlank() ? null : source.strip();
         tags = Text.normalizeTags(tags);
         page = Math.max(0, page);
         size = size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
@@ -41,16 +44,22 @@ public record SearchCriteria(String q, SearchMode mode, SearchScope scope, SortO
                 : Collections.unmodifiableSet(EnumSet.copyOf(contains));
     }
 
+    /** Criteria for every AI tool. */
+    public SearchCriteria(String q, SearchMode mode, SearchScope scope, SortOrder sort, Long workspaceId, String model,
+            List<String> tags, Instant from, Instant to, int page, int size, boolean starred, Set<ContentKind> contains) {
+        this(q, mode, scope, sort, workspaceId, model, tags, from, to, page, size, starred, contains, null);
+    }
+
     /** Criteria without the contents filter. */
     public SearchCriteria(String q, SearchMode mode, SearchScope scope, SortOrder sort, Long workspaceId, String model,
             List<String> tags, Instant from, Instant to, int page, int size, boolean starred) {
-        this(q, mode, scope, sort, workspaceId, model, tags, from, to, page, size, starred, Set.of());
+        this(q, mode, scope, sort, workspaceId, model, tags, from, to, page, size, starred, Set.of(), null);
     }
 
     /** Criteria without the starred filter. */
     public SearchCriteria(String q, SearchMode mode, SearchScope scope, SortOrder sort, Long workspaceId, String model,
             List<String> tags, Instant from, Instant to, int page, int size) {
-        this(q, mode, scope, sort, workspaceId, model, tags, from, to, page, size, false, Set.of());
+        this(q, mode, scope, sort, workspaceId, model, tags, from, to, page, size, false, Set.of(), null);
     }
 
     /** Builds criteria from raw request strings; invalid mode/scope/sort/dates raise a 400. */
@@ -67,6 +76,13 @@ public record SearchCriteria(String q, SearchMode mode, SearchScope scope, SortO
 
     /** The same search, keeping only the chats that hold every kind in {@code kinds}. */
     public SearchCriteria withContains(Set<ContentKind> kinds) {
-        return new SearchCriteria(q, mode, scope, sort, workspaceId, model, tags, from, to, page, size, starred, kinds);
+        return new SearchCriteria(q, mode, scope, sort, workspaceId, model, tags, from, to, page, size, starred, kinds,
+                source);
+    }
+
+    /** The same search, keeping only the chats saved by the AI tool {@code tool} (blank: every tool). */
+    public SearchCriteria withSource(String tool) {
+        return new SearchCriteria(q, mode, scope, sort, workspaceId, model, tags, from, to, page, size, starred, contains,
+                tool);
     }
 }

@@ -97,7 +97,9 @@ public class PromptBackupTools {
             @McpToolParam(required = false, description = "fulltext (default), fuzzy, exact or regex") String mode,
             @McpToolParam(required = false, description = "all (default), prompt or response") String scope,
             @McpToolParam(required = false, description = "Max results, default 10, max 200") Integer limit,
-            @McpToolParam(required = false, description = "true: only answers the user starred") Boolean starred) {
+            @McpToolParam(required = false, description = "true: only answers the user starred") Boolean starred,
+            @McpToolParam(required = false, description = "Only chats saved by this AI tool, its id as in each result's "
+                    + "source, e.g. copilot-mcp") String source) {
         return ToolErrors.plain("searchPrompts", () -> {
             Optional<Long> workspaceId = workspaceFilter(workspace);
             if (workspaceId.isEmpty()) {
@@ -105,9 +107,10 @@ public class PromptBackupTools {
             }
             PageResult<PromptSummary> page = prompts.search(new SearchCriteria(query, SearchMode.from(mode),
                     SearchScope.from(scope), SortOrder.AUTO, workspaceId.get() < 0 ? null : workspaceId.get(), null, null,
-                    null, null, 0, limit(limit), Boolean.TRUE.equals(starred)));
+                    null, null, 0, limit(limit), Boolean.TRUE.equals(starred)).withSource(source));
             return json.writeValueAsString(Map.of("total", page.total(), "items", page.items().stream().map(p -> compact(
                     "id", p.id(), "workspace", p.workspace(), "createdAt", p.createdAt().toString(), "model", p.model(),
+                    "source", p.source(),
                     "prompt", p.promptSnippet() != null ? p.promptSnippet() : p.promptPreview(),
                     "response", p.responseSnippet() != null ? p.responseSnippet() : p.responsePreview(),
                     "tags", p.tags(), "starred", p.starredAt() != null ? Boolean.TRUE : null)).toList()));

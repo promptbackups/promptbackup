@@ -242,6 +242,21 @@ class McpServerTest extends ApiTestSupport {
     }
 
     @Test
+    void searchCanKeepToTheChatsOfOneAiTool() {
+        call("backup_prompt", Map.of("workspace", "w", "prompt", "kafka retry", "response", "Use a DLT.", "source",
+                "copilot-mcp"));
+        call("backup_prompt", Map.of("workspace", "w", "prompt", "kafka partitions", "response", "More consumers.",
+                "source", "claude-code-mcp"));
+
+        String copilot = call("search_prompts", Map.of("query", "kafka", "source", "copilot-mcp"));
+        assertThat(JsonPath.<Integer>read(copilot, "$.total")).isEqualTo(1);
+        assertThat(JsonPath.<String>read(copilot, "$.items[0].prompt")).contains("retry");
+        // each result says which AI tool saved it
+        assertThat(JsonPath.<String>read(copilot, "$.items[0].source")).isEqualTo("copilot-mcp");
+        assertThat(JsonPath.<Integer>read(call("search_prompts", Map.of("query", "kafka")), "$.total")).isEqualTo(2);
+    }
+
+    @Test
     void starringAnAnswerThatDoesNotExistIsAToolError() {
         McpSchema.CallToolResult result = client.callTool(
                 McpSchema.CallToolRequest.builder("star_prompt").arguments(Map.of("id", 999)).build());

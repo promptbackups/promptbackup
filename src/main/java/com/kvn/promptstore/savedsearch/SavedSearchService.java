@@ -116,6 +116,12 @@ public class SavedSearchService {
         if (model != null && model.length() > PromptService.MAX_MODEL) {
             throw new BadRequestException("The model is too long: use at most " + PromptService.MAX_MODEL + " characters");
         }
+        // the AI tool, as the chats' source: no chat is saved with a longer one
+        String source = notes || r.source() == null || r.source().isBlank() ? null : r.source().strip();
+        if (source != null && source.length() > PromptService.MAX_SOURCE) {
+            throw new BadRequestException("The AI tool is too long: use at most " + PromptService.MAX_SOURCE
+                    + " characters");
+        }
         LocalDate from = day(r.from());
         LocalDate to = day(r.to());
         if (from != null && to != null && from.isAfter(to)) {
@@ -141,7 +147,7 @@ public class SavedSearchService {
         // notes hold no code library, stored media or highlights of their own to look for
         List<String> contains = notes ? List.of() : ContentKind.ids(ContentKind.parse(r.contains()));
         return new SavedSearchValues(name, view, workspaceId, notebookId, q, mode, scope, sort, model,
-                Text.normalizeTags(r.tags()), from, to, !notes && Boolean.TRUE.equals(r.starred()), contains);
+                Text.normalizeTags(r.tags()), from, to, !notes && Boolean.TRUE.equals(r.starred()), contains, source);
     }
 
     private static String view(String value) {

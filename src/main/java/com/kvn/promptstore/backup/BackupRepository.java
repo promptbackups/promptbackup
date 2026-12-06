@@ -152,13 +152,14 @@ class BackupRepository {
     List<SavedSearchRow> savedSearches() {
         return jdbc.sql("""
                 select id, name, target, workspace_id, notebook_id, q, mode, scope, sort, model, tags, date_from, date_to,
-                       starred, content_kinds, created_at
+                       starred, content_kinds, source, created_at
                 from saved_search order by id""")
                 .query((rs, n) -> new SavedSearchRow(rs.getLong("id"), rs.getString("name"), rs.getString("target"),
                         rs.getObject("workspace_id", Long.class), rs.getObject("notebook_id", Long.class),
                         rs.getString("q"), rs.getString("mode"), rs.getString("scope"), rs.getString("sort"),
                         rs.getString("model"), strings(rs, "tags"), day(rs, "date_from"), day(rs, "date_to"),
-                        rs.getBoolean("starred"), strings(rs, "content_kinds"), instant(rs, "created_at")))
+                        rs.getBoolean("starred"), strings(rs, "content_kinds"), rs.getString("source"),
+                        instant(rs, "created_at")))
                 .list();
     }
 

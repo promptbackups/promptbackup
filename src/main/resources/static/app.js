@@ -555,7 +555,7 @@ function promptItem(item, renderMarkdown) {
         <header class="item-head">
             <div class="brand">PromptBackup</div>
             <h1>${escapeHtml(item.workspace)} <span class="id">· Prompt #${escapeHtml(item.id)}</span></h1>
-            <div class="meta">${printMeta(formatDate(item.createdAt), item.model, item.source)}</div>
+            <div class="meta">${printMeta(formatDate(item.createdAt), item.model, toolName(item.source))}</div>
             ${item.tags?.length ? `<div class="tags">${printChips(item.tags)}</div>` : ''}
         </header>
         <section><h2>Prompt</h2><pre class="prompt">${escapeHtml(item.prompt)}</pre></section>
@@ -567,7 +567,7 @@ function noteItem(item, renderMarkdown) {
         <header class="item-head">
             <div class="brand">PromptBackup · ${escapeHtml(item.workspace)} › ${escapeHtml(item.notebook)}</div>
             <h1>${escapeHtml(item.title)} <span class="id">· Note #${escapeHtml(item.id)}</span></h1>
-            <div class="meta">${printMeta(`updated ${formatDate(item.updatedAt)}`, item.model, item.source)}</div>
+            <div class="meta">${printMeta(`updated ${formatDate(item.updatedAt)}`, item.model, toolName(item.source))}</div>
             ${item.tags?.length ? `<div class="tags">${printChips(item.tags)}</div>` : ''}
         </header>
         <section><div class="md">${renderMarkdown(item.content ?? '')}</div></section>
@@ -764,6 +764,7 @@ const state = {
     notebooks: [],          // notes view: notebooks of the selected workspace
     q: '', mode: 'fulltext', scope: 'all', sort: 'auto',
     model: '', tags: [], from: '', to: '',
+    source: '',             // prompts view: only chats saved by this AI tool (its id, as the facets list it)
     starred: false,         // prompts view: only starred answers
     contains: [],           // prompts view: only chats holding all of these (CONTENT_KINDS, in that order)
     page: 0,
@@ -786,7 +787,8 @@ const el = typeof document === 'undefined' ? {} : {
     savedSection: $('#saved-section'), savedList: $('#saved-list'), saveSearch: $('#save-search'),
     addWorkspace: $('#add-workspace'), addNote: $('#add-note'),
     templatesList: $('#templates-list'), templatesHint: $('#templates-hint'), addTemplate: $('#add-template'),
-    model: $('#model-filter'), modelLabel: $('#model-label'), tagFilter: $('#tag-filter'), tagsLabel: $('#tags-label'),
+    model: $('#model-filter'), modelLabel: $('#model-label'), source: $('#source-filter'),
+    sourceLabel: $('#source-label'), tagFilter: $('#tag-filter'), tagsLabel: $('#tags-label'),
     languageFilter: $('#language-filter'), languageLabel: $('#language-label'),
     from: $('#from-filter'), to: $('#to-filter'), clear: $('#clear-filters'), filters: $('#filters-section'),
     calendar: $('#calendar'), calMonth: $('#cal-month'), calPrev: $('#cal-prev'), calNext: $('#cal-next'),
@@ -904,6 +906,7 @@ function readUrl() {
     state.to = p.get('to') ?? '';
     state.starred = p.get('starred') === '1';
     state.contains = state.view === 'prompts' ? parseContains(p.get('contains')) : [];
+    state.source = state.view === 'prompts' ? (p.get('source') ?? '') : '';
     state.page = Math.max(0, Number(p.get('page') ?? 1) - 1) || 0;
 }
 
@@ -927,6 +930,7 @@ function writeUrl() {
     if (!marked && state.to) p.set('to', state.to);
     if (state.starred && state.view !== 'notes' && !marked) p.set('starred', '1');
     if (state.view === 'prompts' && state.contains.length) p.set('contains', state.contains.join(','));
+    if (state.view === 'prompts' && state.source) p.set('source', state.source);
     if (state.page > 0) p.set('page', state.page + 1);
     const qs = p.toString();
     history.replaceState(null, '', qs ? `?${qs}` : location.pathname);
@@ -948,6 +952,7 @@ function syncControls() {
     el.mode.hidden = code || marked;
     el.scope.hidden = el.sort.hidden = notes || code || marked;
     el.model.hidden = el.modelLabel.hidden = notes || code;
+    el.source.hidden = el.sourceLabel.hidden = notes || code; // chats only, like the model
     el.tagFilter.hidden = el.tagsLabel.hidden = code;
     el.languageFilter.hidden = el.languageLabel.hidden = !code;
     el.starred.checked = state.starred;
@@ -1004,6 +1009,7 @@ async function runSearch({ keepSelection = false } = {}) {
     } else if (state.view === 'prompts') {
         params.scope = state.scope;
         params.model = state.model;
+        params.source = state.source;
         params.starred = state.starred || undefined;
         params.contains = state.contains;
     } else if (state.notebookId) {
@@ -1420,7 +1426,7 @@ function searchKey(s) {
     return JSON.stringify([notes ? 'notes' : 'prompts', s.workspaceId ?? null, notes ? (s.notebookId ?? null) : null,
         s.q ?? '', s.mode || 'fulltext', notes ? 'all' : (s.scope || 'all'), s.sort || 'auto',
         notes ? '' : (s.model || ''), [...(s.tags ?? [])].sort(), s.from || '', s.to || '', !notes && !!s.starred,
-        notes ? [] : CONTENT_KINDS.filter(kind => (s.contains ?? []).includes(kind))]);
+        notes ? [] : CONTENT_KINDS.filter(kind => (s.contains ?? []).includes(kind)), notes ? '' : (s.source || '')]);
 }
 
 /** The search a saved search stands for, on its first page. */
@@ -1429,8 +1435,9 @@ function savedSearchState(s) {
     return {
         view: notes ? 'notes' : 'prompts', workspaceId: s.workspaceId ?? null,
         notebookId: notes ? (s.notebookId ?? null) : null, q: s.q ?? '', mode: s.mode || 'fulltext',
-        scope: s.scope || 'all', sort: s.sort || 'auto', model: notes ? '' : (s.model ?? ''), tags: [...(s.tags ?? [])],
-        from: s.from ?? '', to: s.to ?? '', starred: !notes && !!s.starred,
+        scope: s.scope || 'all', sort: s.sort || 'auto', model: notes ? '' : (s.model ?? ''),
+        source: notes ? '' : (s.source ?? ''), tags: [...(s.tags ?? [])], from: s.from ?? '', to: s.to ?? '',
+        starred: !notes && !!s.starred,
         contains: notes ? [] : CONTENT_KINDS.filter(kind => (s.contains ?? []).includes(kind)), page: 0,
     };
 }
@@ -1441,7 +1448,8 @@ function searchRequest(s, name) {
     return {
         name, view: notes ? 'notes' : 'prompts', workspaceId: s.workspaceId ?? null,
         notebookId: notes ? (s.notebookId ?? null) : null, q: s.q, mode: s.mode, scope: s.scope, sort: s.sort,
-        model: notes ? null : (s.model || null), tags: [...s.tags], from: s.from || null, to: s.to || null,
+        model: notes ? null : (s.model || null), source: notes ? null : (s.source || null), tags: [...s.tags],
+        from: s.from || null, to: s.to || null,
         starred: !notes && !!s.starred, contains: notes ? [] : [...(s.contains ?? [])],
     };
 }
@@ -1464,6 +1472,7 @@ function defaultSearchName(s, workspace = '', notebook = '') {
         if (!notes && s.contains?.length) {
             parts.push(`${parts.length ? 'with' : 'With'} ${s.contains.map(k => CONTENT_WORDS[k]).join(' + ')}`);
         }
+        if (!notes && s.source) parts.push(`${parts.length ? 'from' : 'From'} ${toolName(s.source)}`);
         if (!notes && s.model) parts.push(s.model);
         if (s.tags.length) parts.push(`tagged ${s.tags.join(' + ')}`);
         const dates = dateRangeText(s.from, s.to);
@@ -1490,6 +1499,7 @@ function describeSearch(s) {
     const extras = [];
     if (!notes && s.starred) extras.push('starred only');
     if (!notes && s.contains?.length) extras.push(`containing ${s.contains.map(k => CONTENT_WORDS[k]).join(' + ')}`);
+    if (!notes && s.source) extras.push(`from ${toolName(s.source)}`);
     if (!notes && s.model) extras.push(`model ${s.model}`);
     if (s.tags?.length) extras.push(`tags ${s.tags.join(' + ')}`);
     const dates = dateRangeText(s.from, s.to);
@@ -1884,6 +1894,59 @@ async function deleteTemplate(t) {
     }
 }
 
+// ---------------------------------------------------------------- AI tools
+
+/** Ids that PromptBackup's own connections and imports save as a chat's AI tool (its source), by their names. */
+const TOOL_NAMES = {
+    'copilot-mcp': 'GitHub Copilot', 'manual-ui': 'Added by hand', manual: 'Unnamed tool', mcp: 'Unnamed AI tool (MCP)',
+};
+/** How an id ends says how the chat or note came in. */
+const TOOL_ENDINGS = [['-export', ' (imported)'], ['-import', ' (imported)'], ['-web', ' (web)'],
+    ['-selection', ' (selection)'], ['-mcp', '']];
+/** Words of tool ids, written the way their makers write them. */
+const TOOL_WORDS = {
+    ai: 'AI', api: 'API', chatgpt: 'ChatGPT', cli: 'CLI', deepseek: 'DeepSeek', github: 'GitHub', gpt: 'GPT',
+    ide: 'IDE', jetbrains: 'JetBrains', llm: 'LLM', mcp: 'MCP', openai: 'OpenAI', vscode: 'VS Code',
+};
+
+/**
+ * The AI tool a chat or note came from (its source), by the name people know it: claude-code-mcp is "Claude Code",
+ * chatgpt-export "ChatGPT (imported)". An id PromptBackup doesn't know is tidied up into words.
+ */
+function toolName(source) {
+    const id = String(source ?? '').trim();
+    if (!id) return '';
+    const known = TOOL_NAMES[id.toLowerCase()];
+    if (known) return known;
+    const [suffix, ending] = TOOL_ENDINGS.find(([end]) => id.length > end.length && id.toLowerCase().endsWith(end))
+        ?? ['', ''];
+    const words = id.slice(0, id.length - suffix.length).split(/[-_\s]+/).filter(Boolean);
+    return words.map(word => TOOL_WORDS[word.toLowerCase()] ?? word.charAt(0).toUpperCase() + word.slice(1))
+        .join(' ') + ending;
+}
+
+/**
+ * Each id's tool name, the ids in order (most chats first). When two ids have one name, the first keeps the name and
+ * the later ones say their id, so the names stay apart even where they are cut short.
+ */
+function toolNames(ids) {
+    const names = ids.map(toolName);
+    return names.map((name, i) => (names.indexOf(name) < i ? `${name} (${ids[i]})` : name));
+}
+
+/**
+ * The AI tool filter's choices: every tool with its chats ({source, count}, most first, as the server lists them),
+ * and the picked one even when it has none here (another workspace), so the pick still shows.
+ */
+function toolChoices(sources, picked) {
+    const list = [...(sources ?? [])];
+    if (picked && !list.some(s => s.source === picked)) list.push({ source: picked, count: null });
+    const names = toolNames(list.map(s => s.source));
+    return list.map((s, i) => ({
+        value: s.source, label: s.count == null ? names[i] : `${names[i]} · ${s.count.toLocaleString('en-US')}`,
+    }));
+}
+
 // ---------------------------------------------------------------- filters
 
 /**
@@ -1905,6 +1968,9 @@ function renderContains() {
 
 function renderFacets() {
     renderContains();
+    el.source.replaceChildren(new Option('Any', ''), ...toolChoices(state.facets.sources, state.source)
+        .map(choice => new Option(choice.label, choice.value)));
+    el.source.value = state.source;
     const models = state.facets.models ?? [];
     el.model.replaceChildren(new Option('Any', ''), ...models.map(m => new Option(m, m)));
     if (state.model && !models.includes(state.model)) el.model.append(new Option(state.model, state.model));
@@ -2021,7 +2087,8 @@ async function refreshCalendar(month) {
     el.calendar.hidden = state.view !== 'prompts';
     if (el.calendar.hidden) return;
     const params = { q: state.q, mode: state.mode, scope: state.scope, workspaceId: state.workspaceId,
-        model: state.model, tags: state.tags, starred: state.starred || undefined, contains: state.contains };
+        model: state.model, source: state.source, tags: state.tags, starred: state.starred || undefined,
+        contains: state.contains };
     const key = JSON.stringify(params);
     const newSearch = key !== cal.key;
     const dated = (state.from || state.to).slice(0, 7);
@@ -2059,7 +2126,7 @@ function renderCalendar() {
     cal.focus = [cal.focus, state.from, state.to, today, data?.days?.[0]?.date, `${month}-01`]
         .find(d => Boolean(d) && d.startsWith(`${month}-`));
     const picked = d => Boolean(state.from || state.to) && (!state.from || d >= state.from) && (!state.to || d <= state.to);
-    const filtered = Boolean(state.q.trim() || state.model || state.tags.length || state.starred
+    const filtered = Boolean(state.q.trim() || state.model || state.source || state.tags.length || state.starred
         || state.contains.length);
 
     el.calMonth.textContent = monthTitle(month, LOCALE);
@@ -2147,7 +2214,7 @@ function hasFilters() {
     if (state.view === 'code') return Boolean(state.q || state.language || state.from || state.to || state.starred);
     if (state.view === 'highlights' || state.view === 'trash') return Boolean(state.q);
     return state.q || state.model || state.tags.length || state.from || state.to
-        || (state.view === 'prompts' && (state.starred || state.contains.length));
+        || (state.view === 'prompts' && (state.starred || state.contains.length || state.source));
 }
 
 function renderResults() {
@@ -2210,7 +2277,7 @@ function emptyState() {
             <div class="suggestions">${suggestion('New note', 'add')}</div></div>`;
     }
     if (state.view === 'prompts' && state.starred && !state.q && !state.model && !state.tags.length && !state.from
-        && !state.to && !state.contains.length) {
+        && !state.to && !state.contains.length && !state.source) {
         return `<div class="empty-state"><h3>No starred answers${state.workspaceId ? ' in this workspace' : ''} yet</h3>
             <p>Click the star on an answer, or press <kbd>S</kbd> while it's open, to keep it here, one click away.</p>
             ${state.workspaceId ? `<div class="suggestions">${suggestion('Starred answers from every workspace', 'all')}</div>`
@@ -2220,7 +2287,7 @@ function emptyState() {
     if (state.mode !== 'fuzzy' && state.q) tips.push(suggestion('Try fuzzy search (tolerates typos)', 'fuzzy'));
     if (state.view === 'prompts' && state.scope !== 'all') tips.push(suggestion('Search prompt + response', 'scope'));
     if (state.model || state.tags.length || state.from || state.to
-        || (state.view === 'prompts' && (state.starred || state.contains.length))) {
+        || (state.view === 'prompts' && (state.starred || state.contains.length || state.source))) {
         tips.push(suggestion('Clear filters', 'clear'));
     }
     if (state.workspaceId) tips.push(suggestion('Search everywhere', 'all'));
@@ -2235,7 +2302,8 @@ function onSuggestion(action) {
     if (action === 'scope') state.scope = 'all';
     if (action === 'any-language') state.language = '';
     if (action === 'clear') {
-        Object.assign(state, { model: '', tags: [], from: '', to: '', starred: false, contains: [], language: '' });
+        Object.assign(state, { model: '', source: '', tags: [], from: '', to: '', starred: false, contains: [],
+            language: '' });
         renderSidebar();
     }
     if (action === 'all') {
@@ -2267,7 +2335,7 @@ function promptCard(p) {
         <div class="card-head">
             ${starButton(p.id, p.starredAt != null)}
             <span class="card-ws">${escapeHtml(p.workspace)}</span>
-            <span class="card-meta">${meta(formatDate(p.createdAt), p.model, p.source)}</span>
+            <span class="card-meta">${meta(formatDate(p.createdAt), p.model, toolName(p.source))}</span>
             <span class="card-tags">${chips(p.tags)}</span>
             <span class="card-actions">
                 <button type="button" class="text-btn" data-act="open">Open</button>
@@ -2309,7 +2377,7 @@ function noteCard(n) {
         <input type="checkbox" class="sel" aria-label="Select note ${n.id}" ${state.selected.has(n.id) ? 'checked' : ''}>
         <div class="card-head">
             <span class="card-ws">${escapeHtml(n.workspace)} › ${escapeHtml(n.notebook)}</span>
-            <span class="card-meta">${meta(formatDate(n.updatedAt), n.source)}</span>
+            <span class="card-meta">${meta(formatDate(n.updatedAt), toolName(n.source))}</span>
             <span class="card-tags">${chips(n.tags)}</span>
             <span class="card-actions">
                 <button type="button" class="text-btn" data-act="open">Open</button>
@@ -3493,7 +3561,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
     const body = fragment(`
         <div class="detail-meta">
             <span class="card-ws">${escapeHtml(entry.workspace)}</span>
-            <span class="card-meta">${meta(formatDate(entry.createdAt), entry.model, entry.source,
+            <span class="card-meta">${meta(formatDate(entry.createdAt), entry.model, toolName(entry.source),
                 entry.updatedAt !== entry.createdAt ? `edited ${formatDate(entry.updatedAt)}` : '')}</span>
             <span class="card-tags">${chips(entry.tags)}</span>
         </div>
@@ -4322,7 +4390,7 @@ async function openCompare({ ids, anchor = null, choices = [], back = null }) {
                     [entry.model, formatDate(entry.createdAt)].filter(Boolean).join(', ')}`)}">
                     <header class="compare-head">
                         <div class="compare-who">${escapeHtml(entry.model || 'Model not saved')}${entry.source
-                            ? ` <span class="muted">· ${escapeHtml(entry.source)}</span>` : ''}${entry.id === anchor
+                            ? ` <span class="muted">· ${escapeHtml(toolName(entry.source))}</span>` : ''}${entry.id === anchor
                             ? ' <span class="compare-this">This chat</span>' : ''}</div>
                         <div class="card-meta">${meta(formatDate(entry.createdAt), entry.workspace)}<span class="compare-words"></span></div>
                         <div class="compare-actions"></div>
@@ -4342,7 +4410,7 @@ async function openCompare({ ids, anchor = null, choices = [], back = null }) {
         for (const choice of choices) {
             const option = document.createElement('option');
             option.value = choice.id;
-            option.textContent = [formatDate(choice.createdAt), choice.model, choice.source, choice.workspace]
+            option.textContent = [formatDate(choice.createdAt), choice.model, toolName(choice.source), choice.workspace]
                 .filter(Boolean).join(' · ');
             option.selected = choice.id === other.id;
             pick.append(option);
@@ -4571,7 +4639,7 @@ function trashCard(item) {
     card.innerHTML = `
         <div class="card-head">
             <span class="card-ws">${escapeHtml(item.workspace)}</span>
-            <span class="card-meta">${meta(`saved ${formatDate(item.createdAt)}`, item.model, item.source)}</span>
+            <span class="card-meta">${meta(`saved ${formatDate(item.createdAt)}`, item.model, toolName(item.source))}</span>
             <span class="card-actions">
                 <button type="button" class="btn btn-outline btn-sm" data-act="restore"
                     aria-describedby="trash-q-${item.id}">Restore</button>
@@ -4639,7 +4707,7 @@ async function openNote(id) {
     const body = fragment(`
         <div class="detail-meta">
             <span class="card-ws">${escapeHtml(note.workspace)} › ${escapeHtml(note.notebook)}</span>
-            <span class="card-meta">${meta(`updated ${formatDate(note.updatedAt)}`, note.model, note.source)}</span>
+            <span class="card-meta">${meta(`updated ${formatDate(note.updatedAt)}`, note.model, toolName(note.source))}</span>
             <span class="card-tags">${chips(note.tags)}</span>
         </div>
         <div class="response-full md"></div>
@@ -4864,7 +4932,8 @@ function openNewNotebookForm(ws) {
             const nb = await api.createNotebook({ workspaceId: ws.id, name: name.value });
             toast(`Notebook "${nb.name}" created in ${ws.name}`);
             closeModal();
-            Object.assign(state, { view: 'notes', workspaceId: ws.id, notebookId: nb.id, page: 0, tags: [], model: '' });
+            Object.assign(state, { view: 'notes', workspaceId: ws.id, notebookId: nb.id, page: 0, tags: [], model: '',
+                source: '' });
             syncControls();
             await refreshAll();
         } catch (e) {
@@ -5536,7 +5605,7 @@ function bind() {
         search();
     }, 300));
     for (const [control, key] of [[el.mode, 'mode'], [el.scope, 'scope'], [el.sort, 'sort'], [el.model, 'model'],
-        [el.from, 'from'], [el.to, 'to']]) {
+        [el.source, 'source'], [el.from, 'from'], [el.to, 'to']]) {
         control.addEventListener('change', () => {
             state[key] = control.value;
             if ((key === 'from' || key === 'to') && control.value) cal.goto = control.value.slice(0, 7);
@@ -5557,7 +5626,8 @@ function bind() {
     el.calPrev.addEventListener('click', () => jumpCalendar(cal.data?.previous));
     el.calNext.addEventListener('click', () => jumpCalendar(cal.data?.next));
     el.clear.addEventListener('click', () => {
-        Object.assign(state, { model: '', tags: [], from: '', to: '', starred: false, contains: [], language: '' });
+        Object.assign(state, { model: '', source: '', tags: [], from: '', to: '', starred: false, contains: [],
+            language: '' });
         syncControls();
         renderFacets();
         renderSidebar();
@@ -5817,8 +5887,15 @@ function recapSearch(recap, pick) {
     if (pick.from) return { ...search, from: pick.from, to: pick.to };
     if (pick.workspaceId) return { ...search, ...wholeYear, workspaceId: pick.workspaceId };
     if (pick.model) return { ...search, ...wholeYear, model: pick.model };
+    if (pick.source) return { ...search, ...wholeYear, source: pick.source };
     if (pick.tag) return { ...search, ...wholeYear, tags: [pick.tag] };
     return { ...search, ...wholeYear, starred: true };
+}
+
+/** The year's AI tools by their names ({name, count, source}: the name to show, the id to search by). */
+function recapTools(tools) {
+    const names = toolNames(tools.map(tool => tool.name));
+    return tools.map((tool, i) => ({ name: names[i], count: tool.count, source: tool.name }));
 }
 
 function andList(items) {
@@ -5852,7 +5929,7 @@ function recapSummary(recap) {
     if (hour >= 0) {
         lines.push(`Most chats around ${hourText(hour)}, and on ${RECAP_WEEKDAYS[recapPeak(recap.weekdays)]}s`);
     }
-    if (recap.tools.length) lines.push(`AI tools: ${recapCounts(recap.tools)}`);
+    if (recap.tools.length) lines.push(`AI tools: ${recapCounts(recapTools(recap.tools))}`);
     if (recap.models.length) {
         const more = recap.modelCount - recap.models.length;
         lines.push(`Models: ${recapCounts(recap.models)}${more > 0 ? `, and ${more} more` : ''}`);
@@ -6030,8 +6107,8 @@ function recapMore(more) {
 }
 
 function recapLists(recap) {
-    const sections = [`<section><h3 class="recap-h">AI tools</h3>${recapRanks(recap.tools,
-        { label: 'Chats per AI tool' })}</section>`];
+    const sections = [`<section><h3 class="recap-h">AI tools</h3>${recapRanks(recapTools(recap.tools),
+        { label: 'Chats per AI tool: pick one to see its chats', pick: t => ({ source: t.source }) })}</section>`];
     if (recap.models.length) {
         sections.push(`<section><h3 class="recap-h">Models</h3>${recapRanks(recap.models,
             { label: 'Chats per model: pick one to see its chats', pick: m => ({ model: m.name }) })}`
@@ -6180,6 +6257,7 @@ export { askedLine, backupTotal, buildPrintDocument, calendarDayLabel, calendarT
     nothingBackedUpHtml, pickDates, plural, promptPreviewHtml, relatedItemHtml, restoreLineEndings,
     restoredMessage, savedSearchState,
     searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,
-    sidebarTarget, snippetHtml, templateFields, threadNav, toggleContains, tokenEstimate, trashStats,
+    sidebarTarget, snippetHtml, templateFields, threadNav, toggleContains, tokenEstimate, toolChoices, toolName,
+    trashStats,
     deleteAllPlan, inChunks, mergeResults, selectAllLine, selectionKey,
     barShare, daysSoFar, hourText, recapChange, recapPeak, recapSearch, recapSummary, recapYear };

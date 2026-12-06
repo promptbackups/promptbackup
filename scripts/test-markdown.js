@@ -246,7 +246,8 @@ test('export: one exchange — escaped header, verbatim prompt, rendered respons
     assert.ok(html.includes('<title>PromptBackup – prompt-store – Prompt #12</title>'));
     assert.ok(html.includes('How do I &lt;retry&gt;?\r\n\tsecond line'), 'prompt kept verbatim and escaped');
     assert.ok(html.includes('<div class="md-rendered">## Use a **DLT**</div>'), 'response through the markdown renderer');
-    assert.ok(html.includes('gpt-5.1') && html.includes('copilot-mcp') && html.includes('kafka'));
+    assert.ok(html.includes('gpt-5.1') && html.includes('kafka'));
+    assert.ok(html.includes('GitHub Copilot') && !html.includes('copilot-mcp'), 'the AI tool by its name');
 });
 
 test('export: hostile metadata is escaped and the document has no scripts', () => {
@@ -368,7 +369,7 @@ test('thread: an answer on its own gets no thread bar', () => {
 
 // ---------------------------------------------------------------- saved searches
 const SEARCH = { view: 'prompts', workspaceId: null, notebookId: null, q: '', mode: 'fulltext', scope: 'all',
-    sort: 'auto', model: '', tags: [], from: '', to: '', starred: false, contains: [], page: 0 };
+    sort: 'auto', model: '', source: '', tags: [], from: '', to: '', starred: false, contains: [], page: 0 };
 
 test('saved search: the key ignores the page and the order tags were picked in', () => {
     const search = { ...SEARCH, workspaceId: 3, q: 'kafka', tags: ['retry', 'kafka'], starred: true, page: 4 };
@@ -381,13 +382,16 @@ test('saved search: the key ignores the page and the order tags were picked in',
     assert.equal(render.searchKey(inside), render.searchKey({ ...search, contains: ['code', 'image'] }));
     assert.notEqual(render.searchKey(inside), render.searchKey(search));
     assert.equal(render.searchKey(search), render.searchKey({ ...search, contains: undefined }));
+    // the AI tool is part of the search; one saved before the filter existed is for every tool
+    assert.notEqual(render.searchKey(search), render.searchKey({ ...search, source: 'copilot-mcp' }));
+    assert.equal(render.searchKey(search), render.searchKey({ ...search, source: undefined }));
 });
 
 test('saved search: a notes search ignores what only answers have, an answers search the notebook', () => {
     const notes = { ...SEARCH, view: 'notes', workspaceId: 3, notebookId: 8, q: 'dlt', scope: 'response', model: 'gpt',
-        starred: true, contains: ['code'] };
-    assert.equal(render.searchKey(notes), render.searchKey({ ...notes, scope: 'all', model: '', starred: false,
-        contains: [] }));
+        source: 'copilot-mcp', starred: true, contains: ['code'] };
+    assert.equal(render.searchKey(notes), render.searchKey({ ...notes, scope: 'all', model: '', source: '',
+        starred: false, contains: [] }));
     assert.notEqual(render.searchKey(notes), render.searchKey({ ...notes, notebookId: 9 }));
     assert.notEqual(render.searchKey(notes), render.searchKey({ ...notes, view: 'prompts' }));
     const answers = { ...notes, view: 'prompts' };
@@ -396,23 +400,28 @@ test('saved search: a notes search ignores what only answers have, an answers se
 
 test('saved search: what is saved, applied again, is the same search on page one', () => {
     const search = { ...SEARCH, workspaceId: 3, notebookId: 5, q: 'kafka retry ', mode: 'fuzzy', scope: 'response',
-        sort: 'newest', model: 'gpt-5.1', tags: ['kafka'], from: '2026-11-01', starred: true, contains: ['image'],
-        page: 2 };
+        sort: 'newest', model: 'gpt-5.1', source: 'copilot-mcp', tags: ['kafka'], from: '2026-11-01', starred: true,
+        contains: ['image'], page: 2 };
     const request = render.searchRequest(search, 'Kafka');
     assert.deepEqual(request, { name: 'Kafka', view: 'prompts', workspaceId: 3, notebookId: null, q: 'kafka retry ',
-        mode: 'fuzzy', scope: 'response', sort: 'newest', model: 'gpt-5.1', tags: ['kafka'], from: '2026-11-01',
-        to: null, starred: true, contains: ['image'] });
+        mode: 'fuzzy', scope: 'response', sort: 'newest', model: 'gpt-5.1', source: 'copilot-mcp', tags: ['kafka'],
+        from: '2026-11-01', to: null, starred: true, contains: ['image'] });
     const saved = { id: 1, ...request, workspace: 'alpha', notebook: null, createdAt: '2026-12-03T07:00:00Z' };
     const applied = render.savedSearchState(saved);
     assert.equal(applied.page, 0);
     assert.equal(render.searchKey(applied), render.searchKey(search));
     assert.deepEqual(render.savedSearchState({ ...saved, view: 'notes', notebookId: 8, model: null, to: null }),
         { view: 'notes', workspaceId: 3, notebookId: 8, q: 'kafka retry ', mode: 'fuzzy', scope: 'response',
-            sort: 'newest', model: '', tags: ['kafka'], from: '2026-11-01', to: '', starred: false, contains: [],
-            page: 0 });
+            sort: 'newest', model: '', source: '', tags: ['kafka'], from: '2026-11-01', to: '', starred: false,
+            contains: [], page: 0 });
     // a saved search from before "Contains" existed, or a notes search, contains nothing in particular
     assert.deepEqual(render.savedSearchState({ ...saved, contains: undefined }).contains, []);
     assert.deepEqual(render.searchRequest({ ...search, view: 'notes' }, 'n').contains, []);
+    // one from before the AI tool filter, or a notes search, is for every tool
+    assert.equal(render.savedSearchState({ ...saved, source: undefined }).source, '');
+    assert.equal(render.savedSearchState({ ...saved, source: null }).source, '');
+    assert.equal(render.searchRequest({ ...search, view: 'notes' }, 'n').source, null);
+    assert.equal(render.searchRequest({ ...search, source: '' }, 'n').source, null);
 });
 
 test('saved search: the suggested name is the search text, else what the filters pick', () => {
@@ -430,6 +439,11 @@ test('saved search: the suggested name is the search text, else what the filters
     assert.equal(render.defaultSearchName({ ...SEARCH, contains: ['code', 'image'] }), 'With code + images');
     assert.equal(render.defaultSearchName({ ...SEARCH, starred: true, contains: ['video'], workspaceId: 3 }, 'alpha'),
         'Starred, with video in alpha');
+    // the AI tool by its name
+    assert.equal(render.defaultSearchName({ ...SEARCH, source: 'copilot-mcp' }), 'From GitHub Copilot');
+    assert.equal(render.defaultSearchName({ ...SEARCH, starred: true, source: 'claude-code-mcp', model: 'gpt-5.1' }),
+        'Starred, from Claude Code, gpt-5.1');
+    assert.equal(render.defaultSearchName({ ...SEARCH, view: 'notes', source: 'copilot-mcp' }), 'Notes in notes');
     assert.equal(render.defaultSearchName({ ...SEARCH, view: 'notes', q: 'dlt', workspaceId: 3, notebookId: 8 }, 'alpha',
         'Kafka'), 'dlt in alpha › Kafka');
     assert.equal(render.defaultSearchName({ ...SEARCH, view: 'notes', q: 'dlt', workspaceId: 3 }, 'alpha'),
@@ -444,13 +458,65 @@ test('saved search: the description says in plain words what it finds', () => {
     assert.equal(render.describeSearch({ ...SEARCH, q: 'kafka retry', workspace: 'prompt-store' }),
         'Answers matching “kafka retry” in prompt-store');
     assert.equal(render.describeSearch({ ...SEARCH, mode: 'fuzzy', scope: 'response', sort: 'newest', model: 'gpt-5.1',
-        tags: ['kafka', 'retry'], from: '2026-11-01', to: '2026-11-30', starred: true, contains: ['code', 'highlight'] }),
-        'Answers in every workspace: starred only, containing code + highlights, model gpt-5.1, tags kafka + retry, '
-        + '2026-11-01 to 2026-11-30, fuzzy, response only, newest first');
+        source: 'copilot-mcp', tags: ['kafka', 'retry'], from: '2026-11-01', to: '2026-11-30', starred: true,
+        contains: ['code', 'highlight'] }),
+        'Answers in every workspace: starred only, containing code + highlights, from GitHub Copilot, model gpt-5.1, '
+        + 'tags kafka + retry, 2026-11-01 to 2026-11-30, fuzzy, response only, newest first');
     assert.equal(render.describeSearch({ ...SEARCH, view: 'notes', q: 'dlt', workspace: 'alpha', notebook: 'Kafka',
-        mode: 'regex', scope: 'response', model: 'x', starred: true }), 'Notes matching “dlt” in alpha › Kafka: regular expression');
+        mode: 'regex', scope: 'response', model: 'x', source: 'copilot-mcp', starred: true }),
+        'Notes matching “dlt” in alpha › Kafka: regular expression');
     assert.equal(render.describeSearch({ ...SEARCH, view: 'notes', from: '2026-11-01' }),
         'Notes in every workspace: from 2026-11-01');
+});
+
+// ---------------------------------------------------------------- AI tools
+test('AI tool: each tool goes by the name people know it by', () => {
+    const { toolName } = render;
+    assert.equal(toolName('claude-code-mcp'), 'Claude Code');
+    assert.equal(toolName('copilot-mcp'), 'GitHub Copilot');
+    assert.equal(toolName('chatgpt-export'), 'ChatGPT (imported)');
+    assert.equal(toolName('claude-export'), 'Claude (imported)');
+    assert.equal(toolName('gemini-web'), 'Gemini (web)'); // notes from the browser extension
+    assert.equal(toolName('perplexity-selection'), 'Perplexity (selection)');
+    assert.equal(toolName('manual-ui'), 'Added by hand');
+    assert.equal(toolName('manual'), 'Unnamed tool');
+    assert.equal(toolName('mcp'), 'Unnamed AI tool (MCP)');
+    // any other tool: its id tidied up, with the words written the way their makers write them
+    assert.equal(toolName('claude-desktop'), 'Claude Desktop');
+    assert.equal(toolName('cursor-mcp'), 'Cursor');
+    assert.equal(toolName('gemini_cli'), 'Gemini CLI');
+    assert.equal(toolName('openai-codex'), 'OpenAI Codex');
+    assert.equal(toolName('vscode-copilot-chat'), 'VS Code Copilot Chat');
+    assert.equal(toolName('JetBrains-AI'), 'JetBrains AI');
+    assert.equal(toolName('  Windsurf  '), 'Windsurf');
+    // an id in capitals is the same tool
+    assert.equal(toolName('Copilot-MCP'), 'GitHub Copilot');
+    assert.equal(toolName('CHATGPT-WEB'), 'ChatGPT (web)');
+    assert.equal(toolName('web'), 'Web'); // nothing but an ending is a name
+    assert.equal(toolName('-mcp'), 'MCP');
+    assert.equal(toolName(''), '');
+    assert.equal(toolName(null), '');
+});
+
+test('AI tool: the filter lists every tool with its chats, and the picked one even without any here', () => {
+    const { toolChoices } = render;
+    const sources = [{ source: 'claude-code-mcp', count: 2100 }, { source: 'copilot-mcp', count: 712 },
+        { source: 'claude-code', count: 3 }];
+    // two ids with one name: the one with more chats keeps the name, the other says its id
+    assert.deepEqual(toolChoices(sources, ''), [
+        { value: 'claude-code-mcp', label: 'Claude Code · 2,100' },
+        { value: 'copilot-mcp', label: 'GitHub Copilot · 712' },
+        { value: 'claude-code', label: 'Claude Code (claude-code) · 3' },
+    ]);
+    // picked in another workspace, or before its chats were deleted: still there, so the pick shows
+    assert.deepEqual(toolChoices(sources.slice(1, 2), 'chatgpt-export'), [
+        { value: 'copilot-mcp', label: 'GitHub Copilot · 712' },
+        { value: 'chatgpt-export', label: 'ChatGPT (imported)' },
+    ]);
+    assert.deepEqual(toolChoices(sources.slice(1, 2), 'copilot-mcp'), [
+        { value: 'copilot-mcp', label: 'GitHub Copilot · 712' },
+    ]);
+    assert.deepEqual(toolChoices(undefined, ''), []);
 });
 
 test('plural takes the plural form when it is not just an s', () => {
@@ -1402,6 +1468,7 @@ test('Your year: every number opens the chats behind it', () => {
         { ...all, from: '2026-03-03', to: '2026-03-25' });
     assert.deepEqual(recapSearch(RECAP, { workspaceId: 5 }), { ...all, ...year, workspaceId: 5 });
     assert.deepEqual(recapSearch(RECAP, { model: 'gpt-5' }), { ...all, ...year, model: 'gpt-5' });
+    assert.deepEqual(recapSearch(RECAP, { source: 'copilot-mcp' }), { ...all, ...year, source: 'copilot-mcp' });
     assert.deepEqual(recapSearch(RECAP, { tag: 'kafka' }), { ...all, ...year, tags: ['kafka'] });
     assert.deepEqual(recapSearch(RECAP, { starred: true }), { ...all, ...year, starred: true });
     // one workspace's recap keeps to that workspace
@@ -1419,7 +1486,7 @@ test('Your year: the summary to copy, without the questions or the workspace nam
         'Busiest day: Wednesday, October 14, 2026 (87 chats)',
         'Busiest month: October (612 chats)',
         'Most chats around 10:00 PM, and on Tuesdays',
-        'AI tools: claude-code-mcp (2,100), chrome-extension (1,500), copilot-mcp (712)',
+        'AI tools: Claude Code (2,100), Chrome Extension (1,500), GitHub Copilot (712)',
         'Models: claude-opus-5-5 (1,900), gpt-5 (1,500), gemini-3-pro (600), gpt-5-mini (200), claude-haiku-5-5 (100), and 3 more',
         'Topics: kafka, java, spring, sql, docker',
         'Code: 1,234 code blocks in 18 languages, most in Java, Python and SQL',
@@ -1440,7 +1507,7 @@ test('Your year: the summary to copy, without the questions or the workspace nam
         'Busiest day: Friday, May 1, 2026 (1 chat)',
         'Busiest month: May (1 chat)',
         'Most chats around 9:00 AM, and on Fridays',
-        'AI tools: manual (1)',
+        'AI tools: Unnamed tool (1)',
         'Made 1 highlight',
         'Counted on my PC by PromptBackup',
     ].join('\n'));

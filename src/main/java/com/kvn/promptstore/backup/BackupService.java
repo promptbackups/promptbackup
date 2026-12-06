@@ -275,7 +275,7 @@ public class BackupService {
             }
             boolean added = savedSearches.restore(new SavedSearchRequest(s.name(), s.view(), workspaceId, notebookId,
                     s.q(), s.mode(), s.scope(), s.sort(), s.model(), s.tags(), s.from(), s.to(), s.starred(),
-                    ContentKind.ids(ContentKind.known(s.contains()))),
+                    ContentKind.ids(ContentKind.known(s.contains())), s.source()),
                     s.createdAt());
             if (added) {
                 savedSearchesImported++;

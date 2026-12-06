@@ -126,7 +126,8 @@ class PromptController {
      * {@code tags} / repeated {@code tag}: all must match. {@code field} is an alias of {@code scope}.
      * {@code from}/{@code to}: yyyy-MM-dd (whole days, inclusive) or ISO-8601. {@code starred=true}: only starred
      * exchanges. {@code contains} (repeated or comma-separated): only chats holding every kind named: code, image,
-     * video, audio, highlight. Size 1..200. Each result says what's inside it ({@code contents}).
+     * video, audio, highlight. {@code source}: only chats saved by this AI tool (its id, as {@code /facets} lists it).
+     * Size 1..200. Each result says what's inside it ({@code contents}).
      */
     @GetMapping("/search")
     PageResult<PromptSummary> search(@RequestParam(required = false) String q,
@@ -136,9 +137,11 @@ class PromptController {
             @RequestParam(required = false) List<String> tags, @RequestParam(required = false) List<String> tag,
             @RequestParam(required = false) String from, @RequestParam(required = false) String to,
             @RequestParam(required = false) Integer page, @RequestParam(required = false) Integer size,
-            @RequestParam(required = false) Boolean starred, @RequestParam(required = false) List<String> contains) {
+            @RequestParam(required = false) Boolean starred, @RequestParam(required = false) List<String> contains,
+            @RequestParam(required = false) String source) {
         return service.search(SearchCriteria.fromRequest(q, mode, scope != null ? scope : field, sort, workspaceId, model,
-                allTags(tags, tag), from, to, page, size, starred).withContains(ContentKind.parse(contains)));
+                allTags(tags, tag), from, to, page, size, starred).withContains(ContentKind.parse(contains))
+                .withSource(source));
     }
 
     /**
@@ -154,9 +157,10 @@ class PromptController {
             @RequestParam(required = false) List<String> tags, @RequestParam(required = false) List<String> tag,
             @RequestParam(required = false) String from, @RequestParam(required = false) String to,
             @RequestParam(required = false) Boolean starred, @RequestParam(required = false) List<String> contains,
-            @RequestParam(required = false) Integer limit) {
+            @RequestParam(required = false) String source, @RequestParam(required = false) Integer limit) {
         return service.matching(SearchCriteria.fromRequest(q, mode, scope != null ? scope : field, sort, workspaceId,
-                model, allTags(tags, tag), from, to, 0, 1, starred).withContains(ContentKind.parse(contains)), limit);
+                model, allTags(tags, tag), from, to, 0, 1, starred).withContains(ContentKind.parse(contains))
+                .withSource(source), limit);
     }
 
     /**
@@ -170,10 +174,10 @@ class PromptController {
             @RequestParam(required = false) String field, @RequestParam(required = false) Long workspaceId,
             @RequestParam(required = false) String model, @RequestParam(required = false) List<String> tags,
             @RequestParam(required = false) List<String> tag, @RequestParam(required = false) Boolean starred,
-            @RequestParam(required = false) List<String> contains) {
+            @RequestParam(required = false) List<String> contains, @RequestParam(required = false) String source) {
         return service.calendar(SearchCriteria.fromRequest(q, mode, scope != null ? scope : field, null, workspaceId,
-                model, allTags(tags, tag), null, null, 0, 1, starred).withContains(ContentKind.parse(contains)),
-                month(month));
+                model, allTags(tags, tag), null, null, 0, 1, starred).withContains(ContentKind.parse(contains))
+                .withSource(source), month(month));
     }
 
     private static List<String> allTags(List<String> tags, List<String> tag) {
@@ -195,6 +199,10 @@ class PromptController {
         throw new BadRequestException("Invalid month \"" + value + "\" (use yyyy-MM, for example 2026-12)");
     }
 
+    /**
+     * The filters' choices: the models, the tags with their counts, how many chats hold each kind of content and the
+     * AI tools ({@code sources}: each tool's id and its chats, most first).
+     */
     @GetMapping("/facets")
     Facets facets(@RequestParam(required = false) Long workspaceId) {
         return service.facets(workspaceId);
