@@ -760,6 +760,8 @@ test('nothing backed up yet: says how to connect the AI tools, with the MCP addr
     assert.match(html, /open <strong>PromptBackup - Connect AI tools<\/strong> from the Start menu/);
     assert.match(html, /<code>http:\/\/localhost:18080\/mcp<\/code>/);
     assert.match(html, /data-suggest="add"/);
+    assert.match(html, /Used Claude Code on this PC before\? It deletes its sessions after 30 days: import the ones it still keeps\./);
+    assert.match(html, /data-suggest="claude-code">Import Claude Code sessions</);
     assert.ok(!html.includes('integrations/'), 'no folder of the source code');
     assert.ok(!nothingBackedUpHtml('http://x"><img src=y>').includes('<img'), 'the address is text');
 });
@@ -1511,6 +1513,82 @@ test('Your year: the summary to copy, without the questions or the workspace nam
         'Made 1 highlight',
         'Counted on my PC by PromptBackup',
     ].join('\n'));
+});
+
+test('Claude Code: the folder to choose, written for this system', () => {
+    const { claudeCodeFolder } = render;
+    assert.equal(claudeCodeFolder('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/142.0'),
+        '%USERPROFILE%\\.claude\\projects');
+    assert.equal(claudeCodeFolder('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15'), '~/.claude/projects');
+    assert.equal(claudeCodeFolder('Mozilla/5.0 (X11; Linux x86_64) Firefox/145.0'), '~/.claude/projects');
+    assert.equal(claudeCodeFolder(undefined), '~/.claude/projects');
+});
+
+test('Claude Code: the sessions of a chosen folder, oldest first, without subagents or other files', () => {
+    const { claudeCodeSessions } = render;
+    const file = (path, lastModified, size = 10) => ({ name: path.split('/').at(-1), webkitRelativePath: path,
+        lastModified, size });
+    const picked = claudeCodeSessions([
+        file('projects/C--work-shop/b.jsonl', 300),
+        file('projects/C--work-shop/a.jsonl', 100),
+        file('projects/C--work-shop/a/subagents/agent-1.jsonl', 50),
+        file('projects/C--work-blog/z.jsonl', 200),
+        file('projects/C--work-blog/c.JSONL', 200),
+        file('projects/C--work-blog/empty.jsonl', 150, 0),
+        file('projects/C--work-blog/memory/MEMORY.md', 10),
+        file('projects/C--work-blog/c/tool-results/out.txt', 10),
+    ]);
+    assert.deepEqual(picked.sessions.map(s => s.name), ['a.jsonl', 'c.JSONL', 'z.jsonl', 'b.jsonl'],
+        'oldest first; the same time in the order of their paths');
+    assert.equal(picked.subagents, 1);
+    assert.equal(picked.other, 3, 'an empty file, a note and a tool result');
+    assert.equal(picked.projects, 2);
+    const one = claudeCodeSessions([{ name: 'x.jsonl', webkitRelativePath: '', lastModified: 1 }]);
+    assert.deepEqual([one.sessions.length, one.projects], [1, 1]);
+    assert.deepEqual(claudeCodeSessions([]), { sessions: [], subagents: 0, other: 0, projects: 0 });
+});
+
+test('Claude Code: what an import of many sessions did, in one sentence', () => {
+    const { claudeCodeTotals, addChatImport, claudeCodeSummary } = render;
+    const result = (workspace, counts) => ({ service: 'Claude Code', workspace, chats: 1, exchanges: 0, added: 0,
+        alreadyThere: 0, skipped: 0, savedByTool: 0, inProgress: 0, problems: [], ...counts });
+    const totals = claudeCodeTotals(3);
+    addChatImport(totals, result('shop-api', { exchanges: 4, added: 2, alreadyThere: 1, savedByTool: 1 }));
+    addChatImport(totals, result('blog', { exchanges: 3, added: 1, skipped: 1, inProgress: 1,
+        problems: ['Chat "x": a NUL character'] }));
+    addChatImport(totals, result('shop-api', { exchanges: 1, added: 1 }));
+    assert.equal(claudeCodeSummary(totals), 'Imported 3 sessions from Claude Code into shop-api and blog: 4 exchanges '
+        + 'added, 1 already there, 1 saved before by Claude Code itself, 1 skipped, 1 still in progress (import again '
+        + 'later to add it).');
+    assert.deepEqual(totals.problems, ['Chat "x": a NUL character']);
+
+    const many = claudeCodeTotals(5);
+    for (const name of ['a', 'b', 'c', 'd']) addChatImport(many, result(name, { exchanges: 2, added: 2 }));
+    addChatImport(many, result('e', { exchanges: 4, added: 2, inProgress: 2 }));
+    assert.equal(claudeCodeSummary(many), 'Imported 5 sessions from Claude Code into a, b, c and 2 more: 10 exchanges '
+        + 'added, 2 still in progress (import again later to add them).');
+
+    const stopped = claudeCodeTotals(28);
+    addChatImport(stopped, result('shop-api', { exchanges: 1, added: 1 }));
+    stopped.stopped = true;
+    stopped.notSessions = 2;
+    assert.equal(claudeCodeSummary(stopped), 'Stopped after 1 of 28 sessions. Imported 1 session from Claude Code into '
+        + 'shop-api: 1 exchange added. 2 files weren\u2019t Claude Code sessions.');
+
+    const nothing = claudeCodeTotals(1);
+    nothing.notSessions = 1;
+    assert.equal(claudeCodeSummary(nothing), 'No Claude Code sessions were imported. 1 file wasn\u2019t a Claude Code '
+        + 'session.');
+});
+
+test('Claude Code: one session chosen as a file says what Claude Code saved itself and what still runs', () => {
+    const { chatImportSummary } = render;
+    assert.equal(chatImportSummary({ service: 'Claude Code', workspace: 'shop-api', chats: 1, exchanges: 4, added: 2,
+        alreadyThere: 0, skipped: 0, savedByTool: 1, inProgress: 1, problems: [] }), 'Imported from Claude Code into '
+        + 'shop-api: 2 exchanges added from 1 chat, 1 saved before by Claude Code itself, 1 still in progress (import '
+        + 'again later to add it).');
+    assert.equal(chatImportSummary({ service: 'ChatGPT', workspace: 'ChatGPT', chats: 2, exchanges: 3, added: 3,
+        alreadyThere: 0, skipped: 0, problems: [] }), 'Imported from ChatGPT into ChatGPT: 3 exchanges added from 2 chats.');
 });
 
 console.log(`\n${passed} passed`);

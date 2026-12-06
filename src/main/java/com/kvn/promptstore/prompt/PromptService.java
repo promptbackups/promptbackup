@@ -144,6 +144,14 @@ public class PromptService {
         return new BulkImportResult(items.size(), (int) (items.size() - duplicates), (int) duplicates, results);
     }
 
+    /**
+     * Whether the workspace already holds this question (the same characters besides white space, any case), saved
+     * between {@code from} and {@code until}: an import's way to see an exchange some other tool saved already.
+     */
+    public boolean askedDuring(String workspace, String prompt, java.time.Instant from, java.time.Instant until) {
+        return readOnly.execute(status -> repository.askedDuring(workspace, prompt, from, until));
+    }
+
     /** The tags someone chose for a prompt, without the ones added automatically. */
     public List<String> chosenTags(long id) {
         return repository.tagState(id).chosen();

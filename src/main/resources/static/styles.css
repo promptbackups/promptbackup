@@ -395,6 +395,7 @@ mark { background: var(--teal-200); color: inherit; padding: 0 1px; border-radiu
 }
 .empty-state h3 { margin: 0 0 6px; color: var(--text); font-size: 15px; }
 .empty-state p { margin: 0 auto; max-width: 620px; }
+.empty-state p + p { margin-top: 8px; }
 .empty-state code { font-family: var(--mono); background: var(--teal-50); padding: 1px 5px; border-radius: 4px; }
 .empty-state .suggestions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px; }
 .pager { display: flex; justify-content: center; align-items: center; gap: 10px; margin-top: 6px; color: var(--muted); font-size: 13px; }
@@ -595,6 +596,13 @@ dialog.modal.full .template-preview { max-height: none; }
 .toast-btn:focus-visible { outline: 2px solid var(--white); outline-offset: 2px; }
 .file-row .chats-workspace { flex: 0 1 220px; min-width: 160px; }
 .chats-result { margin: 0; font-size: 13px; }
+/* Import from Claude Code: what the chosen folder holds, then how far the import got */
+.code-found { font-size: 13px; color: var(--muted); }
+.code-progress { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.code-progress progress { flex: 0 1 240px; accent-color: var(--teal-600); }
+.code-count { font-variant-numeric: tabular-nums; color: var(--muted); }
+.code-note p { margin: 0; }
+.code-note p + p { margin-top: 6px; }
 .chats-result ul { margin: 4px 0 0; padding-left: 18px; color: var(--muted); }
 
 /* ---------- stars: an outline when off; amber with a darker edge when on (shape and colour both change) ---------- */

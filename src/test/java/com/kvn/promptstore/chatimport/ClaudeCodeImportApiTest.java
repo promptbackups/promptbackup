@@ -1,0 +1,174 @@
+package com.kvn.promptstore.chatimport;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.kvn.promptstore.ApiTestSupport;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.assertj.MvcTestResult;
+
+/** Importing a Claude Code session file (.jsonl from the .claude/projects folder) through the page's endpoint. */
+class ClaudeCodeImportApiTest extends ApiTestSupport {
+
+    private static final MediaType NDJSON = MediaType.parseMediaType("application/x-ndjson");
+    private static final String CWD = "C:\\work\\shop-api";
+
+    private String line(String type, Instant at, String body) {
+        return "{\"parentUuid\":null,\"isSidechain\":false,\"userType\":\"external\",\"cwd\":" + quote(CWD)
+                + ",\"sessionId\":\"s-1\",\"version\":\"2.1.0\",\"type\":\"" + type + "\",\"uuid\":\"u-" + at
+                + "\",\"timestamp\":\"" + at + "\"" + body + "}";
+    }
+
+    private static String quote(String s) {
+        return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"";
+    }
+
+    private String prompt(Instant at, String text) {
+        return line("user", at, ",\"message\":{\"role\":\"user\",\"content\":" + quote(text) + "}");
+    }
+
+    private String text(Instant at, String text) {
+        return line("assistant", at, ",\"message\":{\"id\":\"m\",\"role\":\"assistant\",\"model\":\"claude-opus-5-5\","
+                + "\"content\":[{\"type\":\"text\",\"text\":" + quote(text) + "}]}");
+    }
+
+    private String backup(Instant at, String id) {
+        return line("assistant", at, ",\"message\":{\"id\":\"m\",\"role\":\"assistant\",\"model\":\"claude-opus-5-5\","
+                + "\"content\":[{\"type\":\"tool_use\",\"id\":\"" + id + "\",\"name\":\"mcp__prompt-backup__backup_prompt\","
+                + "\"input\":{}}]}") + "\n" + line("user", at, ",\"toolUseResult\":\"ok\",\"message\":{\"role\":\"user\","
+                + "\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"" + id + "\",\"content\":\"Saved\"}]}");
+    }
+
+    private String turnEnd(Instant at) {
+        return line("system", at, ",\"subtype\":\"turn_duration\",\"durationMs\":900");
+    }
+
+    /** Three typed messages; Claude Code saved the second itself through PromptBackup's connection. */
+    private byte[] session(Instant start) {
+        return String.join("\n",
+                "{\"type\":\"summary\",\"summary\":\"Checkout bug\",\"leafUuid\":\"u-1\"}",
+                prompt(start, "Why does checkout fail?"),
+                text(start.plusSeconds(5), "The cart id is null."),
+                turnEnd(start.plusSeconds(6)),
+                prompt(start.plusSeconds(60), "Fix it"),
+                text(start.plusSeconds(70), "Fixed."),
+                backup(start.plusSeconds(71), "b1"),
+                turnEnd(start.plusSeconds(72)),
+                prompt(start.plusSeconds(120), "Add a test"),
+                text(start.plusSeconds(130), "Added CheckoutTest."),
+                turnEnd(start.plusSeconds(131))).getBytes(StandardCharsets.UTF_8);
+    }
+
+    private MvcTestResult upload(String workspace, byte[] body) {
+        var request = mvc.post().uri("/api/import/chats").contentType(NDJSON).content(body);
+        return (workspace == null ? request : request.param("workspace", workspace)).exchange();
+    }
+
+    @Test
+    void importsASessionIntoItsProjectWorkspaceOnce() {
+        Instant start = Instant.parse("2026-03-01T09:00:00.250Z");
+
+        MvcTestResult first = upload(null, session(start));
+
+        assertThat(first).hasStatusOk();
+        assertThat((String) read(first, "$.service")).isEqualTo("Claude Code");
+        assertThat((String) read(first, "$.workspace")).isEqualTo("shop-api");
+        assertThat(readLong(first, "$.chats")).isEqualTo(1);
+        assertThat(readLong(first, "$.exchanges")).isEqualTo(3);
+        assertThat(readLong(first, "$.added")).isEqualTo(2);
+        assertThat(readLong(first, "$.savedByTool")).isEqualTo(1);
+        assertThat(readLong(first, "$.inProgress")).isZero();
+        assertThat(readLong(first, "$.alreadyThere")).isZero();
+
+        List<Map<String, Object>> rows = jdbc.sql("""
+                select p.prompt, p.response, p.model, p.source, p.conversation_id, p.created_at, w.path
+                from prompt_entry p join workspace w on w.id = p.workspace_id
+                where w.name = 'shop-api' order by p.created_at""").query().listOfRows();
+        assertThat(rows).extracting(r -> r.get("prompt")).containsExactly("Why does checkout fail?", "Add a test");
+        assertThat(rows.getFirst()).containsEntry("response", "The cart id is null.")
+                .containsEntry("model", "claude-opus-5-5").containsEntry("source", "claude-code-import")
+                .containsEntry("conversation_id", "s-1").containsEntry("path", CWD);
+        assertThat(((java.sql.Timestamp) rows.getFirst().get("created_at")).toInstant()).isEqualTo(start);
+
+        MvcTestResult again = upload(null, session(start));
+        assertThat(readLong(again, "$.added")).isZero();
+        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(2);
+        assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isEqualTo(2);
+    }
+
+    @Test
+    void aChatSavedAnotherWayDuringTheExchangeIsNotAddedAgain() {
+        Instant start = Instant.parse("2026-03-03T09:00:00Z");
+        // saved while the first exchange ran (by a hook, say), worded with other spaces and case
+        assertThat(postJson("/api/prompts", Map.of("workspace", "Shop-API", "prompt", "why does  checkout\nFAIL?",
+                "response", "Saved by a hook", "source", "claude-code-hook", "capturedAt", start.plusSeconds(30))))
+                .hasStatus(201);
+        // the same question as the third exchange, but asked two days later, or in another project: other chats
+        assertThat(postJson("/api/prompts", Map.of("workspace", "shop-api", "prompt", "Add a test",
+                "response", "Another day", "capturedAt", start.plusSeconds(2 * 86_400)))).hasStatus(201);
+        assertThat(postJson("/api/prompts", Map.of("workspace", "blog", "prompt", "Add a test",
+                "response", "Another project", "capturedAt", start.plusSeconds(125)))).hasStatus(201);
+
+        MvcTestResult result = upload(null, session(start));
+
+        assertThat(readLong(result, "$.exchanges")).isEqualTo(3);
+        assertThat(readLong(result, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(result, "$.savedByTool")).isEqualTo(1);
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(jdbc.sql("select prompt from prompt_entry where source = 'claude-code-import'").query(String.class)
+                .list()).containsExactly("Add a test");
+    }
+
+    @Test
+    void aChosenWorkspaceWins() {
+        MvcTestResult result = upload(" Archive ", session(Instant.parse("2026-03-02T10:00:00Z")));
+
+        assertThat(result).hasStatusOk();
+        assertThat((String) read(result, "$.workspace")).isEqualTo("Archive");
+        assertThat(jdbc.sql("select count(*) from prompt_entry p join workspace w on w.id = p.workspace_id "
+                + "where w.name = 'Archive'").query(Long.class).single()).isEqualTo(2);
+    }
+
+    @Test
+    void theTurnStillRunningWaitsForTheNextImport() {
+        Instant start = Instant.now().minus(10, ChronoUnit.MINUTES);
+        byte[] running = String.join("\n", prompt(start, "First"), text(start.plusSeconds(1), "One."),
+                turnEnd(start.plusSeconds(2)), prompt(start.plusSeconds(3), "Second"),
+                text(start.plusSeconds(4), "Working on it…")).getBytes(StandardCharsets.UTF_8);
+
+        MvcTestResult result = upload(null, running);
+
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(readLong(result, "$.inProgress")).isEqualTo(1);
+        assertThat(readLong(result, "$.exchanges")).isEqualTo(2);
+    }
+
+    @Test
+    void aChatGptImportCountsNothingFromClaudeCode() {
+        String claude = """
+                [{"uuid": "k1", "name": "Essay", "created_at": "2026-02-01T09:00:00Z", "chat_messages": [
+                  {"uuid": "m1", "sender": "human", "created_at": "2026-02-01T09:00:01Z",
+                   "content": [{"type": "text", "text": "Outline an essay"}]}]}]""";
+
+        MvcTestResult result = mvc.post().uri("/api/import/chats").contentType(MediaType.APPLICATION_JSON)
+                .content(claude.getBytes(StandardCharsets.UTF_8)).exchange();
+
+        assertThat((String) read(result, "$.service")).isEqualTo("Claude");
+        assertThat(readLong(result, "$.savedByTool")).isZero();
+        assertThat(readLong(result, "$.inProgress")).isZero();
+    }
+
+    @Test
+    void explainsALineFileThatIsNotASession() {
+        byte[] history = "{\"display\":\"fix it\",\"timestamp\":1767225600000,\"project\":\"C:\\\\w\"}\n"
+                .getBytes(StandardCharsets.UTF_8);
+
+        assertThat(upload(null, history)).hasStatus(400).bodyJson().extractingPath("$.detail").asString()
+                .contains("Claude Code session");
+    }
+}

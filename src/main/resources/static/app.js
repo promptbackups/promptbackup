@@ -2263,7 +2263,9 @@ function nothingBackedUpHtml(origin) {
         <p>On Windows, open <strong>PromptBackup - Connect AI tools</strong> from the Start menu: it connects Claude
         Code, GitHub Copilot and Claude Desktop, and every answer is saved from then on. Other AI tools can use the MCP
         server <code>${escapeHtml(origin)}/mcp</code>. Or save an exchange by hand.</p>
-        <div class="suggestions">${suggestion('Add prompt & response', 'add')}</div></div>`;
+        <p>Used Claude Code on this PC before? It deletes its sessions after 30 days: import the ones it still keeps.</p>
+        <div class="suggestions">${suggestion('Add prompt & response', 'add')}
+            ${suggestion('Import Claude Code sessions', 'claude-code')}</div></div>`;
 }
 
 function emptyState() {
@@ -2298,6 +2300,13 @@ function emptyState() {
 
 function onSuggestion(action) {
     if (action === 'add') return state.view === 'notes' ? openNoteForm() : openPromptForm();
+    if (action === 'claude-code') {
+        return openBackupDialog().then(() => {
+            const choose = document.querySelector('[data-choose-code]');
+            choose?.scrollIntoView({ block: 'center' });
+            choose?.focus();
+        });
+    }
     if (action === 'fuzzy') state.mode = 'fuzzy';
     if (action === 'scope') state.scope = 'all';
     if (action === 'any-language') state.language = '';
@@ -5015,7 +5024,172 @@ function chatImportSummary(r) {
     const counts = [`${plural(r.added, 'exchange')} added from ${plural(r.chats, 'chat')}`];
     if (r.alreadyThere) counts.push(`${r.alreadyThere.toLocaleString('en-US')} already there`);
     if (r.skipped) counts.push(`${r.skipped.toLocaleString('en-US')} skipped`);
+    if (r.savedByTool) counts.push(`${r.savedByTool.toLocaleString('en-US')} saved before by ${r.service} itself`);
+    if (r.inProgress) counts.push(stillInProgress(r.inProgress));
     return `Imported from ${r.service} into ${r.workspace}: ${counts.join(', ')}.`;
+}
+
+// ---------------------------------------------------------------- import from Claude Code
+
+/** Where Claude Code keeps its sessions, written the way this system's folder window takes it. */
+function claudeCodeFolder(userAgent) {
+    return /Windows/.test(userAgent ?? '') ? '%USERPROFILE%\\.claude\\projects' : '~/.claude/projects';
+}
+
+/**
+ * The sessions in a chosen folder: its .jsonl files outside "subagents" folders (a subagent's work, not your chats),
+ * oldest first since Claude Code deletes those first; with how many files were left out and how many projects.
+ */
+function claudeCodeSessions(files) {
+    const sessions = [];
+    const projects = new Set();
+    let subagents = 0;
+    let other = 0;
+    for (const file of files) {
+        const parts = (file.webkitRelativePath || file.name).split('/');
+        if (!/\.jsonl$/i.test(file.name) || file.size === 0) other++;
+        else if (parts.includes('subagents')) subagents++;
+        else {
+            sessions.push(file);
+            projects.add(parts.slice(0, -1).join('/'));
+        }
+    }
+    const path = file => file.webkitRelativePath || file.name;
+    sessions.sort((a, b) => a.lastModified - b.lastModified || path(a).localeCompare(path(b)));
+    return { sessions, subagents, other, projects: projects.size };
+}
+
+/** The counts of one Claude Code import, added up over its sessions ({@link addChatImport}). */
+function claudeCodeTotals(planned) {
+    return { planned, sessions: 0, notSessions: 0, stopped: false, workspaces: [], exchanges: 0, added: 0,
+        alreadyThere: 0, skipped: 0, savedByTool: 0, inProgress: 0, problems: [] };
+}
+
+function addChatImport(totals, r) {
+    totals.sessions++;
+    for (const key of ['exchanges', 'added', 'alreadyThere', 'skipped', 'savedByTool', 'inProgress']) {
+        totals[key] += r[key] ?? 0;
+    }
+    if (r.workspace && !totals.workspaces.includes(r.workspace)) totals.workspaces.push(r.workspace);
+    for (const problem of r.problems ?? []) {
+        if (totals.problems.length < 5) totals.problems.push(problem);
+    }
+    return totals;
+}
+
+function stillInProgress(n) {
+    return `${n.toLocaleString('en-US')} still in progress (import again later to add ${n === 1 ? 'it' : 'them'})`;
+}
+
+/** "a", "a and b", "a, b and c", "a, b, c and 2 more" */
+function nameList(names, shown = 3) {
+    if (names.length <= 1) return names.join('');
+    if (names.length <= shown) return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+    return `${names.slice(0, shown).join(', ')} and ${(names.length - shown).toLocaleString('en-US')} more`;
+}
+
+/** "Imported 3 sessions from Claude Code into shop-api and blog: 4 exchanges added, 1 already there, …" */
+function claudeCodeSummary(t) {
+    const sentences = [];
+    if (t.stopped) {
+        sentences.push(`Stopped after ${t.sessions.toLocaleString('en-US')} of ${plural(t.planned, 'session')}.`);
+    }
+    if (!t.sessions) {
+        sentences.push('No Claude Code sessions were imported.');
+    } else {
+        const counts = [`${plural(t.added, 'exchange')} added`];
+        if (t.alreadyThere) counts.push(`${t.alreadyThere.toLocaleString('en-US')} already there`);
+        if (t.savedByTool) counts.push(`${t.savedByTool.toLocaleString('en-US')} saved before by Claude Code itself`);
+        if (t.skipped) counts.push(`${t.skipped.toLocaleString('en-US')} skipped`);
+        if (t.inProgress) counts.push(stillInProgress(t.inProgress));
+        const into = t.workspaces.length ? ` into ${nameList(t.workspaces)}` : '';
+        sentences.push(`Imported ${plural(t.sessions, 'session')} from Claude Code${into}: ${counts.join(', ')}.`);
+    }
+    if (t.notSessions) {
+        sentences.push(t.notSessions === 1 ? '1 file wasn\u2019t a Claude Code session.'
+            : `${t.notSessions.toLocaleString('en-US')} files weren\u2019t Claude Code sessions.`);
+    }
+    return sentences.join(' ');
+}
+
+/**
+ * Backup & restore › Import from Claude Code: choose the folder, then each session goes to the server on its own
+ * (oldest first), so a long history shows how far it got and can stop between two sessions.
+ */
+function wireClaudeCodeImport(body) {
+    const input = body.querySelector('[data-code-folder]');
+    const choose = body.querySelector('[data-choose-code]');
+    const found = body.querySelector('.code-found');
+    const start = body.querySelector('[data-import-code]');
+    const progress = body.querySelector('.code-progress');
+    const bar = progress.querySelector('progress');
+    const count = progress.querySelector('.code-count');
+    const stop = body.querySelector('[data-stop-code]');
+    const result = body.querySelector('.code-result');
+    const folder = claudeCodeFolder(navigator.userAgent);
+    body.querySelector('.code-folder').textContent = folder;
+    body.querySelector('[data-copy-code-folder]').addEventListener('click', () => navigator.clipboard.writeText(folder)
+        .then(() => toast('Folder copied'), () => toast(`Copy it by hand: ${folder}`, 'error')));
+
+    let picked = claudeCodeSessions([]);
+    let stopping = false;
+    choose.addEventListener('click', () => input.click());
+    input.addEventListener('change', () => {
+        picked = claudeCodeSessions([...input.files]);
+        const n = picked.sessions.length;
+        found.textContent = n ? `Found ${plural(n, 'session')} in ${plural(picked.projects, 'project')}.`
+            : 'No Claude Code sessions in this folder. Choose the folder named below.';
+        start.hidden = !n;
+        start.textContent = `Import ${plural(n, 'session')}`;
+        result.hidden = true;
+    });
+    stop.addEventListener('click', () => {
+        stopping = true;
+        stop.disabled = true;
+        stop.textContent = 'Stopping\u2026';
+    });
+    start.addEventListener('click', async () => {
+        const sessions = picked.sessions;
+        const totals = claudeCodeTotals(sessions.length);
+        let failure = null;
+        stopping = false;
+        start.disabled = choose.disabled = true;
+        stop.disabled = false;
+        stop.textContent = 'Stop';
+        progress.hidden = false;
+        result.hidden = true;
+        progress.scrollIntoView({ block: 'nearest' });
+        for (let i = 0; i < sessions.length && !stopping; i++) {
+            bar.value = i / sessions.length;
+            count.textContent = `${(i + 1).toLocaleString('en-US')} of ${plural(sessions.length, 'session')}`;
+            try {
+                addChatImport(totals, await api.importChats(sessions[i], ''));
+            } catch (e) {
+                if (e.status === 400) {
+                    totals.notSessions++; // not a session after all, or an empty file
+                } else {
+                    failure = e.message;
+                    break;
+                }
+            }
+        }
+        totals.stopped = stopping && totals.sessions + totals.notSessions < sessions.length;
+        progress.hidden = true;
+        result.hidden = false;
+        result.textContent = claudeCodeSummary(totals) + (failure ? ` It stopped there: ${failure}` : '');
+        if (totals.problems.length) {
+            const list = document.createElement('ul');
+            for (const problem of totals.problems) {
+                list.append(Object.assign(document.createElement('li'), { textContent: problem }));
+            }
+            result.append(list);
+        }
+        result.scrollIntoView({ block: 'nearest' });
+        start.disabled = choose.disabled = false;
+        toast(failure ?? (totals.added ? `Added ${plural(totals.added, 'chat')} from Claude Code`
+            : 'Nothing new from Claude Code'), failure ? 'error' : 'info');
+        if (totals.added) await refreshAll();
+    });
 }
 
 async function openBackupDialog() {
@@ -5050,7 +5224,30 @@ async function openBackupDialog() {
             Settings → Privacy → Export data. Choose the .zip you receive, unchanged. Each of your messages and the
             answer after it becomes a saved prompt with its original date, in the workspace ChatGPT or Claude unless
             you name another. Chats imported before are skipped; images and files aren't imported.</p>
-        <p class="chats-result" role="status" hidden></p>`);
+        <p class="chats-result" role="status" hidden></p>
+        <div class="section-label">Import from Claude Code</div>
+        <div class="file-row">
+            <input type="file" name="claude-code-folder" webkitdirectory multiple hidden tabindex="-1" data-code-folder>
+            <button type="button" class="btn btn-outline" data-choose-code>Choose the folder\u2026</button>
+            <span class="code-found" role="status"></span>
+            <button type="button" class="btn btn-outline" data-import-code hidden>Import</button>
+        </div>
+        <div class="code-progress" hidden>
+            <progress max="1" value="0" aria-label="Claude Code sessions imported"></progress>
+            <span class="code-count" aria-hidden="true"></span>
+            <button type="button" class="text-btn" data-stop-code>Stop</button>
+        </div>
+        <p class="chats-result code-result" role="status" hidden></p>
+        <div class="note-box code-note">
+            <p>Claude Code deletes its sessions after 30 days, unless you change its <code>cleanupPeriodDays</code>
+                setting. Import them to keep them here: each message you typed and Claude's reply become a chat with its
+                original date, in a workspace named after the project folder. Tool calls and file contents stay out,
+                and importing again adds only what is new.</p>
+            <p>Folder: <code class="code-folder"></code>
+                <button type="button" class="text-btn" data-copy-code-folder>Copy</button><br>
+                Paste it into the folder box of the window that opens. Your browser asks before this page may read the
+                folder; nothing leaves this PC.</p>
+        </div>`);
     body.querySelector('.backup-meta b').textContent = describeSchedule(info.schedule);
     body.querySelector('.backup-dir').textContent = info.directory;
 
@@ -5144,6 +5341,8 @@ async function openBackupDialog() {
             chatsButton.textContent = 'Import';
         }
     });
+
+    wireClaudeCodeImport(body);
 
     const exportLink = document.createElement('a');
     exportLink.className = 'btn btn-outline';
@@ -6248,7 +6447,8 @@ if (typeof document !== 'undefined') {
 }
 
 // Pure helpers for scripts/test-markdown.js (the browser ignores these exports).
-export { askedLine, backupTotal, buildPrintDocument, calendarDayLabel, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
+export { addChatImport, askedLine, backupTotal, buildPrintDocument, calendarDayLabel, chatImportSummary, claudeCodeFolder,
+    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate,
     findHighlight, firstDayOfWeek, formatBytes, handoffSize, handoffText, heatLevel, highlightAnchor, highlightPattern,

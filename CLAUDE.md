@@ -13,7 +13,9 @@ static UI at http://localhost:18080 (loopback only). Free software under GPL-3.0
   `scripts\check-all.ps1` runs most of them; `.github/workflows/checks.yml` runs them on GitHub.
 - Code is organised by feature: `workspace`, `prompt`, `notebook`, `note`, `search` (query parser, SQL builder,
   snippets), `attachment` (image/video/audio copies, content-addressed by SHA-256), `backup`, `chatimport` (ChatGPT and
-  Claude export files), `mcp`, `web` (errors, local-origin guard), `setup` (installer tasks run as
+  Claude export files, and Claude Code session `.jsonl` files from `.claude/projects`: `ClaudeCodeSession`; the format
+  is undocumented, so unknown lines are skipped, never fatal), `mcp`, `web` (errors, local-origin guard), `setup`
+  (installer tasks run as
   `java -jar prompt-store.war setup integrations|database`), `tagging` (automatic tags from the text, offline:
   dictionary `resources/tagging/terms.txt` + fallback keywords; `auto_tags`/`tagged_version` columns; background
   backfill; bump `Tagging.VERSION` after changing the dictionary), `savedsearch` (named searches for the sidebar; they

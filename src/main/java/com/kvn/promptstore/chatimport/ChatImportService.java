@@ -5,15 +5,21 @@ import com.kvn.promptstore.prompt.PromptInput;
 import com.kvn.promptstore.prompt.PromptService;
 import com.kvn.promptstore.web.BadRequestException;
 import com.kvn.promptstore.workspace.WorkspaceService;
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -21,15 +27,18 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
- * Imports a ChatGPT or Claude.ai history download: each exchange is saved like any backed-up prompt (same dedupe,
- * so importing a newer download adds only what is new; automatic tags; the original date). An exchange that can't
- * be stored is skipped and reported; it never stops the rest. Each exchange is its own transaction, so an import cut
- * short keeps what it saved and a second run finishes it.
+ * Imports a ChatGPT or Claude.ai history download, or one Claude Code session file: each exchange is saved like any
+ * backed-up prompt (same dedupe, so importing a newer download adds only what is new; automatic tags; the original
+ * date). An exchange that can't be stored is skipped and reported; it never stops the rest. Each exchange is its own
+ * transaction, so an import cut short keeps what it saved and a second run finishes it.
  */
 @Service
 public class ChatImportService {
 
     static final int MAX_PROBLEMS = 5;
+    /** How far before an exchange's first and after its last line a chat saved by another tool can be dated. */
+    static final Duration BEFORE = Duration.ofMinutes(1);
+    static final Duration AFTER = Duration.ofMinutes(2);
     private static final Logger log = LoggerFactory.getLogger(ChatImportService.class);
 
     private final ChatExportReader reader;
@@ -40,7 +49,10 @@ public class ChatImportService {
         this.prompts = prompts;
     }
 
-    /** {@code workspace} null or blank: "ChatGPT" or "Claude", after where the chats came from. */
+    /**
+     * {@code workspace} null or blank: "ChatGPT" or "Claude" after where the chats came from, and for a Claude Code
+     * session the name of its project folder.
+     */
     public ChatImportResult importFile(InputStream body, String workspace) {
         String chosen = workspace == null || workspace.isBlank() ? null : workspace.strip();
         if (chosen != null && chosen.length() > WorkspaceService.MAX_NAME) {
@@ -54,9 +66,14 @@ public class ChatImportService {
                 body.transferTo(out);
             }
             Tally tally = new Tally();
-            reader.read(file, (service, conversation) -> save(service, conversation, chosen, tally));
-            log.info("Chat import: {} chats, {} exchanges, {} added, {} already there, {} skipped", tally.chats,
-                    tally.exchanges, tally.added, tally.alreadyThere, tally.skipped);
+            if (ClaudeCodeSession.looksLike(firstLine(file))) {
+                importSession(file, chosen, tally);
+            } else {
+                reader.read(file, (service, conversation) -> save(service, conversation, chosen, tally));
+            }
+            log.info("Chat import: {} chats, {} exchanges, {} added, {} already there, {} skipped, {} saved by the "
+                    + "tool, {} in progress", tally.chats, tally.exchanges, tally.added, tally.alreadyThere,
+                    tally.skipped, tally.savedByTool, tally.inProgress);
             return tally.result();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -73,27 +90,81 @@ public class ChatImportService {
         tally.services.add(service.label());
         tally.workspaces.add(workspace);
         for (ChatExchange exchange : exchanges) {
-            tally.exchanges++;
-            String chat = exchange.title() == null || exchange.title().isBlank() ? "An untitled chat"
-                    : "Chat \"" + exchange.title() + "\"";
-            if (exchange.prompt().indexOf('\0') >= 0
-                    || exchange.response() != null && exchange.response().indexOf('\0') >= 0) {
-                tally.skip(chat + ": a message contains a NUL character (U+0000), which can't be stored, so that "
-                        + "exchange was left out");
+            saveExchange(service, exchange, workspace, null, tally);
+        }
+    }
+
+    /** One Claude Code session: its exchanges go to the workspace of the project folder Claude Code worked in. */
+    private void importSession(Path file, String chosen, Tally tally) throws IOException {
+        ClaudeCodeSession.Contents contents;
+        // a decoder that replaces broken bytes instead of failing on them, like a browser would
+        try (BufferedReader lines = new BufferedReader(new InputStreamReader(Files.newInputStream(file),
+                StandardCharsets.UTF_8))) {
+            contents = ClaudeCodeSession.read(lines, Instant.now());
+        }
+        ChatService service = ChatService.CLAUDE_CODE;
+        tally.chats++;
+        tally.services.add(service.label());
+        tally.savedByTool += contents.savedByTool();
+        tally.inProgress += contents.inProgress();
+        tally.exchanges += contents.savedByTool() + contents.inProgress();
+        if (contents.unreadableLines() > 0) {
+            tally.note(contents.unreadableLines() + (contents.unreadableLines() == 1 ? " line" : " lines")
+                    + " of the session couldn't be read and " + (contents.unreadableLines() == 1 ? "was" : "were")
+                    + " left out (the file may be cut short)");
+        }
+        for (ClaudeCodeSession.Exchange exchange : contents.exchanges()) {
+            String folder = ClaudeCodeSession.workspaceName(exchange.cwd());
+            String workspace = chosen != null ? chosen : Objects.requireNonNullElse(folder, service.label());
+            tally.workspaces.add(workspace);
+            ChatExchange chat = exchange.chat();
+            if (chat.at() != null && exchange.until() != null && prompts.askedDuring(workspace, chat.prompt(),
+                    chat.at().minus(BEFORE), exchange.until().plus(AFTER))) {
+                tally.exchanges++; // saved while it happened, by a hook or another way: already there
+                tally.alreadyThere++;
                 continue;
             }
-            try {
-                BackupResult result = prompts.backup(new PromptInput(workspace, null, exchange.prompt(),
-                        exchange.response(), exchange.model(), service.source(), List.of(), exchange.conversationId(),
-                        exchange.at(), null), service.source());
-                if (result.duplicate()) {
-                    tally.alreadyThere++;
-                } else {
-                    tally.added++;
-                }
-            } catch (BadRequestException e) {
-                tally.skip(chat + ": " + e.getMessage());
+            saveExchange(service, chat, workspace, chosen == null && folder != null ? exchange.cwd() : null, tally);
+        }
+    }
+
+    /** {@code path}: the project folder, for a workspace that has none yet; null to leave it. */
+    private void saveExchange(ChatService service, ChatExchange exchange, String workspace, String path, Tally tally) {
+        tally.exchanges++;
+        String chat = exchange.title() == null || exchange.title().isBlank() ? "An untitled chat"
+                : "Chat \"" + exchange.title() + "\"";
+        if (exchange.prompt().indexOf('\0') >= 0
+                || exchange.response() != null && exchange.response().indexOf('\0') >= 0) {
+            tally.skip(chat + ": a message contains a NUL character (U+0000), which can't be stored, so that "
+                    + "exchange was left out");
+            return;
+        }
+        try {
+            BackupResult result = prompts.backup(new PromptInput(workspace, null, exchange.prompt(),
+                    exchange.response(), exchange.model(), service.source(), List.of(), exchange.conversationId(),
+                    exchange.at(), path), service.source());
+            if (result.duplicate()) {
+                tally.alreadyThere++;
+            } else {
+                tally.added++;
             }
+        } catch (BadRequestException e) {
+            tally.skip(chat + ": " + e.getMessage());
+        }
+    }
+
+    /** The file's first line that isn't blank, without a byte-order mark; null when there is none. */
+    private static String firstLine(Path file) throws IOException {
+        try (BufferedReader lines = new BufferedReader(new InputStreamReader(Files.newInputStream(file),
+                StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = lines.readLine()) != null) {
+                String clean = line.startsWith("\uFEFF") ? line.substring(1) : line;
+                if (!clean.isBlank()) {
+                    return clean;
+                }
+            }
+            return null;
         }
     }
 
@@ -115,12 +186,18 @@ public class ChatImportService {
         int added;
         int alreadyThere;
         int skipped;
+        int savedByTool;
+        int inProgress;
         final Set<String> services = new LinkedHashSet<>();
         final Set<String> workspaces = new LinkedHashSet<>();
         final List<String> problems = new ArrayList<>();
 
         void skip(String problem) {
             skipped++;
+            note(problem);
+        }
+
+        void note(String problem) {
             if (problems.size() < MAX_PROBLEMS) {
                 problems.add(problem);
             }
@@ -130,7 +207,7 @@ public class ChatImportService {
             String service = services.isEmpty() ? null : String.join(" and ", services);
             String workspace = workspaces.isEmpty() ? null : workspaces.stream().collect(Collectors.joining(", "));
             return new ChatImportResult(service, workspace, chats, exchanges, added, alreadyThere, skipped,
-                    List.copyOf(problems));
+                    List.copyOf(problems), savedByTool, inProgress);
         }
     }
 }

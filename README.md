@@ -124,7 +124,11 @@ can be changed on a Ports page. Updates keep the data and the ports; uninstallin
 - **Backups** — every night at 02:30 the app writes a gzip JSON export (all workspaces, notebooks, prompts, notes and
   stored images/videos) to its `backups` folder. Nothing is deleted automatically: backups stay until you delete them
   in **Backup & restore** (sidebar), which also backs up now, downloads an export, and restores a backup or an uploaded
-  export (a merge: nothing is deleted, duplicates are skipped).
+  export (a merge: nothing is deleted, duplicates are skipped). It imports ChatGPT and Claude history downloads too,
+  and **Claude Code sessions**: choose the `.claude\projects` folder (Claude Code deletes sessions after 30 days
+  unless its `cleanupPeriodDays` setting says otherwise) and
+  each message you typed, with Claude's reply, becomes a chat in the workspace of its project; importing again adds
+  only what is new, and what Claude Code already saved through the MCP server isn't added twice.
 - **Database outages** — the app starts and keeps serving the UI while PostgreSQL is unreachable; the API and MCP
   answer `503 Database unavailable`, the UI shows a banner, and migrations retry every 15 s until it is back.
 - **Chrome extension** — load `chrome-extension` unpacked: a **Save note** button on ChatGPT, Gemini, Claude.ai,
@@ -237,6 +241,7 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | POST | `/api/backup/run` | write a backup file now → 201 `{name, size, createdAt}` |
 | GET | `/api/backup/files`, `/api/backup/files/{name}` | backup folder, schedule, files (newest first) / download one |
 | POST | `/api/backup/files/{name}/restore` | merge restore from a backup file |
+| POST | `/api/import/chats` | body = a ChatGPT or Claude history download (the `.zip`, or its conversations JSON) or one Claude Code session (a `.jsonl` file from `.claude/projects`), `?workspace=` optional → `{service, workspace, chats, exchanges, added, alreadyThere, skipped, problems, savedByTool, inProgress}`. Each exchange is saved like a backed-up prompt (same dedupe, its original date). A Claude Code session: each typed message with all the text Claude wrote back (no thinking, tool calls or tool output), in the workspace named after the project folder; not added again: what Claude Code saved itself through the MCP server (`savedByTool`) and the same question the workspace already holds from the time the exchange ran (`alreadyThere`); the last exchange of a session still running waits for the next import (`inProgress`) |
 
 Errors are RFC 9457 problem details (`400` invalid input/regex or text with a NUL character, `403` foreign origin/host,
 `404` missing, `409` duplicate, `413` attachment too large, `415` not an image/video/audio file, `503` database unavailable, `500` database error — details in the server log).

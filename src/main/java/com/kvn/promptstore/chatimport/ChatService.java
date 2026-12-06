@@ -1,10 +1,14 @@
 package com.kvn.promptstore.chatimport;
 
-/** Where a history download came from: its name for people, the saved prompts' source and default workspace. */
+/**
+ * Where imported chats came from: its name for people, the saved prompts' source and default workspace (a Claude Code
+ * session goes to the workspace of its project folder instead, when it names one).
+ */
 public enum ChatService {
 
     CHATGPT("ChatGPT", "chatgpt-export"),
-    CLAUDE("Claude", "claude-export");
+    CLAUDE("Claude", "claude-export"),
+    CLAUDE_CODE("Claude Code", "claude-code-import");
 
     private final String label;
     private final String source;

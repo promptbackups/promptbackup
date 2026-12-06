@@ -194,6 +194,24 @@ class PromptRepository {
     private record AnswerRow(SameQuestion.Answer answer, int total) {
     }
 
+    /**
+     * Whether the workspace (its name, any case) has a chat with this question, saved between {@code from} and
+     * {@code until}: the same characters besides white space, whatever their case, found through
+     * idx_prompt_entry_question (V15), whose expression the where clause repeats word for word.
+     */
+    boolean askedDuring(String workspace, String prompt, Instant from, Instant until) {
+        return jdbc.sql("""
+                select exists (select 1 from prompt_entry p join workspace w on w.id = p.workspace_id
+                    where lower(w.name) = lower(:workspace)
+                      and md5(lower(regexp_replace(p.prompt, '\\s+', '', 'g')))
+                          = md5(lower(regexp_replace(cast(:prompt as text), '\\s+', '', 'g')))
+                      and p.created_at between :from and :until)""")
+                .param("workspace", workspace).param("prompt", prompt)
+                .param("from", from.atOffset(java.time.ZoneOffset.UTC))
+                .param("until", until.atOffset(java.time.ZoneOffset.UTC))
+                .query(Boolean.class).single();
+    }
+
     /** Every answer to the same question as chat id, oldest first (see {@link SameQuestion}). */
     SameQuestion sameQuestion(long id) {
         List<AnswerRow> rows = jdbc.sql(SAME_QUESTION).param("id", id).param("min", SAME_QUESTION_MIN)

@@ -32,7 +32,8 @@ import tools.jackson.databind.json.JsonMapper;
 class ChatExportReader {
 
     static final String WHICH_FILE = "Choose the .zip from ChatGPT (Settings → Data controls → Export data) or from "
-            + "Claude (Settings → Privacy → Export data), as downloaded.";
+            + "Claude (Settings → Privacy → Export data), as downloaded, or a Claude Code session (a .jsonl file from "
+            + "the .claude/projects folder).";
     private static final String NOT_EXPORT = "This file isn't a ChatGPT or Claude history download. ";
     private static final String RESTORE_HINT = "To restore a PromptBackup backup, use Restore from a file above.";
     private static final Pattern CONVERSATIONS = Pattern.compile("(?:.*/)?conversations(?:-\\d+)?\\.json",
