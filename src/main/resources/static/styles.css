@@ -1004,3 +1004,59 @@ button.recap-rank:hover .rank-name { text-decoration: underline; text-underline-
 }
 .recap-empty { margin: 28px 0; color: var(--muted); font-size: 15px; text-align: center; }
 .recap-note { max-width: 30em; }
+
+/* ---------- Quick actions (Ctrl+K): type where to go or what to do; and the keyboard shortcuts sheet ---------- */
+/* white on teal-700 (5.3:1), teal-800 under the pointer (6.6:1) */
+#finder-btn { display: inline-flex; align-items: center; gap: 8px; border-color: rgba(255, 255, 255, .85);
+    background: var(--teal-700); color: var(--white); }
+#finder-btn:hover { background: var(--teal-800); }
+#finder-btn kbd { border-color: rgba(255, 255, 255, .6); background: rgba(255, 255, 255, .12); color: var(--white); }
+dialog.finder {
+    width: min(640px, 94vw);
+    max-height: min(560px, 76vh);
+    margin: 12vh auto auto;
+    padding: 0;
+    border: 0;
+    border-radius: 12px;
+    background: var(--white);
+    color: var(--text);
+    box-shadow: 0 10px 40px rgba(0, 77, 64, .25);
+    overflow: hidden;
+}
+dialog.finder[open] { display: flex; flex-direction: column; }
+dialog.finder::backdrop { background: rgba(0, 77, 64, .35); }
+.finder-box { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 2px solid var(--teal-100);
+    color: var(--teal-700); }
+.finder-box:focus-within { border-bottom-color: var(--teal-500); }
+.finder-box input, .finder-box input:focus { flex: 1; min-width: 0; padding: 4px 0; border: 0; border-radius: 0;
+    background: none; box-shadow: none; outline: none; color: var(--text); font-size: 16px; }
+.finder-box input::placeholder { color: var(--muted); }
+.finder-list { flex: 1; min-height: 0; padding: 6px; overflow-y: auto; overscroll-behavior: contain; }
+.finder-group { padding: 10px 10px 4px; color: var(--teal-800); font-size: 12px; font-weight: 600; }
+.finder-item { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 6px 10px; border-radius: 6px;
+    cursor: pointer; }
+.finder-item[aria-selected="true"] { background: var(--teal-100); box-shadow: inset 3px 0 0 var(--teal-600); }
+.finder-icon { flex: none; display: inline-flex; justify-content: center; width: 16px; color: var(--teal-700); }
+.finder-icon .icon { width: 15px; height: 15px; }
+.finder-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+mark.finder-match { padding: 0; background: none; color: var(--teal-900); font-weight: 700; }
+/* small words beside a name: teal-700 keeps 4.5:1 on the picked row's teal-100 */
+.finder-hint, .finder-kind { flex: none; color: var(--teal-700); font-size: 12px; white-space: nowrap; }
+.finder-kind { min-width: 7em; text-align: right; }
+.finder-keys { flex: none; display: inline-flex; gap: 3px; }
+.finder-foot { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; padding: 8px 16px;
+    border-top: 1px solid var(--teal-100); background: var(--teal-50); color: var(--teal-800); font-size: 12px; }
+@media (max-width: 560px) {
+    .finder-kind { display: none; }
+}
+@media (forced-colors: active) {
+    .finder-item[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+.keys-body { gap: 4px; }
+.keys-where { margin: 10px 0 2px; color: var(--teal-800); font-size: 13px; font-weight: 700; }
+.keys-where:first-child { margin-top: 0; }
+.keys-table { width: 100%; border-collapse: collapse; }
+.keys-table tr + tr { border-top: 1px solid var(--teal-100); }
+.keys-table th { width: 40%; padding: 6px 12px 6px 0; font-weight: 400; text-align: left; white-space: nowrap;
+    vertical-align: top; }
+.keys-table td { padding: 6px 0; }

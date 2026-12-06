@@ -43,6 +43,11 @@ privately ([SECURITY.md](SECURITY.md)).
   models, workspaces, topics and code languages, your first question of the year and the one you asked most often;
   each number opens the chats behind it; any other year, or one workspace; **Copy summary** copies the numbers, never
   your questions or workspace names; all through January it shows the year that just ended),
+  **Quick actions** (`Ctrl+K`, `Cmd+K` on a Mac, or the button in the top bar): type a few letters of where to go or
+  what to do, then `Enter`: a workspace, a saved search, a template, **Recently deleted**, a filter such as
+  **Last month** or one AI tool, an import, or a button of the open chat such as **Star** or **Move** (its own buttons
+  come first, the ones that delete last); when nothing matches, `Enter` searches the list for the words,
+  **Keyboard shortcuts** (`?` or `Ctrl+/`: every key the app answers to, and where),
   notebooks, save-to-notes,
   **Export** from any prompt/note dialog (an answer's whole conversation, or the answer alone) or **Export selected**
   for several items: a **Markdown file** (.md) for Obsidian, Notion or any editor — YAML properties (title, dates,

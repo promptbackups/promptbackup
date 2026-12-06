@@ -805,6 +805,8 @@ const el = typeof document === 'undefined' ? {} : {
     datalist: $('#workspace-names'),
     banner: $('#db-banner'),
     sideFooter: $('#side-footer'),
+    finder: $('#finder'), finderQ: $('#finder-q'), finderList: $('#finder-list'), finderStatus: $('#finder-status'),
+    finderBtn: $('#finder-btn'),
 };
 
 // ---------------------------------------------------------------- utilities
@@ -1204,7 +1206,12 @@ function onSidebarClick(event) {
     if (action === 'add-notebook') return openNewNotebookForm(state.workspaces.find(w => w.id === wsId));
     if (action === 'edit') return openWorkspaceForm(state.workspaces.find(w => w.id === wsId));
     if (action === 'delete') return deleteWorkspace(state.workspaces.find(w => w.id === wsId));
-    const next = sidebarTarget(state, item.dataset);
+    goTo(item.dataset);
+}
+
+/** Goes where a sidebar entry leads (its data-* values: view, ws, notebook, starred), as a click on it does. */
+function goTo(data) {
+    const next = sidebarTarget(state, data);
     if (next.view === state.view && next.workspaceId === state.workspaceId && next.notebookId === state.notebookId
         && next.starred === state.starred) return;
     const workspaceChanged = next.view !== state.view || next.workspaceId !== state.workspaceId;
@@ -2300,13 +2307,7 @@ function emptyState() {
 
 function onSuggestion(action) {
     if (action === 'add') return state.view === 'notes' ? openNoteForm() : openPromptForm();
-    if (action === 'claude-code') {
-        return openBackupDialog().then(() => {
-            const choose = document.querySelector('[data-choose-code]');
-            choose?.scrollIntoView({ block: 'center' });
-            choose?.focus();
-        });
-    }
+    if (action === 'claude-code') return openBackupAt('[data-choose-code]');
     if (action === 'fuzzy') state.mode = 'fuzzy';
     if (action === 'scope') state.scope = 'all';
     if (action === 'any-language') state.language = '';
@@ -2325,6 +2326,15 @@ function onSuggestion(action) {
     syncControls();
     renderFacets();
     search();
+}
+
+/** Opens Backup & restore at one of its parts: scrolled into view, with the keyboard focus on it. */
+function openBackupAt(selector) {
+    return openBackupDialog().then(() => {
+        const part = document.querySelector(selector);
+        part?.scrollIntoView({ block: 'center' });
+        part?.focus();
+    });
 }
 
 function meta(...parts) {
@@ -5936,6 +5946,24 @@ function bind() {
     });
     document.addEventListener('keydown', e => {
         const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+        // Ctrl+K (Cmd+K on a Mac), also while typing: Quick actions; pressed again, it closes
+        if ((e.key.toLowerCase() === 'k' || e.code === 'KeyK') && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+            e.preventDefault();
+            if (el.finder.open) closeFinder();
+            else openFinder();
+            return;
+        }
+        // ? or Ctrl+/: the keyboard shortcuts
+        if ((e.key === '?' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey)
+            || (e.key === '/' && (e.ctrlKey || e.metaKey) && !e.altKey)) {
+            if (!document.querySelector('dialog[open][role="alertdialog"]')) {
+                e.preventDefault();
+                openShortcuts();
+            }
+            return;
+        }
+        // while the shortcuts are on top, a key does nothing to the popup under them
+        if (document.querySelector('dialog.keys-sheet')) return;
         // Ctrl+Z: what the toast on screen offers to undo (while typing, it undoes the typing)
         if (e.key.toLowerCase() === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !typing && undoAction) {
             e.preventDefault();
@@ -6015,6 +6043,505 @@ function placeIcons() {
     feedback.title = 'Rate PromptBackup on promptbackups.com (opens your browser)';
     feedback.textContent = 'Give feedback';
     el.sideFooter.append(button('Backup & restore', 'text-btn', () => openBackupDialog()), feedback);
+}
+
+// ---------------------------------------------------------------- Quick actions (Ctrl+K) and keyboard shortcuts
+
+/** Every key the app answers to, for the "Keyboard shortcuts" sheet (aria-keyshortcuts names; a test keeps it whole). */
+const SHORTCUTS = [
+    { where: 'Anywhere', keys: [
+        { keys: ['Control+K'], what: 'Quick actions: go to any place, filter or action by typing its name' },
+        { keys: ['/'], what: 'Search' },
+        { keys: ['?', 'Control+/'], what: 'These keyboard shortcuts' },
+        { keys: ['Control+Z'], what: 'Undo, while a message offers it' },
+        { keys: ['Escape'], what: 'Close the popup on top' },
+    ] },
+    { where: 'In an open chat', keys: [
+        { keys: ['S'], what: 'Star the answer, or remove its star' },
+        { keys: ['M'], what: 'Move the chat to another workspace' },
+        { keys: ['C'], what: 'Compare the answer with the other answers to its question' },
+        { keys: ['H'], what: 'Highlight the words you selected' },
+        { keys: ['F'], what: 'Full screen, and back' },
+        { keys: ['ArrowLeft', 'ArrowRight'], what: 'The question before or after it in its conversation' },
+    ] },
+    { where: 'Comparing two answers', keys: [
+        { keys: ['N', 'P'], what: 'The next or the previous difference' },
+    ] },
+    { where: 'Writing', keys: [
+        { keys: ['Control+Enter'], what: 'Save the note, or copy the filled-in prompt or the message for a new chat' },
+    ] },
+    { where: 'In the calendar', keys: [
+        { keys: ['ArrowLeft', 'ArrowRight'], what: 'The day before or after' },
+        { keys: ['ArrowUp', 'ArrowDown'], what: 'The week before or after' },
+        { keys: ['PageUp', 'PageDown'], what: 'The month before or after' },
+        { keys: ['Home', 'End'], what: 'The first or the last day of the week' },
+        { keys: ['Enter', 'Space'], what: 'Pick the day; with Shift, a range of days' },
+    ] },
+    { where: 'In Quick actions', keys: [
+        { keys: ['ArrowUp', 'ArrowDown'], what: 'Choose' },
+        { keys: ['Enter'], what: 'Go there, or do it' },
+    ] },
+];
+
+const KEY_CAPS = { Control: 'Ctrl', Escape: 'Esc', ArrowLeft: '\u2190', ArrowRight: '\u2192', ArrowUp: '\u2191',
+    ArrowDown: '\u2193', PageUp: 'Page Up', PageDown: 'Page Down' };
+const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform ?? '');
+
+/** A key or a combination of keys (aria-keyshortcuts names) as the keyboard shows it; a Mac says Cmd for Ctrl. */
+function keyCaps(keys, mac = false) {
+    return keys.split('+').map(key => (mac && key === 'Control' ? '\u2318' : KEY_CAPS[key] ?? key));
+}
+
+/** Keys as <kbd> caps: a combination joined by +; alternatives side by side, or with "or" when one is a combination. */
+function keysHtml(keys, mac = false) {
+    const caps = keys.map(k => keyCaps(k, mac).map(cap => `<kbd>${escapeHtml(cap)}</kbd>`).join('+'));
+    return caps.join(keys.some(k => k.includes('+')) ? ' or ' : ' ');
+}
+
+/** The "Keyboard shortcuts" sheet: for each place, a table of its keys and what they do. */
+function shortcutsHtml(mac = false) {
+    return SHORTCUTS.map((group, i) => `<h3 class="keys-where" id="keys-where-${i}">${escapeHtml(group.where)}</h3>
+        <table class="keys-table" aria-labelledby="keys-where-${i}"><tbody>${group.keys.map(k => `<tr>
+            <th scope="row">${keysHtml(k.keys, mac)}</th><td>${escapeHtml(k.what)}</td></tr>`).join('')}</tbody></table>`)
+        .join('');
+}
+
+/** Text for matching (no accents, lower case), with where each of its characters came from, and where the text ends. */
+function finderFold(text) {
+    let folded = '';
+    const at = [];
+    let index = 0;
+    for (const char of String(text ?? '')) {
+        const plain = char.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+        folded += plain;
+        for (let k = 0; k < plain.length; k++) at.push(index);
+        index += char.length;
+    }
+    at.push(index);
+    return { folded, at };
+}
+
+/** Where a typed word is in folded text: at the start of a word if it is there, else inside one; null if nowhere. */
+function findTyped(folded, word) {
+    let inside = null;
+    for (let at = folded.indexOf(word); at !== -1; at = folded.indexOf(word, at + 1)) {
+        if (at === 0 || !/[\p{L}\p{N}]/u.test(folded[at - 1])) return { at, start: true };
+        inside ??= { at, start: false };
+    }
+    return inside;
+}
+
+/**
+ * How the words typed in Quick actions match an entry (null: one of them is in neither its name nor its extra words).
+ * Each word found at the start of a word of the name counts 4, at the start of an extra word 3, inside a word of the
+ * name 2, inside an extra word 1. Strong: every word was found at the start of a word. Ranges: what to mark in the name.
+ */
+function finderMatch(query, { label, words = '' }) {
+    const name = finderFold(label);
+    const extra = finderFold(words).folded;
+    let score = 0;
+    let strong = true;
+    const ranges = [];
+    for (const word of finderFold(query).folded.split(/\s+/).filter(Boolean)) {
+        const inName = findTyped(name.folded, word);
+        const inWords = findTyped(extra, word);
+        if (!inName && !inWords) return null;
+        score += inName?.start ? 4 : inWords?.start ? 3 : inName ? 2 : 1;
+        strong &&= Boolean(inName?.start || inWords?.start);
+        if (inName && (inName.start || !inWords?.start)) {
+            ranges.push([name.at[inName.at], name.at[inName.at + word.length]]);
+        }
+    }
+    ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const merged = [];
+    for (const [start, end] of ranges) {
+        const last = merged.at(-1);
+        if (last && start < last[1]) last[1] = Math.max(last[1], end);
+        else merged.push([start, end]);
+    }
+    return { score, strong, ranges: merged };
+}
+
+/** An entry's name with the parts the typed words matched in bold; the name is text, never markup. */
+function finderLabelHtml(label, ranges) {
+    let html = '';
+    let at = 0;
+    for (const [start, end] of ranges) {
+        html += `${escapeHtml(label.slice(at, start))}<mark class="finder-match">${escapeHtml(label.slice(start, end))}</mark>`;
+        at = end;
+    }
+    return html + escapeHtml(label.slice(at));
+}
+
+/** Entries Quick actions lists for typed words at most, besides the search for them. */
+const FINDER_LIMIT = 50;
+
+/**
+ * What Quick actions lists. Nothing typed: every entry not kept for typing (typedOnly), in the given order. Typed: the
+ * entries all the words match, at most FINDER_LIMIT, best first (equal ones in the given order): those found at the
+ * start of words, then {@code search} (the words searched in the list on screen), then those found inside words. The
+ * group's name counts as one of an entry's extra words.
+ */
+function finderResults(entries, query, search = null) {
+    if (!query.trim()) return entries.filter(entry => !entry.typedOnly).map(entry => ({ entry, ranges: [] }));
+    const found = [];
+    entries.forEach((entry, order) => {
+        const match = finderMatch(query, { label: entry.label, words: `${entry.words ?? ''} ${entry.group ?? ''}` });
+        if (match) found.push({ entry, order, ...match });
+    });
+    found.sort((a, b) => Number(b.strong) - Number(a.strong) || b.score - a.score || a.order - b.order);
+    const shown = found.slice(0, FINDER_LIMIT);
+    const results = shown.map(({ entry, ranges }) => ({ entry, ranges }));
+    if (search) results.splice(shown.filter(f => f.strong).length, 0, { entry: search, ranges: [] });
+    return results;
+}
+
+/** The date filter's quick picks: an id and its name. */
+const DATE_PICKS = [['today', 'Today'], ['yesterday', 'Yesterday'], ['last-7-days', 'Last 7 days'],
+    ['last-30-days', 'Last 30 days'], ['this-month', 'This month'], ['last-month', 'Last month'],
+    ['this-year', 'This year']];
+
+/** The From and To dates (yyyy-mm-dd) of a quick pick, counted from today ({@code today}, this PC's day). */
+function datePick(pick, today) {
+    const month = `${today.slice(0, 7)}-01`;
+    switch (pick) {
+        case 'today': return { from: today, to: today };
+        case 'yesterday': return { from: shiftDay(today, -1), to: shiftDay(today, -1) };
+        case 'last-7-days': return { from: shiftDay(today, -6), to: today };
+        case 'last-30-days': return { from: shiftDay(today, -29), to: today };
+        case 'this-month': return { from: month, to: today };
+        case 'last-month': return { from: shiftMonth(month, -1), to: shiftDay(month, -1) };
+        case 'this-year': return { from: `${today.slice(0, 4)}-01-01`, to: today };
+        default: return { from: '', to: '' };
+    }
+}
+
+/**
+ * Everything Quick actions offers for what is on screen ({@code s}: a snapshot of the app, see finderSnapshot): the
+ * open popup's buttons first, then the places of the sidebar, the filters of the list on screen, what can be made,
+ * backup and import, and help. Each entry: group, label, action, extra words, a hint, its keys, typedOnly (listed only
+ * when typed words find it).
+ */
+function finderEntries(s) {
+    const entries = [];
+    const add = (group, label, action, more = {}) => entries.push({ group, label, action, words: '', hint: '', keys: '',
+        icon: '', typedOnly: false, ...more });
+    for (const button of s.windowActions) {
+        add(s.windowTitle, button.name, { press: button.index }, { keys: button.keys ?? '', words: 'this popup' });
+    }
+    add('Go to', 'All workspaces', { go: { view: 'prompts', ws: '' } }, { words: 'all chats answers everything home' });
+    add('Go to', 'Starred', { go: { view: 'prompts', ws: '', starred: '1' } }, { words: 'favorites favourites stars',
+        icon: 'star' });
+    add('Go to', 'Code', { go: { view: 'code', ws: '' } }, { words: 'code library snippets blocks',
+        icon: 'code' });
+    add('Go to', 'Highlights', { go: { view: 'highlights', ws: '' } }, { words: 'marks marked passages',
+        icon: 'highlight' });
+    if (s.chats > 0) {
+        add('Go to', `Your ${s.year}`, { open: 'recap' }, { words: 'year recap review stats look back', icon: 'year' });
+    }
+    if (s.secrets > 0) {
+        add('Go to', 'Keys and passwords', { open: 'secrets' }, { words: 'secrets api keys tokens',
+            hint: plural(s.secrets, 'finding'), icon: 'key' });
+    }
+    add('Go to', 'Recently deleted', { go: { view: 'trash', ws: '' } }, { words: 'trash bin deleted restore undelete',
+        hint: s.trash ? plural(s.trash, 'chat') : '', icon: 'trash' });
+    add('Go to', 'All notes', { go: { view: 'notes', ws: '' } }, { words: 'my notes notebooks' });
+    for (const w of s.workspaces) {
+        add('Workspaces', w.name, { go: { view: 'prompts', ws: String(w.id) } }, { words: 'workspace project',
+            hint: plural(w.promptCount, 'chat') });
+    }
+    for (const w of s.workspaces.filter(w => w.noteCount > 0)) {
+        add('Notes', `Notes in ${w.name}`, { go: { view: 'notes', ws: String(w.id) } }, { words: 'my notes notebooks',
+            hint: plural(w.noteCount, 'note'), icon: 'folder', typedOnly: true });
+    }
+    for (const saved of s.savedSearches) add('Saved searches', saved.name, { saved: saved.id }, { icon: 'search' });
+    for (const t of s.templates) {
+        add('Templates', t.name, { template: t.id }, { words: 'prompt reuse fill in', icon: 'template' });
+    }
+    const filters = !['highlights', 'trash'].includes(s.view); // the highlights and the bin have none
+    if (filters) {
+        for (const [pick, label] of DATE_PICKS) {
+            const { from, to } = datePick(pick, s.today);
+            add('Filters', label, { dates: pick }, { words: 'date day when from to',
+                hint: from === to ? from : `${from} to ${to}` });
+        }
+    }
+    if (s.view === 'prompts' || s.view === 'code') {
+        add('Filters', s.starred ? 'Not only starred' : 'Starred only', { starred: !s.starred }, { words: 'star' });
+    }
+    if (s.view === 'prompts') {
+        toolNames(s.sources.map(t => t.source)).forEach((name, i) => add('Filters', `AI tool: ${name}`,
+            { source: s.sources[i].source }, { words: 'app source',
+                hint: s.sources[i].count == null ? '' : plural(s.sources[i].count, 'chat') }));
+        for (const model of s.models) add('Filters', `Model: ${model}`, { model }, { typedOnly: true });
+    }
+    if (s.view === 'prompts' || s.view === 'notes') {
+        for (const { tag, count } of s.tags) {
+            add('Filters', `Tag: ${tag}`, { tag }, { typedOnly: true,
+                hint: count == null ? '' : plural(count, s.view === 'notes' ? 'note' : 'chat') });
+        }
+    }
+    if (filters && s.filtersOn) add('Filters', 'Clear filters', { clear: true }, { words: 'reset remove all' });
+    add('Create', 'Add a prompt and response', { create: 'chat' }, { words: 'new add chat answer by hand' });
+    add('Create', 'New note', { create: 'note' }, { words: 'add write' });
+    add('Create', 'New workspace', { create: 'workspace' }, { words: 'add project' });
+    add('Create', 'New template', { create: 'template' }, { words: 'add prompt reuse' });
+    add('Backup and import', 'Backup & restore', { open: 'backup' }, { words: 'export download restore copy' });
+    add('Backup and import', 'Import a ChatGPT or Claude export', { open: 'import-chats' },
+        { words: 'zip json conversations file' });
+    add('Backup and import', 'Import from Claude Code', { open: 'claude-code' }, { words: 'sessions jsonl folder' });
+    add('Help', 'Keyboard shortcuts', { open: 'shortcuts' }, { keys: '?', words: 'keys keyboard hotkeys help' });
+    return entries;
+}
+
+/** Names for buttons whose words only make sense beside them (their key says which). */
+const KEYED_ACTIONS = { ArrowLeft: 'Previous question in this conversation',
+    ArrowRight: 'Next question in this conversation', N: 'Next difference', P: 'Previous difference' };
+
+/** What Quick actions calls a button of the open popup: its words without the symbols around them. */
+function actionName({ text = '', label = '', keys = '', pressed = null }) {
+    if (keys === 'S' && pressed !== null) return pressed ? 'Remove the star' : 'Star this answer';
+    if (KEYED_ACTIONS[keys]) return KEYED_ACTIONS[keys];
+    return (label || text).replace(/\s+/g, ' ').replace(/^[^\p{L}\p{N}]+/u, '').replace(/[^\p{L}\p{N}\u2026)]+$/u, '');
+}
+
+/** What the search at the end of Quick actions looks through: the list on screen. */
+const SEARCH_NOUNS = { prompts: 'chats', notes: 'notes', code: 'code', highlights: 'highlights',
+    trash: 'deleted chats' };
+/** Quick actions while open: the popup's buttons it offers, its entries, what it lists and the one picked. */
+const finder = { buttons: [], entries: [], results: [], active: -1 };
+
+/**
+ * The open popup's buttons in the order Quick actions lists them ({place: 'foot' | 'body' | 'head', danger}): the
+ * footer's, those beside the text that have a key, full screen, and last the ones that delete.
+ */
+function windowOrder(buttons) {
+    const rank = b => (b.danger ? 3 : { foot: 0, body: 1, head: 2 }[b.place] ?? 1);
+    return buttons.map((b, i) => ({ b, i })).sort((x, y) => rank(x.b) - rank(y.b) || x.i - y.i).map(({ b }) => b);
+}
+
+/** The open popup's buttons Quick actions offers: its footer's, full screen, and those with a key of their own. */
+function windowButtons() {
+    if (!el.modal.open) return [];
+    const found = [];
+    const take = (selector, place) => el.modal.querySelectorAll(selector).forEach(button => {
+        if (button.disabled || !button.getClientRects().length || button.getAttribute('aria-keyshortcuts') === 'H') return;
+        found.push({ button, place, danger: button.classList.contains('btn-danger') });
+    });
+    take('.modal-head .full', 'head');
+    take('.modal-body button[aria-keyshortcuts]', 'body');
+    take('.modal-foot button', 'foot');
+    return windowOrder(found).map(f => f.button);
+}
+
+/** What is on screen, for finderEntries. */
+function finderSnapshot() {
+    const actions = finder.buttons.map((b, index) => {
+        const keys = b.getAttribute('aria-keyshortcuts') ?? '';
+        return { index, keys, name: actionName({ text: b.textContent, label: b.getAttribute('aria-label') ?? '', keys,
+            pressed: b.hasAttribute('aria-pressed') ? b.getAttribute('aria-pressed') === 'true' : null }) };
+    });
+    return {
+        view: state.view, starred: state.starred, year: recapYear(), today: localDay(),
+        filtersOn: Boolean(state.model || state.source || state.tags.length || state.from || state.to || state.starred
+            || state.contains.length || state.language),
+        chats: state.workspaces.reduce((n, w) => n + w.promptCount, 0),
+        secrets: state.secrets?.count ?? 0, trash: state.trash?.count ?? 0,
+        workspaces: state.workspaces, savedSearches: state.savedSearches, templates: state.templates,
+        sources: state.facets.sources ?? [], models: state.facets.models ?? [], tags: state.facets.tags ?? [],
+        windowTitle: el.modal.open ? el.modalTitle.textContent : '',
+        windowActions: actions.filter(a => a.name && a.name !== 'Close' && a.name !== 'Cancel'),
+    };
+}
+
+function openFinder() {
+    if (el.finder.open || document.querySelector('dialog[open][role="alertdialog"]')) return;
+    finder.buttons = windowButtons();
+    finder.entries = finderEntries(finderSnapshot());
+    el.finderQ.value = '';
+    renderFinder();
+    el.finder.showModal();
+    el.finderQ.focus();
+}
+
+function closeFinder() {
+    if (el.finder.open) el.finder.close();
+}
+
+/** What an entry is, when typed words list entries of every kind together. */
+const FINDER_KINDS = { Workspaces: 'Workspace', 'Saved searches': 'Saved search', Templates: 'Template',
+    Filters: 'Filter' };
+
+/**
+ * One listed entry: its icon, its name with what matched in bold, a hint, what it is (while typed words list every
+ * kind together) and its key. A screen reader hears the name, the hint and the kind, and is told the key.
+ */
+function finderOptionHtml({ entry, ranges }, index, typed, mac = MAC) {
+    const kind = typed ? FINDER_KINDS[entry.group] ?? entry.group : '';
+    const name = [entry.label, entry.hint, kind].filter(Boolean).join(', ');
+    const keys = entry.keys ? ` aria-keyshortcuts="${escapeHtml(entry.keys)}"` : '';
+    return `<div class="finder-item" role="option" id="finder-${index}" data-index="${index}" aria-selected="false"
+        aria-label="${escapeHtml(name)}"${keys}><span class="finder-icon">${ICONS[entry.icon] ?? ''}</span>`
+        + `<span class="finder-label">${finderLabelHtml(entry.label, ranges)}</span>`
+        + (entry.hint ? `<span class="finder-hint">${escapeHtml(entry.hint)}</span>` : '')
+        + (kind ? `<span class="finder-kind">${escapeHtml(kind)}</span>` : '')
+        + (entry.keys ? `<span class="finder-keys">${keysHtml([entry.keys], mac)}</span>` : '') + '</div>';
+}
+
+/** Lists what the typed words find: grouped while nothing is typed, else best first with each entry's group. */
+function renderFinder() {
+    const q = el.finderQ.value.trim();
+    const noun = SEARCH_NOUNS[state.view] ?? 'chats';
+    const search = q ? { group: '', label: `Search ${noun} for \u201c${q}\u201d`, action: { search: q }, words: '',
+        hint: '', keys: '', icon: 'search' } : null;
+    finder.results = finderResults(finder.entries, q, search);
+    let html = '';
+    let group = null;
+    finder.results.forEach((result, i) => {
+        if (!q && result.entry.group !== group) {
+            if (group !== null) html += '</div>';
+            group = result.entry.group;
+            html += `<div role="group" aria-labelledby="finder-group-${i}"><div class="finder-group" id="finder-group-${i}">${
+                escapeHtml(group)}</div>`;
+        }
+        html += finderOptionHtml(result, i, Boolean(q));
+    });
+    if (group !== null) html += '</div>';
+    el.finderList.innerHTML = html;
+    el.finderList.scrollTop = 0;
+    const found = finder.results.length - (search ? 1 : 0);
+    el.finderStatus.textContent = !q ? '' : found ? plural(found, 'match', 'matches')
+        : `No place or action matches: Enter searches the ${noun}`;
+    setFinderActive(finder.results.length ? 0 : -1);
+}
+
+/** Picks a listed entry (aria-activedescendant: the typing stays in the box); scroll: bring it into view. */
+function setFinderActive(index, scroll = true) {
+    el.finderList.querySelector(`#finder-${finder.active}`)?.setAttribute('aria-selected', 'false');
+    finder.active = index;
+    const option = index >= 0 ? el.finderList.querySelector(`#finder-${index}`) : null;
+    if (!option) {
+        el.finderQ.removeAttribute('aria-activedescendant');
+        return;
+    }
+    option.setAttribute('aria-selected', 'true');
+    el.finderQ.setAttribute('aria-activedescendant', option.id);
+    if (scroll) option.scrollIntoView({ block: 'nearest' });
+}
+
+function onFinderKey(e) {
+    const count = finder.results.length;
+    if (e.isComposing || !count) return;
+    const steps = { ArrowDown: 1, ArrowUp: -1, PageDown: 8, PageUp: -8 };
+    if (e.key in steps) {
+        e.preventDefault();
+        const step = steps[e.key];
+        setFinderActive(Math.abs(step) === 1 ? (finder.active + step + count) % count
+            : Math.max(0, Math.min(count - 1, finder.active + step)));
+    } else if (e.key === 'Enter') {
+        e.preventDefault();
+        runFinder(finder.active);
+    }
+}
+
+/**
+ * Does what a listed entry says. A button of the open popup is pressed there; the shortcuts open over it; anything
+ * else happens in the list behind, so the popup closes first (asking before it drops unsaved words).
+ */
+function runFinder(index) {
+    const result = finder.results[index];
+    if (!result) return;
+    closeFinder();
+    const action = result.entry.action;
+    if (action.press !== undefined) return finder.buttons[action.press]?.click();
+    if (action.open === 'shortcuts') return openShortcuts();
+    const run = () => Promise.resolve().then(() => finderAction(action)).catch(e => toast(e.message, 'error'));
+    if (el.modal.open) return leaveModal(() => {
+        closeModal();
+        run();
+    });
+    return run();
+}
+
+function finderAction(a) {
+    if (a.go) return goTo(a.go);
+    if (a.saved !== undefined) {
+        const saved = state.savedSearches.find(s => s.id === a.saved);
+        return saved && applySavedSearch(saved);
+    }
+    if (a.template !== undefined) {
+        const template = state.templates.find(t => t.id === a.template);
+        return template && openTemplate(template);
+    }
+    const opens = { recap: () => openRecap(), secrets: () => openSecrets(), backup: () => openBackupDialog(),
+        'claude-code': () => openBackupAt('[data-choose-code]'), 'import-chats': () => openBackupAt('[data-chats-file]') };
+    if (a.open) return opens[a.open]?.();
+    const creates = { chat: () => openPromptForm(), note: () => openNoteForm(), workspace: () => openWorkspaceForm(),
+        template: () => openTemplateForm() };
+    if (a.create) return creates[a.create]?.();
+    if (a.search !== undefined) {
+        state.q = a.search;
+        syncControls();
+        return search();
+    }
+    // a filter of the list on screen
+    if (a.dates) {
+        Object.assign(state, datePick(a.dates, localDay()));
+        cal.goto = state.to.slice(0, 7); // the calendar shows the month the pick ends in
+    }
+    if (a.source !== undefined) state.source = a.source;
+    if (a.model !== undefined) state.model = a.model;
+    if (a.tag !== undefined && !state.tags.includes(a.tag)) state.tags = [...state.tags, a.tag];
+    if (a.starred !== undefined) state.starred = a.starred;
+    if (a.clear) {
+        Object.assign(state, { model: '', source: '', tags: [], from: '', to: '', starred: false, contains: [],
+            language: '' });
+    }
+    syncControls();
+    renderFacets();
+    renderSidebar();
+    return search();
+}
+
+/** The "Keyboard shortcuts" sheet, over whatever is open; Escape, Close or a click beside it closes it. */
+function openShortcuts() {
+    if (document.querySelector('dialog.keys-sheet')) return;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'modal narrow keys-sheet';
+    dialog.setAttribute('aria-labelledby', 'keys-title');
+    dialog.innerHTML = `<header class="modal-head"><h2 id="keys-title">Keyboard shortcuts</h2>
+        <button type="button" class="icon-btn close" aria-label="Close" autofocus>\u00d7</button></header>
+        <div class="modal-body keys-body">${shortcutsHtml(MAC)}</div>`;
+    dialog.querySelector('.close').addEventListener('click', () => dialog.close());
+    dialog.addEventListener('mousedown', e => {
+        if (e.target === dialog) dialog.close();
+    });
+    dialog.addEventListener('close', () => dialog.remove());
+    document.body.append(dialog);
+    dialog.showModal();
+}
+
+/** Quick actions' box and list, and its button in the top bar (Cmd+K on a Mac). */
+function bindFinder() {
+    if (MAC) {
+        el.finderBtn.setAttribute('aria-keyshortcuts', 'Meta+K');
+        el.finderBtn.querySelector('kbd').textContent = '\u2318K';
+    }
+    el.finderBtn.addEventListener('click', openFinder);
+    el.finderQ.addEventListener('input', renderFinder);
+    el.finderQ.addEventListener('keydown', onFinderKey);
+    el.finderList.addEventListener('mousedown', e => e.preventDefault()); // the typing goes on in the box
+    el.finderList.addEventListener('mousemove', e => {
+        const option = e.target.closest('[role="option"]');
+        if (option && Number(option.dataset.index) !== finder.active) setFinderActive(Number(option.dataset.index), false);
+    });
+    el.finderList.addEventListener('click', e => {
+        const option = e.target.closest('[role="option"]');
+        if (option) runFinder(Number(option.dataset.index));
+    });
+    el.finder.addEventListener('mousedown', e => {
+        if (e.target === el.finder) closeFinder(); // beside the box
+    });
 }
 
 // ---------------------------------------------------------------- your year ("Your 2026 in AI chats")
@@ -6442,12 +6969,13 @@ if (typeof document !== 'undefined') {
     placeIcons();
     syncControls();
     bind();
+    bindFinder();
     refreshAll();
     loadTemplates();
 }
 
 // Pure helpers for scripts/test-markdown.js (the browser ignores these exports).
-export { addChatImport, askedLine, backupTotal, buildPrintDocument, calendarDayLabel, chatImportSummary, claudeCodeFolder,
+export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, calendarDayLabel, chatImportSummary, claudeCodeFolder,
     claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate,
@@ -6460,4 +6988,6 @@ export { addChatImport, askedLine, backupTotal, buildPrintDocument, calendarDayL
     sidebarTarget, snippetHtml, templateFields, threadNav, toggleContains, tokenEstimate, toolChoices, toolName,
     trashStats,
     deleteAllPlan, inChunks, mergeResults, selectAllLine, selectionKey,
-    barShare, daysSoFar, hourText, recapChange, recapPeak, recapSearch, recapSummary, recapYear };
+    barShare, daysSoFar, hourText, recapChange, recapPeak, recapSearch, recapSummary, recapYear,
+    datePick, finderEntries, finderLabelHtml, finderMatch, finderOptionHtml, finderResults, keyCaps, shortcutsHtml,
+    SHORTCUTS, windowOrder };

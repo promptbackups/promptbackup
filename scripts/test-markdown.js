@@ -1591,4 +1591,244 @@ test('Claude Code: one session chosen as a file says what Claude Code saved itse
         alreadyThere: 0, skipped: 0, problems: [] }), 'Imported from ChatGPT into ChatGPT: 3 exchanges added from 2 chats.');
 });
 
+// ---------------------------------------------------------------- Quick actions (Ctrl+K) and keyboard shortcuts
+
+test('Quick actions: the start of a word in the name counts most, then extra words, then inside a word', () => {
+    const { finderMatch } = render;
+    const deleted = { label: 'Recently deleted', words: 'trash bin restore' };
+    assert.deepEqual(finderMatch('del', deleted), { score: 4, strong: true, ranges: [[9, 12]] });
+    assert.deepEqual(finderMatch('trash', deleted), { score: 3, strong: true, ranges: [] });
+    assert.deepEqual(finderMatch('ently', deleted), { score: 2, strong: false, ranges: [[3, 8]] });
+    assert.deepEqual(finderMatch('estor', deleted), { score: 1, strong: false, ranges: [] });
+    assert.equal(finderMatch('kafka', deleted), null);
+    // the start of a later word beats an earlier match inside a word
+    assert.deepEqual(finderMatch('star', { label: 'Mustard and stars' }), { score: 4, strong: true, ranges: [[12, 16]] });
+    // found at the start of an extra word: nothing in the name is marked, though the word is inside it too
+    assert.deepEqual(finderMatch('cent', { label: 'Recently deleted', words: 'center' }),
+        { score: 3, strong: true, ranges: [] });
+});
+
+test('Quick actions: every word typed must match, in any order, whatever the case and accents', () => {
+    const { finderMatch } = render;
+    const tool = { label: 'AI tool: Claude', words: 'filter source' };
+    assert.deepEqual(finderMatch('claude AI', tool), { score: 8, strong: true, ranges: [[0, 2], [9, 15]] });
+    assert.deepEqual(finderMatch('FILTER claude', tool), { score: 7, strong: true, ranges: [[9, 15]] });
+    assert.deepEqual(finderMatch('claude lau', tool), { score: 6, strong: false, ranges: [[9, 15]] });
+    assert.equal(finderMatch('claude gemini', tool), null);
+    assert.deepEqual(finderMatch('resume', { label: 'Notes in R\u00e9sum\u00e9' }), { score: 4, strong: true, ranges: [[9, 15]] });
+    assert.deepEqual(finderMatch('r\u00e9s', { label: 'Notes in Resume' }), { score: 4, strong: true, ranges: [[9, 12]] });
+    // a letter written as two characters (e and a combining accent) is marked whole
+    assert.deepEqual(finderMatch('cafe', { label: 'cafe\u0301 notes' }), { score: 4, strong: true, ranges: [[0, 5]] });
+    assert.deepEqual(finderMatch('  ', tool), { score: 0, strong: true, ranges: [] });
+});
+
+test('Quick actions: the name with what matched in bold, and nothing in it taken as markup', () => {
+    const { finderLabelHtml } = render;
+    assert.equal(finderLabelHtml('Recently deleted', [[9, 12]]), 'Recently <mark class="finder-match">del</mark>eted');
+    assert.equal(finderLabelHtml('Tag: <b>&', [[5, 8], [8, 9]]),
+        'Tag: <mark class="finder-match">&lt;b&gt;</mark><mark class="finder-match">&amp;</mark>');
+    assert.equal(finderLabelHtml('a "b"', []), 'a &quot;b&quot;');
+});
+
+test('Quick actions: nothing typed shows everything in its place; typed, the best first and the search after them', () => {
+    const { finderResults } = render;
+    const entries = [
+        { id: 'starred', group: 'Go to', label: 'Starred', words: 'favorites' },
+        { id: 'deleted', group: 'Go to', label: 'Recently deleted', words: 'trash restore' },
+        { id: 'tag', group: 'Filters', label: 'Tag: start', words: 'tag', typedOnly: true },
+        { id: 'mustard', group: 'Workspaces', label: 'mustard' },
+    ];
+    const ids = results => results.map(r => r.entry.id);
+    const search = { id: 'search', label: 'Search chats for \u201cstar\u201d' };
+    assert.deepEqual(ids(finderResults(entries, '', search)), ['starred', 'deleted', 'mustard']);
+    assert.deepEqual(ids(finderResults(entries, 'star', search)), ['starred', 'tag', 'search', 'mustard']);
+    assert.deepEqual(finderResults(entries, 'star', search)[0].ranges, [[0, 4]]);
+    // the group's name finds its entries too
+    assert.deepEqual(ids(finderResults(entries, 'workspaces mus', search)), ['mustard', 'search']);
+    assert.deepEqual(ids(finderResults(entries, 'kafka retry', search)), ['search']);
+    assert.deepEqual(ids(finderResults(entries, 'kafka', null)), []);
+    // found at the start of words first, even when one found inside a word counts as much
+    const tie = [{ id: 'inside', label: 'Starred tools' }, { id: 'starts', label: 'Other', words: 'star oolong' }];
+    assert.deepEqual(ids(finderResults(tie, 'star ool', search)), ['starts', 'search', 'inside']);
+    const many = Array.from({ length: 80 }, (_, i) => ({ id: i, group: 'Workspaces', label: `ws ${i}` }));
+    const shown = finderResults(many, 'ws', search);
+    assert.equal(shown.length, 51);
+    assert.equal(shown.at(-1).entry.id, 'search');
+});
+
+test('Quick actions: the date picks, counted from today on this PC', () => {
+    const { datePick } = render;
+    const today = '2026-12-06';
+    assert.deepEqual(datePick('today', today), { from: '2026-12-06', to: '2026-12-06' });
+    assert.deepEqual(datePick('yesterday', today), { from: '2026-12-05', to: '2026-12-05' });
+    assert.deepEqual(datePick('last-7-days', today), { from: '2026-11-30', to: '2026-12-06' });
+    assert.deepEqual(datePick('last-30-days', today), { from: '2026-11-07', to: '2026-12-06' });
+    assert.deepEqual(datePick('this-month', today), { from: '2026-12-01', to: '2026-12-06' });
+    assert.deepEqual(datePick('last-month', today), { from: '2026-11-01', to: '2026-11-30' });
+    assert.deepEqual(datePick('this-year', today), { from: '2026-01-01', to: '2026-12-06' });
+    assert.deepEqual(datePick('last-month', '2026-01-15'), { from: '2025-12-01', to: '2025-12-31' });
+    assert.deepEqual(datePick('yesterday', '2028-03-01'), { from: '2028-02-29', to: '2028-02-29' });
+});
+
+test('Quick actions: the places, filters and actions offered for what is on screen', () => {
+    const { finderEntries } = render;
+    const screen = {
+        view: 'prompts', starred: false, filtersOn: false, year: 2026, today: '2026-12-06', chats: 1201, secrets: 0,
+        trash: 3, workspaces: [{ id: 1, name: 'shop-api', promptCount: 1200, noteCount: 2 },
+            { id: 2, name: 'blog', promptCount: 1, noteCount: 0 }],
+        savedSearches: [{ id: 7, name: 'Kafka retries' }], templates: [{ id: 3, name: 'Code review' }],
+        sources: [{ source: 'chatgpt-web', count: 5 }, { source: 'claude-code-mcp', count: 9 }], models: ['gpt-5'],
+        tags: [{ tag: 'kafka', count: 4 }], windowTitle: '', windowActions: [],
+    };
+    const all = finderEntries(screen);
+    const labels = (group, list = all) => list.filter(e => e.group === group).map(e => e.label);
+    const entry = (label, list = all) => list.find(e => e.label === label);
+    assert.deepEqual(labels('Go to'), ['All workspaces', 'Starred', 'Code', 'Highlights', 'Your 2026',
+        'Recently deleted', 'All notes']);
+    assert.equal(entry('Recently deleted').hint, '3 chats');
+    assert.deepEqual(entry('Recently deleted').action, { go: { view: 'trash', ws: '' } });
+    assert.deepEqual(entry('Starred').action, { go: { view: 'prompts', ws: '', starred: '1' } });
+    assert.deepEqual(labels('Workspaces'), ['shop-api', 'blog']);
+    assert.deepEqual(entry('shop-api').action, { go: { view: 'prompts', ws: '1' } });
+    assert.equal(entry('shop-api').hint, '1,200 chats');
+    // the notes of the workspaces that have some, found by typing
+    assert.deepEqual(labels('Notes'), ['Notes in shop-api']);
+    assert.ok(entry('Notes in shop-api').typedOnly);
+    assert.deepEqual(entry('Notes in shop-api').action, { go: { view: 'notes', ws: '1' } });
+    assert.deepEqual(labels('Filters'), ['Today', 'Yesterday', 'Last 7 days', 'Last 30 days', 'This month',
+        'Last month', 'This year', 'Starred only', 'AI tool: ChatGPT (web)', 'AI tool: Claude Code', 'Model: gpt-5',
+        'Tag: kafka']);
+    assert.equal(entry('Last month').hint, '2026-11-01 to 2026-11-30');
+    assert.equal(entry('Today').hint, '2026-12-06');
+    assert.deepEqual(entry('Last month').action, { dates: 'last-month' });
+    assert.deepEqual(entry('AI tool: Claude Code').action, { source: 'claude-code-mcp' });
+    assert.equal(entry('AI tool: Claude Code').hint, '9 chats');
+    assert.deepEqual(entry('Starred only').action, { starred: true });
+    assert.ok(entry('Model: gpt-5').typedOnly && entry('Tag: kafka').typedOnly && !entry('AI tool: ChatGPT (web)').typedOnly);
+    assert.deepEqual(entry('Tag: kafka').action, { tag: 'kafka' });
+    assert.deepEqual(labels('Saved searches'), ['Kafka retries']);
+    assert.deepEqual(entry('Kafka retries').action, { saved: 7 });
+    assert.deepEqual(labels('Templates'), ['Code review']);
+    assert.deepEqual(entry('Code review').action, { template: 3 });
+    assert.deepEqual(labels('Create'), ['Add a prompt and response', 'New note', 'New workspace', 'New template']);
+    assert.deepEqual(labels('Backup and import'), ['Backup & restore', 'Import a ChatGPT or Claude export',
+        'Import from Claude Code']);
+    assert.deepEqual(labels('Help'), ['Keyboard shortcuts']);
+    assert.equal(entry('Keyboard shortcuts').keys, '?');
+    assert.ok(!entry('Keys and passwords') && !entry('Clear filters'));
+    assert.ok(all.every(e => typeof e.words === 'string' && typeof e.hint === 'string' && typeof e.keys === 'string'));
+
+    // a chat is open: its buttons come first, under its title; filters on: Clear filters; findings: Keys and passwords
+    const open = finderEntries({ ...screen, starred: true, filtersOn: true, secrets: 2, windowTitle: 'Prompt #12',
+        windowActions: [{ name: 'Remove the star', keys: 'S', index: 1 }, { name: 'Export', keys: '', index: 3 }] });
+    assert.deepEqual(open.slice(0, 2).map(e => [e.group, e.label, e.keys, e.action.press]),
+        [['Prompt #12', 'Remove the star', 'S', 1], ['Prompt #12', 'Export', '', 3]]);
+    assert.ok(labels('Filters', open).includes('Not only starred') && labels('Filters', open).includes('Clear filters'));
+    assert.deepEqual(entry('Not only starred', open).action, { starred: false });
+    assert.deepEqual(entry('Clear filters', open).action, { clear: true });
+    assert.equal(entry('Keys and passwords', open).hint, '2 findings');
+    assert.deepEqual(labels('Go to', open).slice(4, 7), ['Your 2026', 'Keys and passwords', 'Recently deleted']);
+
+    // nothing saved yet: no year to look back on; an empty bin has no count
+    assert.ok(!labels('Go to', finderEntries({ ...screen, chats: 0, trash: 0 })).includes('Your 2026'));
+    assert.equal(entry('Recently deleted', finderEntries({ ...screen, trash: 0 })).hint, '');
+    // notes: dates and tags; the code: dates and the star; the highlights and the bin have no filters
+    assert.deepEqual(labels('Filters', finderEntries({ ...screen, view: 'notes' })).slice(-2), ['This year', 'Tag: kafka']);
+    assert.deepEqual(labels('Filters', finderEntries({ ...screen, view: 'code' })).slice(-2), ['This year', 'Starred only']);
+    assert.deepEqual(labels('Filters', finderEntries({ ...screen, view: 'trash', filtersOn: true })), []);
+    assert.deepEqual(labels('Filters', finderEntries({ ...screen, view: 'highlights' })), []);
+});
+
+test('Quick actions: the buttons of the open window, by plain names', () => {
+    const { actionName } = render;
+    assert.equal(actionName({ text: '\u{1F4DD} Save as note' }), 'Save as note');
+    assert.equal(actionName({ text: 'Starred', keys: 'S', pressed: true }), 'Remove the star');
+    assert.equal(actionName({ text: 'Star', keys: 'S', pressed: false }), 'Star this answer');
+    assert.equal(actionName({ text: '\u2039 Previous', keys: 'ArrowLeft' }), 'Previous question in this conversation');
+    assert.equal(actionName({ text: 'Next \u203a', keys: 'ArrowRight' }), 'Next question in this conversation');
+    assert.equal(actionName({ text: 'Next \u203a', keys: 'N' }), 'Next difference');
+    assert.equal(actionName({ text: '\u2039 Previous', keys: 'P' }), 'Previous difference');
+    assert.equal(actionName({ text: '', label: 'Exit full screen', keys: 'F', pressed: true }), 'Exit full screen');
+    assert.equal(actionName({ text: 'Choose the folder\u2026' }), 'Choose the folder\u2026');
+    assert.equal(actionName({ text: '  Continue in\n   new chat ' }), 'Continue in new chat');
+    assert.equal(actionName({ text: '\u00d7' }), '');
+});
+
+test('Quick actions: the open popup\u2019s buttons in a safe order, the ones that delete last', () => {
+    const { windowOrder } = render;
+    const buttons = [{ name: 'Full screen', place: 'head' }, { name: 'Compare answers', place: 'body' },
+        { name: 'Delete', place: 'foot', danger: true }, { name: 'Star', place: 'foot' }, { name: 'Move', place: 'foot' },
+        { name: 'Previous question', place: 'body' }];
+    assert.deepEqual(windowOrder(buttons).map(b => b.name),
+        ['Star', 'Move', 'Compare answers', 'Previous question', 'Full screen', 'Delete']);
+    assert.deepEqual(windowOrder([]), []);
+});
+
+test('Quick actions: each entry says what it is and its key, also to a screen reader', () => {
+    const { finderOptionHtml } = render;
+    const tag = { entry: { group: 'Filters', label: 'Tag: <kafka>', hint: '2 chats', keys: '', icon: '' },
+        ranges: [[5, 12]] };
+    const typed = finderOptionHtml(tag, 3, true);
+    assert.ok(typed.includes('id="finder-3"') && typed.includes('data-index="3"'), typed);
+    assert.ok(typed.includes('aria-label="Tag: &lt;kafka&gt;, 2 chats, Filter"'), typed);
+    assert.ok(typed.includes('<mark class="finder-match">&lt;kafka&gt;</mark>'), typed);
+    assert.ok(typed.includes('>Filter</span>') && !typed.includes('<kafka>'), typed);
+    // nothing typed: the group's heading says what it is
+    assert.ok(finderOptionHtml(tag, 3, false).includes('aria-label="Tag: &lt;kafka&gt;, 2 chats"'));
+    const star = { entry: { group: 'Prompt #1', label: 'Star this answer', hint: '', keys: 'S', icon: '' }, ranges: [] };
+    const starred = finderOptionHtml(star, 0, false);
+    assert.ok(starred.includes('aria-keyshortcuts="S"') && starred.includes('<kbd>S</kbd>'), starred);
+    assert.ok(finderOptionHtml(star, 0, true).includes('aria-label="Star this answer, Prompt #1"'));
+    const saved = { entry: { group: 'Saved searches', label: 'Kafka', hint: '', keys: '', icon: 'search' }, ranges: [] };
+    assert.ok(finderOptionHtml(saved, 1, true).includes('aria-label="Kafka, Saved search"'));
+    assert.ok(finderOptionHtml(saved, 1, true).includes('search-icon'));
+    const plain = finderOptionHtml({ entry: { group: 'Create', label: 'New note', hint: '', keys: '', icon: '' },
+        ranges: [] }, 2, false);
+    assert.ok(plain.includes('<span class="finder-icon"></span>') && !plain.includes('aria-keyshortcuts'), plain);
+});
+
+test('Quick actions: the places carry the sidebar\u2019s icons', () => {
+    const { finderEntries } = render;
+    const all = finderEntries({ view: 'prompts', starred: false, filtersOn: false, year: 2026, today: '2026-12-06',
+        chats: 3, secrets: 1, trash: 1, workspaces: [{ id: 1, name: 'shop-api', promptCount: 3, noteCount: 1 }],
+        savedSearches: [{ id: 7, name: 'Kafka retries' }], templates: [{ id: 3, name: 'Code review' }], sources: [],
+        models: [], tags: [], windowTitle: '', windowActions: [] });
+    const icons = Object.fromEntries(all.filter(e => e.icon).map(e => [e.label, e.icon]));
+    assert.deepEqual(icons, { Starred: 'star', Code: 'code', Highlights: 'highlight', 'Your 2026': 'year',
+        'Keys and passwords': 'key', 'Recently deleted': 'trash', 'Notes in shop-api': 'folder',
+        'Kafka retries': 'search', 'Code review': 'template' });
+    assert.ok(all.every(e => typeof e.icon === 'string'));
+});
+
+test('Shortcuts: keys as the keyboard shows them, on Windows and on a Mac', () => {
+    const { keyCaps, shortcutsHtml } = render;
+    assert.deepEqual(keyCaps('Control+K'), ['Ctrl', 'K']);
+    assert.deepEqual(keyCaps('Control+K', true), ['\u2318', 'K']);
+    assert.deepEqual(keyCaps('ArrowLeft'), ['\u2190']);
+    assert.deepEqual(keyCaps('Escape'), ['Esc']);
+    assert.deepEqual(keyCaps('PageDown'), ['Page Down']);
+    assert.deepEqual(keyCaps('Shift+Enter', true), ['Shift', 'Enter']);
+    assert.deepEqual(keyCaps('Control+/'), ['Ctrl', '/']);
+    assert.deepEqual(keyCaps('?'), ['?']);
+    const sheet = shortcutsHtml();
+    assert.ok(sheet.includes('<kbd>Ctrl</kbd>+<kbd>K</kbd>'), sheet);
+    assert.ok(sheet.includes('<kbd>?</kbd> or <kbd>Ctrl</kbd>+<kbd>/</kbd>'), sheet);
+    assert.ok(sheet.includes('<kbd>N</kbd> <kbd>P</kbd>'), sheet);
+    assert.ok(shortcutsHtml(true).includes('<kbd>\u2318</kbd>+<kbd>K</kbd>'));
+    assert.ok(!sheet.includes('<script'));
+});
+
+test('Shortcuts: every key the app answers to is on the keyboard shortcuts sheet', () => {
+    const { SHORTCUTS } = render;
+    const listed = new Set(SHORTCUTS.flatMap(group => group.keys.flatMap(k => k.keys)));
+    const sources = ['app.js', 'index.html'].map(name => readFileSync(resolve(STATIC, name), 'utf8')).join('\n');
+    const used = [...sources.matchAll(/aria-keyshortcuts['"]?\s*[=:]\s*['"]([^'"$]+)['"]/g)]
+        .flatMap(m => m[1].split(' '));
+    for (const key of ['Control+K', '/', 'Control+Z', 'Control+Enter', 'S', 'M', 'C', 'H', 'F', 'N', 'P']) {
+        assert.ok(used.includes(key), `${key} is not declared anywhere`);
+    }
+    for (const key of used) assert.ok(listed.has(key), `${key} is not on the keyboard shortcuts sheet`);
+    for (const key of ['ArrowLeft', 'ArrowRight', '?', 'Control+/', 'Escape']) assert.ok(listed.has(key), key);
+});
+
 console.log(`\n${passed} passed`);
