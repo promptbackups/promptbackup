@@ -56,6 +56,11 @@ privately ([SECURITY.md](SECURITY.md)).
   gave a session comes before the one Claude gave it; cards show it above the question, and the open chat's
   conversation bar says "Kafka retry strategies · 5 of 320"; **Rename** names every chat of the conversation at once;
   importing a history again adds the names to chats imported before, and never undoes a rename),
+  **Conversations** (in the sidebar and Quick actions: every conversation once, by its name — a session, or a
+  conversation without a name, by its first question — with how many questions, the AI tool, when it went on and how
+  many answers are starred; the last used first, the newest, the most questions or by name; the box finds a
+  conversation by the words of its name or first question, and offers to search the chats when none has them;
+  **Open** shows its first question, **Last question** its last one; a workspace picked there shows its own),
   notebooks, save-to-notes,
   **Export** from any prompt/note dialog (an answer's whole conversation, or the answer alone) or **Export selected**
   for several items: a **Markdown file** (.md) for Obsidian, Notion or any editor — YAML properties (title, dates,
@@ -205,7 +210,8 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 |--------|------|-------|
 | GET | `/api/workspaces`, `/api/workspaces/{id}` | alphabetical, with `promptCount`, `noteCount`, `starredCount`, `path` (the list also `codeCount` and `highlightCount`) |
 | POST / PUT / DELETE | `/api/workspaces[/{id}]` | `{name, description, path}` (name ≤255, unique ignoring case); delete cascades |
-| POST | `/api/prompts` | `{workspace or workspaceId, workspacePath, prompt, response, model, source, tags, conversationId, conversationTitle, capturedAt}` → 201 `Backed up` / 200 `Already backed up` (`conversationTitle`: the conversation's name, ≤200 characters, kept only with a `conversationId`; an exchange already there gets it when it has none) |
+| POST | `/api/prompts` | `{workspace or workspaceId, workspacePath, prompt, response, model, source, tags, conversationId, conversationTitle, capturedAt}` → 201 `Backed up` / 200 `Already backed up` (`conversationTitle`: the conversation's name, ≤200 characters, kept only with a `conversationId`; it also names the conversation's chats that have none, and an exchange sent without one takes the conversation's name) |
+| GET | `/api/conversations` | `q` (words or "phrases" that must all be in the name or the first question, ignoring case), `workspaceId`, `sort` (`recent` the last used first, `started` the newest first, `questions` the most first, `name`), `page, size` (≤100) → `{items, total, page, size}`: every conversation once, each `{kind (conversation, session or single), workspaceId, workspace, conversationId, title, question, firstId, lastId, questions, starred, source, startedAt, lastAt}`; chats without a conversation id go in sessions as the thread bar groups them |
 | PUT | `/api/prompts/{id}/conversation-title` | `{title}` → `{title, chats}`: names every chat of that chat's conversation in its workspace (blank: no name; at most 200 characters); 400 for a chat saved without a conversation; not an edit (the chats' times stay) |
 | POST | `/api/prompts/bulk` | `{items:[…]}` — all validated first, atomic → `{received, created, duplicates, results}` |
 | GET | `/api/prompts` | `workspaceId, page, size` → Spring-Page JSON, newest first |

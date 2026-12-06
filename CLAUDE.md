@@ -14,7 +14,9 @@ static UI at http://localhost:18080 (loopback only). Free software under GPL-3.0
 - Code is organised by feature: `workspace`, `prompt`, `notebook`, `note`, `search` (query parser, SQL builder,
   snippets), `attachment` (image/video/audio copies, content-addressed by SHA-256), `backup`, `chatimport` (ChatGPT and
   Claude export files, and Claude Code session `.jsonl` files from `.claude/projects`: `ClaudeCodeSession`; the format
-  is undocumented, so unknown lines are skipped, never fatal), `mcp`, `web` (errors, local-origin guard), `setup`
+  is undocumented, so unknown lines are skipped, never fatal), `conversation` (the conversations list: every
+  conversation once, sessions grouped like `PromptRepository`'s thread `SESSION_ROWS`; keep the two in step), `mcp`,
+  `web` (errors, local-origin guard), `setup`
   (installer tasks run as
   `java -jar prompt-store.war setup integrations|database`), `tagging` (automatic tags from the text, offline:
   dictionary `resources/tagging/terms.txt` + fallback keywords; `auto_tags`/`tagged_version` columns; background

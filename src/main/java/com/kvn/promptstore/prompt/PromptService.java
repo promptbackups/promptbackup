@@ -115,17 +115,22 @@ public class PromptService {
         Tagging.Tags tags = tagging.forNew(in.tags(), in.prompt(), response);
         String conversation = Text.meta(in.conversationId(), MAX_CONVERSATION);
         String title = conversation == null ? null : name(in.conversationTitle());
+        // a conversation has one name: a chat that comes without one takes its conversation's
+        String named = title != null || conversation == null ? title
+                : repository.conversationTitle(ws.id(), conversation).orElse(null);
         Optional<Long> inserted = repository.insertIfAbsent(ws.id(), in.prompt(), response,
-                Text.meta(in.model(), MAX_MODEL), source, conversation, title, tags, hash, in.capturedAt());
+                Text.meta(in.model(), MAX_MODEL), source, conversation, named, tags, hash, in.capturedAt());
+        if (title != null) {
+            // and a name that comes with one reaches the chats of the conversation that have none (saved before
+            // titles were kept, or by a tool that sends the name with one message only); a name someone chose stays
+            repository.fillConversationTitles(ws.id(), conversation, title);
+        }
         if (inserted.isPresent()) {
             code.index(inserted.get(), response); // the code library, in the same transaction
             secrets.index(inserted.get(), in.prompt(), response); // keys and passwords pasted into it
             return BackupResult.created(inserted.get(), ws.id(), ws.name());
         }
         long existing = repository.findIdByHash(ws.id(), hash).orElseThrow();
-        if (title != null) {
-            repository.fillConversationTitle(existing, title); // saved before titles were kept; a rename stays
-        }
         return BackupResult.duplicate(existing, ws.id(), ws.name());
     }
 

@@ -1,0 +1,105 @@
+package com.kvn.promptstore.conversation;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+import com.kvn.promptstore.support.Text;
+
+@Repository
+class ConversationRepository {
+
+    /** A conversation of the list, and how many the whole list has. */
+    record Row(ConversationPage.Item item, long total) {
+    }
+
+    /**
+     * Every chat in its conversation: chats with a conversation id by that id; the others in sessions, the way the
+     * thread bar finds a session (the same AI tool in the same workspace, each chat less than an hour after the one
+     * before), numbered in their workspace and tool. The scope ({@code %s}) narrows the chats before they are grouped.
+     */
+    private static final String GROUPED = """
+            with scoped as (
+                select p.id, p.workspace_id, p.conversation_id, p.conversation_title, p.source, p.created_at,
+                       p.starred_at,
+                       case when p.conversation_id is null
+                             and p.created_at - lag(p.created_at) over chats > interval '60 minutes'
+                            then 1 else 0 end as starts
+                from prompt_entry p
+                where true%s
+                window chats as (partition by p.workspace_id, p.conversation_id is null, coalesce(p.source, '')
+                                 order by p.created_at, p.id)
+            ), keyed as (
+                select s.*, sum(s.starts) over (partition by s.workspace_id, s.conversation_id is null,
+                                                    coalesce(s.source, '')
+                                                order by s.created_at, s.id) as session
+                from scoped s
+            ), grouped as (
+                select k.workspace_id, k.conversation_id, count(*) as questions, count(k.starred_at) as starred,
+                       min(k.created_at) as started_at, max(k.created_at) as last_at,
+                       (array_agg(k.id order by k.created_at, k.id))[1] as first_id,
+                       (array_agg(k.id order by k.created_at desc, k.id desc))[1] as last_id,
+                       (array_agg(k.conversation_title order by k.created_at desc, k.id desc)
+                            filter (where k.conversation_title is not null))[1] as title,
+                       (array_agg(k.source order by k.created_at, k.id))[1] as source
+                from keyed k
+                group by k.workspace_id, k.conversation_id,
+                         case when k.conversation_id is null then coalesce(k.source, '') end,
+                         case when k.conversation_id is null then k.session end
+            )""";
+
+    private final JdbcClient jdbc;
+
+    ConversationRepository(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    /**
+     * One page of the conversations that have every term in their name or their first question, ignoring case
+     * (nothing in a term is special: "%" is a percent), in the order asked for.
+     */
+    List<Row> page(Long workspaceId, List<String> terms, ConversationService.Order order, int limit, long offset) {
+        Map<String, Object> params = new HashMap<>();
+        params.put("limit", limit);
+        params.put("offset", offset);
+        if (workspaceId != null) {
+            params.put("ws", workspaceId);
+        }
+        StringBuilder where = new StringBuilder("true");
+        for (int i = 0; i < terms.size(); i++) {
+            params.put("t" + i, terms.get(i));
+            where.append(" and (strpos(lower(coalesce(g.title, '')), lower(:t").append(i).append(")) > 0")
+                    .append(" or strpos(lower(f.prompt), lower(:t").append(i).append(")) > 0)");
+        }
+        String sql = GROUPED.formatted(workspaceId == null ? "" : " and p.workspace_id = :ws") + """
+
+                select g.*, w.name as workspace, left(f.prompt, %d) as question, count(*) over () as total
+                from grouped g
+                join prompt_entry f on f.id = g.first_id
+                join workspace w on w.id = g.workspace_id
+                where %s
+                order by %s
+                limit :limit offset :offset""".formatted(ConversationService.QUESTION_PREVIEW + 1, where, order.sql);
+        return jdbc.sql(sql).params(params).query(ConversationRepository::row).list();
+    }
+
+    private static Row row(ResultSet rs, int n) throws SQLException {
+        String conversationId = rs.getString("conversation_id");
+        int questions = rs.getInt("questions");
+        String kind = conversationId != null ? "conversation" : questions == 1 ? "single" : "session";
+        return new Row(new ConversationPage.Item(kind, rs.getLong("workspace_id"), rs.getString("workspace"),
+                conversationId, rs.getString("title"),
+                Text.preview(rs.getString("question"), ConversationService.QUESTION_PREVIEW), rs.getLong("first_id"),
+                rs.getLong("last_id"), questions, rs.getInt("starred"), rs.getString("source"),
+                instant(rs, "started_at"), instant(rs, "last_at")), rs.getLong("total"));
+    }
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        return rs.getObject(column, OffsetDateTime.class).toInstant();
+    }
+}

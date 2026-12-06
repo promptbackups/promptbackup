@@ -384,12 +384,22 @@ class PromptRepository {
                 .list();
     }
 
-    /** Gives a chat its conversation's title when it has none yet (an import of a history saved before titles). */
-    void fillConversationTitle(long id, String title) {
+    /** The newest name of a conversation in a workspace, when one of its chats has a name. */
+    Optional<String> conversationTitle(long workspaceId, String conversationId) {
+        return jdbc.sql("""
+                select conversation_title from prompt_entry
+                where workspace_id = ? and conversation_id = ? and conversation_title is not null
+                order by created_at desc, id desc
+                limit 1""")
+                .params(workspaceId, conversationId).query(String.class).optional();
+    }
+
+    /** Names the chats of the conversation in the workspace that have no name yet; a name already there stays. */
+    void fillConversationTitles(long workspaceId, String conversationId, String title) {
         jdbc.sql("""
                 update prompt_entry set conversation_title = ?
-                where id = ? and conversation_title is null and conversation_id is not null""")
-                .params(title, id).update();
+                where workspace_id = ? and conversation_id = ? and conversation_title is null""")
+                .params(title, workspaceId, conversationId).update();
     }
 
     /** Names every chat of the conversation in the workspace (null: no name); how many. Not an edit of the chats. */

@@ -1683,8 +1683,9 @@ test('Quick actions: the places, filters and actions offered for what is on scre
     const all = finderEntries(screen);
     const labels = (group, list = all) => list.filter(e => e.group === group).map(e => e.label);
     const entry = (label, list = all) => list.find(e => e.label === label);
-    assert.deepEqual(labels('Go to'), ['All workspaces', 'Starred', 'Code', 'Highlights', 'Your 2026',
+    assert.deepEqual(labels('Go to'), ['All workspaces', 'Conversations', 'Starred', 'Code', 'Highlights', 'Your 2026',
         'Recently deleted', 'All notes']);
+    assert.deepEqual(entry('Conversations').action, { go: { view: 'conversations', ws: '' } });
     assert.equal(entry('Recently deleted').hint, '3 chats');
     assert.deepEqual(entry('Recently deleted').action, { go: { view: 'trash', ws: '' } });
     assert.deepEqual(entry('Starred').action, { go: { view: 'prompts', ws: '', starred: '1' } });
@@ -1727,7 +1728,7 @@ test('Quick actions: the places, filters and actions offered for what is on scre
     assert.deepEqual(entry('Not only starred', open).action, { starred: false });
     assert.deepEqual(entry('Clear filters', open).action, { clear: true });
     assert.equal(entry('Keys and passwords', open).hint, '2 findings');
-    assert.deepEqual(labels('Go to', open).slice(4, 7), ['Your 2026', 'Keys and passwords', 'Recently deleted']);
+    assert.deepEqual(labels('Go to', open).slice(5, 8), ['Your 2026', 'Keys and passwords', 'Recently deleted']);
 
     // nothing saved yet: no year to look back on; an empty bin has no count
     assert.ok(!labels('Go to', finderEntries({ ...screen, chats: 0, trash: 0 })).includes('Your 2026'));
@@ -1737,6 +1738,7 @@ test('Quick actions: the places, filters and actions offered for what is on scre
     assert.deepEqual(labels('Filters', finderEntries({ ...screen, view: 'code' })).slice(-2), ['This year', 'Starred only']);
     assert.deepEqual(labels('Filters', finderEntries({ ...screen, view: 'trash', filtersOn: true })), []);
     assert.deepEqual(labels('Filters', finderEntries({ ...screen, view: 'highlights' })), []);
+    assert.deepEqual(labels('Filters', finderEntries({ ...screen, view: 'conversations', filtersOn: true })), []);
 });
 
 test('Quick actions: the buttons of the open window, by plain names', () => {
@@ -1794,7 +1796,8 @@ test('Quick actions: the places carry the sidebar\u2019s icons', () => {
         savedSearches: [{ id: 7, name: 'Kafka retries' }], templates: [{ id: 3, name: 'Code review' }], sources: [],
         models: [], tags: [], windowTitle: '', windowActions: [] });
     const icons = Object.fromEntries(all.filter(e => e.icon).map(e => [e.label, e.icon]));
-    assert.deepEqual(icons, { Starred: 'star', Code: 'code', Highlights: 'highlight', 'Your 2026': 'year',
+    assert.deepEqual(icons, { Conversations: 'conversation', Starred: 'star', Code: 'code', Highlights: 'highlight',
+        'Your 2026': 'year',
         'Keys and passwords': 'key', 'Recently deleted': 'trash', 'Notes in shop-api': 'folder',
         'Kafka retries': 'search', 'Code review': 'template' });
     assert.ok(all.every(e => typeof e.icon === 'string'));
@@ -1937,6 +1940,93 @@ test('Conversation titles: what the page says after a rename', () => {
     const { renamedMessage } = render;
     assert.equal(renamedMessage('Kafka retries'), 'Named \u201cKafka retries\u201d');
     assert.equal(renamedMessage(null), 'Name removed');
+});
+
+test('Conversations: "Conversations" lists every workspace, and a workspace picked there lists its own', () => {
+    assert.deepEqual(render.sidebarTarget({ view: 'prompts', starred: true }, { view: 'conversations', ws: '' }),
+        { view: 'conversations', workspaceId: null, notebookId: null, starred: false });
+    assert.deepEqual(render.sidebarTarget({ view: 'conversations', starred: false }, { view: 'prompts', ws: '7' }),
+        { view: 'conversations', workspaceId: 7, notebookId: null, starred: false });
+});
+
+test('Conversations: a span of time says the day once, and the times only within one day', () => {
+    const { conversationSpan } = render;
+    const span = (a, b, zone = 'UTC') => conversationSpan(a, b, zone).replace(/\s/g, ' ');
+    assert.equal(span('2026-12-06T10:02:00Z', '2026-12-06T10:02:00Z'), 'Dec 6, 2026, 10:02 AM');
+    assert.equal(span('2026-12-06T10:02:00Z', '2026-12-06T13:40:00Z'), 'Dec 6, 2026, 10:02 AM – 1:40 PM');
+    assert.equal(span('2026-11-02T10:02:00Z', '2026-12-06T13:40:00Z'), 'Nov 2 – Dec 6, 2026');
+    assert.equal(span('2025-12-30T10:02:00Z', '2026-01-02T13:40:00Z'), 'Dec 30, 2025 – Jan 2, 2026');
+    // the day is the reader's own: 20:00 and 01:00 UTC are two days in London but one morning in India
+    assert.equal(span('2026-12-06T20:00:00Z', '2026-12-07T01:00:00Z', 'Europe/London'), 'Dec 6 – 7, 2026');
+    assert.equal(span('2026-12-06T20:00:00Z', '2026-12-07T01:00:00Z', 'Asia/Kolkata'), 'Dec 7, 2026, 1:30 – 6:30 AM');
+});
+
+const CONVERSATION = { kind: 'conversation', workspaceId: 1, workspace: 'shop <api>', conversationId: 'c1',
+    title: 'Kafka <retry> & backoff', question: 'How do I retry a <Kafka> consumer?', firstId: 12, lastId: 40,
+    questions: 3, starred: 1, source: 'chatgpt-export', startedAt: '2026-12-01T10:00:00Z',
+    lastAt: '2026-12-01T10:09:00Z' };
+
+test('Conversations: a card names the conversation, says its size, tool and days, and opens it at either end', () => {
+    const { conversationCardHtml } = render;
+    const html = conversationCardHtml(CONVERSATION, 'UTC').replace(/\s+/g, ' ');
+    assert.ok(html.includes('<span class="card-ws">shop &lt;api&gt;</span>'), html);
+    assert.ok(html.includes('3 questions · ChatGPT (imported) · Dec 1, 2026, 10:00 – 10:09 AM · 1 starred'), html);
+    assert.ok(html.includes('<span class="sr-only">Conversation: </span><span class="conv-name-text">Kafka &lt;retry&gt; '
+        + '&amp; backoff</span>'), html);
+    assert.ok(html.includes('<span class="sr-only">First question: </span><span class="conv-first-text">How do I retry '
+        + 'a &lt;Kafka&gt; consumer?</span>'), html);
+    assert.ok(html.includes('id="conv-12"'), html);
+    assert.ok(html.includes('data-act="open-first" aria-describedby="conv-12">Open</button>'), html);
+    assert.ok(html.includes('data-act="open-last" aria-describedby="conv-12">Last question</button>'), html);
+    assert.ok(html.includes('aria-hidden="true"'), 'the icon is not read out');
+    assert.ok(!html.includes('<retry>') && !html.includes('<Kafka>') && !html.includes('<api>'), html);
+});
+
+test('Conversations: a session goes by its first question, and a question on its own has no last question', () => {
+    const { conversationCardHtml } = render;
+    const session = conversationCardHtml({ ...CONVERSATION, kind: 'session', conversationId: null, title: null,
+        question: 'Set up <the> project', questions: 12, starred: 0, source: 'claude-code-mcp',
+        startedAt: '2026-12-06T10:02:00Z', lastAt: '2026-12-06T13:40:00Z' }, 'UTC').replace(/\s+/g, ' ');
+    assert.ok(session.includes('Session · 12 questions · Claude Code · Dec 6, 2026, 10:02 AM – 1:40 PM'), session);
+    assert.ok(session.includes('<span class="conv-name-text">Set up &lt;the&gt; project</span>'), session);
+    assert.ok(!session.includes('First question') && !session.includes('Conversation: '), session);
+    assert.ok(!session.includes('starred'), session);
+    assert.ok(session.includes('data-act="open-last"'), session);
+    const single = conversationCardHtml({ ...CONVERSATION, kind: 'single', conversationId: null, title: '  ',
+        question: '', questions: 1, starred: 0, firstId: 7, lastId: 7, startedAt: '2026-12-06T10:02:00Z',
+        lastAt: '2026-12-06T10:02:00Z' }, 'UTC').replace(/\s+/g, ' ');
+    assert.ok(single.includes('1 question · ChatGPT (imported) · Dec 6, 2026, 10:02 AM'), single);
+    assert.ok(single.includes('<span class="conv-name-text">Untitled question</span>'), single);
+    assert.ok(!single.includes('open-last') && !single.includes('First question'), single);
+});
+
+test('a card button is found again after the list behind a window was drawn anew', () => {
+    const { cardButtonSelector } = render;
+    assert.equal(cardButtonSelector({ first: '12', last: '40' }, 'open-last'),
+        '#results .card[data-first="12"] [data-act="open-last"]');
+    assert.equal(cardButtonSelector({ id: '7' }, 'open'), '#results .card[data-id="7"] [data-act="open"]');
+    assert.equal(cardButtonSelector({ block: '3' }, 'copy-code'), '#results .card[data-block="3"] [data-act="copy-code"]');
+    assert.equal(cardButtonSelector({ first: '12' }, undefined), null, 'not a button of the card');
+    assert.equal(cardButtonSelector({}, 'open'), null);
+    assert.equal(cardButtonSelector({ id: '7"] *' }, 'open'), null, 'nothing but a number');
+    assert.equal(cardButtonSelector({ id: '7' }, 'open"] *'), null);
+});
+
+test('Conversations: the count above the list, and what an empty list offers', () => {
+    const { conversationStats, conversationsEmptyHtml } = render;
+    assert.equal(conversationStats({ total: 1, q: '', workspace: '' }), '1 conversation');
+    assert.equal(conversationStats({ total: 1234, q: 'kafka', workspace: 'shop-api' }),
+        '1,234 conversations for “kafka” in shop-api');
+    const none = conversationsEmptyHtml({ q: '<b>kafka</b>', workspace: 'shop-api' });
+    assert.ok(none.includes('No conversation matches “&lt;b&gt;kafka&lt;/b&gt;”'), none);
+    assert.ok(none.includes('name or its first question'), none);
+    assert.ok(none.includes('data-suggest="search-chats"') && none.includes('data-suggest="all"'), none);
+    assert.ok(!none.includes('<b>kafka'), none);
+    const fresh = conversationsEmptyHtml({ q: '', workspace: '' });
+    assert.ok(fresh.includes('No conversations yet'), fresh);
+    assert.ok(!fresh.includes('data-suggest'), fresh);
+    const here = conversationsEmptyHtml({ q: '', workspace: 'blog' });
+    assert.ok(here.includes('No conversations in this workspace yet') && here.includes('data-suggest="all"'), here);
 });
 
 console.log(`\n${passed} passed`);

@@ -100,6 +100,29 @@ class ConversationTitleApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aConversationHasOneNameWhicheverOfItsChatsBringsIt() {
+        // an AI tool that sends the name with one message only
+        long first = backup("alpha", "How do I retry?", "c1", null);
+        long second = backup("alpha", "And with a delay?", "c1", "Kafka retry strategies");
+        long third = backup("alpha", "Show the dead-letter part", "c1", null);
+
+        assertThat(titleOf(first)).isEqualTo("Kafka retry strategies"); // a name given later reaches earlier chats
+        assertThat(titleOf(second)).isEqualTo("Kafka retry strategies");
+        assertThat(titleOf(third)).isEqualTo("Kafka retry strategies"); // a later chat takes the conversation's
+        // the chats saved after a rename take the name someone chose
+        assertThat(rename(first, "My Kafka notes")).hasStatusOk();
+        long fourth = backup("alpha", "How many retries?", "c1", null);
+        assertThat(titleOf(fourth)).isEqualTo("My Kafka notes");
+        // a new name from the AI tool stays with its chat (the rename stays with the others); the next chat takes it
+        long fifth = backup("alpha", "Renamed in ChatGPT since", "c1", "Kafka, renamed in ChatGPT");
+        assertThat(titleOf(fifth)).isEqualTo("Kafka, renamed in ChatGPT");
+        assertThat(titleOf(first)).isEqualTo("My Kafka notes");
+        assertThat(titleOf(backup("alpha", "And then?", "c1", null))).isEqualTo("Kafka, renamed in ChatGPT");
+        // the same conversation id in another workspace is another conversation
+        assertThat(titleOf(backup("beta", "Same id elsewhere", "c1", null))).isNull();
+    }
+
+    @Test
     void recentlyDeletedAndBackupsKeepTheTitle() throws Exception {
         long first = backup("alpha", "How do I retry?", "c1", "Kafka retry strategies");
 

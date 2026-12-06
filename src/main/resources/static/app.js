@@ -444,6 +444,8 @@ const api = {
     removeHighlight: id => request('DELETE', `/api/highlights/${id}`),
     searchHighlights: params => request('GET', `/api/highlights?${query(params)}`),
 
+    conversations: params => request('GET', `/api/conversations?${query(params)}`),
+
     savedSearches: () => request('GET', '/api/saved-searches'),
     createSavedSearch: body => request('POST', '/api/saved-searches', body),
     renameSavedSearch: (id, name) => request('PUT', `/api/saved-searches/${id}`, { name }),
@@ -761,12 +763,17 @@ const PLACEHOLDER = {
     code: 'Search inside code…  e.g.  docker run   useEffect   "ON CONFLICT"',
     highlights: 'Search your highlights and their notes…  e.g.  retry   "dead letter"',
     trash: 'Search recently deleted chats…  e.g.  retry   "dead letter"',
+    conversations: 'Find a conversation by its name or first question…  e.g.  kafka retry',
 };
+/** The orders of the conversations list, the first being the one it starts in. */
+const CONVERSATION_ORDERS = ['recent', 'started', 'questions', 'name'];
 /** Lines a code block shows before "Show all". */
 const CODE_PREVIEW_LINES = 14;
 
 const state = {
     view: 'prompts',        // 'prompts' | 'notes' | 'code' (the code blocks of the answers) | 'highlights' | 'trash'
+                            // | 'conversations' (every conversation and session once)
+    order: 'recent',        // conversations view: one of CONVERSATION_ORDERS
     language: '',           // code view: one language, '' for any
     workspaceId: null,      // selected workspace id or null for all
     notebookId: null,       // notes view: selected notebook
@@ -793,6 +800,7 @@ const state = {
 const el = typeof document === 'undefined' ? {} : {
     form: $('#search-form'), q: $('#q'), mode: $('#mode'), scope: $('#scope'), sort: $('#sort'),
     addBtn: $('#add-btn'), workspaceList: $('#workspace-list'), notesList: $('#notes-list'),
+    order: $('#order'),
     savedSection: $('#saved-section'), savedList: $('#saved-list'), saveSearch: $('#save-search'),
     addWorkspace: $('#add-workspace'), addNote: $('#add-note'),
     templatesList: $('#templates-list'), templatesHint: $('#templates-hint'), addTemplate: $('#add-template'),
@@ -903,7 +911,10 @@ function changed(original, edited) {
 
 function readUrl() {
     const p = new URLSearchParams(location.search);
-    state.view = ['notes', 'code', 'highlights', 'trash'].includes(p.get('view')) ? p.get('view') : 'prompts';
+    state.view = ['notes', 'code', 'highlights', 'trash', 'conversations'].includes(p.get('view')) ? p.get('view')
+        : 'prompts';
+    state.order = state.view === 'conversations' && CONVERSATION_ORDERS.includes(p.get('order')) ? p.get('order')
+        : CONVERSATION_ORDERS[0];
     state.language = state.view === 'code' ? p.get('lang') ?? '' : '';
     state.workspaceId = p.get('ws') && state.view !== 'trash' ? Number(p.get('ws')) : null; // the bin has every workspace
     state.notebookId = p.get('nb') ? Number(p.get('nb')) : null;
@@ -924,10 +935,11 @@ function readUrl() {
 function writeUrl() {
     const p = new URLSearchParams();
     const code = state.view === 'code'; // searches inside code: no mode, field, sort, model or tags
-    // words of the highlights and their notes, or of the deleted chats: no filters at all
-    const marked = state.view === 'highlights' || state.view === 'trash';
+    // words of the highlights and their notes, of the deleted chats or of the conversations' names: no filters at all
+    const marked = state.view === 'highlights' || state.view === 'trash' || state.view === 'conversations';
     const plain = code || marked;
     if (state.view !== 'prompts') p.set('view', state.view);
+    if (state.view === 'conversations' && state.order !== CONVERSATION_ORDERS[0]) p.set('order', state.order);
     if (state.workspaceId) p.set('ws', state.workspaceId);
     if (state.view === 'notes' && state.notebookId) p.set('nb', state.notebookId);
     if (state.q) p.set('q', state.q);
@@ -955,9 +967,12 @@ function syncControls() {
     el.from.value = state.from;
     el.to.value = state.to;
     el.q.placeholder = PLACEHOLDER[state.view];
+    el.order.value = state.order;
+    el.order.hidden = state.view !== 'conversations';
     const notes = state.view === 'notes';
     const code = state.view === 'code';
-    const marked = state.view === 'highlights' || state.view === 'trash';
+    // the conversations list, like the highlights and the bin: words only, no filters, nothing to select
+    const marked = state.view === 'highlights' || state.view === 'trash' || state.view === 'conversations';
     // note mode hides the prompt-only controls (field, sort, model); the code view searches inside code, by language;
     // the highlights view finds words in the highlights and their notes, with no filters
     el.mode.hidden = code || marked;
@@ -995,7 +1010,7 @@ async function refreshWorkspaces() {
 
 async function refreshFacets() {
     // no facets; code languages come with a search
-    if (state.view === 'code' || state.view === 'highlights' || state.view === 'trash') return;
+    if (['code', 'highlights', 'trash', 'conversations'].includes(state.view)) return;
     const facets = state.view === 'notes' ? await api.noteFacets(state.workspaceId)
         : await api.promptFacets(state.workspaceId);
     state.facets = facets;
@@ -1017,6 +1032,8 @@ async function runSearch({ keepSelection = false } = {}) {
         params = { q: state.q, workspaceId: state.workspaceId, page: state.page, size: PAGE_SIZE };
     } else if (state.view === 'trash') {
         params = { q: state.q, page: state.page, size: PAGE_SIZE };
+    } else if (state.view === 'conversations') {
+        params = { q: state.q, workspaceId: state.workspaceId, sort: state.order, page: state.page, size: PAGE_SIZE };
     } else if (state.view === 'prompts') {
         params.scope = state.scope;
         params.model = state.model;
@@ -1036,7 +1053,9 @@ async function runSearch({ keepSelection = false } = {}) {
         const result = state.view === 'notes' ? await api.searchNotes(params)
             : state.view === 'code' ? await api.searchCode(params)
                 : state.view === 'highlights' ? await api.searchHighlights(params)
-                    : state.view === 'trash' ? await api.trash(params) : await api.searchPrompts(params);
+                    : state.view === 'trash' ? await api.trash(params)
+                        : state.view === 'conversations' ? await api.conversations(params)
+                            : await api.searchPrompts(params);
         if (seq !== state.seq) return;
         if (result.items.length === 0 && result.total > 0 && state.page > 0) {
             state.page = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
@@ -1123,10 +1142,14 @@ function renderSidebar() {
     const notes = state.view === 'notes' && !shown;
     const code = state.view === 'code';
     const marked = state.view === 'highlights';
+    const conversations = state.view === 'conversations';
 
     el.workspaceList.replaceChildren(
         sideItem({ name: 'All workspaces', count: totalPrompts, active: prompts && !state.workspaceId && !state.starred,
             data: { view: 'prompts', ws: '' } }),
+        sideItem({ name: 'Conversations', count: null, icon: 'conversation',
+            title: 'Every conversation once, by its name: open it at its first or its last question',
+            active: conversations && !state.workspaceId, data: { view: 'conversations', ws: '' } }),
         sideItem({ name: 'Starred', count: totalStarred, icon: 'star', title: 'Starred answers from every workspace',
             active: prompts && !state.workspaceId && state.starred, data: { view: 'prompts', ws: '', starred: '1' } }),
         sideItem({ name: 'Code', count: totalCode, icon: 'code',
@@ -1150,7 +1173,8 @@ function renderSidebar() {
             active: state.view === 'trash', data: { view: 'trash', ws: '' } })] : []),
         ...state.workspaces.map(w => sideItem({ name: w.name, count: w.promptCount, actions: true,
             title: w.path ? `${w.name} — ${w.path}` : w.name,
-            active: (prompts || code || marked) && state.workspaceId === w.id, data: { view: 'prompts', ws: w.id } })));
+            active: (prompts || code || marked || conversations) && state.workspaceId === w.id,
+            data: { view: 'prompts', ws: w.id } })));
 
     el.savedSection.hidden = state.savedSearches.length === 0;
     el.savedList.replaceChildren(...state.savedSearches.map(s => sideItem({ name: s.name, count: null, icon: 'search',
@@ -1187,9 +1211,9 @@ function renderSidebar() {
 
 /**
  * Where a sidebar item leads. "All workspaces" shows every answer, so the starred filter goes off; "Starred" shows
- * the starred answers of every workspace; "Code" the code and "Highlights" the highlights of every workspace; a
- * workspace or notebook keeps the starred filter as it was, and a workspace picked in the code or highlights view
- * shows that workspace's code or highlights.
+ * the starred answers of every workspace; "Code" the code, "Highlights" the highlights and "Conversations" the
+ * conversations of every workspace; a workspace or notebook keeps the starred filter as it was, and a workspace picked
+ * in the code, highlights or conversations view shows that workspace's code, highlights or conversations.
  */
 function sidebarTarget(current, data) {
     let view = data.view;
@@ -1197,8 +1221,12 @@ function sidebarTarget(current, data) {
     const notebookId = data.notebook ? Number(data.notebook) : null;
     let starred = current.starred;
     if (view === 'prompts' && data.starred === '1') starred = true;
-    else if (['prompts', 'code', 'highlights', 'trash'].includes(view) && workspaceId === null) starred = false;
-    if (view === 'prompts' && workspaceId !== null && ['code', 'highlights'].includes(current.view)) view = current.view;
+    else if (['prompts', 'code', 'highlights', 'trash', 'conversations'].includes(view) && workspaceId === null) {
+        starred = false;
+    }
+    if (view === 'prompts' && workspaceId !== null && ['code', 'highlights', 'conversations'].includes(current.view)) {
+        view = current.view;
+    }
     return { view, workspaceId, notebookId, starred };
 }
 
@@ -1535,7 +1563,7 @@ function activeSavedSearch() {
 /** "Save search" appears while a search or filter is on, unless a saved search is exactly that. */
 function updateSaveButton() {
     // saved searches keep answer and note searches; the code view is one click away in the sidebar
-    el.saveSearch.hidden = state.view === 'code' || state.view === 'highlights' || state.view === 'trash' || !hasFilters()
+    el.saveSearch.hidden = ['code', 'highlights', 'trash', 'conversations'].includes(state.view) || !hasFilters()
         || activeSavedSearch() !== null;
 }
 
@@ -2228,7 +2256,7 @@ function jumpCalendar(day) {
 
 function hasFilters() {
     if (state.view === 'code') return Boolean(state.q || state.language || state.from || state.to || state.starred);
-    if (state.view === 'highlights' || state.view === 'trash') return Boolean(state.q);
+    if (['highlights', 'trash', 'conversations'].includes(state.view)) return Boolean(state.q);
     return state.q || state.model || state.tags.length || state.from || state.to
         || (state.view === 'prompts' && (state.starred || state.contains.length || state.source));
 }
@@ -2238,6 +2266,7 @@ function renderResults() {
     if (state.view === 'code') return renderCode();
     if (state.view === 'highlights') return renderHighlights();
     if (state.view === 'trash') return renderTrash();
+    if (state.view === 'conversations') return renderConversations();
     const { items, total, tookMs } = state.result;
     const noun = state.view === 'prompts' && state.starred ? 'starred answer' : 'result';
     const summary = [plural(total, noun) + (state.q ? ` for “${state.q}”` : ''), `${tookMs} ms`];
@@ -2329,6 +2358,13 @@ function onSuggestion(action) {
         state.workspaceId = null;
         state.notebookId = null;
         state.page = 0;
+        syncControls();
+        return refreshAll();
+    }
+    if (action === 'search-chats') {
+        // the same words in every question and answer of the chats, with no filter left over from before
+        Object.assign(state, { view: 'prompts', page: 0, model: '', source: '', tags: [], from: '', to: '',
+            starred: false, contains: [] });
         syncControls();
         return refreshAll();
     }
@@ -2582,6 +2618,7 @@ function onResultsClick(event) {
     if (state.view === 'code') return onCodeClick(event, card);
     if (state.view === 'highlights') return onHighlightCardClick(event, card);
     if (state.view === 'trash') return onTrashCardClick(event, card);
+    if (state.view === 'conversations') return onConversationCardClick(event, card);
     const id = Number(card.dataset.id);
     if (event.target.classList.contains('sel')) {
         event.target.checked ? state.selected.add(id) : state.selected.delete(id);
@@ -3436,9 +3473,106 @@ function renderPager(total) {
     el.pager.replaceChildren(prev, info, next);
 }
 
+// ---------------------------------------------------------------- conversations
+
+/**
+ * When a conversation went on, in the reader's own days: one day with its times ("Dec 6, 2026, 10:02 AM – 1:40 PM",
+ * one time for a single moment), several days without them ("Nov 2 – Dec 6, 2026"). The page uses the PC's own time
+ * zone; {@code timeZone} is for the tests.
+ */
+function conversationSpan(startedAt, lastAt, timeZone = undefined) {
+    const start = new Date(startedAt);
+    const last = new Date(lastAt);
+    const day = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: 'numeric', day: 'numeric' });
+    const oneDay = day.format(start) === day.format(last);
+    return new Intl.DateTimeFormat('en-US', oneDay
+        ? { timeZone, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }
+        : { timeZone, month: 'short', day: 'numeric', year: 'numeric' }).formatRange(start, last);
+}
+
+/**
+ * A conversation card's inside: its name (a session, or a conversation without one, goes by its first question), how
+ * many questions, the AI tool, when it went on and how many answers are starred; Open shows its first question and
+ * Last question its last one, both described by the name.
+ */
+function conversationCardHtml(c, timeZone = undefined) {
+    const conversation = c.kind === 'conversation';
+    const title = conversation ? String(c.title ?? '').trim() : '';
+    const name = title || c.question || 'Untitled question';
+    const nameId = `conv-${c.firstId}`;
+    const starred = c.starred > 0 ? `${c.starred.toLocaleString('en-US')} starred` : '';
+    return `
+        <div class="card-head">
+            <span class="card-ws">${escapeHtml(c.workspace)}</span>
+            <span class="card-meta">${meta(c.kind === 'session' ? 'Session' : '', plural(c.questions, 'question'),
+                toolName(c.source), conversationSpan(c.startedAt, c.lastAt, timeZone), starred)}</span>
+            <span class="card-actions">
+                <button type="button" class="text-btn" data-act="open-first" aria-describedby="${nameId}">Open</button>
+                ${c.questions > 1 ? `<button type="button" class="btn btn-outline btn-sm" data-act="open-last" aria-describedby="${nameId}">Last question</button>` : ''}
+            </span>
+        </div>
+        <div class="card-title conv-name" id="${nameId}" data-act="open-first">${conversation
+            ? `${ICONS.conversation}<span class="sr-only">Conversation: </span>` : ''}<span class="conv-name-text">${
+            escapeHtml(name)}</span></div>
+        ${title && c.question ? `<div class="conv-first" data-act="open-first"><span class="sr-only">First question: </span><span class="conv-first-text">${escapeHtml(c.question)}</span></div>` : ''}`;
+}
+
+function conversationCard(c) {
+    const card = document.createElement('article');
+    card.className = 'card conv-card';
+    card.dataset.first = c.firstId;
+    card.dataset.last = c.lastId;
+    card.innerHTML = conversationCardHtml(c);
+    return card;
+}
+
+/** "1,234 conversations for “kafka” in shop-api": how many, which words and where. */
+function conversationStats({ total, q, workspace }) {
+    return plural(total, 'conversation') + (q ? ` for “${q}”` : '') + (workspace ? ` in ${workspace}` : '');
+}
+
+function conversationsEmptyHtml({ q, workspace }) {
+    if (!q) {
+        return `<div class="empty-state"><h3>No conversations ${workspace ? 'in this workspace ' : ''}yet</h3>
+            <p>Every chat you back up shows up here once, in its conversation: a ChatGPT or Claude conversation you
+            imported, a Claude Code session, or the questions you asked one AI tool less than an hour apart.</p>
+            ${workspace ? `<div class="suggestions">${suggestion('Conversations from every workspace', 'all')}</div>`
+                : ''}</div>`;
+    }
+    return `<div class="empty-state"><h3>No conversation matches “${escapeHtml(q)}”</h3>
+        <p>Every word must be in a conversation's name or its first question, in any case.
+        To find the words in every question and answer, search your chats.</p>
+        <div class="suggestions">${suggestion(`Search the chats for “${q}”`, 'search-chats')}
+            ${workspace ? suggestion('Search every workspace', 'all') : ''}</div></div>`;
+}
+
+function renderConversations() {
+    const { items, total } = state.result;
+    const workspace = state.workspaceId ? workspaceName(state.workspaceId) : '';
+    el.stats.textContent = conversationStats({ total, q: state.q, workspace });
+    renderSidebar();
+    if (!items.length) {
+        el.results.innerHTML = conversationsEmptyHtml({ q: state.q, workspace });
+        el.pager.replaceChildren();
+        return;
+    }
+    el.results.replaceChildren(...items.map(conversationCard));
+    const pattern = codePattern(state.q); // the words looked for, in any case
+    if (pattern) el.results.querySelectorAll('.conv-name-text, .conv-first-text').forEach(n => highlight(n, pattern));
+    renderPager(total);
+}
+
+function onConversationCardClick(event, card) {
+    const act = event.target.closest('[data-act]')?.dataset.act;
+    if (act !== 'open-first' && act !== 'open-last') return;
+    // a click on the name opens the conversation, but selecting some of its text doesn't
+    if (!event.target.closest('button') && String(window.getSelection() ?? '')) return;
+    openPrompt(Number(act === 'open-last' ? card.dataset.last : card.dataset.first));
+}
+
 // ---------------------------------------------------------------- modal + confirm
 
-const modal = { snapshot: null };
+const modal = { snapshot: null, focusBack: null };
 
 /** Values of every form control in the modal: a form is "dirty" when they differ from the snapshot taken at open. */
 function formValues() {
@@ -3478,6 +3612,19 @@ function toggleFullScreen() {
     setFullScreen(!el.modal.classList.contains('full'));
 }
 
+/** The data that names a card in the list, one per kind of card. */
+const CARD_KEYS = ['id', 'first', 'hl', 'trash', 'block'];
+
+/**
+ * A selector that finds a card's button again once the list was drawn anew (a rename in the open chat draws it
+ * again, and the button that opened the chat is gone with the old list): its card's key and its data-act.
+ */
+function cardButtonSelector(cardData, act) {
+    const key = CARD_KEYS.find(k => /^\d+$/.test(String(cardData?.[k] ?? '')));
+    return key && /^[a-z-]+$/.test(act ?? '')
+        ? `#results .card[data-${key}="${cardData[key]}"] [data-act="${act}"]` : null;
+}
+
 function openModal({ title, body, foot = [], narrow = false, form = false }) {
     el.modalTitle.textContent = title;
     el.modalBody.replaceChildren(...(Array.isArray(body) ? body : [body]));
@@ -3485,7 +3632,12 @@ function openModal({ title, body, foot = [], narrow = false, form = false }) {
     el.modal.classList.toggle('narrow', narrow);
     el.modalFull.hidden = narrow; // short questions (confirmations) stay small
     setFullScreen(!narrow && wantsFullScreen(), false);
-    if (!el.modal.open) el.modal.showModal();
+    if (!el.modal.open) {
+        const opener = document.activeElement;
+        const card = opener?.closest?.('#results .card');
+        modal.focusBack = card ? cardButtonSelector(card.dataset, opener.dataset.act) : null;
+        el.modal.showModal();
+    }
     el.modalBody.scrollTop = 0;
     modal.snapshot = form ? formValues() : null;
 }
@@ -6091,8 +6243,8 @@ function bind() {
         state.q = el.q.value;
         search();
     }, 300));
-    for (const [control, key] of [[el.mode, 'mode'], [el.scope, 'scope'], [el.sort, 'sort'], [el.model, 'model'],
-        [el.source, 'source'], [el.from, 'from'], [el.to, 'to']]) {
+    for (const [control, key] of [[el.mode, 'mode'], [el.scope, 'scope'], [el.sort, 'sort'], [el.order, 'order'],
+        [el.model, 'model'], [el.source, 'source'], [el.from, 'from'], [el.to, 'to']]) {
         control.addEventListener('change', () => {
             state[key] = control.value;
             if ((key === 'from' || key === 'to') && control.value) cal.goto = control.value.slice(0, 7);
@@ -6196,6 +6348,14 @@ function bind() {
     });
     el.modal.addEventListener('close', () => {
         modal.snapshot = null;
+        // the list was drawn again while the window was open: the keyboard goes back to the same button in it (the
+        // browser gives it back only to the very button that opened the window, gone with the old list)
+        const back = modal.focusBack;
+        const focused = document.activeElement;
+        modal.focusBack = null;
+        if (back && (!focused || focused === document.body || el.modal.contains(focused))) {
+            document.querySelector(back)?.focus();
+        }
         el.modalBody.replaceChildren();
         hlUi.bar = hlUi.pop = hlUi.chat = null;
         if (hlUi.changed) { // highlights made, changed or removed in the chat: the list shows them now
@@ -6524,6 +6684,8 @@ function finderEntries(s) {
         add(s.windowTitle, button.name, { press: button.index }, { keys: button.keys ?? '', words: 'this popup' });
     }
     add('Go to', 'All workspaces', { go: { view: 'prompts', ws: '' } }, { words: 'all chats answers everything home' });
+    add('Go to', 'Conversations', { go: { view: 'conversations', ws: '' } }, {
+        words: 'conversation list names titles sessions threads library history', icon: 'conversation' });
     add('Go to', 'Starred', { go: { view: 'prompts', ws: '', starred: '1' } }, { words: 'favorites favourites stars',
         icon: 'star' });
     add('Go to', 'Code', { go: { view: 'code', ws: '' } }, { words: 'code library snippets blocks',
@@ -6552,7 +6714,8 @@ function finderEntries(s) {
     for (const t of s.templates) {
         add('Templates', t.name, { template: t.id }, { words: 'prompt reuse fill in', icon: 'template' });
     }
-    const filters = !['highlights', 'trash'].includes(s.view); // the highlights and the bin have none
+    // the highlights, the bin and the conversations list have none
+    const filters = !['highlights', 'trash', 'conversations'].includes(s.view);
     if (filters) {
         for (const [pick, label] of DATE_PICKS) {
             const { from, to } = datePick(pick, s.today);
@@ -7286,4 +7449,5 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     datePick, finderEntries, finderLabelHtml, finderMatch, finderOptionHtml, finderResults, keyCaps, shortcutsHtml,
     SHORTCUTS, windowOrder,
     findListHtml, findMoreLine, findSteps, findSummary, findTermsPattern, markTermsHtml, threadFindHtml,
-    conversationLineHtml, renamedMessage, threadPlaceHtml };
+    conversationLineHtml, renamedMessage, threadPlaceHtml,
+    conversationCardHtml, conversationSpan, conversationStats, conversationsEmptyHtml, cardButtonSelector };
