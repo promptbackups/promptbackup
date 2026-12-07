@@ -217,6 +217,10 @@ const ICONS = {
     shrink: '<svg class="icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M9 4v5H4M20 9h-5V4'
         + 'M15 20v-5h5M4 15h5v5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" '
         + 'stroke-linejoin="round"/></svg>',
+    // the popup's Back: to the chat, the conversation or the note it came from
+    back: '<svg class="icon back-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">'
+        + '<path d="M15 5.5 8.5 12l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.4" '
+        + 'stroke-linecap="round" stroke-linejoin="round"/></svg>',
     // the dark theme's switch: a crescent moon (filled while the dark theme is on)
     moon: '<svg class="icon moon-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">'
         + '<path d="M20 14.5A8 8 0 1 1 9.5 4a7.5 7.5 0 0 0 10.5 10.5Z" fill="none" stroke="currentColor" '
@@ -874,7 +878,8 @@ const el = typeof document === 'undefined' ? {} : {
     selectAll: $('#select-all'), selectAllText: $('#select-all-text'), selectAllBtn: $('#select-all-btn'),
     pager: $('#pager'),
     modal: $('#modal'), modalBox: $('#modal'), modalTitle: $('#modal-title'), modalBody: $('#modal-body'),
-    modalFoot: $('#modal-foot'), modalClose: $('#modal-close'), modalFull: $('#modal-full'), toasts: $('#toasts'),
+    modalFoot: $('#modal-foot'), modalClose: $('#modal-close'), modalBack: $('#modal-back'),
+    modalFull: $('#modal-full'), toasts: $('#toasts'),
     datalist: $('#workspace-names'),
     banner: $('#db-banner'),
     sideFooter: $('#side-footer'),
@@ -993,7 +998,8 @@ function readUrl() {
     state.page = Math.max(0, Number(p.get('page') ?? 1) - 1) || 0;
 }
 
-function writeUrl() {
+/** The list as the address says it: the view, its workspace or notebook, the words searched and the filters. */
+function listParams() {
     const p = new URLSearchParams();
     const code = state.view === 'code'; // searches inside code: no mode, field, sort, model or tags
     // words of the highlights and their notes, of the deleted chats or of the conversations' names: no filters at all
@@ -1016,9 +1022,333 @@ function writeUrl() {
     if (state.view === 'prompts' && state.contains.length) p.set('contains', state.contains.join(','));
     if (state.view === 'prompts' && state.source) p.set('source', state.source);
     if (state.page > 0) p.set('page', state.page + 1);
-    const qs = p.toString();
-    history.replaceState(null, '', qs ? `?${qs}` : location.pathname);
+    return p;
 }
+
+/** The address of the list on screen, with the place open over it: a chat, a conversation on one page or a note. */
+function addressFor(place) {
+    const p = listParams();
+    for (const [key, value] of placeParams(place)) p.set(key, value);
+    const qs = p.toString();
+    return qs ? `?${qs}` : location.pathname;
+}
+
+/** The list searched again (other words, a filter, a page): the entry on screen says so; Back skips no step. */
+function writeUrl() {
+    trailReplace();
+}
+
+// ---------------------------------------------------------------- Back and Forward
+
+/**
+ * The place the address says is open over the list: a chat (?chat=17, with &hl=45 at one of its highlights), a
+ * conversation read on one page (?read=17, the question being read) or a note (?note=3); null for the list alone.
+ */
+function linkedPlace(search) {
+    const p = new URLSearchParams(search);
+    const id = name => {
+        const value = p.get(name) ?? '';
+        return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
+    };
+    if (id('chat')) return { kind: 'chat', id: id('chat'), hl: id('hl') };
+    if (id('read')) return { kind: 'read', id: id('read') };
+    if (id('note')) return { kind: 'note', id: id('note') };
+    return null;
+}
+
+/** A place in the address, after the list's words: [name, value] pairs, none for the list alone. */
+function placeParams(place) {
+    if (!place) return [];
+    const params = [[place.kind, String(place.id)]];
+    if (place.kind === 'chat' && place.hl) params.push(['hl', String(place.hl)]);
+    return params;
+}
+
+/** The same chat (at any of its highlights), the same conversation at the same question, the same note; or none. */
+function samePlace(a, b) {
+    return (a?.kind ?? null) === (b?.kind ?? null) && (a?.id ?? null) === (b?.id ?? null);
+}
+
+/**
+ * How the history follows a place shown in the popup: a new entry, so Back comes back to what was on screen; the same
+ * entry rewritten for a step through its conversation (or the question read on one page, or another highlight of
+ * the chat); nothing for the same place again (after an edit, a move or a form's Cancel). {@code n} is an entry's
+ * position among the app's entries in the tab, {@code base} the position of the list under the places over it.
+ */
+function placeEntry(trail, place, { step = false } = {}) {
+    const { n, base } = trail;
+    if (samePlace(trail.place, place)) {
+        return { how: (trail.place.hl ?? null) === (place.hl ?? null) ? 'none' : 'replace', n, base };
+    }
+    if (step && trail.place) return { how: 'replace', n, base };
+    return { how: 'push', n: n + 1, base: trail.place ? base : n };
+}
+
+/** Entries a close goes back: past the places opened since, to the list; 0 when the address was opened with one. */
+function closeSteps(trail) {
+    return trail.place ? trail.n - trail.base : 0;
+}
+
+/** The chat a link opens in this app (its own address with ?chat=, as in a note of highlights), else null. */
+function chatLinkPlace(href, origin) {
+    if (!href) return null;
+    let url;
+    try {
+        url = new URL(href, `${origin}/`);
+    } catch {
+        return null;
+    }
+    if (url.origin !== origin || url.pathname !== '/') return null;
+    const place = linkedPlace(url.search);
+    return place?.kind === 'chat' ? place : null;
+}
+
+/**
+ * The app in the browser's history. Each entry it makes carries { pb, n, base } (see placeEntry); {@code place} is
+ * the place the entry on screen names, {@code quiet} counts the steps the app itself asked the browser for (their
+ * popstate is no travel), {@code queue} holds the writes waiting for the browser to get there.
+ */
+const trail = { n: 0, base: 0, place: null, quiet: 0, landings: [], queue: [], timer: null,
+    history: typeof history === 'undefined' ? null : history, address: place => addressFor(place), changed: () => {} };
+
+function trailState(n, base) {
+    return { pb: 1, n, base };
+}
+
+/** The entry the page opened in: after a reload it knows its place; else it becomes the app's first. */
+function trailStart(search = location.search) {
+    const entry = trail.history?.state;
+    if (entry?.pb) {
+        trail.n = entry.n;
+        trail.base = entry.base;
+    } else {
+        trail.n = 0;
+        trail.base = 0;
+        trail.history?.replaceState(trailState(0, 0), '');
+    }
+    trail.place = linkedPlace(search);
+    return trail.place;
+}
+
+/** A write to the history: now, or once the browser has got where the app sent it. */
+function trailLater(write) {
+    if (trail.quiet) {
+        trail.queue.push(write);
+        return;
+    }
+    write();
+    trail.changed();
+}
+
+/** The entry on screen rewritten: the list as it is now, and the place open over it. */
+function trailReplace() {
+    trailLater(() => trail.history?.replaceState(trailState(trail.n, trail.base), '', trail.address(trail.place)));
+}
+
+/** A new entry for a place of the list (a view, a workspace, a saved search): Back comes back to the one before. */
+function trailPush() {
+    trailLater(() => {
+        trail.place = null;
+        trail.n += 1;
+        trail.base = trail.n;
+        trail.history?.pushState(trailState(trail.n, trail.base), '', trail.address(null));
+    });
+}
+
+/** A place shown in the popup (see placeEntry); one that Back, Forward or a reload brought has its entry already. */
+function trailOpen(place, { step = false, travel = false } = {}) {
+    if (travel) {
+        trail.place = place;
+        trail.changed();
+        return;
+    }
+    trailLater(() => {
+        const next = placeEntry(trail, place, { step });
+        trail.place = place;
+        trail.n = next.n;
+        trail.base = next.base;
+        const entry = trailState(next.n, next.base);
+        if (next.how === 'push') trail.history?.pushState(entry, '', trail.address(place));
+        else if (next.how === 'replace') trail.history?.replaceState(entry, '', trail.address(place));
+    });
+}
+
+/**
+ * The popup closed: the history goes back to the list under its places, so Forward opens them again, and the list's
+ * entry gets the list as it was at the close. An address opened with a place in it has no list under it: its entry
+ * becomes the list's.
+ */
+function trailClosed() {
+    if (!trail.place) return;
+    const steps = closeSteps(trail);
+    const address = trail.address(null);
+    const at = trail.base;
+    trail.place = null;
+    const toList = () => {
+        trail.n = at;
+        trail.base = at;
+        trail.history?.replaceState(trailState(at, at), '', address);
+    };
+    if (steps > 0) trailGo(-steps, toList);
+    else trailLater(toList);
+}
+
+/** Moves through the history for the app itself; {@code land} runs once the browser is there, then waiting writes. */
+function trailGo(delta, land) {
+    trail.quiet += 1;
+    trail.landings.push(land);
+    clearTimeout(trail.timer);
+    // a browser that never gets there (it may refuse a step): the app goes on from where it is
+    trail.timer = setTimeout(() => {
+        while (trail.quiet) trailHeard(trail.history?.state);
+    }, 1000);
+    trail.history?.go(delta);
+}
+
+/** A popstate the app asked for: it lands, and nothing travels. false: the user's own Back or Forward. */
+function trailHeard(entry) {
+    if (!trail.quiet) return false;
+    trail.quiet -= 1;
+    trail.landings.shift()?.(entry?.pb ? entry : null);
+    if (!trail.quiet) {
+        clearTimeout(trail.timer);
+        trail.queue.splice(0).forEach(write => write());
+    }
+    trail.changed();
+    return true;
+}
+
+/** Back or Forward over a box or a form: the history goes back to the entry it left, and only the box closes. */
+function trailStay(entry) {
+    const { n, base } = trail;
+    const delta = n - (entry?.n ?? n);
+    if (delta) {
+        trailGo(delta, () => {
+            trail.n = n;
+            trail.base = base;
+        });
+    }
+    return true;
+}
+
+/** The user's Back or Forward: the trail takes the entry's position and the place its address names. */
+function trailMoved(entry, search = location.search) {
+    if (entry?.pb) {
+        trail.n = entry.n;
+        trail.base = entry.base;
+    } else { // an entry the app did not make (an address with a #): it becomes one of the app's
+        trail.n += 1;
+        trail.base = trail.n;
+        trail.history?.replaceState(trailState(trail.n, trail.base), '');
+    }
+    trail.place = linkedPlace(search);
+    trail.changed();
+    return trail.place;
+}
+
+/**
+ * A box, a form or the sidebar opening over the app's first page: an entry goes behind it first, so that Back closes
+ * the box instead of leaving the app (the next Back, with nothing left to undo, leaves).
+ */
+function trailGuard() {
+    if (trail.n !== 0 || trail.quiet) return;
+    const base = trail.place ? trail.base : 1;
+    trail.n = 1;
+    trail.base = base;
+    trail.history?.pushState(trailState(1, base), '', trail.address(trail.place));
+    trail.changed();
+}
+
+/**
+ * What Back or Forward closes first, over the place on screen: a box over the page (Quick actions, a question, the
+ * keyboard shortcuts), a form or a list in the popup, a highlight's note with words not saved, or the sidebar opened
+ * over a narrow window. null: nothing; the history moves.
+ */
+function topLayer() {
+    const box = [...document.querySelectorAll('dialog[open]')].filter(dialog => dialog !== el.modal).at(-1);
+    if (box) return () => (box === el.finder ? closeFinder() : box.close());
+    if (el.modal.open && hlUi.pop?.node.isConnected && noteUnsaved()) {
+        return async () => {
+            if (await confirmDialog('Discard the words you wrote in this note?', 'Discard note')) {
+                closeHighlightNote({ focusMark: true });
+            } else {
+                hlUi.pop?.area.focus();
+            }
+        };
+    }
+    if (el.modal.open && !modal.place) {
+        return () => leaveModal(trail.place ? () => reopenPlace(trail.place) : closeModal);
+    }
+    if (sidebarUi.open) return closeSidebar;
+    return null;
+}
+
+/** A place shown again (Back, Forward, a reload, a link): its entry is there already. Gone meanwhile: the list. */
+async function reopenPlace(place) {
+    let shown;
+    if (place.kind === 'chat') {
+        shown = await openPrompt(place.id, { highlightId: place.hl, focusTitle: true, travel: true });
+    } else if (place.kind === 'read') {
+        shown = await openReader(place.id, { travel: true });
+    } else {
+        shown = await openNote(place.id, { travel: true });
+    }
+    if (shown || !samePlace(trail.place, place)) return;
+    trail.place = null; // deleted since, or PromptBackup is not answering: the address says the list
+    trailReplace();
+    if (el.modal.open) closeModal();
+}
+
+/**
+ * Back or Forward to another entry: the list it names, and the place over it (or none). An entry that shows what is
+ * on screen already (the first page's guard) is passed by: one step more the same way ({@code direction}).
+ */
+async function travelTo(place, direction = 0) {
+    const before = listParams().toString();
+    const { view, workspaceId } = state;
+    const shown = el.modal.open ? modal.place : null;
+    readUrl();
+    const listChanged = listParams().toString() !== before;
+    if (!listChanged && samePlace(shown, place) && direction) {
+        trail.history?.go(direction);
+        return;
+    }
+    if (listChanged) {
+        syncControls();
+        if (state.view !== view || state.workspaceId !== workspaceId) {
+            refreshAll();
+        } else {
+            renderFacets();
+            renderSidebar();
+            runSearch();
+        }
+    }
+    if (!place) {
+        if (el.modal.open) closeModal();
+        return;
+    }
+    if (!el.modal.open || !samePlace(modal.place, place)) await reopenPlace(place);
+}
+
+/** The browser's popstate: the app's own step lands; Back over a box closes the box; else the app goes there. */
+function onTravel(event) {
+    const entry = event.state?.pb ? event.state : null;
+    if (trailHeard(entry)) return;
+    const layer = topLayer();
+    if (layer && entry) {
+        trailStay(entry);
+        layer();
+        return;
+    }
+    const direction = entry ? Math.sign(entry.n - trail.n) : 0;
+    travelTo(trailMoved(entry), direction);
+}
+
+/** The popup's own Back: shown while it leads to the chat, the conversation or the note this one was opened from. */
+function showBackButton() {
+    el.modalBack.hidden = !(el.modal.open && modal.place && trail.place && trail.n - trail.base >= 2);
+}
+
 
 function syncControls() {
     el.q.value = state.q;
@@ -1342,6 +1672,7 @@ function goTo(data) {
     }
     syncControls();
     state.page = 0;
+    trailPush(); // a new entry: Back comes back to the place before
     (workspaceChanged ? refreshAll() : (renderSidebar(), runSearch())).catch?.(e => toast(e.message, 'error'));
 }
 
@@ -1667,6 +1998,7 @@ function applySavedSearch(saved) {
     const workspaceChanged = next.view !== state.view || next.workspaceId !== state.workspaceId;
     Object.assign(state, next);
     syncControls();
+    trailPush(); // a new entry: Back comes back to the place before
     if (workspaceChanged) return refreshAll();
     renderFacets();
     renderSidebar();
@@ -2922,15 +3254,6 @@ function gatherSummary(count, chats) {
 
 function gatheredMessage(count, notebook) {
     return `Saved ${plural(count, 'highlight')} as a note in My Notes › ${notebook}`;
-}
-
-/** The chat a link asks to open (?chat=17, and &hl=45 for one of its highlights), or null. */
-function linkedChat(search) {
-    const p = new URLSearchParams(search);
-    const id = /^[1-9]\d*$/.test(p.get('chat') ?? '') ? Number(p.get('chat')) : null;
-    if (!id) return null;
-    const highlight = p.get('hl') ?? '';
-    return { id, highlightId: /^[1-9]\d*$/.test(highlight) ? Number(highlight) : null };
 }
 
 /** "Save as note" over the Highlights list: every highlight it finds (not only this page), gathered into a new note. */
@@ -4791,7 +5114,7 @@ function readerShellHtml(part, { questionsOnly = false } = {}) {
  * next time; an answer opened or folded by hand stays so while parts come and go. {@code id}: any chat of it, read from
  * where it sits; {@code last}: read from the end instead.
  */
-async function openReader(id, { last = false } = {}) {
+async function openReader(id, { last = false, travel = false } = {}) {
     let outline;
     let part;
     try {
@@ -4799,7 +5122,8 @@ async function openReader(id, { last = false } = {}) {
         part = await api.conversationPart(id, last ? { before: outline.total + 1, maxChars: READ_PART }
             : { from: Math.max(1, outline.position), maxChars: READ_PART });
     } catch (e) {
-        return toast(e.message, 'error');
+        toast(e.message, 'error');
+        return false;
     }
     const questionsOnly = storedQuestionsOnly();
     const root = fragment(readerShellHtml(part, { questionsOnly })).firstElementChild;
@@ -4811,6 +5135,19 @@ async function openReader(id, { last = false } = {}) {
         '.read-main', '.read-turns', '.read-toc-list', '.read-filter', '.read-toc-note', '.read-earlier', '.read-later',
         '.read-end', '.read-status', '.read-toc-toggle', '.read-fold-all', '.read-chapters-only'].map(find);
     const turnAt = pos => turnsBox.querySelector(`.read-turn[data-pos="${Number(pos)}"]`);
+    // the question being read goes into the address: Back from a chat opened here, or a reload, comes back to it
+    let rememberTimer = null;
+    const rememberNow = () => {
+        clearTimeout(rememberTimer);
+        const at = Number(turnAt(reader.current)?.dataset.id);
+        if (!at || !root.isConnected || modal.place?.kind !== 'read') return;
+        modal.place = { kind: 'read', id: at };
+        trailOpen(modal.place, { step: true });
+    };
+    const remember = () => {
+        clearTimeout(rememberTimer);
+        rememberTimer = setTimeout(rememberNow, 400);
+    };
     const insert = (loaded, atStart) => {
         const holder = fragment(loaded.items.map(turn => readerTurnHtml(turn, undefined,
             { folded: readerFolded(reader.questionsOnly, reader.flipped, Number(turn.position)) })).join(''));
@@ -4853,6 +5190,7 @@ async function openReader(id, { last = false } = {}) {
     const setCurrent = pos => {
         if (pos === reader.current) return;
         reader.current = pos;
+        remember();
         list.querySelector('[aria-current]')?.removeAttribute('aria-current');
         const chapter = chapterAt(reader.starts, pos); // Chapters only marks the chapter being read
         list.querySelector(!reader.chaptersOnly ? `.read-toc-item[data-read-go="${pos}"]`
@@ -5058,7 +5396,10 @@ async function openReader(id, { last = false } = {}) {
     };
     turnsBox.addEventListener('click', e => {
         const open = e.target.closest('[data-read-open]');
-        if (open) return openPrompt(Number(open.dataset.readOpen), { focusTitle: true });
+        if (open) {
+            rememberNow(); // Back comes back to this question
+            return openPrompt(Number(open.dataset.readOpen), { focusTitle: true });
+        }
         const name = e.target.closest('[data-chapter-new], [data-chapter-rename]');
         if (name) return openChapterForm(Number(name.dataset.chapterNew ?? name.dataset.chapterRename), name);
         const remove = e.target.closest('[data-chapter-remove]');
@@ -5105,14 +5446,15 @@ async function openReader(id, { last = false } = {}) {
     showEnds();
     renderOutline();
     openModal({ title: readerTitle(part, outline.items[0]?.prompt), body: root, reader: true,
-        foot: [button('Close', 'btn btn-primary', closeModal)] });
+        place: { kind: 'read', id }, travel, foot: [button('Close', 'btn btn-primary', closeModal)] });
     show(last ? part.to : part.from);
     requestAnimationFrame(track);
+    return true;
 }
 
 // ---------------------------------------------------------------- modal + confirm
 
-const modal = { snapshot: null, focusBack: null };
+const modal = { snapshot: null, focusBack: null, place: null };
 
 /** Values of every form control in the modal: a form is "dirty" when they differ from the snapshot taken at open. */
 function formValues() {
@@ -5165,7 +5507,8 @@ function cardButtonSelector(cardData, act) {
         ? `#results .card[data-${key}="${cardData[key]}"] [data-act="${act}"]` : null;
 }
 
-function openModal({ title, body, foot = [], narrow = false, form = false, reader = false }) {
+function openModal({ title, body, foot = [], narrow = false, form = false, reader = false, place = null, step = false,
+    travel = false }) {
     el.modalTitle.textContent = title;
     el.modalBody.replaceChildren(...(Array.isArray(body) ? body : [body]));
     el.modalFoot.replaceChildren(...foot);
@@ -5181,11 +5524,21 @@ function openModal({ title, body, foot = [], narrow = false, form = false, reade
     }
     el.modalBody.scrollTop = 0;
     modal.snapshot = form ? formValues() : null;
+    // a chat, a conversation on one page or a note is a place: the history follows it; a form or a list over it is not
+    modal.place = place;
+    if (place) {
+        trailOpen(place, { step, travel });
+    } else {
+        trailGuard(); // over the first page (a chat opened from a link), Back closes the form, not the app
+        trail.changed();
+    }
 }
 
 function closeModal() {
     modal.snapshot = null;
+    modal.place = null;
     if (el.modal.open) el.modal.close();
+    trailClosed(); // back to the list under it: Forward opens it again
 }
 
 function isDirty() {
@@ -5274,14 +5627,16 @@ function errorSpan() {
  * Opens an answer; {@code code}: a block of the code library to scroll to and mark; {@code find}: the words "Find in
  * this conversation" looked for, carried to this question of the same conversation, with where the focus goes.
  */
-async function openPrompt(id, { focusTitle = false, code = null, highlightId = null, find = null } = {}) {
+async function openPrompt(id, { focusTitle = false, code = null, highlightId = null, find = null, step = false,
+    travel = false } = {}) {
     let entry;
     let highlights;
     try {
         // its highlights are extra: if they can't be read, the chat shows without them
         [entry, highlights] = await Promise.all([api.getPrompt(id), api.promptHighlights(id).catch(() => [])]);
     } catch (e) {
-        return toast(e.message, 'error');
+        toast(e.message, 'error');
+        return false;
     }
     const body = fragment(`
         <div class="detail-meta">
@@ -5372,6 +5727,9 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
     openModal({
         title: `Prompt #${entry.id}`,
         body,
+        place: { kind: 'chat', id: entry.id, hl: highlightId ?? null },
+        step,
+        travel,
         foot: [
             button('Delete', 'btn btn-danger', () => deletePrompts([entry.id], true)),
             spacer,
@@ -5403,6 +5761,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
     showThread(entry.id, body.querySelector('.thread'), chat, find?.focus ?? null);
     showAsked(entry, body.querySelector('.asked'));
     showRelated(entry.id, body.querySelector('.related'));
+    return true;
 }
 
 /** The thread bar's text and the answers before and after this one; null when the answer stands alone. */
@@ -5470,7 +5829,7 @@ async function showThread(id, bar, chat = null, findFocus = null) {
             return;
         }
         const to = Number(e.target.closest('[data-thread-go]')?.dataset.threadGo);
-        if (to && to !== id) openPrompt(to, { focusTitle: true, find: chat?.find });
+        if (to && to !== id) openPrompt(to, { focusTitle: true, step: true, find: chat?.find });
     });
     bar.hidden = false;
     if (chat && thread.kind === 'conversation') bindRename(bar, thread, chat, nav.label);
@@ -5613,7 +5972,7 @@ function bindThreadFind(bar, thread, chat, focus) {
         if (!chat.raw) ['prompt', 'response'].forEach(field => chat.repaint(field)); // the words marked, or not
     };
     const go = (to, then) => {
-        if (to && to !== id) openPrompt(to, { focusTitle: true, find: { ...chat.find, focus: then } });
+        if (to && to !== id) openPrompt(to, { focusTitle: true, step: true, find: { ...chat.find, focus: then } });
     };
     box.value = chat.find?.q ?? '';
     show();
@@ -6702,12 +7061,13 @@ async function emptyTrash() {
 
 // ---------------------------------------------------------------- notes
 
-async function openNote(id) {
+async function openNote(id, { travel = false } = {}) {
     let note;
     try {
         note = await api.getNote(id);
     } catch (e) {
-        return toast(e.message, 'error');
+        toast(e.message, 'error');
+        return false;
     }
     const body = fragment(`
         <div class="detail-meta">
@@ -6741,6 +7101,8 @@ async function openNote(id) {
     openModal({
         title: note.title,
         body,
+        place: { kind: 'note', id: note.id },
+        travel,
         foot: [
             button('Delete', 'btn btn-danger', () => deleteNotes([note.id], true)),
             spacer,
@@ -6752,6 +7114,7 @@ async function openNote(id) {
             button('Close', 'btn btn-primary', closeModal),
         ],
     });
+    return true;
 }
 
 /** Notebook names of a workspace (by name) for the notebook datalist. */
@@ -7879,6 +8242,32 @@ function bind() {
         }
     });
     el.modalClose.addEventListener('click', () => leaveModal());
+    el.modalBack.innerHTML = ICONS.back;
+    el.modalBack.title = MAC ? 'Back (\u2318[)' : 'Back (Alt+\u2190)';
+    el.modalBack.addEventListener('click', () => history.back());
+    // Back and Forward (the browser's buttons, Alt+Left and Alt+Right, a mouse's side buttons): places opened before
+    window.addEventListener('popstate', onTravel);
+    // a box or a form opening over the app's first page: an entry goes behind it, so Back closes it, not the app
+    document.addEventListener('toggle', e => {
+        if (e.target instanceof HTMLDialogElement && e.newState === 'open' && !(e.target === el.modal && modal.place)) {
+            trailGuard();
+        }
+    }, true);
+    // leaving the app (Back past its first page, a reload, closing the tab) with words not saved: the browser asks
+    window.addEventListener('beforeunload', e => {
+        if (!isDirty()) return;
+        e.preventDefault();
+        e.returnValue = '';
+    });
+    // a link to a chat (in a note of highlights) opens it here, over what was open: Back comes back to that
+    document.addEventListener('click', e => {
+        if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        const link = e.target.closest?.('a[href]');
+        const place = link ? chatLinkPlace(link.getAttribute('href'), location.origin) : null;
+        if (!place) return;
+        e.preventDefault();
+        openPrompt(place.id, { highlightId: place.hl, focusTitle: true });
+    });
     el.modalFull.addEventListener('click', toggleFullScreen);
     // a double-click on the title bar does the same, as on a desktop window
     el.modal.querySelector('.modal-head').addEventListener('dblclick', e => {
@@ -7905,6 +8294,10 @@ function bind() {
     });
     el.modal.addEventListener('close', () => {
         modal.snapshot = null;
+        if (!el.modal.open) { // closed with Escape: the history goes back to the list, as with Close
+            modal.place = null;
+            trailClosed();
+        }
         // the list was drawn again while the window was open: the keyboard goes back to the same button in it (the
         // browser gives it back only to the very button that opened the window, gone with the old list)
         const back = modal.focusBack;
@@ -8250,6 +8643,7 @@ function applySidebar() {
 
 /** Opens the sidebar over a narrow window, the keys on the place on screen (else on Close). */
 function openSidebar() {
+    trailGuard(); // over the first page too, Back closes it
     sidebarUi.open = true;
     applySidebar();
     (el.sidebar.querySelector('.side-item[aria-current]') ?? el.sideClose).focus();
@@ -8323,6 +8717,8 @@ const SHORTCUTS = [
         { keys: ['?', 'Control+/'], what: 'These keyboard shortcuts' },
         { keys: ['Control+Z'], what: 'Undo, while a message offers it' },
         { keys: ['Escape'], what: 'Close the popup on top, or the sidebar opened over a narrow window' },
+        { keys: ['Alt+ArrowLeft', 'Alt+ArrowRight'], mac: ['Control+[', 'Control+]'],
+            what: 'Back or forward through the chats, notes and lists you opened, as the browser\'s own buttons do' },
     ] },
     { where: 'In an open chat', keys: [
         { keys: ['S'], what: 'Star the answer, or remove its star' },
@@ -8384,7 +8780,8 @@ function keysHtml(keys, mac = false) {
 function shortcutsHtml(mac = false) {
     return SHORTCUTS.map((group, i) => `<h3 class="keys-where" id="keys-where-${i}">${escapeHtml(group.where)}</h3>
         <table class="keys-table" aria-labelledby="keys-where-${i}"><tbody>${group.keys.map(k => `<tr>
-            <th scope="row">${keysHtml(k.keys, mac)}</th><td>${escapeHtml(k.what)}</td></tr>`).join('')}</tbody></table>`)
+            <th scope="row">${keysHtml(mac && k.mac ? k.mac : k.keys, mac)}</th>
+            <td>${escapeHtml(k.what)}</td></tr>`).join('')}</tbody></table>`)
         .join('');
 }
 
@@ -9279,14 +9676,15 @@ if (typeof document !== 'undefined') {
     bindTheme();
     bindSidebar();
     readUrl();
-    const linked = linkedChat(location.search); // a link to a chat (from a note of highlights) opens it
+    trail.changed = showBackButton;
+    const linked = trailStart(); // a reload, a link to a chat, or Back from another site: what the address names opens
     placeIcons();
     syncControls();
     bind();
     bindFinder();
     refreshAll();
     loadTemplates();
-    if (linked) openPrompt(linked.id, { highlightId: linked.highlightId });
+    if (linked) reopenPlace(linked);
     // back from the AI tool (a terminal, an editor): the suggestions it made meanwhile show at once
     window.addEventListener('focus', () => { if (state.suggestions) refreshSuggestions(); });
 }
@@ -9321,5 +9719,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     chapterAt, chapterMessage, outlineHead, readerChapterFormHtml, readerChapterHtml, readerChapterStarts,
     isDue, localDay, remindButtonLabel, remindChipHtml, remindChoices, remindDayText, reminderSideCount,
     remindersStats, remindFormHtml, remindMessage,
-    gatheredMessage, gatherSummary, gatherWorkspace, highlightsNoteText, highlightsNoteTitle, linkedChat,
+    gatheredMessage, gatherSummary, gatherWorkspace, highlightsNoteText, highlightsNoteTitle,
+    linkedPlace, placeParams, samePlace, placeEntry, closeSteps, chatLinkPlace, trail, trailStart, trailOpen,
+    trailClosed, trailPush, trailReplace, trailHeard, trailStay, trailMoved, trailGuard,
     nextThemeChoice, themeFor, THEME_KEY };

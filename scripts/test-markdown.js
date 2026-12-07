@@ -2666,7 +2666,7 @@ test('Highlights into a note: chat by chat in reading order, each passage quoted
 });
 
 test('Highlights into a note: its title, the workspace it goes to, the message, and a link that opens a chat', () => {
-    const { highlightsNoteTitle, gatherWorkspace, gatheredMessage, linkedChat, markdownDocument } = render;
+    const { highlightsNoteTitle, gatherWorkspace, gatheredMessage, linkedPlace, markdownDocument } = render;
     assert.equal(highlightsNoteTitle('kafka retry', 'work'), 'Highlights: kafka retry');
     assert.equal(highlightsNoteTitle('', 'work'), 'Highlights from work');
     assert.equal(highlightsNoteTitle('  ', ''), 'Highlights');
@@ -2684,14 +2684,7 @@ test('Highlights into a note: its title, the workspace it goes to, the message, 
         + 'a link to its chat. The chat stays as it is, and you can edit the note afterwards.');
     assert.equal(render.gatherSummary(1, 1), '1 highlight from 1 chat: the passage word for word, with its note and '
         + 'a link to its chat. The chat stays as it is, and you can edit the note afterwards.');
-    assert.deepEqual(linkedChat('?chat=17&hl=45'), { id: 17, highlightId: 45 });
-    assert.deepEqual(linkedChat('?view=notes&chat=17'), { id: 17, highlightId: null });
-    for (const hl of ['x', '0', '-3', '1.5', '']) {
-        assert.deepEqual(linkedChat(`?chat=17&hl=${hl}`), { id: 17, highlightId: null }, hl);
-    }
-    for (const search of ['', '?chat=', '?chat=abc', '?chat=0', '?chat=-3', '?chat=1.5', '?hl=4']) {
-        assert.equal(linkedChat(search), null, search);
-    }
+    assert.deepEqual(linkedPlace('?chat=17&hl=45'), { kind: 'chat', id: 17, hl: 45 }); // more under Back and Forward
     const note = { kind: 'note', id: 4, workspace: 'study', notebook: 'General', title: 'Highlights', tags: [],
         createdAt: '2026-12-07T06:00:00Z', content: 'Claude Code · [Open the chat](/?chat=2&hl=12)' };
     assert.ok(markdownDocument([note], { origin: 'http://localhost:18080' }).text
@@ -3215,6 +3208,249 @@ test('math: marks never split a formula: search words pass it by, highlights and
     assert.match(app, /function shownParts[\s\S]{0,900}?dataset\.tex/); // its TeX source, as highlights keep it
     assert.match(app, /function markText[\s\S]{0,1400}?whole/);
     assert.match(app, /function markRanges[\s\S]{0,1600}?whole/);
+});
+
+// ---------------------------------------------------------------- Back and Forward
+
+/** One tab's history as the app sees it: entries with their state; the browser gets to a traversal later, as it does. */
+class FakeHistory {
+    constructor(url) {
+        this.entries = [{ state: null, url }];
+        this.at = 0;
+        this.asked = [];
+        this.heard = () => {};
+    }
+
+    get state() {
+        return this.entries[this.at].state;
+    }
+
+    get urls() {
+        return this.entries.map(entry => entry.url);
+    }
+
+    get search() {
+        return new URL(this.entries[this.at].url, 'http://localhost').search;
+    }
+
+    pushState(state, unused, url = this.entries[this.at].url) {
+        this.entries.splice(this.at + 1, Infinity, { state: structuredClone(state), url });
+        this.at++;
+    }
+
+    replaceState(state, unused, url = this.entries[this.at].url) {
+        this.entries[this.at] = { state: structuredClone(state), url };
+    }
+
+    go(delta) {
+        this.asked.push(delta);
+    }
+
+    back() {
+        this.go(-1);
+    }
+
+    forward() {
+        this.go(1);
+    }
+
+    /** The traversals asked for, one popstate each (one out of range is ignored, as a browser does). */
+    settle() {
+        while (this.asked.length) {
+            const to = this.at + this.asked.shift();
+            if (to < 0 || to >= this.entries.length) continue;
+            this.at = to;
+            this.heard({ state: this.state });
+        }
+    }
+}
+
+const chatAt = (id, hl = null) => ({ kind: 'chat', id, hl });
+
+test('Back and Forward: the address names what is open over the list: a chat, a conversation on one page, a note', () => {
+    const { linkedPlace, placeParams, samePlace } = render;
+    assert.deepEqual(linkedPlace('?chat=17'), chatAt(17));
+    assert.deepEqual(linkedPlace('?view=notes&chat=17&hl=45'), chatAt(17, 45));
+    assert.deepEqual(linkedPlace('?q=kafka&read=9'), { kind: 'read', id: 9 });
+    assert.deepEqual(linkedPlace('?view=notes&note=3'), { kind: 'note', id: 3 });
+    for (const hl of ['x', '0', '-3', '1.5', '']) assert.deepEqual(linkedPlace(`?chat=17&hl=${hl}`), chatAt(17), hl);
+    for (const search of ['', '?q=chat', '?chat=', '?chat=0', '?chat=-3', '?chat=1.5', '?chat=abc', '?hl=4', '?read=x',
+        '?note=07', '?chat=99999999999999999999']) {
+        assert.equal(linkedPlace(search), null, search);
+    }
+    assert.deepEqual(placeParams(null), []);
+    assert.deepEqual(placeParams(chatAt(17)), [['chat', '17']]);
+    assert.deepEqual(placeParams(chatAt(17, 45)), [['chat', '17'], ['hl', '45']]);
+    assert.deepEqual(placeParams({ kind: 'read', id: 9 }), [['read', '9']]);
+    assert.deepEqual(placeParams({ kind: 'note', id: 3 }), [['note', '3']]);
+    for (const place of [chatAt(17), chatAt(17, 45), { kind: 'read', id: 9 }, { kind: 'note', id: 3 }]) {
+        assert.deepEqual(linkedPlace(`?view=notes&${new URLSearchParams(placeParams(place))}`), place, 'there and back');
+    }
+    assert.ok(samePlace(null, null));
+    assert.ok(samePlace(chatAt(1), chatAt(1, 5)), 'the same chat, at one of its highlights');
+    assert.ok(!samePlace(chatAt(1), { kind: 'read', id: 1 }));
+    assert.ok(!samePlace(chatAt(1), chatAt(2)));
+    assert.ok(!samePlace(chatAt(1), null));
+});
+
+test('Back and Forward: what opens is a new entry; a step through its conversation or the same chat again is not', () => {
+    const { placeEntry, closeSteps } = render;
+    const list = { n: 0, base: 0, place: null };
+    assert.deepEqual(placeEntry(list, chatAt(5)), { how: 'push', n: 1, base: 0 }, 'a chat over the list');
+    const five = { n: 1, base: 0, place: chatAt(5) };
+    assert.deepEqual(placeEntry(five, chatAt(8)), { how: 'push', n: 2, base: 0 }, 'a related answer, over the chat');
+    assert.deepEqual(placeEntry(five, { kind: 'read', id: 5 }), { how: 'push', n: 2, base: 0 }, 'its conversation');
+    assert.deepEqual(placeEntry(five, chatAt(6), { step: true }), { how: 'replace', n: 1, base: 0 }, 'the next question');
+    assert.deepEqual(placeEntry(five, chatAt(5)), { how: 'none', n: 1, base: 0 }, 'after an edit, a move or a Cancel');
+    assert.deepEqual(placeEntry(five, chatAt(5, 12)), { how: 'replace', n: 1, base: 0 }, 'at one of its highlights');
+    assert.deepEqual(placeEntry({ n: 3, base: 3, place: null }, chatAt(2), { step: true }), { how: 'push', n: 4, base: 3 });
+    assert.equal(closeSteps(five), 1, 'closed: back to the list');
+    assert.equal(closeSteps({ n: 4, base: 1, place: chatAt(9) }), 3, 'past every place opened since');
+    assert.equal(closeSteps({ n: 0, base: 0, place: chatAt(5) }), 0, 'a link opened straight: no list under it');
+    assert.equal(closeSteps({ n: 2, base: 2, place: null }), 0);
+    assert.equal(closeSteps({ n: 3, base: 1, place: null }), 0, 'nothing open: nothing to close');
+});
+
+test('Back and Forward: the history follows the app, and waits for the browser before it writes again', () => {
+    const { trail, trailStart, trailOpen, trailClosed, trailPush, trailReplace, trailHeard, trailStay, trailMoved } = render;
+    const kept = { ...trail };
+    let list = 'notes';
+    const fake = new FakeHistory('/?view=notes');
+    trail.history = fake;
+    trail.address = place => `/?view=${list}${place ? `&${new URLSearchParams(render.placeParams(place))}` : ''}`;
+    try {
+        fake.heard = e => trailHeard(e.state);
+        assert.equal(trailStart('?view=notes'), null);
+        assert.deepEqual(fake.state, { pb: 1, n: 0, base: 0 }, 'the first entry becomes one of the app\'s');
+        trailOpen(chatAt(5)); // a chat from the list
+        trailOpen(chatAt(8)); // one of its related answers
+        trailOpen(chatAt(9), { step: true }); // the next question of that conversation
+        trailReplace(); // the list searched again behind it
+        assert.deepEqual(fake.urls, ['/?view=notes', '/?view=notes&chat=5', '/?view=notes&chat=9']);
+        assert.deepEqual(fake.state, { pb: 1, n: 2, base: 0 });
+        // Back over a form opened from the chat: the form goes, and the history stays where it was
+        fake.heard = e => trailHeard(e.state) || trailStay(e.state);
+        fake.back();
+        fake.settle();
+        assert.equal(fake.at, 2);
+        assert.deepEqual([trail.n, trail.base], [2, 0]);
+        // a Back that travels: the chat before; Forward: the one after
+        let moved;
+        fake.heard = e => {
+            if (!trailHeard(e.state)) moved = trailMoved(e.state, fake.search);
+        };
+        fake.back();
+        fake.settle();
+        assert.deepEqual(moved, chatAt(5));
+        assert.deepEqual([trail.n, trail.base], [1, 0]);
+        fake.forward();
+        fake.settle();
+        assert.deepEqual(moved, chatAt(9));
+        // closed (Escape): back past both chats to the list; another view at once (Quick actions) waits for that
+        moved = 'not moved';
+        trailClosed();
+        list = 'code';
+        trailPush();
+        assert.equal(fake.at, 2, 'nothing written before the browser has landed');
+        fake.settle();
+        assert.equal(moved, 'not moved', 'the app\'s own step back is no travel');
+        assert.deepEqual(fake.urls, ['/?view=notes', '/?view=code'], 'the list as it was, then the new view');
+        assert.deepEqual(fake.state, { pb: 1, n: 1, base: 1 });
+        assert.equal(trail.place, null);
+        // a link straight to a chat (no list under it): closed, its entry becomes the list
+        const tab = new FakeHistory('/?view=code&chat=4');
+        trail.history = tab;
+        tab.heard = e => trailHeard(e.state);
+        assert.deepEqual(trailStart('?view=code&chat=4'), chatAt(4));
+        trailOpen(chatAt(4), { travel: true }); // shown: its entry is there already
+        assert.equal(tab.entries.length, 1);
+        trailClosed();
+        assert.deepEqual(tab.urls, ['/?view=code']);
+        assert.deepEqual(tab.state, { pb: 1, n: 0, base: 0 });
+        // a reload: the entry knows where it is, and nothing is added
+        const reloaded = new FakeHistory('/?view=code&chat=9');
+        reloaded.entries[0].state = { pb: 1, n: 3, base: 1 };
+        trail.history = reloaded;
+        assert.deepEqual(trailStart('?view=code&chat=9'), chatAt(9));
+        assert.deepEqual([trail.n, trail.base], [3, 1]);
+        assert.equal(reloaded.entries.length, 1);
+    } finally {
+        Object.assign(trail, kept);
+    }
+});
+
+test('Back and Forward: a box over the first page gets an entry behind it, so Back closes the box, not the app', () => {
+    const { trail, trailStart, trailGuard } = render;
+    const kept = { ...trail };
+    try {
+        trail.address = place => `/${place ? `?${new URLSearchParams(render.placeParams(place))}` : ''}`;
+        const first = new FakeHistory('/');
+        trail.history = first;
+        trailStart('');
+        trailGuard();
+        assert.deepEqual(first.urls, ['/', '/']);
+        assert.deepEqual(first.state, { pb: 1, n: 1, base: 1 });
+        trailGuard();
+        assert.equal(first.entries.length, 2, 'once: the app has an entry behind it now');
+        const linked = new FakeHistory('/?chat=4');
+        trail.history = linked;
+        trailStart('?chat=4');
+        trailGuard();
+        assert.deepEqual(linked.urls, ['/?chat=4', '/?chat=4']);
+        assert.deepEqual(linked.state, { pb: 1, n: 1, base: 0 }, 'closing the chat still goes back to the first entry');
+    } finally {
+        Object.assign(trail, kept);
+    }
+});
+
+test('Back and Forward: a link to a chat in a note opens it here, so Back comes back to the note', () => {
+    const { chatLinkPlace } = render;
+    const origin = 'http://localhost:18080';
+    assert.deepEqual(chatLinkPlace('/?chat=2&hl=12', origin), chatAt(2, 12));
+    assert.deepEqual(chatLinkPlace('http://localhost:18080/?chat=2', origin), chatAt(2));
+    assert.deepEqual(chatLinkPlace('?chat=2', origin), chatAt(2));
+    for (const href of ['https://example.com/?chat=2', 'http://localhost:18081/?chat=2', '/api/prompts?chat=2',
+        '/notes?chat=2', '/?q=chat', '#chat=2', 'javascript:alert(1)', '', null]) {
+        assert.equal(chatLinkPlace(href, origin), null, String(href));
+    }
+});
+
+test('Back and Forward: on the keyboard shortcuts sheet, with a Mac\'s own keys on a Mac', () => {
+    const { shortcutsHtml, SHORTCUTS } = render;
+    assert.ok(shortcutsHtml().includes('<kbd>Alt</kbd>+<kbd>←</kbd> or <kbd>Alt</kbd>+<kbd>→</kbd>'));
+    assert.ok(shortcutsHtml(true).includes('<kbd>⌘</kbd>+<kbd>[</kbd> or <kbd>⌘</kbd>+<kbd>]</kbd>'));
+    assert.ok(!shortcutsHtml(true).includes('<kbd>Alt</kbd>+<kbd>←</kbd>'));
+    const back = SHORTCUTS.find(group => group.where === 'Anywhere').keys.find(k => k.keys.includes('Alt+ArrowLeft'));
+    assert.match(back.what, /^Back or forward/);
+});
+
+test('Back and Forward: wired to the browser: entries for views and popups, Back closes what is on top first', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const html = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    assert.match(app, /window\.addEventListener\('popstate', onTravel\)/);
+    assert.doesNotMatch(app, /history\.(replaceState|pushState)\(null/, 'every entry keeps its place in the trail');
+    assert.match(app, /function writeUrl\(\) \{\s+trailReplace\(\);/);
+    assert.match(app, /function goTo\([\s\S]{0,800}?trailPush\(\)/, 'a sidebar entry: a new entry');
+    assert.match(app, /function applySavedSearch\([\s\S]{0,500}?trailPush\(\)/, 'a saved search: a new entry');
+    assert.match(app, /function closeModal\(\) \{[\s\S]{0,200}?trailClosed\(\)/, 'closed: back to the list');
+    assert.match(app, /openPrompt\(to, \{ focusTitle: true, step: true, find: chat\?\.find \}\)/, 'the thread bar steps');
+    assert.match(app, /openPrompt\(to, \{ focusTitle: true, step: true, find: \{ \.\.\.chat\.find, focus: then \} \}\)/);
+    for (const kind of ['chat', 'read', 'note']) assert.match(app, new RegExp(`place: \\{ kind: '${kind}'`), kind);
+    assert.match(app, /addEventListener\('beforeunload'/, 'unsaved words: the browser asks before the app is left');
+    assert.match(app, /addEventListener\('toggle'[\s\S]{0,400}?trailGuard\(\)/, 'a box over the first page');
+    assert.match(app, /function openSidebar\(\) \{[\s\S]{0,120}?trailGuard\(\)/, 'the sidebar over a narrow page');
+    assert.match(app, /if \(place\) \{\s+trailOpen\(place, \{ step, travel \}\);\s+\} else \{\s+trailGuard\(\);/,
+        'a form over a chat opened from a link');
+    assert.match(app, /function travelTo[\s\S]{0,900}?trail\.history\?\.go\(direction\)/, 'no Back press is lost');
+    const start = html.indexOf('<dialog class="modal" id="modal"');
+    const head = html.slice(start, html.indexOf('</header>', start));
+    const back = /<button[^>]*id="modal-back"[^>]*>/.exec(head)?.[0];
+    assert.ok(back, 'a Back button in the popup\'s head');
+    assert.ok(head.indexOf('id="modal-back"') < head.indexOf('id="modal-title"'), 'before the title, where Back is');
+    assert.match(back, /type="button"/);
+    assert.match(back, / hidden/);
+    assert.match(back, /aria-label="Back"/);
+    assert.ok(render.ICONS.back.includes('aria-hidden="true"'));
 });
 
 console.log(`\n${passed} passed`);

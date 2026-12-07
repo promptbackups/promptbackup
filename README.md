@@ -101,6 +101,12 @@ privately ([SECURITY.md](SECURITY.md)).
   limits, matrices, cases, aligned equations, boxed answers; offline, with no library; a formula it does not read is
   shown as it was written, never garbled; prices and shell variables such as `$5` or `$HOME/$USER` stay text; copying a
   selection gives each formula as its LaTeX between `$` signs; highlights and Compare take a formula whole),
+  **Back and Forward** (the browser's Back and Forward, Alt+Left and Alt+Right and a mouse's side buttons go through
+  the chats, conversations, notes and lists you opened, as through web pages: Back closes the open chat, comes back
+  from a related answer to the chat it was found in, and returns to the place in the sidebar before; a step through
+  a conversation is not one more step back; Back first closes a form or a box over the page, asking before unsaved
+  words go; the address names the open chat, so a reload or a bookmark opens it again, and a link to a chat in a note
+  opens it in place),
   notebooks, save-to-notes,
   **Export** from any prompt/note dialog (an answer's whole conversation, or the answer alone) or **Export selected**
   for several items: a **Markdown file** (.md) for Obsidian, Notion or any editor — YAML properties (title, dates,

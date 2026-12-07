@@ -501,9 +501,11 @@ dialog.modal::backdrop { background: var(--backdrop); }
 .modal-head h2 { margin: 0; flex: 1; min-width: 0; font-size: 16px; font-weight: 600; }
 .modal-head .close { color: var(--on-fill); font-size: 20px; }
 .modal-head .close:hover { background: rgba(255, 255, 255, .2); color: var(--on-fill); }
-.modal-head .full { color: var(--on-fill); line-height: 0; }
-.modal-head .full:hover { background: rgba(255, 255, 255, .2); color: var(--on-fill); }
-.modal-head .full:focus-visible, .modal-head .close:focus-visible { outline: 2px solid var(--on-fill); outline-offset: 1px; }
+.modal-head .full, .modal-head .back { color: var(--on-fill); line-height: 0; }
+.modal-head .full:hover, .modal-head .back:hover { background: rgba(255, 255, 255, .2); color: var(--on-fill); }
+.modal-head .full:focus-visible, .modal-head .close:focus-visible,
+.modal-head .back:focus-visible { outline: 2px solid var(--on-fill); outline-offset: 1px; }
+.modal-head .back { margin-left: -6px; } /* Back to the chat this one was opened from: the arrow sits at the edge */
 /* full screen: the popup fills the window and the answer gets the room (the body scrolls as one) */
 dialog.modal.full { width: 100%; height: 100%; max-width: 100%; max-height: 100%; margin: 0; border-radius: 0; }
 dialog.modal.full .modal-body { flex: 1; }
