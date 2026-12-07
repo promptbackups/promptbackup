@@ -1,6 +1,7 @@
-// Prompt Backup UI — one dependency-free ES module. Spec: index.html loads only styles.css, markdown.js and app.js.
-// Sections: rendering helpers · REST client · PDF export · app (state, sidebar, search, results, dialogs, start-up).
-// Markdown is rendered by markdown.js (globalThis.PromptBackupMarkdown). Under Node (scripts/test-markdown.js) the DOM
+// Prompt Backup UI — one dependency-free ES module. Spec: index.html loads only styles.css, theme.js, math.js,
+// markdown.js and app.js. Sections: rendering helpers · REST client · PDF export · app (state, sidebar, search, results,
+// dialogs, start-up). Markdown is rendered by markdown.js (globalThis.PromptBackupMarkdown), the math in it by math.js
+// (a formula is a span.math holding MathML, its TeX in data-tex). Under Node (scripts/test-markdown.js) the DOM
 // start-up is skipped and the pure helpers are exported.
 
 // =============================================================================== rendering helpers
@@ -98,8 +99,9 @@ function highlightPattern(q, mode) {
 function highlight(root, pattern, className = '') {
     if (!root || !pattern) return;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-        // a highlight the user made is no search hit: the words it holds are still marked inside it
-        acceptNode: node => node.parentElement && node.parentElement.closest('mark:not(.hl)')
+        // a highlight the user made is no search hit: the words it holds are still marked inside it; a formula's
+        // letters are no words (a mark inside MathML would break the drawing)
+        acceptNode: node => node.parentElement && node.parentElement.closest('mark:not(.hl), .math')
             ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
     });
     const nodes = [];
@@ -581,6 +583,14 @@ pre.prompt { margin: 0; padding: 8px 10px; border: 1px solid #dde5e2; border-rad
 .md th { background: #f2f6f5; }
 .md blockquote { margin: 8px 0; padding: 0 10px; border-left: 3px solid #c9d5d1; color: #55655f; }
 .md img { max-width: 100%; }
+.math-block { display: block; margin: 8px 0; break-inside: avoid-page; }
+mtd[columnalign="left"] { text-align: left; text-align: -webkit-left; }
+mtd[columnalign="right"] { text-align: right; text-align: -webkit-right; }
+.tex-align mtd { padding-left: 0; padding-right: 0; }
+.tex-align mtd[columnalign="right"]:not(:first-child) { padding-left: 2em; }
+.tex-cases mtd:first-child { padding-right: 1em; }
+.tex-boxed { border: 1px solid currentColor; padding: .2em .35em; }
+.md code.tex { white-space: pre-wrap; }
 `;
 
 function localDate(date) {
@@ -2987,10 +2997,15 @@ function countHighlights(workspaceId, delta) {
 /** Elements whose white space between children is layout, not text: a mark there would draw an empty line. */
 const LAYOUT_PARENTS = new Set(['UL', 'OL', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'BLOCKQUOTE', 'DL']);
 
-/** The text nodes of a shown question or answer, in order, without the Copy buttons PromptBackup adds to code. */
+/**
+ * The text nodes of a shown question or answer, in order, without the Copy buttons PromptBackup adds to code. A drawn
+ * formula (span.math) comes as one piece, the element itself, in place of the letters of its MathML.
+ */
 function shownTextNodes(box) {
-    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT, {
-        acceptNode: node => node.parentElement?.closest('button') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+        acceptNode: node => (node.nodeType === Node.ELEMENT_NODE
+            ? (node.classList.contains('math') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP)
+            : node.parentElement?.closest('button, .math') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
     });
     const nodes = [];
     while (walker.nextNode()) nodes.push(walker.currentNode);
@@ -2998,21 +3013,25 @@ function shownTextNodes(box) {
 }
 
 /**
- * The text of a shown question or answer as highlights count it, and where each text node starts in it. The cells of
- * a table row get a space between them (the page has none there), so a highlighted row reads "1 200 ms", not "1200 ms".
+ * The text of a shown question or answer as highlights count it, and where each piece starts in it: {node, start,
+ * text, whole}. A formula counts as its TeX source (data-tex) and is {@code whole}: marked whole or not at all, never
+ * split. The cells of a table row get a space between them (the page has none there), so a highlighted row reads
+ * "1 200 ms", not "1200 ms".
  */
 function shownParts(box) {
     const parts = [];
     let text = '';
     let lastCell = null;
     for (const node of shownTextNodes(box)) {
-        const cell = node.parentElement.closest('td, th');
+        const whole = node.nodeType === Node.ELEMENT_NODE;
+        const piece = whole ? node.dataset.tex ?? '' : node.nodeValue;
+        const cell = (whole ? node : node.parentElement).closest('td, th');
         if (cell && lastCell && cell !== lastCell && cell.parentElement === lastCell.parentElement
             && text && !/\s$/.test(text)) {
             text += ' ';
         }
-        parts.push({ node, start: text.length });
-        text += node.nodeValue;
+        parts.push({ node, start: text.length, text: piece, whole });
+        text += piece;
         lastCell = cell;
     }
     return { parts, text };
@@ -3022,29 +3041,44 @@ function shownText(box) {
     return shownParts(box).text;
 }
 
-/** Where the point (node, offset) of a selection falls in the shown text of box. */
-function textOffset(box, node, offset) {
+/**
+ * Where the point (node, offset) of a selection falls in the shown text of box. A point inside a formula falls before
+ * it when it is where the selection starts ({@code edge} 'start'), after it when it is where it ends.
+ */
+function textOffset(box, node, offset, edge = 'end') {
+    const formula = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest('.math');
     const range = document.createRange();
     range.setStart(box, 0);
     range.setEnd(node, offset);
     let n = 0;
-    for (const { node: t, start } of shownParts(box).parts) {
+    for (const { node: t, start, text } of shownParts(box).parts) {
+        if (formula && t === formula) return edge === 'start' ? start : start + text.length;
         if (t === node) return start + offset;
         if (!range.intersectsNode(t)) break;
-        n = start + t.nodeValue.length;
+        n = start + text.length;
     }
     return n;
 }
 
-/** Wraps the shown text [start, end) of box in marks from make(first), one per text node it touches. */
+/**
+ * Wraps the shown text [start, end) of box in marks from make(first), one per text node it touches; a formula it
+ * touches goes into a mark whole.
+ */
 function markText(box, start, end, make) {
     const marks = [];
-    for (const { node: t, start: at } of shownParts(box).parts) {
+    for (const { node: t, start: at, text, whole } of shownParts(box).parts) {
         if (at >= end) break;
-        const length = t.nodeValue.length;
+        const length = text.length;
         const from = Math.max(start - at, 0);
         const to = Math.min(end - at, length);
         if (from >= to) continue;
+        if (whole) {
+            const mark = make(marks.length === 0);
+            t.replaceWith(mark);
+            mark.append(t);
+            marks.push(mark);
+            continue;
+        }
         const parent = t.parentElement;
         if (!t.nodeValue.slice(from, to).trim() && (parent === box || LAYOUT_PARENTS.has(parent?.tagName))) continue;
         let node = t;
@@ -3056,6 +3090,53 @@ function markText(box, start, end, make) {
         marks.push(mark);
     }
     return marks;
+}
+
+/** A formula as copied text: its TeX between $ signs ($$ for a display formula), as AI tools and Markdown editors read it. */
+function texForCopy(tex, display) {
+    return display ? `$$${tex}$$` : `$${tex}$`;
+}
+
+/**
+ * Copying a selection that holds drawn formulas: each one comes out as its TeX (texForCopy), not as the browser's text
+ * of MathML (a letter per line); a formula the selection starts or ends inside is copied whole. The HTML copy keeps the
+ * MathML, for editors that read it.
+ */
+function copyWithTex(event) {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount || !event.clipboardData) return;
+    const range = sel.getRangeAt(0).cloneRange();
+    const formulaOf = node => (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest('.math');
+    const first = formulaOf(range.startContainer);
+    const last = formulaOf(range.endContainer);
+    if (first) range.setStartBefore(first);
+    if (last) range.setEndAfter(last);
+    const fragment = range.cloneContents();
+    const formulas = fragment.querySelectorAll('.math');
+    if (!formulas.length) return;
+    const html = document.createElement('div');
+    html.append(range.cloneContents());
+    for (const f of formulas) {
+        const display = f.classList.contains('math-block');
+        const text = texForCopy(f.dataset.tex ?? '', display);
+        if (display) { // on a line of its own
+            const line = document.createElement('div');
+            line.textContent = text;
+            f.replaceWith(line);
+        } else {
+            f.replaceWith(text);
+        }
+    }
+    // the text as the browser copies it, with the line breaks of its blocks: laid out off screen for a moment
+    const holder = document.createElement('div');
+    holder.style.cssText = 'position: fixed; left: -99999px; top: 0;';
+    holder.append(fragment);
+    document.body.append(holder);
+    const text = holder.innerText;
+    holder.remove();
+    event.clipboardData.setData('text/plain', text);
+    event.clipboardData.setData('text/html', html.innerHTML);
+    event.preventDefault();
 }
 
 /** What a screen reader says about a highlight besides its words. */
@@ -3107,8 +3188,8 @@ function selectedPassage(chat) {
         && chat.boxes[f].contains(range.startContainer) && chat.boxes[f].contains(range.endContainer));
     if (!field || !chat.entry[field]) return null;
     const box = chat.boxes[field];
-    const anchor = highlightAnchor(shownText(box), textOffset(box, range.startContainer, range.startOffset),
-        textOffset(box, range.endContainer, range.endOffset));
+    const anchor = highlightAnchor(shownText(box), textOffset(box, range.startContainer, range.startOffset, 'start'),
+        textOffset(box, range.endContainer, range.endOffset, 'end'));
     return anchor && { field, anchor, rect: range.getBoundingClientRect() };
 }
 
@@ -6242,15 +6323,25 @@ function compareSelected() {
 
 /**
  * Wraps the shown text ranges of box ([start, end), in order, apart) in marks from make(), one per text node a range
- * touches, in one pass; returns the marks of each range.
+ * touches, in one pass; returns the marks of each range. A formula a range reaches into is marked whole, for the
+ * first range that does.
  */
 function markRanges(box, ranges, make) {
     const groups = ranges.map(() => []);
     let r = 0;
-    for (const { node, start: at } of shownParts(box).parts) {
-        const length = node.nodeValue.length;
+    for (const { node, start: at, text, whole } of shownParts(box).parts) {
+        const length = text.length;
         while (r < ranges.length && ranges[r][1] <= at) r++;
         if (r === ranges.length) break;
+        if (whole) {
+            if (ranges[r][0] < at + length) {
+                const mark = make();
+                node.replaceWith(mark);
+                mark.append(node);
+                groups[r].push(mark);
+            }
+            continue;
+        }
         const pieces = [];
         for (let i = r; i < ranges.length && ranges[i][0] < at + length; i++) {
             const from = Math.max(ranges[i][0] - at, 0);
@@ -7843,6 +7934,7 @@ function bind() {
     document.addEventListener('selectionchange', () => {
         if (hlUi.bar && window.getSelection()?.isCollapsed) closeHighlightBar();
     });
+    document.addEventListener('copy', copyWithTex);
     el.modal.addEventListener('mousedown', e => {
         if (e.target !== el.modal) return;
         const r = el.modal.getBoundingClientRect();
@@ -9210,7 +9302,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     nothingBackedUpHtml, pickDates, plural, promptPreviewHtml, relatedItemHtml, restoreLineEndings,
     restoredMessage, savedSearchState,
     searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,
-    sidebarTarget, snippetHtml, templateFields, threadNav, toggleContains, tokenEstimate, toolChoices, toolName,
+    sidebarTarget, snippetHtml, templateFields, texForCopy, threadNav, toggleContains, tokenEstimate, toolChoices, toolName,
     trashStats, ICONS,
     closesSidebar, sidebarButton, sidebarHiddenFor, SIDEBAR_KEY, SIDEBAR_NARROW,
     agoText, suggestApplyLabel, suggestionCardHtml, suggestionMeta, suggestionsEmptyHtml, suggestionsStats,

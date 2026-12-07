@@ -96,6 +96,11 @@ privately ([SECURITY.md](SECURITY.md)).
   the whole width, the top bar names the place on screen, and the sidebar opens over the page from that button, with
   Close, Escape and a click beside it to close it; picking a place closes it; in a short window the top bar scrolls
   away with the page),
+  **Math** (formulas in questions, answers and notes, written the way ChatGPT, Claude and Gemini write them — `\( … \)`,
+  `\[ … \]`, `$ … $`, `$$ … $$` — are drawn as math by the browser itself (MathML): fractions, roots, sums with their
+  limits, matrices, cases, aligned equations, boxed answers; offline, with no library; a formula it does not read is
+  shown as it was written, never garbled; prices and shell variables such as `$5` or `$HOME/$USER` stay text; copying a
+  selection gives each formula as its LaTeX between `$` signs; highlights and Compare take a formula whole),
   notebooks, save-to-notes,
   **Export** from any prompt/note dialog (an answer's whole conversation, or the answer alone) or **Export selected**
   for several items: a **Markdown file** (.md) for Obsidian, Notion or any editor — YAML properties (title, dates,

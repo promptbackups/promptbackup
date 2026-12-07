@@ -12,6 +12,12 @@
  * alignment; blockquotes, horizontal rules, paragraphs, hard line breaks; explicit links and bare HTTP(S) URLs.
  * Links are emitted only when the trimmed URL begins with http:, https:, mailto:, /, # or . and open in a new tab with
  * rel="noopener noreferrer"; javascript:, data: and every other scheme render as plain text.
+ * Math: \( … \) and $ … $ in a line, \[ … \] and $$ … $$ on lines of their own or inside one, drawn as MathML by math.js
+ * (window.PromptBackupMath) in a span.math (span.math.math-block for display formulas) that keeps the formula's TeX in
+ * data-tex. A formula math.js does not draw is shown as it was written (code.tex, pre.tex), never run through Markdown.
+ * A $ opens math only when neither a space nor "{" follows it, and the next $ closes it only after no space and before no
+ * letter, digit or "_" (Pandoc's rule, and letters too), so prices ($5 and $10, $5-$7) and shell variables
+ * ($HOME/$USER, ${A}) stay text.
  *
  * Browser: a classic script exposing window.PromptBackupMarkdown. Node: module.exports (scripts/test-markdown.js).
  */
@@ -65,6 +71,56 @@
         return linked ? `<a href="${src}" ${LINK_ATTRS}>${img}</a>` : img;
     }
 
+    // ------------------------------------------------------------------------------------------------ math
+
+    /** A formula as MathML in a span.math (with its TeX in data-tex), or, when math.js cannot draw it, as written. */
+    function mathHtml(tex, display, source) {
+        const trimmed = tex.trim();
+        const ml = root.PromptBackupMath ? root.PromptBackupMath.toMathML(trimmed, { display }) : null;
+        if (!ml) return `<code class="tex">${escapeHtml(source)}</code>`;
+        return `<span class="math${display ? ' math-block' : ''}" data-tex="${escapeHtml(trimmed)}">${ml}</span>`;
+    }
+
+    /** \[ … \] is a formula only when it looks like one: an escaped bracket in prose, \[note\] or \[1\], stays text. */
+    const looksLikeMath = tex => /[\\^_=+\-*/<>|(){}]/.test(tex);
+
+    // the longest formula, in characters (math.js draws no longer one): delimiters further apart are prose
+    const MAX_FORMULA = 4000;
+
+    /**
+     * Where each closing delimiter next appears in text from a position on: found once and reused while the position
+     * moves on, so a text full of openers that never close is read once, not once per opener.
+     */
+    function closers(text) {
+        const found = new Map();
+        return (close, from) => {
+            const at = found.get(close);
+            if (at !== undefined && (at < 0 || at >= from)) return at;
+            const next = text.indexOf(close, from);
+            found.set(close, next);
+            return next;
+        };
+    }
+
+    /** The formula that starts with $ at i: {html, end}, or null when that $ opens none. */
+    function dollarMath(text, i, nextAt) {
+        if (text.startsWith('$$', i)) {
+            const end = nextAt('$$', i + 2);
+            if (end < 0 || end - i > MAX_FORMULA || !text.slice(i + 2, end).trim()) return null;
+            return { html: mathHtml(text.slice(i + 2, end), true, text.slice(i, end + 2)), end: end + 2 };
+        }
+        const next = text[i + 1];
+        if (next === undefined || /[\s{]/.test(next)) return null; // $ 5, ${HOME}
+        let end = i + 1;
+        while (end < text.length && end - i <= MAX_FORMULA && text[end] !== '$') end += text[end] === '\\' ? 2 : 1;
+        // after no space, before no word character: "$HOME/$USER" and "the $n$th" are no formulas
+        if (text[end] !== '$' || /\s/.test(text[end - 1]) || /[\w$]/.test(text[end + 1] ?? '')) return null;
+        const tex = text.slice(i + 1, end);
+        const ml = root.PromptBackupMath ? root.PromptBackupMath.toMathML(tex.trim(), { display: false }) : null;
+        if (!ml) return null; // a single $ is too common in prose to show it as a formula that failed
+        return { html: `<span class="math" data-tex="${escapeHtml(tex.trim())}">${ml}</span>`, end: end + 1 };
+    }
+
     // ------------------------------------------------------------------------------------------------ inline
 
     /**
@@ -74,10 +130,28 @@
     function inline(text, options = { links: true }, slots = []) {
         const keep = html => SLOT_OPEN + (slots.push(html) - 1) + SLOT_CLOSE;
 
-        // 1. code spans and backslash escapes, left to right (backslashes are literal inside code)
+        // 1. code spans, math and backslash escapes, left to right (backslashes are literal inside code and math)
         let s = '';
+        const nextAt = closers(text);
         for (let i = 0; i < text.length;) {
             const c = text[i];
+            if (c === '\\' && (text[i + 1] === '(' || text[i + 1] === '[')) {
+                const display = text[i + 1] === '[';
+                const end = nextAt(display ? '\\]' : '\\)', i + 2);
+                const tex = end < 0 || end - i > MAX_FORMULA ? '' : text.slice(i + 2, end);
+                if (tex.trim() && (!display || looksLikeMath(tex))) {
+                    s += keep(mathHtml(tex, display, text.slice(i, end + 2)));
+                    i = end + 2;
+                    continue;
+                }
+            }
+            if (c === '$') {
+                const m = dollarMath(text, i, nextAt);
+                const run = m ? '' : text.startsWith('$$', i) ? '$$' : '$'; // an unclosed $$ stays a pair
+                s += m ? keep(m.html) : run;
+                i = m ? m.end : i + run.length;
+                continue;
+            }
             if (c === '\\' && i + 1 < text.length && PUNCTUATION.includes(text[i + 1])) {
                 s += keep(escapeHtml(text[i + 1]));
                 i += 2;
@@ -173,13 +247,47 @@
     const QUOTE = /^ {0,3}> ?(.*)$/;
     const ITEM = /^( *)([-*+]|\d{1,9}[.)])(?:([ \t]+)(.*))?$/;
     const TABLE_DELIM = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+    const MATH_OPEN = /^ {0,3}(\$\$|\\\[)/;
+    const MATH_LINES = 100; // the longest display formula looked for, in lines
 
     const indentOf = line => line.length - line.trimStart().length;
     const isFence = line => {
         const f = FENCE.exec(line);
         return !!f && !(f[2][0] === '`' && f[3].includes('`'));
     };
-    const startsBlock = line => isFence(line) || HEADING.test(line) || HR.test(line) || QUOTE.test(line) || ITEM.test(line);
+    const startsBlock = line => isFence(line) || HEADING.test(line) || HR.test(line) || QUOTE.test(line) || ITEM.test(line)
+        || MATH_OPEN.test(line);
+
+    /**
+     * A display formula that starts a line, $$ … $$ or \[ … \] over one line or several: {html, next}, or null when the
+     * line does not start one (no closing delimiter before a fence or within MATH_LINES lines, or text after it, which
+     * makes it part of a paragraph).
+     */
+    function displayMath(lines, i) {
+        const open = MATH_OPEN.exec(lines[i]);
+        if (!open) return null;
+        const close = open[1] === '$$' ? '$$' : '\\]';
+        const body = [];
+        for (let j = i; j < lines.length && j < i + MATH_LINES; j++) {
+            const line = j === i ? lines[i].slice(open[0].length) : lines[j];
+            if (j > i && isFence(line)) return null;
+            const at = line.indexOf(close);
+            if (at < 0) {
+                body.push(line);
+                continue;
+            }
+            if (line.slice(at + 2).trim()) return null;
+            body.push(line.slice(0, at));
+            const tex = body.join('\n');
+            if (!tex.trim() || tex.length > MAX_FORMULA || (close === '\\]' && !looksLikeMath(tex))) return null;
+            const trimmed = tex.trim();
+            const ml = root.PromptBackupMath ? root.PromptBackupMath.toMathML(trimmed, { display: true }) : null;
+            const html = ml ? `<span class="math math-block" data-tex="${escapeHtml(trimmed)}">${ml}</span>`
+                : `<pre class="tex"><code>${escapeHtml(lines.slice(i, j + 1).join('\n').trim())}</code></pre>`;
+            return { html, next: j + 1 };
+        }
+        return null;
+    }
 
     function splitRow(line) {
         let row = line.trim();
@@ -316,6 +424,12 @@
                 }
                 out.push(`<pre><code${lang ? ` class="language-${escapeHtml(lang)}"` : ''}>`
                     + `${escapeHtml(code.length ? `${code.join('\n')}\n` : '')}</code></pre>`);
+                continue;
+            }
+            const formula = displayMath(lines, i);
+            if (formula) {
+                out.push(formula.html);
+                i = formula.next;
                 continue;
             }
             const h = HEADING.exec(line);

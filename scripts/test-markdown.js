@@ -10,7 +10,9 @@ import vm from 'node:vm';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const STATIC = resolve(here, '../src/main/resources/static');
-// markdown.js first (it defines globalThis.PromptBackupMarkdown), then the single app.js (DOM start-up is skipped in Node)
+// math.js and markdown.js first (they define globalThis.PromptBackupMath and PromptBackupMarkdown; markdown.js draws
+// math with math.js), then the single app.js (DOM start-up is skipped in Node)
+const mathJs = (await import(pathToFileURL(resolve(STATIC, 'math.js')).href)).default;
 const markdownJs = (await import(pathToFileURL(resolve(STATIC, 'markdown.js')).href)).default;
 const render = await import(pathToFileURL(resolve(STATIC, 'app.js')).href);
 const { escapeHtml, snippetHtml, highlightPattern, plural } = render;
@@ -301,12 +303,14 @@ test('export: empty list is rejected', () => {
 });
 
 // ---------------------------------------------------------------- page structure (spec: our own files, no libraries)
-test('index.html loads only styles.css, theme.js (the theme, before the page is drawn), markdown.js and app.js', () => {
+test('index.html loads only styles.css, theme.js (the theme, before the page is drawn), math.js, markdown.js and app.js', () => {
     const html = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
     const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map(m => m[1]);
     const styles = [...html.matchAll(/<link\b[^>]*>/g)].map(m => m[0]).filter(tag => /rel="stylesheet"/.test(tag))
         .map(tag => /href="([^"]+)"/.exec(tag)[1]);
-    assert.deepEqual(scripts, ['/theme.js', '/markdown.js', '/app.js']);
+    // math.js before markdown.js: both deferred, so they run in this order and markdown.js finds the math
+    assert.deepEqual(scripts, ['/theme.js', '/math.js', '/markdown.js', '/app.js']);
+    assert.match(html, /<script src="\/math\.js" defer><\/script>\s*<script src="\/markdown\.js" defer><\/script>/);
     assert.deepEqual(styles, ['/styles.css']);
     assert.ok(!/<style\b|webjars/i.test(html), 'no inline styles or library files');
 });
@@ -2962,6 +2966,255 @@ test('Sidebar: Quick actions hides or shows it', () => {
     // the keyboard shortcuts sheet: Escape closes it too
     const anywhere = render.SHORTCUTS.find(group => group.where === 'Anywhere').keys;
     assert.match(anywhere.find(k => k.keys.includes('Escape')).what, /sidebar/);
+});
+
+// ---------------------------------------------------------------- math.js: LaTeX in answers, drawn as MathML
+const { toMathML } = mathJs;
+const FN = String.fromCharCode(0x2061); // "function application", between sin and its argument
+const NBSP = String.fromCharCode(0xa0);
+const inner = tex => toMathML(tex)?.replace(/^<math[^>]*>|<\/math>$/g, '');
+
+test('math: letters, numbers, operators and Greek become mi, mn and mo', () => {
+    assert.equal(toMathML('x+1'), '<math alttext="x+1"><mi>x</mi><mo>+</mo><mn>1</mn></math>');
+    assert.equal(inner('3.14 - y'), '<mn>3.14</mn><mo>−</mo><mi>y</mi>');
+    assert.equal(inner(String.raw`\alpha \leq \Gamma`), '<mi>α</mi><mo>≤</mo><mi mathvariant="normal">Γ</mi>');
+    assert.equal(inner('a<b'), '<mi>a</mi><mo>&lt;</mo><mi>b</mi>');
+    assert.equal(inner('f(x)'), '<mi>f</mi><mo stretchy="false">(</mo><mi>x</mi><mo stretchy="false">)</mo>');
+    assert.equal(toMathML('E=mc^2', { display: true }),
+        '<math display="block" alttext="E=mc^2"><mi>E</mi><mo>=</mo><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup></math>');
+});
+
+test('math: fractions, roots and scripts take one token or a group each, as TeX reads them', () => {
+    assert.equal(inner(String.raw`\frac{a+1}{b}`), '<mfrac><mrow><mi>a</mi><mo>+</mo><mn>1</mn></mrow><mi>b</mi></mfrac>');
+    assert.equal(inner(String.raw`\frac12`), '<mfrac><mn>1</mn><mn>2</mn></mfrac>');
+    assert.equal(inner(String.raw`\sqrt{x}`), '<msqrt><mi>x</mi></msqrt>');
+    assert.equal(inner(String.raw`\sqrt[3]{x}`), '<mroot><mi>x</mi><mn>3</mn></mroot>');
+    assert.equal(inner('x_i^2'), '<msubsup><mi>x</mi><mi>i</mi><mn>2</mn></msubsup>');
+    assert.equal(inner('x^{10}'), '<msup><mi>x</mi><mn>10</mn></msup>');
+    assert.equal(inner('x^23'), '<msup><mi>x</mi><mn>2</mn></msup><mn>3</mn>'); // TeX raises only the 2
+    assert.ok(inner("f''(x)").startsWith('<msup><mi>f</mi><mo>″</mo></msup>'), inner("f''(x)"));
+    assert.equal(inner('90^\\circ'), '<msup><mn>90</mn><mo>∘</mo></msup>');
+});
+
+test('math: sums take their limits under and over in display, beside in a line; integrals always beside', () => {
+    assert.equal(toMathML(String.raw`\sum_{i=1}^n i`, { display: true }), String.raw`<math display="block" alttext="\sum_{i=1}^n i">`
+        + '<munderover><mo>∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover><mi>i</mi></math>');
+    assert.equal(inner(String.raw`\sum_{i=1}^n i`),
+        '<msubsup><mo>∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></msubsup><mi>i</mi>');
+    assert.ok(toMathML(String.raw`\int_0^1 f`, { display: true }).includes('<msubsup><mo>∫</mo><mn>0</mn><mn>1</mn></msubsup>'));
+    assert.ok(toMathML(String.raw`\lim_{x \to 0} f`, { display: true })
+        .includes('<munder><mi>lim</mi><mrow><mi>x</mi><mo>→</mo><mn>0</mn></mrow></munder>'));
+    assert.ok(inner(String.raw`\lim_{x \to 0} f`).startsWith('<msub><mi>lim</mi>'));
+    // in a fraction of a display formula TeX uses the text style: the limits go beside again
+    assert.ok(toMathML(String.raw`\frac{\sum_{i=1}^n i}{2}`, { display: true }).includes('<msubsup><mo>∑</mo>'));
+    const THIN = '<mspace width="0.1667em"/>';
+    assert.equal(inner(String.raw`\sin x + \log_2 n`), `<mi>sin</mi><mo>${FN}</mo>${THIN}<mi>x</mi><mo>+</mo>`
+        + `<msub><mi>log</mi><mn>2</mn></msub><mo>${FN}</mo>${THIN}<mi>n</mi>`);
+});
+
+test('math: spaced as TeX spaces it: around function names, no gap after a sign, none inside |x|', () => {
+    const THIN = '<mspace width="0.1667em"/>';
+    // a thin space between a function name and a letter after it or before it, none before a parenthesis
+    assert.equal(inner(String.raw`i\sin\theta`), `<mi>i</mi>${THIN}<mi>sin</mi><mo>${FN}</mo>${THIN}<mi>θ</mi>`);
+    assert.equal(inner(String.raw`\sin(x)`), `<mi>sin</mi><mo>${FN}</mo><mo stretchy="false">(</mo><mi>x</mi><mo stretchy="false">)</mo>`);
+    // a minus after =, a comma or an opening parenthesis is a sign: drawn close to its number
+    assert.equal(inner('a = -1'), '<mi>a</mi><mo>=</mo><mo form="prefix">−</mo><mn>1</mn>');
+    assert.equal(inner('f(-x, +y)'), '<mi>f</mi><mo stretchy="false">(</mo><mo form="prefix">−</mo><mi>x</mi><mo>,</mo>'
+        + '<mo form="prefix">+</mo><mi>y</mi><mo stretchy="false">)</mo>');
+    assert.equal(inner('a - b'), '<mi>a</mi><mo>−</mo><mi>b</mi>');
+    // | and / are ordinary characters in TeX: no space around them
+    const BAR = '<mo stretchy="false" lspace="0" rspace="0">|</mo>';
+    assert.equal(inner('0 < |x|'), `<mn>0</mn><mo>&lt;</mo>${BAR}<mi>x</mi>${BAR}`);
+    assert.equal(inner('a/b'), '<mi>a</mi><mo stretchy="false" lspace="0" rspace="0">/</mo><mi>b</mi>');
+    // ":=" is one operator, not a colon and an equals sign apart
+    assert.equal(inner(String.raw`\theta := 1`), '<mi>θ</mi><mo>:=</mo><mn>1</mn>');
+});
+
+test('math: \\text keeps its spaces; fonts map to the math letters of Unicode', () => {
+    assert.equal(inner(String.raw`x \text{ if } y`), `<mi>x</mi><mtext>${NBSP}if${NBSP}</mtext><mi>y</mi>`);
+    assert.equal(inner(String.raw`\text{50\% off}`), '<mtext>50% off</mtext>');
+    assert.equal(inner(String.raw`\mathbb{R}^n`), '<msup><mi>ℝ</mi><mi>n</mi></msup>');
+    assert.equal(inner(String.raw`\mathbf{v}`), '<mi>𝐯</mi>');
+    assert.equal(inner(String.raw`\mathcal{L}`), '<mi>ℒ</mi>');
+    assert.equal(inner(String.raw`\mathrm{d}x`), '<mi mathvariant="normal">d</mi><mi>x</mi>');
+    assert.equal(inner(String.raw`\boldsymbol{\theta}`), '<mi>𝜽</mi>');
+    assert.equal(inner(String.raw`\operatorname{argmax}`), `<mi>argmax</mi><mo>${FN}</mo>`);
+});
+
+test('math: \\left and \\right stretch; matrices, cases and aligned equations are tables', () => {
+    assert.equal(inner(String.raw`\left( \frac{a}{b} \right)`), '<mrow><mo fence="true" stretchy="true">(</mo>'
+        + '<mfrac><mi>a</mi><mi>b</mi></mfrac><mo fence="true" stretchy="true">)</mo></mrow>');
+    assert.equal(inner(String.raw`\begin{pmatrix} a & b \\ c & d \end{pmatrix}`),
+        '<mrow><mo fence="true" stretchy="true">(</mo><mtable><mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr>'
+        + '<mtr><mtd><mi>c</mi></mtd><mtd><mi>d</mi></mtd></mtr></mtable><mo fence="true" stretchy="true">)</mo></mrow>');
+    const cases = inner(String.raw`|x| = \begin{cases} x & x \ge 0 \\ -x & \text{otherwise} \end{cases}`);
+    assert.ok(cases.includes('<mo fence="true" stretchy="true">{</mo><mtable class="tex-cases"><mtr>'
+        + '<mtd columnalign="left"><mi>x</mi></mtd><mtd columnalign="left"><mi>x</mi><mo>≥</mo><mn>0</mn></mtd></mtr>'), cases);
+    const aligned = toMathML(String.raw`\begin{aligned} a &= b + c \\ &= d \end{aligned}`, { display: true });
+    assert.ok(aligned.includes('<mtable class="tex-align"><mtr><mtd columnalign="right"><mi>a</mi></mtd>'
+        + '<mtd columnalign="left"><mo>=</mo><mi>b</mi><mo>+</mo><mi>c</mi></mtd></mtr>'), aligned);
+    // several lines in one display formula: one centred column
+    assert.ok(toMathML(String.raw`a = 1 \\ b = 2`, { display: true }).includes('<mtable><mtr><mtd><mi>a</mi>'));
+});
+
+test('math: accents, framed answers, binomials, spaces and big delimiters', () => {
+    assert.equal(inner(String.raw`\hat{x}`), '<mover accent="true"><mi>x</mi><mo stretchy="false">^</mo></mover>');
+    assert.equal(inner(String.raw`\vec{v}`), '<mover accent="true"><mi>v</mi><mo stretchy="false">→</mo></mover>');
+    assert.equal(inner(String.raw`\boxed{42}`), '<mrow class="tex-boxed"><mn>42</mn></mrow>');
+    assert.equal(inner(String.raw`\binom{n}{k}`), '<mrow><mo fence="true" stretchy="true">(</mo>'
+        + '<mfrac linethickness="0"><mi>n</mi><mi>k</mi></mfrac><mo fence="true" stretchy="true">)</mo></mrow>');
+    assert.equal(inner(String.raw`a\,b\quad c`), '<mi>a</mi><mspace width="0.1667em"/><mi>b</mi><mspace width="1em"/><mi>c</mi>');
+    assert.equal(inner(String.raw`\big( x \big)`), '<mo minsize="1.2em" maxsize="1.2em">(</mo><mi>x</mi><mo minsize="1.2em" maxsize="1.2em">)</mo>');
+    assert.equal(inner(String.raw`\{1, 2\}`), '<mo stretchy="false">{</mo><mn>1</mn><mo>,</mo><mn>2</mn><mo stretchy="false">}</mo>');
+});
+
+test('math: anything it does not know, or that is broken or too big, comes back as null', () => {
+    for (const tex of [String.raw`\foo`, String.raw`\frac{a}{b`, 'x^', 'x^2^3', 'a & b', String.raw`\begin{weird} x \end{weird}`,
+        String.raw`\begin{weird}`,
+        String.raw`\left( x`, '}', '', '   ', 'x'.repeat(4001), `${'{'.repeat(60)}x${'}'.repeat(60)}`, String.raw`\text{a`]) {
+        assert.equal(toMathML(tex), null, tex);
+    }
+    assert.ok(toMathML('x'.repeat(4000)), 'up to 4,000 characters');
+    // a line break only in a display formula; a $ or # inside a formula is not TeX
+    assert.equal(toMathML(String.raw`a \\ b`), null);
+    assert.equal(toMathML('a $ b'), null);
+    assert.equal(toMathML('a # b'), null);
+});
+
+test('math: what comes out is escaped MathML from a fixed set of tags and attributes', () => {
+    const corpus = [String.raw`\text{<img src=x onerror=alert(1)> & "q"} < \alpha`, String.raw`\frac{a}{b} + \sqrt[3]{x}`,
+        String.raw`\sum_{i=1}^n \int_0^1 \lim_{x \to 0}`, String.raw`\left[ \begin{matrix} 1 & 2 \end{matrix} \right]`,
+        String.raw`\begin{cases} a & b \end{cases} \begin{aligned} a &= b \end{aligned} \binom{n}{k}`,
+        String.raw`\hat{x} \bar{y} \overline{z} \underbrace{w}_{n} \boxed{1} \displaystyle \mathbb{N} \big| \,`];
+    const TAGS = new Set(['math', 'mrow', 'mi', 'mn', 'mo', 'mtext', 'mspace', 'msub', 'msup', 'msubsup', 'munder', 'mover',
+        'munderover', 'mfrac', 'msqrt', 'mroot', 'mtable', 'mtr', 'mtd', 'mstyle']);
+    const ATTRS = new Set(['display', 'alttext', 'mathvariant', 'stretchy', 'fence', 'accent', 'accentunder', 'linethickness',
+        'width', 'columnalign', 'class', 'displaystyle', 'scriptlevel', 'minsize', 'maxsize', 'form', 'lspace', 'rspace']);
+    for (const tex of corpus) {
+        const ml = toMathML(tex, { display: true });
+        assert.ok(ml, tex);
+        for (const [, tag, attrs] of ml.matchAll(/<\/?([a-z]+)([^>]*)>/g)) {
+            assert.ok(TAGS.has(tag), `${tag} in ${tex}`);
+            for (const [, name] of attrs.matchAll(/([a-z]+)="[^"<>]*"/g)) assert.ok(ATTRS.has(name), `${name} in ${tex}`);
+            assert.match(attrs, /^(?:\s[a-z]+="[^"<>]*")*\s*\/?$/, `attributes of ${tag} in ${tex}`);
+        }
+    }
+    const evil = toMathML(corpus[0]);
+    assert.ok(!evil.includes('<img') && evil.includes('&lt;img src=x onerror=alert(1)&gt; &amp; &quot;q&quot;'), evil);
+});
+
+test('md math: ChatGPT \\( \\) and \\[ \\] are math, never escaped brackets or emphasis', () => {
+    assert.equal(renderMarkdown(String.raw`where \( x_1 \) and \( y_2 \) are inputs`), '<p>where '
+        + '<span class="math" data-tex="x_1"><math alttext="x_1"><msub><mi>x</mi><mn>1</mn></msub></math></span> and '
+        + '<span class="math" data-tex="y_2"><math alttext="y_2"><msub><mi>y</mi><mn>2</mn></msub></math></span> are inputs</p>');
+    assert.equal(renderMarkdown(String.raw`The energy is:
+\[
+E = mc^2
+\]
+So the mass...`), '<p>The energy is:</p>\n<span class="math math-block" data-tex="E = mc^2"><math display="block" '
+        + 'alttext="E = mc^2"><mi>E</mi><mo>=</mo><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup></math></span>\n<p>So the mass...</p>');
+    // a display formula inside a sentence breaks the line, as in ChatGPT
+    assert.ok(renderMarkdown(String.raw`so \[ x = 1 \] holds`).startsWith('<p>so <span class="math math-block" data-tex="x = 1">'));
+});
+
+test('md math: Claude and Gemini $$ … $$ and $ … $', () => {
+    assert.equal(renderMarkdown(String.raw`$$\frac{1}{2}$$`), String.raw`<span class="math math-block" data-tex="\frac{1}{2}">`
+        + String.raw`<math display="block" alttext="\frac{1}{2}"><mfrac><mn>1</mn><mn>2</mn></mfrac></math></span>`);
+    assert.ok(renderMarkdown('$$\na^2 + b^2 = c^2\n$$').startsWith('<span class="math math-block" data-tex="a^2 + b^2 = c^2">'));
+    assert.equal(renderMarkdown('so $a^2$ grows'),
+        '<p>so <span class="math" data-tex="a^2"><math alttext="a^2"><msup><mi>a</mi><mn>2</mn></msup></math></span> grows</p>');
+    assert.ok(renderMarkdown('so $2^{10} = 1024$, a kilo').includes('<span class="math" data-tex="2^{10} = 1024">'));
+    assert.equal(renderMarkdown('is $$x$$ here'), '<p>is <span class="math math-block" data-tex="x">'
+        + '<math display="block" alttext="x"><mi>x</mi></math></span> here</p>');
+    assert.equal(renderMarkdown('Text\n$$x$$'), '<p>Text</p>\n<span class="math math-block" data-tex="x">'
+        + '<math display="block" alttext="x"><mi>x</mi></math></span>');
+    // text after the closing $$ makes the line a paragraph that holds the formula
+    assert.equal(renderMarkdown('$$x$$ and more'), '<p><span class="math math-block" data-tex="x">'
+        + '<math display="block" alttext="x"><mi>x</mi></math></span> and more</p>');
+    // a code fence before the closing $$ wins: no formula swallows code
+    assert.ok(renderMarkdown('$$\n```\ncode\n```\n$$').includes('<pre><code>code\n</code></pre>'));
+    // an unclosed $$ stays a pair: its second $ opens no formula either
+    assert.equal(renderMarkdown('$$a$'), '<p>$$a$</p>');
+});
+
+test('md math: prices, shell variables, escaped dollars and code keep their dollar signs', () => {
+    assert.equal(renderMarkdown('costs $5 and $10, or $5-$7'), '<p>costs $5 and $10, or $5-$7</p>');
+    assert.equal(renderMarkdown('copy $HOME/$USER and ${A}/${B}'), '<p>copy $HOME/$USER and ${A}/${B}</p>');
+    assert.equal(renderMarkdown('the $n$th term'), '<p>the $n$th term</p>');
+    assert.equal(renderMarkdown(String.raw`\$5 and \$6`), '<p>$5 and $6</p>');
+    assert.equal(renderMarkdown(String.raw`price $$ tag`), '<p>price $$ tag</p>');
+    assert.equal(renderMarkdown('`$x$` and `\\(y\\)`'), '<p><code>$x$</code> and <code>\\(y\\)</code></p>');
+    assert.equal(renderMarkdown('```\n$$x$$\n```'), '<pre><code>$$x$$\n</code></pre>');
+    // an escaped bracket in prose stays a bracket
+    assert.equal(renderMarkdown(String.raw`see \[note\] and \[1\]`), '<p>see [note] and [1]</p>');
+});
+
+test('md math: openers that never close cost no time; a closing delimiter far away closes no formula', () => {
+    for (const text of [String.raw`\( x `.repeat(60000), String.raw`\[ x= `.repeat(60000)]) {
+        const t = performance.now();
+        const html = renderMarkdown(text);
+        const ms = performance.now() - t;
+        assert.ok(ms < 1500, `${Math.round(ms)} ms for ${text.length} characters`); // read once, not once per opener
+        assert.ok(!html.includes('<math'), 'no formula');
+    }
+    // a formula is at most 4,000 characters: \( … \) further apart is prose with escaped parentheses
+    const far = renderMarkdown(String.raw`\( start ${'word '.repeat(1000)}end \)`);
+    assert.ok(!far.includes('<math') && !far.includes('class="tex"') && far.startsWith('<p>( start word'), far.slice(0, 60));
+    const farDollars = renderMarkdown(`$$ start ${'word '.repeat(1000)}end $$`);
+    assert.ok(!farDollars.includes('<math') && !farDollars.includes('class="tex"'), farDollars.slice(0, 60));
+});
+
+test('md math: a formula it cannot draw is shown as it was written, never mangled', () => {
+    assert.equal(renderMarkdown(String.raw`see \( \foo_1 \) here`), String.raw`<p>see <code class="tex">\( \foo_1 \)</code> here</p>`);
+    assert.equal(renderMarkdown('$$\n\\foo_1\n$$'), '<pre class="tex"><code>$$\n\\foo_1\n$$</code></pre>');
+});
+
+test('md math: in lists, quotes and tables; markup inside a formula stays text', () => {
+    const list = renderMarkdown(String.raw`- first \( a \)
+- second:
+  $$
+  b
+  $$`);
+    assert.ok(list.includes('<li>first <span class="math" data-tex="a">'), list);
+    assert.ok(list.includes('<span class="math math-block" data-tex="b">'), list);
+    assert.ok(renderMarkdown(String.raw`> quote \( q \)`).startsWith('<blockquote>\n<p>quote <span class="math"'));
+    const table = renderMarkdown('| f | value |\n|---|---|\n| \\( x^2 \\) | 4 |');
+    assert.ok(table.includes('<td><span class="math" data-tex="x^2">'), table);
+    const evil = renderMarkdown(String.raw`\( \text{<img src=x onerror=alert(1)>} \) and $$\text{<script>}$$`);
+    assert.ok(!/<img|<script/.test(evil), evil);
+});
+
+test('math: wide formulas scroll; table columns align; framed answers have a frame', () => {
+    assert.match(STYLES, /\.math-block\s*\{[^}]*display:\s*block/);
+    assert.match(STYLES, /\.math-block\s*\{[^}]*overflow-x:\s*auto/);
+    // Chrome lays a cell's math out as a block box, which only the -webkit- values move (its own is -webkit-center)
+    assert.match(STYLES, /mtd\[columnalign="left"\]\s*\{[^}]*text-align:\s*left;\s*text-align:\s*-webkit-left/);
+    assert.match(STYLES, /mtd\[columnalign="right"\]\s*\{[^}]*text-align:\s*right;\s*text-align:\s*-webkit-right/);
+    assert.match(STYLES, /\.tex-boxed\s*\{[^}]*border:/);
+    // the PDF export has a stylesheet of its own: formulas look the same on paper
+    const html = buildPrintDocument([prompt({ response: String.raw`\[ \boxed{x} \]` })], { renderMarkdown });
+    assert.ok(html.includes('<span class="math math-block" data-tex="\\boxed{x}">'), html);
+    for (const rule of [/\.math-block\s*\{[^}]*display:\s*block/, /\.tex-boxed\s*\{[^}]*border:/,
+        /mtd\[columnalign="right"\]\s*\{[^}]*-webkit-right/, /\.tex-align mtd\s*\{/, /\.tex-cases mtd:first-child\s*\{/]) {
+        assert.match(html, rule);
+    }
+});
+
+test('math: a copied selection holds each formula as TeX between $ signs, not a letter per line', () => {
+    const { texForCopy } = render;
+    assert.equal(texForCopy('x^2', false), '$x^2$');
+    assert.equal(texForCopy(String.raw`\frac{a}{b}`, true), String.raw`$$\frac{a}{b}$$`);
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /document\.addEventListener\('copy', copyWithTex\)/);
+});
+
+test('math: marks never split a formula: search words pass it by, highlights and differences take it whole', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /closest\('mark:not\(\.hl\), \.math'\)/); // search words
+    assert.match(app, /function shownTextNodes[\s\S]{0,900}?\.math/); // a formula is one piece of the shown text
+    assert.match(app, /function shownParts[\s\S]{0,900}?dataset\.tex/); // its TeX source, as highlights keep it
+    assert.match(app, /function markText[\s\S]{0,1400}?whole/);
+    assert.match(app, /function markRanges[\s\S]{0,1600}?whole/);
 });
 
 console.log(`\n${passed} passed`);
