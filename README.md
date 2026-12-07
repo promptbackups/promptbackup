@@ -67,7 +67,10 @@ privately ([SECURITY.md](SECURITY.md)).
   every question, numbered, under its day, the one being read marked as the page scrolls; click one, or press `N` and
   `P` for the next and the one before; the box over it (`/`) keeps the questions that have the words typed; a long
   conversation comes in parts as you read on (**Show earlier questions** for the ones before); **Open chat** on any
-  question for everything else,
+  question for everything else; each answer folds away under its question (its arrow, or Enter on it), and
+  **Questions only** (`Q`) folds them all, each showing its first line and how many words it has, so a long
+  conversation reads as its questions; an answer opened by hand stays open, the browser's find opens the answer that
+  has the words, and the choice is kept on this PC,
   **Dark theme** (follows the computer's light or dark setting; the moon at the right of the top bar, or Quick
   actions, switches to the other one, kept on this PC until switched back; the same teal, with words, lines and focus
   rings as clear as WCAG AA asks; printing stays light),

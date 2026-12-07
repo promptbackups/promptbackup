@@ -733,7 +733,11 @@ dialog.modal.reading { height: 92vh; }
 dialog.modal.reading.full { height: 100%; }
 dialog.modal.reading .modal-body { flex: 1; min-height: 0; overflow: hidden; }
 .reader { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; }
+.read-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 .read-meta { margin: 0; }
+/* Questions only: pressed, it looks like the main button */
+.read-fold-all[aria-pressed="true"] { border-color: var(--fill); background: var(--fill); color: var(--on-fill); }
+.read-fold-all[aria-pressed="true"]:hover:not(:disabled) { background: var(--fill-hover); }
 .read-cols { display: grid; flex: 1; grid-template-columns: minmax(200px, 280px) minmax(0, 1fr); gap: 18px; min-height: 0; }
 .read-toc {
     display: flex;
@@ -768,6 +772,34 @@ dialog.modal.reading .modal-body { flex: 1; min-height: 0; overflow: hidden; }
 .read-open { margin-left: auto; }
 .read-prompt { padding: 10px 14px; border: 1px solid var(--teal-100); border-radius: 10px; background: var(--teal-50); }
 .read-answer { padding: 0 2px; }
+p.read-answer { margin: 0; }
+/* an answer folds away under its question: the arrow and "Answer", and while folded its first line and length */
+.read-fold > summary {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    padding: 3px 6px 3px 2px;
+    border-radius: 6px;
+    color: var(--teal-800);
+    font-size: 13px;
+    font-weight: 600;
+    list-style: none;
+    cursor: pointer;
+}
+.read-fold > summary::-webkit-details-marker { display: none; }
+.read-fold > summary:hover { background: var(--teal-50); }
+.read-fold > summary:focus { outline: none; }
+.read-fold > summary:focus-visible { outline: 2px solid var(--teal-500); outline-offset: 1px; }
+.read-fold[open] > summary { width: fit-content; margin-bottom: 6px; }
+.fold-icon { align-self: center; transition: transform .15s ease; }
+.read-fold:not([open]) > summary .fold-icon { transform: rotate(-90deg); }
+.read-fold-name { flex: none; }
+.read-peek { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.read-fold[open] .read-peek { display: none; }
+@media (prefers-reduced-motion: reduce) {
+    .fold-icon { transition: none; }
+}
 .read-cut { margin: 0; padding: 6px 10px; border-left: 3px solid var(--teal-500); background: var(--teal-50); color: var(--teal-800); font-size: 13px; }
 .read-earlier, .read-later { align-self: center; }
 .read-end { align-self: center; margin: 6px 0 18px; font-size: 13px; }

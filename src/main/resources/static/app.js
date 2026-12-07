@@ -219,6 +219,10 @@ const ICONS = {
     moon: '<svg class="icon moon-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">'
         + '<path d="M20 14.5A8 8 0 1 1 9.5 4a7.5 7.5 0 0 0 10.5 10.5Z" fill="none" stroke="currentColor" '
         + 'stroke-width="2.2" stroke-linejoin="round"/></svg>',
+    // an answer read on one page that folds away: pointing down while it is open, to the right while folded
+    fold: '<svg class="icon fold-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">'
+        + '<path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" '
+        + 'stroke-linejoin="round"/></svg>',
 };
 
 /** How the code library names languages (the server keeps one lower-case id per language). */
@@ -3646,11 +3650,102 @@ function readerCutLine({ promptCut = 0, responseCut = 0 }) {
     return `${what}: open the chat to read all of it.`;
 }
 
+/** Characters of an answer's first line that a folded answer shows. */
+const PEEK_MAX = 140;
+/** Letters of scripts written without spaces between words: each counts as a word, as their word counts go. */
+const NO_SPACE_SCRIPTS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
+
+/** How many words a text has (Chinese and Japanese: how many characters, the way they count words). */
+function wordCount(text) {
+    const value = String(text ?? '');
+    const unspaced = value.match(NO_SPACE_SCRIPTS)?.length ?? 0;
+    const spaced = value.replace(NO_SPACE_SCRIPTS, ' ')
+        .match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu)?.length ?? 0;
+    return unspaced + spaced;
+}
+
+/** A line of Markdown as plain words: no quote, heading, list or task marks, links and pictures as their words. */
+function peekWords(line) {
+    const text = line.trim();
+    if (/^[-*_](\s*[-*_]){2,}$/.test(text)) return ''; // a rule: ---, *** or ___
+    return text.replace(/^(>\s?)+/, '')
+        .replace(/^#{1,6}\s+/, '')
+        .replace(/^([-*+]|\d{1,9}[.)])\s+/, '')
+        .replace(/^\[[ xX]\]\s+/, '')
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/(\*\*|__|~~)(?=\S)(.+?)(?<=\S)\1/g, '$2')
+        .replace(/(^|[^\w*])\*(?=\S)([^*]+?)(?<=\S)\*(?!\w)/g, '$1$2')
+        .replace(/(^|\W)_(?=\S)([^_]+?)(?<=\S)_(?!\w)/g, '$1$2')
+        .replace(/`+/g, '')
+        .replace(/\|/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+/**
+ * What a folded answer shows of itself: its first line of words (when it is all code, its first line of code), without
+ * Markdown's signs, and how many words it has.
+ */
+function answerPeek(text) {
+    let fence = null;
+    let code = '';
+    let line = '';
+    for (const raw of String(text ?? '').split(/\r?\n/)) {
+        const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(raw);
+        if (fence) {
+            if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null;
+            else if (!code) code = raw.replace(/\s+/g, ' ').trim();
+        } else if (mark) {
+            fence = mark[1];
+        } else {
+            line = peekWords(raw);
+            if (line) break;
+        }
+    }
+    return { line: cutAtWord(line || code, PEEK_MAX), words: wordCount(text) };
+}
+
+/** "Use a retry topic. · 4 words" beside a folded answer; "over" when the page holds only the start of it. */
+function readerPeekText(text, cut = 0) {
+    if (!text) return '';
+    const { line, words } = answerPeek(text);
+    const size = `${cut > 0 ? 'over ' : ''}${plural(words, 'word')}`;
+    return line ? `${line} · ${size}` : size;
+}
+
+/** Whether an answer is folded away: as the page shows them (questions only or not), unless turned the other way. */
+function readerFolded(questionsOnly, flipped, pos) {
+    return questionsOnly !== flipped.has(pos);
+}
+
+/** Where this browser remembers "Questions only" for the next conversation read on one page. */
+const READ_QUESTIONS_ONLY = 'promptbackup.questionsOnly';
+
+function storedQuestionsOnly(storage = globalThis.localStorage) {
+    try {
+        return storage?.getItem(READ_QUESTIONS_ONLY) === '1';
+    } catch {
+        return false; // storage switched off: answers shown, as at first
+    }
+}
+
+function storeQuestionsOnly(on, storage = globalThis.localStorage) {
+    try {
+        if (on) storage?.setItem(READ_QUESTIONS_ONLY, '1');
+        else storage?.removeItem(READ_QUESTIONS_ONLY);
+    } catch {
+        // storage switched off: this page keeps it until it closes
+    }
+}
+
 /**
  * One question of a conversation read on one page, with its answer: its number (a heading, to jump between them),
- * time, model and star, and Open chat for everything else; over it the day, shown when a new day starts.
+ * time, model and star, and Open chat for everything else; over it the day, shown when a new day starts. The answer
+ * folds away under its question ({@code folded}: folded to start with), showing its first line and length; folded,
+ * it is still in the page, so the browser's find opens it where the words are.
  */
-function readerTurnHtml(turn, timeZone = undefined) {
+function readerTurnHtml(turn, timeZone = undefined, { folded = false } = {}) {
     const n = Number(turn.position);
     const id = Number(turn.id);
     const cut = readerCutLine(turn); // a code block the cut leaves open ends with the box: it takes nothing after it
@@ -3665,8 +3760,12 @@ function readerTurnHtml(turn, timeZone = undefined) {
                 aria-describedby="read-q-${n}">Open chat</button>
         </div>
         <div class="read-prompt md">${markdown(turn.prompt ?? '')}</div>
-        <div class="read-answer md">${turn.response ? markdown(turn.response)
-            : '<p class="muted">No answer stored</p>'}</div>
+        ${turn.response ? `<details class="read-fold"${folded ? '' : ' open'}>
+            <summary>${ICONS.fold}<span class="read-fold-name">Answer<span class="sr-only"> to question ${n
+                }</span></span><span class="read-peek">${escapeHtml(readerPeekText(turn.response, turn.responseCut))
+                }</span></summary>
+            <div class="read-answer md">${markdown(turn.response)}</div>
+        </details>` : '<p class="read-answer muted">No answer stored</p>'}
         ${cut ? `<p class="read-cut">${escapeHtml(cut)} <button type="button" class="text-btn" data-read-open="${id
             }" aria-describedby="read-q-${n}">Open chat</button></p>` : ''}
     </article>`;
@@ -3737,27 +3836,22 @@ function readerMeta(part, timeZone = undefined) {
         conversationSpan(part.startedAt, part.lastAt, timeZone), part.workspace);
 }
 
-/**
- * A conversation (or session) on one page: its questions with their answers in order, the day over the first of each
- * day, and beside them its outline, every question numbered to jump to, the one being read marked as the page
- * scrolls. Parts of about {@link READ_PART} characters load as they are needed: the next when the end comes near,
- * earlier ones on request, any other from the outline. {@code id}: any chat of it, read from where it sits;
- * {@code last}: read from the end instead.
- */
-async function openReader(id, { last = false } = {}) {
-    let outline;
-    let part;
-    try {
-        outline = await api.conversationOutline(id);
-        part = await api.conversationPart(id, last ? { before: outline.total + 1, maxChars: READ_PART }
-            : { from: Math.max(1, outline.position), maxChars: READ_PART });
-    } catch (e) {
-        return toast(e.message, 'error');
-    }
+/** What Questions only does when pressed: fold every answer away, or, while on, show them again. */
+function foldAllTitle(on) {
+    return on ? 'Show every answer again (Q)' : 'Fold every answer away and read only the questions (Q)';
+}
+
+/** The page a conversation is read on: the line about it, Questions only, the outline and room for the questions. */
+function readerShellHtml(part, { questionsOnly = false } = {}) {
     const what = part.kind === 'session' ? 'session' : 'conversation';
-    const root = fragment(`
+    return `
         <div class="reader">
-            <p class="read-meta card-meta">${readerMeta(part)}</p>
+            <div class="read-top">
+                <p class="read-meta card-meta">${readerMeta(part)}</p>
+                <button type="button" class="btn btn-outline btn-sm read-fold-all"
+                    aria-pressed="${Boolean(questionsOnly)}" aria-keyshortcuts="Q"
+                    title="${foldAllTitle(questionsOnly)}">Questions only</button>
+            </div>
             <div class="read-cols">
                 <nav class="read-toc" aria-label="Questions of this ${what}">
                     <div class="read-toc-bar">
@@ -3778,16 +3872,39 @@ async function openReader(id, { last = false } = {}) {
                 </div>
             </div>
             <p class="sr-only read-status" role="status"></p>
-        </div>`).firstElementChild;
+        </div>`;
+}
+
+/**
+ * A conversation (or session) on one page: its questions with their answers in order, the day over the first of each
+ * day, and beside them its outline, every question numbered to jump to, the one being read marked as the page
+ * scrolls. Parts of about {@link READ_PART} characters load as they are needed: the next when the end comes near,
+ * earlier ones on request, any other from the outline. Questions only (Q) folds every answer away, remembered for the
+ * next time; an answer opened or folded by hand stays so while parts come and go. {@code id}: any chat of it, read from
+ * where it sits; {@code last}: read from the end instead.
+ */
+async function openReader(id, { last = false } = {}) {
+    let outline;
+    let part;
+    try {
+        outline = await api.conversationOutline(id);
+        part = await api.conversationPart(id, last ? { before: outline.total + 1, maxChars: READ_PART }
+            : { from: Math.max(1, outline.position), maxChars: READ_PART });
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    const questionsOnly = storedQuestionsOnly();
+    const root = fragment(readerShellHtml(part, { questionsOnly })).firstElementChild;
     const reader = { from: part.from, to: part.to, next: part.next, total: part.questions, current: 0, busy: false,
-        shownAt: -1 };
+        shownAt: -1, questionsOnly, flipped: new Set() };
     const find = selector => root.querySelector(selector);
-    const [main, turnsBox, list, filter, note, earlier, later, end, status, toggle] = ['.read-main', '.read-turns',
-        '.read-toc-list', '.read-filter', '.read-toc-note', '.read-earlier', '.read-later', '.read-end', '.read-status',
-        '.read-toc-toggle'].map(find);
+    const [main, turnsBox, list, filter, note, earlier, later, end, status, toggle, foldAll] = ['.read-main',
+        '.read-turns', '.read-toc-list', '.read-filter', '.read-toc-note', '.read-earlier', '.read-later', '.read-end',
+        '.read-status', '.read-toc-toggle', '.read-fold-all'].map(find);
     const turnAt = pos => turnsBox.querySelector(`.read-turn[data-pos="${Number(pos)}"]`);
     const insert = (loaded, atStart) => {
-        const holder = fragment(loaded.items.map(turn => readerTurnHtml(turn)).join(''));
+        const holder = fragment(loaded.items.map(turn => readerTurnHtml(turn, undefined,
+            { folded: readerFolded(reader.questionsOnly, reader.flipped, Number(turn.position)) })).join(''));
         const nodes = [...holder.children];
         nodes.forEach(node => node.querySelectorAll('.md')
             .forEach(box => addCopyButtons(box, () => toast('Code copied'))));
@@ -3897,14 +4014,16 @@ async function openReader(id, { last = false } = {}) {
         if (!later.hidden && later.offsetTop - (main.scrollTop + main.clientHeight) < 800) loadLater();
     };
     let ticking = false;
-    main.addEventListener('scroll', () => {
+    /** track() once in the next frame, however many scrolls or folded answers ask for it before then. */
+    const trackSoon = () => {
         if (ticking) return;
         ticking = true;
         requestAnimationFrame(() => {
             ticking = false;
             track();
         });
-    });
+    };
+    main.addEventListener('scroll', trackSoon);
     earlier.addEventListener('click', async () => {
         const first = reader.from;
         if (await loadEarlier()) show(first - 1); // the question just before where the page began
@@ -3942,6 +4061,27 @@ async function openReader(id, { last = false } = {}) {
         }
     });
     toggle.addEventListener('click', () => setOutline(toggle.getAttribute('aria-expanded') !== 'true'));
+    // Questions only: every answer folded away (or every one shown), the question being read kept at the top
+    foldAll.addEventListener('click', () => {
+        const on = !reader.questionsOnly;
+        reader.questionsOnly = on;
+        reader.flipped.clear();
+        storeQuestionsOnly(on);
+        foldAll.setAttribute('aria-pressed', String(on));
+        foldAll.title = foldAllTitle(on);
+        turnsBox.querySelectorAll('details.read-fold').forEach(fold => { fold.open = !on; });
+        if (reader.current) show(reader.current, false);
+        trackSoon(); // a shorter page may need the next part
+    });
+    // an answer opened or folded by hand, or opened by the browser's find, stays so when its part loads again
+    turnsBox.addEventListener('toggle', e => {
+        const fold = e.target;
+        if (!fold.matches?.('details.read-fold')) return;
+        const pos = Number(fold.closest('.read-turn').dataset.pos);
+        if (fold.open === !reader.questionsOnly) reader.flipped.delete(pos);
+        else reader.flipped.add(pos);
+        trackSoon();
+    }, true); // 'toggle' doesn't bubble
     root.addEventListener('reader-step', e => go((reader.current || reader.from) + e.detail));
     if (small()) setOutline(false); // a small window: the outline waits behind its button
     insert(part, false);
@@ -6865,6 +7005,15 @@ function bind() {
                 reading.dispatchEvent(new CustomEvent('reader-step', { detail: e.key.toLowerCase() === 'n' ? 1 : -1 }));
             }
         }
+        // Q while a conversation is read on one page: only the questions, the answers folded away; again to show them
+        if (e.key.toLowerCase() === 'q' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
+            && !document.querySelector('dialog[open][role="alertdialog"]')) {
+            const fold = document.querySelector('dialog[open] .read-fold-all');
+            if (fold) {
+                e.preventDefault();
+                fold.click();
+            }
+        }
         // R: the open chat's whole conversation on one page
         if (e.key.toLowerCase() === 'r' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
             && !document.querySelector('dialog[open][role="alertdialog"]')) {
@@ -7003,6 +7152,7 @@ const SHORTCUTS = [
     ] },
     { where: 'Reading a conversation', keys: [
         { keys: ['N', 'P'], what: 'The next or the previous question' },
+        { keys: ['Q'], what: 'Questions only: every answer folded away; again to show the answers' },
         { keys: ['/'], what: 'Filter the questions of the outline' },
     ] },
     { where: 'Comparing two answers', keys: [
@@ -7248,6 +7398,7 @@ const KEYED_ACTIONS = { ArrowLeft: 'Previous question in this conversation',
 /** What Quick actions calls a button of the open popup: its words without the symbols around them. */
 function actionName({ text = '', label = '', keys = '', pressed = null }) {
     if (keys === 'S' && pressed !== null) return pressed ? 'Remove the star' : 'Star this answer';
+    if (keys === 'Q' && pressed !== null) return pressed ? 'Show the answers' : 'Questions only';
     if (KEYED_ACTIONS[keys]) return KEYED_ACTIONS[keys];
     return (label || text).replace(/\s+/g, ' ').replace(/^[^\p{L}\p{N}]+/u, '').replace(/[^\p{L}\p{N}\u2026)]+$/u, '');
 }
@@ -7950,4 +8101,6 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     conversationCardHtml, conversationSpan, conversationStats, conversationsEmptyHtml, cardButtonSelector,
     dayStarts, readerCurrent, readerCutLine, readerDayKey, readerFilter, readerMeta, readerOutlineHtml, readerShown,
     readerTitle, readerTurnHtml,
+    answerPeek, foldAllTitle, readerFolded, readerPeekText, readerShellHtml, READ_QUESTIONS_ONLY, storedQuestionsOnly,
+    storeQuestionsOnly,
     nextThemeChoice, themeFor, THEME_KEY };

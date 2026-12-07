@@ -2289,4 +2289,111 @@ test('Dark theme: Quick actions switches to the other theme', () => {
     assert.deepEqual(look(finderEntries({ ...screen, theme: 'dark' })).map(e => e.label), ['Light theme']);
 });
 
+test('Questions only: a folded answer shows its first line, without Markdown signs, and how long it is', () => {
+    const { answerPeek, readerPeekText } = render;
+    assert.deepEqual(answerPeek('Use a **retry** topic.\n\nThen a dead-letter topic.'),
+        { line: 'Use a retry topic.', words: 9 });
+    assert.equal(answerPeek('## The __short__ answer\n\nText').line, 'The short answer');
+    assert.equal(answerPeek('- [x] Done: see [the docs](https://x.dev) and ![chart](/a.png)').line,
+        'Done: see the docs and chart');
+    assert.equal(answerPeek('> > Quoted *words* here').line, 'Quoted words here');
+    assert.equal(answerPeek('1. Run `npm test` first').line, 'Run npm test first');
+    assert.equal(answerPeek('\n\n---\n\n   Text after a rule').line, 'Text after a rule');
+    assert.equal(answerPeek('* * *\nAfter a starred rule').line, 'After a starred rule');
+    assert.equal(answerPeek('_Note:_ read this').line, 'Note: read this');
+    assert.equal(answerPeek("Don't stop").words, 2, 'a word with an apostrophe is one word');
+    assert.equal(answerPeek('| Name | Value |\n|---|:-:|\n| a | b |').line, 'Name Value');
+    assert.equal(answerPeek('```js\nconst a = 1;\n```\nThe code sets a.').line, 'The code sets a.',
+        'words before code');
+    assert.equal(answerPeek('~~~bash\nnpm install\n~~~').line, 'npm install', 'only code: its first line');
+    assert.equal(answerPeek('```\n\nx = 1').line, 'x = 1', 'a block left open');
+    assert.equal(answerPeek('snake_case_name and 2*3*4 stay').line, 'snake_case_name and 2*3*4 stay');
+    assert.equal(answerPeek('x*y* and my_var_ stay').line, 'x*y* and my_var_ stay',
+        'signs inside words are no italics');
+    const long = answerPeek('word '.repeat(100)).line;
+    assert.ok(long.length <= 141 && long.endsWith('…'), long);
+    assert.deepEqual(answerPeek(''), { line: '', words: 0 });
+    assert.deepEqual(answerPeek(null), { line: '', words: 0 });
+    assert.ok(answerPeek('東京は日本の首都です。').words >= 3, 'words without spaces count too');
+    assert.equal(readerPeekText('Use a `retry topic`.'), 'Use a retry topic. · 4 words');
+    assert.equal(readerPeekText('Yes'), 'Yes · 1 word');
+    assert.equal(readerPeekText('word '.repeat(1500), 120).endsWith(' · over 1,500 words'), true,
+        'an answer the part holds only the start of');
+    assert.equal(readerPeekText(''), '');
+});
+
+test('Questions only: each answer folds away under its question, still in the page, named for screen readers', () => {
+    const { readerTurnHtml, readerFolded } = render;
+    const open = readerTurnHtml(READ_TURN, 'UTC').replace(/\s+/g, ' ');
+    assert.ok(open.includes('<details class="read-fold" open>'), open);
+    const summary = open.slice(open.indexOf('<summary'), open.indexOf('</summary>'));
+    assert.ok(summary.includes('Answer<span class="sr-only"> to question 3</span>'), summary);
+    assert.ok(summary.includes('<span class="read-peek">Use a retry topic. · 4 words</span>'), summary);
+    assert.ok(/<svg class="icon fold-icon"[^>]*aria-hidden="true"/.test(summary), summary);
+    assert.ok(open.indexOf('</summary>') < open.indexOf('<code>retry topic</code>')
+        && open.indexOf('<code>retry topic</code>') < open.indexOf('</details>'), 'the answer is inside, under it');
+    const folded = readerTurnHtml(READ_TURN, 'UTC', { folded: true }).replace(/\s+/g, ' ');
+    assert.ok(folded.includes('<details class="read-fold">'), folded);
+    assert.ok(folded.includes('<code>retry topic</code>'), 'kept in the page, so finding words in it opens it');
+    assert.ok(readerTurnHtml({ ...READ_TURN, responseCut: 5 }, 'UTC', { folded: true })
+        .includes('<span class="read-peek">Use a retry topic. · over 4 words</span>'),
+        'the part holds only its start');
+    const hostile = readerTurnHtml({ ...READ_TURN, response: '<img src=x onerror=alert(1)> & more' }, 'UTC');
+    assert.ok(hostile.includes('read-peek">&lt;img src=x onerror=alert(1)&gt; &amp; more'), hostile);
+    assert.ok(!hostile.includes('<img src=x'), hostile);
+    const none = readerTurnHtml({ ...READ_TURN, response: '' }, 'UTC', { folded: true });
+    assert.ok(!none.includes('<details') && none.includes('No answer stored'), 'nothing to fold');
+    assert.equal(readerFolded(false, new Set(), 3), false);
+    assert.equal(readerFolded(true, new Set(), 3), true);
+    assert.equal(readerFolded(true, new Set([3]), 3), false, 'opened by hand while the page shows questions only');
+    assert.equal(readerFolded(false, new Set([3]), 3), true, 'folded by hand');
+    assert.equal(readerFolded(true, new Set([4]), 3), true);
+});
+
+test('Questions only: the reader\'s switch, pressed while on, with its key Q on the sheet and in Quick actions', () => {
+    const { readerShellHtml, foldAllTitle, SHORTCUTS, actionName } = render;
+    const part = { kind: 'conversation', questions: 12, source: 'chatgpt-import', startedAt: '2026-12-01T10:00:00Z',
+        lastAt: '2026-12-02T09:00:00Z', workspace: 'alpha' };
+    const tag = html => html.match(/<button[^>]*read-fold-all[^>]*>/)?.[0] ?? '';
+    const off = readerShellHtml(part).replace(/\s+/g, ' ');
+    assert.ok(tag(off).includes('aria-pressed="false"') && tag(off).includes('aria-keyshortcuts="Q"'), off);
+    assert.ok(/read-fold-all[^>]*>Questions only<\/button>/.test(off), off);
+    assert.ok(off.includes('Questions of this conversation') && off.includes('Questions (12)'), off);
+    assert.ok(tag(off).includes('title="Fold every answer away and read only the questions (Q)"'), off);
+    const on = tag(readerShellHtml(part, { questionsOnly: true }));
+    assert.ok(on.includes('aria-pressed="true"') && on.includes('title="Show every answer again (Q)"'), on);
+    assert.equal(foldAllTitle(true), 'Show every answer again (Q)', 'the same words once switched on in the page');
+    assert.ok(readerShellHtml({ ...part, kind: 'session' }).includes('End of the session.'));
+    const reading = SHORTCUTS.find(group => group.where === 'Reading a conversation');
+    assert.ok(reading.keys.some(k => k.keys.join() === 'Q' && /answers/.test(k.what)), JSON.stringify(reading));
+    assert.equal(actionName({ text: 'Questions only', keys: 'Q', pressed: true }), 'Show the answers');
+    assert.equal(actionName({ text: 'Questions only', keys: 'Q', pressed: false }), 'Questions only');
+});
+
+test('Questions only: remembered in this browser; storage switched off is no error', () => {
+    const { READ_QUESTIONS_ONLY, storedQuestionsOnly, storeQuestionsOnly } = render;
+    assert.equal(READ_QUESTIONS_ONLY, 'promptbackup.questionsOnly');
+    const kept = new Map();
+    const storage = { getItem: k => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)),
+        removeItem: k => kept.delete(k) };
+    assert.equal(storedQuestionsOnly(storage), false);
+    storeQuestionsOnly(true, storage);
+    assert.equal(kept.get(READ_QUESTIONS_ONLY), '1');
+    assert.equal(storedQuestionsOnly(storage), true);
+    storeQuestionsOnly(false, storage);
+    assert.equal(kept.has(READ_QUESTIONS_ONLY), false, 'off is the default: nothing kept');
+    const denied = () => { throw new Error('denied'); };
+    const off = { getItem: denied, setItem: denied, removeItem: denied };
+    assert.equal(storedQuestionsOnly(off), false);
+    assert.doesNotThrow(() => storeQuestionsOnly(true, off));
+    assert.equal(storedQuestionsOnly(undefined), false);
+});
+
+test('Questions only: an open answer hides its first line, a folded one turns its arrow, no marker of its own', () => {
+    assert.match(STYLES, /\.read-fold\[open\][^{]*\.read-peek[^{]*\{[^}]*display:\s*none/);
+    assert.match(STYLES, /\.read-fold:not\(\[open\]\)[^{]*\.fold-icon[^{]*\{[^}]*transform:\s*rotate\(-90deg\)/);
+    assert.match(STYLES, /\.read-fold > summary\s*\{[^}]*list-style:\s*none/);
+    assert.match(STYLES, /\.read-fold > summary::-webkit-details-marker\s*\{[^}]*display:\s*none/);
+});
+
 console.log(`\n${passed} passed`);
