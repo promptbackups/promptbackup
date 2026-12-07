@@ -19,6 +19,7 @@ import java.util.List;
  * @param months            chats per month, January first (12)
  * @param weekdays          chats per day of the week, Monday first (7)
  * @param hours             chats per hour of the day, 0:00 first (24)
+ * @param days              chats per day of the year, 1 January first (365, or 366 in a leap year)
  * @param tools             chats per source (the AI tool or app that saved them), most first, at most 10
  * @param models            chats per model, most first, the top 5 ({@code modelCount}: how many models in all)
  * @param workspaces        chats per workspace, most first, the top 5 ({@code workspaceCount}: how many in all)
@@ -31,9 +32,9 @@ import java.util.List;
  */
 public record Recap(int year, Long workspaceId, long total, long previousYearTotal, Integer previousYear,
         Integer nextYear, int activeDays, Streak longestStreak, Day busiestDay, List<Long> months, List<Long> weekdays,
-        List<Long> hours, List<Count> tools, List<Count> models, int modelCount, List<WorkspaceCount> workspaces,
-        int workspaceCount, List<Count> topics, Code code, long starred, long highlights, Chat first,
-        Asked mostAsked) {
+        List<Long> hours, List<Long> days, List<Count> tools, List<Count> models, int modelCount,
+        List<WorkspaceCount> workspaces, int workspaceCount, List<Count> topics, Code code, long starred,
+        long highlights, Chat first, Asked mostAsked) {
 
     /** Days in a row with chats, from and to included. */
     public record Streak(int days, LocalDate from, LocalDate to) {

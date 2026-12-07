@@ -1157,6 +1157,14 @@ button.recap-rank:hover .rank-name { text-decoration: underline; text-underline-
 }
 .recap-empty { margin: 28px 0; color: var(--muted); font-size: 15px; text-align: center; }
 .recap-note { max-width: 30em; }
+/* Your year as a picture: the picture as it will be saved, beside its one choice */
+.recap-picture { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 20px 28px; }
+.recap-picture-img {
+    flex: none; width: 320px; max-width: 100%; height: auto; border-radius: 10px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .25);
+}
+.recap-picture-side { display: flex; flex-direction: column; gap: 12px; flex: 1 1 220px; max-width: 34em; }
+.recap-picture-side p { margin: 0; }
 
 /* ---------- Quick actions (Ctrl+K): type where to go or what to do; and the keyboard shortcuts sheet ---------- */
 /* white on teal-700 (5.3:1), teal-800 under the pointer (6.6:1) */

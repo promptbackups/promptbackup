@@ -9562,8 +9562,10 @@ async function openRecap({ year = recapYear(), workspaceId = null, focus = null 
     const spacer = document.createElement('span');
     spacer.className = 'spacer';
     const copy = button('Copy summary', 'btn btn-outline', () => copyRecap(recap));
+    const picture = button('Make a picture', 'btn btn-outline', () => openRecapPicture());
+    const close = button('Close', 'btn btn-primary', closeModal);
     openModal({ title: `Your ${recap.year} in AI chats`, body: fragment(recapHtml(recap, new Date())),
-        foot: [note, spacer, ...(recap.total ? [copy] : []), button('Close', 'btn btn-primary', closeModal)] });
+        foot: [note, spacer, ...(recap.total ? [copy, picture] : []), close] });
     const root = el.modalBody.querySelector('.recap');
     root.addEventListener('click', onRecapClick);
     root.addEventListener('change', onRecapWhere);
@@ -9574,8 +9576,11 @@ async function openRecap({ year = recapYear(), workspaceId = null, focus = null 
     root.addEventListener('focusout', onRecapLeave);
     const where = root.querySelector('.recap-where select');
     // at the first or the last year with chats, the other way is the one left to go
-    if (focus) (root.querySelector(`[data-dir="${focus}"]`) ?? (focus === 'where' ? null : root.querySelector('.recap-nav'))
-        ?? where).focus();
+    if (focus === 'picture') picture.focus(); // back from the picture
+    else if (focus) {
+        (root.querySelector(`[data-dir="${focus}"]`) ?? (focus === 'where' ? null : root.querySelector('.recap-nav'))
+            ?? where).focus();
+    }
 }
 
 function recapHtml(recap, now) {
@@ -9792,6 +9797,294 @@ function copyRecap(recap) {
         () => toast('The browser did not allow copying', 'error'));
 }
 
+// ---------------------------------------------------------------- your year as a picture (made here, nothing is sent)
+
+/** The picture's place and colours: the app's teal, fixed, so that the picture looks the same in either theme. */
+const PICTURE = {
+    width: 1080, height: 1350, margin: 72, tools: 4, topics: 5,
+    field: '#004d40', ink: '#ffffff', soft: '#b2dfdb', quiet: '#80cbc4', track: '#0b5c50', pill: '#00695c',
+    heat: ['#0b5c50', '#1d7f72', '#3aa597', '#80cbc4', '#e0f2f1'], // no chats, then a few to the most
+    font: '"Inter Variable", "Segoe UI", system-ui, sans-serif',
+};
+
+/**
+ * Shade 0-4 for a day of the year: by the quarter of the year's days with chats its count falls in, so that one very
+ * busy day does not dim all the others; a year of as many chats every day stays light.
+ */
+function yearShade(days) {
+    const counts = days.filter(count => count > 0).sort((a, b) => a - b);
+    const steps = counts.length ? [0.25, 0.5, 0.75].map(q => counts[Math.floor(q * (counts.length - 1))]) : [];
+    return count => (count > 0 ? 1 + steps.filter(step => count > step).length : 0);
+}
+
+/**
+ * The year's days in weeks of seven, as the picture draws them: each day's column (its week) and row (its weekday,
+ * from {@code firstDay}: 1 = Monday … 7 = Sunday), its shade 0-4 (yearShade), and whether it is still to come
+ * ({@code today}: 'yyyy-MM-dd'). A month's name stands over the first week that starts in it.
+ */
+function yearCells(year, days, firstDay = 1, today = null) {
+    const day = 86_400_000;
+    const start = Date.UTC(year, 0, 1);
+    const offset = ((new Date(start).getUTCDay() || 7) - firstDay + 7) % 7;
+    const shade = yearShade(days);
+    const cells = days.map((count, i) => {
+        const date = new Date(start + i * day).toISOString().slice(0, 10);
+        return { date, count, col: Math.floor((offset + i) / 7), row: (offset + i) % 7, level: shade(count),
+            future: today !== null && date > today };
+    });
+    const months = RECAP_MONTHS.map((name, m) => {
+        const first = cells[Math.round((Date.UTC(year, m, 1) - start) / day)];
+        return { name: name.slice(0, 3), col: first ? first.col + (first.row > 0 ? 1 : 0) : 0 };
+    });
+    return { columns: cells.length ? cells.at(-1).col + 1 : 0, cells, months };
+}
+
+/**
+ * What the picture of the year says: its numbers, its AI tools and (unless left out) its topics; never a question,
+ * a model or the name of a workspace.
+ */
+function recapPicture(recap, { topics = true } = {}) {
+    const facts = [];
+    const run = recap.longestStreak;
+    if (run?.days > 1) {
+        facts.push({ value: `${run.days} days`, label: 'in a row', text: `Longest run: ${run.days} days in a row` });
+    }
+    const month = recapPeak(recap.months);
+    if (month >= 0) {
+        const name = RECAP_MONTHS[month];
+        facts.push({ value: name, label: 'busiest month', text: `Busiest month: ${name}` });
+    }
+    const hour = recapPeak(recap.hours);
+    if (hour >= 0) {
+        const at = hourText(hour).replace(':00', '');
+        facts.push({ value: at, label: 'busiest hour', text: `Busiest hour: ${at}` });
+    }
+    const weekday = recapPeak(recap.weekdays);
+    if (weekday >= 0) {
+        facts.push({ value: RECAP_WEEKDAYS[weekday], label: 'busiest day of the week',
+            text: `Busiest day of the week: ${RECAP_WEEKDAYS[weekday]}` });
+    }
+    const tools = recapTools(recap.tools).slice(0, PICTURE.tools);
+    const most = tools[0]?.count ?? 0;
+    return {
+        year: recap.year,
+        title: `My ${recap.year} in AI chats`,
+        total: recap.total.toLocaleString('en-US'),
+        unit: `${recap.total === 1 ? 'chat' : 'chats'} on ${plural(recap.activeDays, 'day')}`,
+        change: recapChange(recap.total, recap.previousYearTotal, recap.year),
+        facts: facts.slice(0, 3),
+        tools: tools.map(tool => ({ name: tool.name, count: tool.count.toLocaleString('en-US'),
+            share: barShare(tool.count, most) })),
+        topics: topics ? recap.topics.slice(0, PICTURE.topics).map(topic => topic.name) : [],
+        credit: 'Counted on my PC by PromptBackup',
+    };
+}
+
+/** The picture's words, line by line: copied with it, for places that take no pictures. */
+function recapPictureText(picture) {
+    return [picture.title, `${picture.total} ${picture.unit}${picture.change ? `, ${picture.change}` : ''}`,
+        ...picture.facts.map(fact => fact.text),
+        ...(picture.tools.length
+            ? [`AI tools: ${picture.tools.map(tool => `${tool.name} (${tool.count})`).join(', ')}`] : []),
+        ...(picture.topics.length ? [`Topics: ${picture.topics.join(', ')}`] : []),
+        picture.credit].join('\n');
+}
+
+/** What the picture shows, for a screen reader. */
+function recapPictureAlt(picture) {
+    const [title, ...lines] = recapPictureText(picture).split('\n');
+    return `${title}, with a square for every day of the year: the brighter, the more chats. ${lines.join('. ')}.`;
+}
+
+function recapPictureName(year) {
+    return `my-${year}-in-ai-chats.png`;
+}
+
+/** {@code text} as it fits in {@code width} (as {@code measure} gives widths): whole, or cut short with an ellipsis. */
+function fitText(text, width, measure) {
+    if (measure(text) <= width) return text;
+    const chars = Array.from(text);
+    for (let n = chars.length - 1; n > 0; n--) {
+        const cut = `${chars.slice(0, n).join('').trimEnd()}…`;
+        if (measure(cut) <= width) return cut;
+    }
+    return '…';
+}
+
+/** Draws the picture of the year, 1080 × 1350, here in the browser, and gives it as a PNG. */
+async function drawRecapPicture(picture, grid) {
+    await document.fonts.load(`700 40px ${PICTURE.font}`).catch(() => null); // the app's font, served by the app
+    const mark = new Image();
+    mark.src = '/favicon.svg';
+    const marked = await mark.decode().then(() => true, () => false);
+    const { width, height, margin } = PICTURE;
+    const inner = width - 2 * margin;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    const font = (weight, size) => `${weight} ${size}px ${PICTURE.font}`;
+    const write = (words, x, y, weight, size, color, align = 'left') => {
+        ctx.font = font(weight, size);
+        ctx.fillStyle = color;
+        ctx.textAlign = align;
+        ctx.fillText(words, x, y);
+    };
+    const fit = (words, room, weight, size) => {
+        ctx.font = font(weight, size);
+        return fitText(words, room, s => ctx.measureText(s).width);
+    };
+    const box = (x, y, w, h, r, color) => {
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, r);
+        ctx.fillStyle = color;
+        ctx.fill();
+    };
+    ctx.fillStyle = PICTURE.field;
+    ctx.fillRect(0, 0, width, height);
+
+    // the year's chats: a number as big as it fits, what it counts, and the year before
+    write(picture.title, margin, 120, 600, 48, PICTURE.soft);
+    ctx.font = font(800, 240);
+    const size = Math.min(240, Math.floor(240 * inner / ctx.measureText(picture.total).width));
+    ctx.letterSpacing = `${-Math.round(size * 0.03)}px`;
+    write(picture.total, margin - 6, 325, 800, size, PICTURE.ink);
+    ctx.letterSpacing = '0px';
+    write(picture.unit, margin, 395, 600, 46, PICTURE.ink);
+    if (picture.change) write(picture.change, margin, 447, 500, 34, PICTURE.quiet);
+
+    // every day of the year, a week to a column: the brighter, the more chats; days still to come only outlined
+    const pitch = Math.floor(inner / Math.max(grid.columns, 53));
+    const cell = pitch - 3;
+    const top = 544;
+    for (const month of grid.months) write(month.name, margin + month.col * pitch, top - 16, 500, 22, PICTURE.quiet);
+    for (const day of grid.cells) {
+        const x = margin + day.col * pitch;
+        const y = top + day.row * pitch;
+        if (day.future) {
+            ctx.beginPath();
+            ctx.roundRect(x + 1, y + 1, cell - 2, cell - 2, 2);
+            ctx.strokeStyle = PICTURE.track;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        } else {
+            box(x, y, cell, cell, 3, PICTURE.heat[day.level]);
+        }
+    }
+    const key = top + 7 * pitch + 30;
+    const right = margin + grid.columns * pitch - 3; // the grid's right edge
+    write('more chats', right, key, 500, 22, PICTURE.quiet, 'right');
+    const keyEnd = right - ctx.measureText('more chats').width - 10;
+    PICTURE.heat.forEach((color, i) => box(keyEnd - (5 - i) * pitch, key - cell + 2, cell, cell, 3, color));
+    write('Fewer', keyEnd - 5 * pitch - 10, key, 500, 22, PICTURE.quiet, 'right');
+
+    // the year's highs, side by side
+    const column = inner / Math.max(picture.facts.length, 1);
+    picture.facts.forEach((fact, i) => {
+        const x = margin + i * column;
+        write(fit(fact.value, column - 24, 700, 52), x, 800, 700, 52, PICTURE.ink);
+        write(fit(fact.label, column - 24, 500, 26), x, 840, 500, 26, PICTURE.soft);
+    });
+
+    // the AI tools, longest bar first; the topics beside them
+    const toolsWidth = picture.topics.length ? 540 : inner;
+    if (picture.tools.length) write('AI tools', margin, 922, 600, 28, PICTURE.soft);
+    picture.tools.forEach((tool, i) => {
+        const y = 948 + i * 64;
+        ctx.font = font(600, 28);
+        const count = ctx.measureText(tool.count).width;
+        write(fit(tool.name, toolsWidth - count - 24, 500, 28), margin, y + 30, 500, 28, PICTURE.ink);
+        write(tool.count, margin + toolsWidth, y + 30, 600, 28, PICTURE.soft, 'right');
+        box(margin, y + 42, toolsWidth, 10, 5, PICTURE.track);
+        box(margin, y + 42, Math.max(10, toolsWidth * tool.share / 100), 10, 5, PICTURE.quiet);
+    });
+    if (picture.topics.length) {
+        const left = margin + toolsWidth + 40;
+        const room = margin + inner - left;
+        write('Topics', left, 922, 600, 28, PICTURE.soft);
+        let x = left;
+        let y = 948;
+        for (const topic of picture.topics) {
+            const words = fit(topic, room - 44, 500, 28);
+            const w = ctx.measureText(words).width + 44;
+            if (x > left && x + w > left + room) {
+                x = left;
+                y += 66;
+            }
+            if (y > 948 + 2 * 66) break; // three rows at most
+            box(x, y, w, 52, 26, PICTURE.pill);
+            write(words, x + 22, y + 36, 500, 28, '#e0f2f1');
+            x += w + 12;
+        }
+    }
+
+    // where it was counted
+    if (marked) ctx.drawImage(mark, margin, height - margin - 44, 44, 44);
+    write(picture.credit, margin + (marked ? 60 : 0), height - margin - 12, 500, 26, PICTURE.soft);
+    return new Promise((resolve, reject) => canvas.toBlob(
+        blob => (blob ? resolve(blob) : reject(new Error('the browser could not draw it'))), 'image/png'));
+}
+
+/**
+ * "Make a picture": the year and workspace on screen as a picture to save or copy, shown before either; the topics
+ * can stay off it. It is drawn here: nothing is sent anywhere.
+ */
+async function openRecapPicture() {
+    const recap = recapView.data;
+    const grid = yearCells(recap.year, recap.days ?? [], firstDayOfWeek(LOCALE), localDay());
+    const view = { blob: null, url: '', text: '', seq: 0 };
+    const body = fragment(`<div class="recap-picture"><img class="recap-picture-img" alt="" width="1080" height="1350">
+        <div class="recap-picture-side"><p>Your year as a picture, made on this PC: nothing is sent anywhere. Save it or
+        copy it, then share it where you like.</p>${recap.topics.length ? `<label class="check-label"><input
+        type="checkbox" name="recap-topics" checked> Show the topics</label>` : ''}
+        <p class="muted small">Your questions, models and workspace names are never on it.</p></div></div>`);
+    const img = body.querySelector('.recap-picture-img');
+    const topics = body.querySelector('[name="recap-topics"]');
+    const draw = async () => {
+        const seq = ++view.seq;
+        const picture = recapPicture(recap, { topics: topics?.checked ?? false });
+        const blob = await drawRecapPicture(picture, grid);
+        if (seq !== view.seq) return; // a newer choice is being drawn
+        URL.revokeObjectURL(view.url);
+        Object.assign(view, { blob, url: URL.createObjectURL(blob), text: recapPictureText(picture) });
+        img.src = view.url;
+        img.alt = recapPictureAlt(picture);
+    };
+    try {
+        await draw();
+    } catch (e) {
+        return toast(`The picture could not be made: ${e.message}`, 'error');
+    }
+    const back = button('Back', 'btn btn-outline', () => {
+        URL.revokeObjectURL(view.url);
+        openRecap({ year: recap.year, workspaceId: recap.workspaceId, focus: 'picture' });
+    });
+    const spacer = document.createElement('span');
+    spacer.className = 'spacer';
+    const copy = button('Copy picture', 'btn btn-outline', () => copyRecapPicture(view.blob, view.text));
+    const save = button('Save picture', 'btn btn-primary', () => saveRecapPicture(view.blob, recap.year));
+    openModal({ title: `Your ${recap.year} as a picture`, body, foot: [back, spacer, copy, save] });
+    topics?.addEventListener('change',
+        () => draw().catch(e => toast(`The picture could not be made: ${e.message}`, 'error')));
+    save.focus();
+}
+
+function saveRecapPicture(blob, year) {
+    downloadFile(recapPictureName(year), blob, 'image/png');
+    toast(`Saved ${recapPictureName(year)}`);
+}
+
+/** Copies the picture, with its words for places that take no pictures. */
+async function copyRecapPicture(blob, text) {
+    try {
+        const item = new ClipboardItem({ 'image/png': blob, 'text/plain': new Blob([text], { type: 'text/plain' }) });
+        await navigator.clipboard.write([item]);
+        toast('Picture copied: paste it into a post or a message');
+    } catch {
+        toast('The browser did not allow copying the picture: save it instead', 'error');
+    }
+}
+
 // ---------------------------------------------------------------- connection status (banner while the server or DB is down)
 
 let healthTimer = null;
@@ -9858,6 +10151,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     suggestionTitleHtml,
     deleteAllPlan, inChunks, mergeResults, selectAllLine, selectionKey,
     barShare, daysSoFar, hourText, recapChange, recapPeak, recapSearch, recapSummary, recapYear,
+    fitText, recapPicture, recapPictureAlt, recapPictureName, recapPictureText, yearCells,
     datePick, finderEntries, finderLabelHtml, finderMatch, finderOptionHtml, finderResults, keyCaps, shortcutsHtml,
     SHORTCUTS, windowOrder,
     findListHtml, findMoreLine, findSteps, findSummary, findTermsPattern, markTermsHtml, threadFindHtml,

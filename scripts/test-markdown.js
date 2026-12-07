@@ -1520,6 +1520,166 @@ test('Your year: the summary to copy, without the questions or the workspace nam
     ].join('\n'));
 });
 
+test('Your year as a picture: every day of the year in its week, on its weekday, as bright as its chats', () => {
+    const { yearCells } = render;
+    const days = Array(365).fill(0);
+    days[0] = 3; // Thursday 1 January 2026
+    days[3] = 87; // Sunday 4 January: the busiest day
+    days[4] = 44; // Monday 5 January
+    days[364] = 1; // Thursday 31 December
+    const year = yearCells(2026, days, 1, '2026-12-08');
+    assert.equal(year.columns, 53);
+    assert.equal(year.cells.length, 365);
+    const at = (cells, date) => cells.find(cell => cell.date === date);
+    assert.deepEqual(at(year.cells, '2026-01-01'),
+        { date: '2026-01-01', count: 3, col: 0, row: 3, level: 2, future: false });
+    assert.deepEqual(at(year.cells, '2026-01-04'),
+        { date: '2026-01-04', count: 87, col: 0, row: 6, level: 4, future: false });
+    assert.deepEqual(at(year.cells, '2026-01-05'),
+        { date: '2026-01-05', count: 44, col: 1, row: 0, level: 3, future: false });
+    assert.deepEqual(at(year.cells, '2026-12-31'),
+        { date: '2026-12-31', count: 1, col: 52, row: 3, level: 1, future: true });
+    // the days still to come this year are not over yet
+    assert.equal(at(year.cells, '2026-12-08').future, false);
+    assert.equal(at(year.cells, '2026-12-09').future, true);
+    assert.ok(yearCells(2025, Array(365).fill(0), 1, '2026-12-08').cells.every(cell => !cell.future));
+    // a month's name stands over the first week that starts in it
+    assert.deepEqual(year.months, ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+        .map((name, m) => ({ name, col: [1, 5, 9, 14, 18, 22, 27, 31, 36, 40, 44, 49][m] })));
+    // where weeks start on Sunday
+    const sunday = yearCells(2026, days, 7, null);
+    assert.deepEqual(at(sunday.cells, '2026-01-01'),
+        { date: '2026-01-01', count: 3, col: 0, row: 4, level: 2, future: false });
+    assert.deepEqual(at(sunday.cells, '2026-01-04'),
+        { date: '2026-01-04', count: 87, col: 1, row: 0, level: 4, future: false });
+    assert.equal(sunday.months[1].col, 5); // Sunday 1 February starts a week
+    // a leap year has its 29 February; one that starts on a Sunday needs a 54th week
+    const leap = yearCells(2028, Array(366).fill(0), 1, null);
+    assert.equal(leap.cells.length, 366);
+    assert.deepEqual(at(leap.cells, '2028-02-29'),
+        { date: '2028-02-29', count: 0, col: 9, row: 1, level: 0, future: false });
+    assert.deepEqual(at(leap.cells, '2028-12-31'),
+        { date: '2028-12-31', count: 0, col: 52, row: 6, level: 0, future: false });
+    assert.equal(yearCells(2040, Array(366).fill(0), 1, null).columns, 54);
+});
+
+test('Your year as a picture: one very busy day does not dim the rest of the year', () => {
+    const { yearCells } = render;
+    const days = Array(365).fill(0);
+    for (let i = 0; i < 100; i++) days[i] = (i % 8) + 1;
+    days[150] = 200;
+    const cells = yearCells(2026, days).cells;
+    const level = count => cells.find(cell => cell.count === count).level;
+    // shaded by quarters of the year's days with chats, not by the busiest day alone
+    assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8, 200].map(level), [1, 1, 2, 2, 3, 3, 4, 4, 4]);
+    assert.equal(level(0), 0);
+    // a year of one chat a day is evenly light, as the calendar paints a month of single chats
+    assert.ok(yearCells(2026, Array(365).fill(1)).cells.every(cell => cell.level === 1));
+});
+
+test('Your year as a picture: what it says, without the questions or the workspace names', () => {
+    const { recapPicture } = render;
+    const picture = recapPicture(RECAP);
+    assert.deepEqual(picture, {
+        year: 2026,
+        title: 'My 2026 in AI chats',
+        total: '4,312',
+        unit: 'chats on 211 days',
+        change: '3.6 times as many as in 2025',
+        facts: [
+            { value: '23 days', label: 'in a row', text: 'Longest run: 23 days in a row' },
+            { value: 'October', label: 'busiest month', text: 'Busiest month: October' },
+            { value: '10 PM', label: 'busiest hour', text: 'Busiest hour: 10 PM' },
+        ],
+        tools: [
+            { name: 'Claude Code', count: '2,100', share: 100 },
+            { name: 'Chrome Extension', count: '1,500', share: 71 },
+            { name: 'GitHub Copilot', count: '712', share: 34 },
+        ],
+        topics: ['kafka', 'java', 'spring', 'sql', 'docker'],
+        credit: 'Counted on my PC by PromptBackup',
+    });
+    const words = JSON.stringify(picture);
+    for (const secret of ['billing', 'acme', 'side-project', 'retry', 'Where do I start', 'claude-opus']) {
+        assert.ok(!words.includes(secret), secret);
+    }
+    // the topics stay off the picture when asked
+    assert.deepEqual(recapPicture(RECAP, { topics: false }).topics, []);
+    // four AI tools at most, five topics at most
+    const many = recapPicture({ ...RECAP,
+        tools: ['a', 'b', 'c', 'd', 'e', 'f'].map((name, i) => ({ name, count: 60 - i })),
+        topics: Array.from({ length: 10 }, (_, i) => ({ name: `topic${i}`, count: 10 - i })) });
+    assert.deepEqual(many.tools.map(tool => tool.name), ['A', 'B', 'C', 'D']); // named as the recap names them
+    assert.deepEqual(many.topics, ['topic0', 'topic1', 'topic2', 'topic3', 'topic4']);
+    // a quieter year: no run of days and nothing to compare: the day of the week takes the run's place
+    const quiet = recapPicture({ ...RECAP, total: 1, previousYearTotal: 0, activeDays: 1,
+        longestStreak: { days: 1, from: '2026-05-01', to: '2026-05-01' }, busiestDay: { date: '2026-05-01', count: 1 },
+        months: [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0], weekdays: [0, 0, 0, 0, 1, 0, 0],
+        hours: Array.from({ length: 24 }, (_, h) => (h === 9 ? 1 : 0)), tools: [{ name: 'manual', count: 1 }],
+        topics: [] });
+    assert.equal(quiet.unit, 'chat on 1 day');
+    assert.equal(quiet.change, '');
+    assert.deepEqual(quiet.facts.map(fact => fact.text),
+        ['Busiest month: May', 'Busiest hour: 9 AM', 'Busiest day of the week: Friday']);
+    assert.deepEqual(quiet.tools, [{ name: 'Unnamed tool', count: '1', share: 100 }]);
+    assert.deepEqual(quiet.topics, []);
+});
+
+test('Your year as a picture: the words a screen reader hears and a paste without pictures gets', () => {
+    const { recapPicture, recapPictureText, recapPictureAlt, recapPictureName } = render;
+    const picture = recapPicture(RECAP);
+    assert.equal(recapPictureText(picture), [
+        'My 2026 in AI chats',
+        '4,312 chats on 211 days, 3.6 times as many as in 2025',
+        'Longest run: 23 days in a row',
+        'Busiest month: October',
+        'Busiest hour: 10 PM',
+        'AI tools: Claude Code (2,100), Chrome Extension (1,500), GitHub Copilot (712)',
+        'Topics: kafka, java, spring, sql, docker',
+        'Counted on my PC by PromptBackup',
+    ].join('\n'));
+    assert.equal(recapPictureAlt(picture), 'My 2026 in AI chats, with a square for every day of the year: '
+        + 'the brighter, the more chats. 4,312 chats on 211 days, 3.6 times as many as in 2025. '
+        + 'Longest run: 23 days in a row. Busiest month: October. Busiest hour: 10 PM. '
+        + 'AI tools: Claude Code (2,100), Chrome Extension (1,500), GitHub Copilot (712). '
+        + 'Topics: kafka, java, spring, sql, docker. Counted on my PC by PromptBackup.');
+    // what the picture leaves out, its words leave out too
+    const without = recapPicture(RECAP, { topics: false });
+    assert.ok(!recapPictureText(without).includes('kafka'));
+    assert.ok(!recapPictureAlt(without).includes('Topics'));
+    assert.equal(recapPictureName(2026), 'my-2026-in-ai-chats.png');
+});
+
+test('Your year as a picture: a name too long for its place is cut short, with an ellipsis', () => {
+    const { fitText } = render;
+    const measure = text => text.length * 10;
+    assert.equal(fitText('Claude', 100, measure), 'Claude');
+    assert.equal(fitText('Chrome Extension', 100, measure), 'Chrome Ex…');
+    assert.equal(fitText('Chrome  Extension', 90, measure), 'Chrome…');
+    assert.equal(fitText('Kubernetes', 5, measure), '…');
+});
+
+test('Your year as a picture: wired up: shown before it is saved or copied, topics left out on request', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.match(app, /const picture = button\('Make a picture', 'btn btn-outline', \(\) => openRecapPicture\(\)/);
+    assert.match(app, /\.\.\.\(recap\.total \? \[copy, picture\] : \[\]\)/, 'a year without chats has no picture');
+    const start = app.indexOf('async function openRecapPicture(');
+    assert.ok(start > 0);
+    const open = app.slice(start, app.indexOf('\n}\n', start));
+    assert.match(open, /recapView\.data/, 'the year and the workspace on screen');
+    assert.match(open, /name="recap-topics"/, 'a choice to leave the topics out');
+    assert.match(open, /focus: 'picture'/, 'Back goes to the year, on the button that made the picture');
+    assert.match(app, /async function openRecap\([\s\S]{0,2400}?if \(focus === 'picture'\) picture\.focus\(\);/,
+        'the year puts the keyboard back on Make a picture');
+    assert.match(app, /await document\.fonts\.load\(/, 'the picture waits for the app\'s font');
+    assert.match(app, /new ClipboardItem\(\{ 'image\/png': blob, 'text\/plain': new Blob\(\[text\], /,
+        'a copy carries the picture, and its words for places that take no pictures');
+    assert.match(app, /downloadFile\(recapPictureName\([^)]*\), blob, 'image\/png'\)/);
+    assert.match(app, /\.alt = recapPictureAlt\(/, 'the preview says what the picture shows');
+    assert.match(css, /\.recap-picture-img \{/);
+});
+
 test('Claude Code: the folder to choose, written for this system', () => {
     const { claudeCodeFolder } = render;
     assert.equal(claudeCodeFolder('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/142.0'),

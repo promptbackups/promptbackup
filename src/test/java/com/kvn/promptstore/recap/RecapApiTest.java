@@ -158,6 +158,30 @@ class RecapApiTest extends ApiTestSupport {
     }
 
     @Test
+    void everyDayOfTheYearHasItsChatsFromTheFirstOfJanuaryInLocalTime() {
+        chat("2027-12-31T23:59:59");
+        chat("2028-01-01T00:00");
+        chat("2028-01-01T08:15");
+        chat("2028-02-29T12:00");
+        chat("2028-03-01T00:30");
+        chat("2028-12-31T23:59:59");
+        chat("2029-01-01T00:00");
+
+        MvcTestResult result = ok("year", "2028");
+
+        // a leap year: 366 days, 1 January first, 29 February the 60th day, 1 March the 61st, 31 December the last
+        List<Long> days = longs(result, "$.days");
+        assertThat(days).hasSize(366);
+        assertThat(days.get(0)).isEqualTo(2);
+        assertThat(days.get(59)).isEqualTo(1);
+        assertThat(days.get(60)).isEqualTo(1);
+        assertThat(days.get(365)).isEqualTo(1);
+        assertThat(days.stream().mapToLong(Long::longValue).sum()).isEqualTo(readLong(result, "$.total")).isEqualTo(5);
+        // a year of 365 days ends with its own last day's chat
+        assertThat(longs(ok("year", "2027"), "$.days")).hasSize(365).endsWith(1L);
+    }
+
+    @Test
     void theToolsModelsWorkspacesAndTopicsOfTheYearComeMostUsedFirst() {
         long alpha = chat("alpha", "Alpha question 1", "An answer.", "claude-opus-5-5", "claude-code-mcp",
                 List.of("kafka", "java"), "2026-02-01T10:00");
@@ -330,6 +354,7 @@ class RecapApiTest extends ApiTestSupport {
         assertThat(longs(empty, "$.months")).hasSize(12).containsOnly(0L);
         assertThat(longs(empty, "$.weekdays")).hasSize(7).containsOnly(0L);
         assertThat(longs(empty, "$.hours")).hasSize(24).containsOnly(0L);
+        assertThat(longs(empty, "$.days")).hasSize(366).containsOnly(0L); // 2024 had a 29 February
         assertThat(readLong(empty, "$.activeDays")).isZero();
         assertThat(value(empty, "$.longestStreak")).isNull();
         assertThat(value(empty, "$.busiestDay")).isNull();

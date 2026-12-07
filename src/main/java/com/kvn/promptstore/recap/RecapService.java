@@ -2,6 +2,7 @@ package com.kvn.promptstore.recap;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.Year;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Arrays;
@@ -38,6 +39,7 @@ public class RecapService {
         long[] months = new long[12];
         long[] weekdays = new long[7];
         long[] hours = new long[24];
+        long[] perDay = new long[Year.of(year).length()];
         Map<LocalDate, Long> days = new TreeMap<>();
         List<Instant> times = repository.times(span);
         for (Instant time : times) {
@@ -45,6 +47,7 @@ public class RecapService {
             months[local.getMonthValue() - 1]++;
             weekdays[local.getDayOfWeek().getValue() - 1]++;
             hours[local.getHour()]++;
+            perDay[local.getDayOfYear() - 1]++;
             days.merge(local.toLocalDate(), 1L, Long::sum);
         }
 
@@ -58,9 +61,9 @@ public class RecapService {
                 repository.latestBefore(from, workspaceId).map(at -> at.atZone(zone).getYear()).orElse(null),
                 repository.earliestFrom(to, workspaceId).map(at -> at.atZone(zone).getYear()).orElse(null),
                 days.size(), longestStreak(days), busiestDay(days), list(months), list(weekdays), list(hours),
-                repository.countsBy(span, "p.source", TOOLS), top(models, TOP), models.size(), top(workspaces, TOP),
-                workspaces.size(), repository.topics(span, TOPICS), code, repository.starred(span),
-                repository.highlights(span), repository.first(span).orElse(null),
+                list(perDay), repository.countsBy(span, "p.source", TOOLS), top(models, TOP), models.size(),
+                top(workspaces, TOP), workspaces.size(), repository.topics(span, TOPICS), code,
+                repository.starred(span), repository.highlights(span), repository.first(span).orElse(null),
                 repository.mostAsked(span).orElse(null));
     }
 
