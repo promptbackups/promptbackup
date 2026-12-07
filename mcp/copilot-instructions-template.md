@@ -65,6 +65,11 @@ When the user asks to be reminded of an answer or to come back to it later, call
 day: `on` (yyyy-MM-dd) or `days` from today (1 = tomorrow, 7 = in a week); `remove: true` takes it off. From that day
 on it waits under Reminders in PromptBackup.
 
+When the user asks to tidy up, sort or clean up their chats, find them (`search_prompts`, `list_conversations`) and
+call `suggest_change` once per group: `move` (`ids`, `workspace`), `rename` (one id of the conversation, `name`) or
+`delete` (`ids`), with `why` in one short sentence. It changes nothing: the user applies or dismisses each suggestion
+under Suggestions in PromptBackup.
+
 ## Recall
 
 To recall earlier conversations, use the `search_prompts` / `get_prompt` tools (`mode`: `fulltext` default, `fuzzy`,

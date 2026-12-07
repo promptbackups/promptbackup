@@ -20,6 +20,10 @@ The `prompt-backup` MCP server keeps every chat turn verbatim, per workspace, pl
 - When the user asks to be reminded of an answer or to come back to it later, call `set_reminder` with its id and the
   day: `on` (yyyy-MM-dd) or `days` from today (1 = tomorrow, 7 = in a week); `remove: true` takes it off. From that
   day on it waits under Reminders in PromptBackup.
+- When the user asks to tidy up, sort or clean up their chats, find them (`search_prompts`, `list_conversations`) and
+  call `suggest_change` once per group: `move` (ids, `workspace`), `rename` (one id of the conversation, `name`) or
+  `delete` (ids), with `why` in one short sentence. It changes nothing: the user applies or dismisses each suggestion
+  under Suggestions in PromptBackup.
 - To recall earlier work use `search_prompts` / `get_prompt` and `search_notes` / `get_note` / `list_notebooks`; pass
   `workspace` to stay within the current project. When the user refers to an earlier conversation ("continue our
   Kafka conversation", "what did we decide yesterday?"), from any AI tool, find it with `list_conversations` and read

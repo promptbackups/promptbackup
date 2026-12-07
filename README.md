@@ -23,6 +23,12 @@ privately ([SECURITY.md](SECURITY.md)).
   open/edit/delete, bulk delete, **Select all** the results of a search, not only the page on screen (tick **Select
   page**, then **Select all 3,412 results**; up to 10,000 at a time; untick the ones to keep): **Delete**, **Move** or
   **Export** them in one go (a delete asks first and keeps the starred chats unless you untick that),
+  **Suggestions** (ask your AI tool to tidy up your chats, e.g. "look through my chats in default and suggest where
+  each belongs": with `suggest_change` it suggests moving chats to a workspace, new or not, naming a conversation, or
+  deleting chats, each with a reason; nothing changes until you decide: **Suggestions** in the sidebar lists them,
+  each with its chats to untick, **Apply** does it as if you had (a delete goes to Recently deleted; starred chats are
+  left out of a delete unless ticked) with Undo, **Dismiss** forgets it; the count updates when you come back to the
+  page),
   **Reminders** (**Remind me** in an open chat, or `L`: tomorrow, in a week, in a month or a day you pick; from that
   day on the chat is due: **Reminders** in the sidebar says how many, and the list there shows the due ones first,
   then the ones coming up; each card shows its day, a click on it changes or removes it, and **Done** takes it off,
@@ -195,14 +201,16 @@ everywhere. Details: [integrations/claude-code](integrations/claude-code/README.
 
 The instruction files tell the agent to call `backup_prompt` after every answer with the prompt and its full answer
 verbatim (identical exchanges are deduplicated per workspace), to save notes only when asked, and to use the search
-tools for recall. Fourteen tools: `backup_prompt`, `search_prompts`, `get_prompt`, `list_workspaces`, `list_notebooks`,
+tools for recall. Fifteen tools: `backup_prompt`, `search_prompts`, `get_prompt`, `list_workspaces`, `list_notebooks`,
 `save_note`, `search_notes`, `get_note`, `promote_prompt_to_note`, `star_prompt`, `set_reminder` (the day the user
 wants to come back to an answer: `on` yyyy-MM-dd or `days` from today, `remove: true` takes it off), `search_code` (code blocks of earlier
 answers, exactly, so an agent can reuse them), `list_conversations` and `get_conversation` (an earlier conversation
 from any AI tool, found by its name or first question and read word for word, oldest question first, in parts of about
 30,000 characters, with the chapters its user named; `from: -5` reads its last five questions, so an agent can pick up
-where it left off) — no delete
-tools (deleting is UI/API only). Every prompt template is also an MCP prompt, which AI tools offer as a slash command
+where it left off) and `suggest_change` (a change to the user's chats for them to approve: move chats to a
+workspace, name a conversation or delete chats, with why; it changes nothing until the user applies it under
+Suggestions) — no tools that move or delete chats (that is the user's to do, in the app or its API). Every prompt
+template is also an MCP prompt, which AI tools offer as a slash command
 (Claude Code: `/mcp__prompt-backup__<name>`, e.g. `/mcp__prompt-backup__security-review src/App.java`); its
 `{{fields}}` are the prompt's arguments, and a field left out keeps its placeholder. `/sse` clients hear when the list
 changes; `/mcp` clients see changes when they next connect.
@@ -274,6 +282,10 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | GET | `/api/highlights` | `q` (words or "phrases" that must all be in the passage or the note, ignoring case; nothing else is special), `workspaceId, page, size` (≤100) → `{items, total, page, size}`: every highlight, newest first, with its chat (`promptId, workspaceId, workspace, promptPreview, promptCreatedAt, model, source, conversationTitle`) |
 | GET | `/api/highlights/gather` | `q, workspaceId` (as the list) → `{items, chats}`: every highlight the list finds, for a note of them (the page's **Save as note**, through `POST /api/notes`): the chat asked first first and, in a chat, the question's before the answer's, each by its place; items as in the list; more than 1,000 → 400 (add words or pick a workspace). In the note, `/?chat=<id>&hl=<highlight id>` opens the app at that chat and passage |
 | PUT / DELETE | `/api/highlights/{id}` | `{note}` changes the note (empty takes it away) / remove → 204 |
+| GET / POST | `/api/suggestions` | `q` (words that must all be in the reason, workspace or name, ignoring case) → `{items, total}`: the suggestions waiting, oldest first, each `{id, action, workspace, workspaceId (null: a new one), title, previousTitle, questions, reason, source, createdAt, count, missing, chats}` (the first 100 chats still there, newest first) / `{action (move, rename or delete), ids (≤1,000 chats; rename: one of the conversation), workspace (move), name (rename, ≤200), why (≤1,000), source}` → `{id, action, chats, workspace, newWorkspace, title, previousTitle, duplicate}`: kept for the user to decide, nothing else changes (the MCP tool `suggest_change` does the same); unknown chats, a move to where they all are, a chat without a conversation to name or more than 200 waiting → 400; the same suggestion again → the one waiting |
+| GET | `/api/suggestions/summary` | → `{count}`: how many wait (the sidebar's count) |
+| POST | `/api/suggestions/{id}/apply` | `{except}` (the chats left out) → `{id, action, move, deleted, title, previousTitle, chatId}`: does it as the app would (a move's result with where each chat came from, the chats moved to Recently deleted, or the conversation's new and previous names), then forgets it; none ticked → 400; gone already → 404 |
+| DELETE / POST | `/api/suggestions/{id}` / `/api/suggestions/dismiss` | dismiss one → 204 (again is fine) / `{ids}` → `{dismissed}`; the chats stay as they are |
 | GET / POST | `/api/saved-searches` | sorted by name / `{name, view (prompts or notes), workspaceId, notebookId, q, mode, scope, sort, model, tags, from, to, starred, contains, source}` → 201; values as in a search, dates `yyyy-MM-dd`, `source` ≤64; name ≤255, unique ignoring case (`409`); at most 200; a notes search keeps its notebook and drops scope, model, starred, contains and source |
 | GET / POST | `/api/templates` | sorted by name / `{name, body}` → 201 `{id, name, command, body, fields: [{id, label}], createdAt, updatedAt}`: a prompt to reuse, kept verbatim; `{{field}}` = 1-40 letters, digits, spaces, `-` or `_` (spellings like `{{Target language}}` and `{{target-language}}` are one field, id `target_language`; `${{ x }}`, `{{{x}}}` and `{{a.b}}` stay text); `command` = the name in lowercase words joined by `-` (the slash command; unique, `409`); name ≤80, text ≤50,000 characters, ≤20 fields, at most 200 templates |
 | GET / PUT / DELETE | `/api/templates/{id}` | one template / `{name, body}` edits / delete → 204 |

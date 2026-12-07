@@ -29,7 +29,9 @@ static UI at http://localhost:18080 (loopback only). Free software under GPL-3.0
   tokens, private keys and passwords in prompts and responses, offline; findings in `secret_finding` (never the value:
   kind, position, hint, masked text around it, SHA-256), "not a secret" in `secret_ignored`; checked when a chat is
   saved or edited and by a background job; blanking out goes through `PromptService.update`; bump `Secrets.VERSION`
-  after changing what the detector finds).
+  after changing what the detector finds), `suggestion` (changes AI tools suggest over MCP `suggest_change`: move
+  chats, name a conversation, delete chats; kept in `suggestion` until the user applies (through `PromptMover`,
+  `PromptService.renameConversation` or `bulkDelete`) or dismisses one; no MCP tool moves or deletes chats itself).
 - Windows installer for other PCs (bundled JRE + PostgreSQL, two services): `installer/` — `installer\build.ps1`
   builds `installer\dist\PromptBackup-Setup-<version>.exe` (needs Inno Setup 6); pinned parts in
   `installer/components.json`. The app service runs through our own host, `installer/service` (C# 5, compiled by

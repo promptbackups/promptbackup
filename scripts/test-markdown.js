@@ -2693,6 +2693,112 @@ test('Highlights into a note: its title, the workspace it goes to, the message, 
         .includes('[Open the chat](http://localhost:18080/?chat=2&hl=12)'), 'an exported note\'s links open this app');
 });
 
+test('Suggestions: what each one asks, in words, and what its button does', () => {
+    const { suggestionTitleHtml, suggestApplyLabel, suggestionsStats } = render;
+    const move = { action: 'move', workspace: 'k8s <ops>', workspaceId: null, count: 14 };
+    assert.equal(suggestionTitleHtml(move),
+        'Move 14 chats to <b>k8s &lt;ops&gt;</b> <span class="suggest-tag">new workspace</span>');
+    assert.equal(suggestionTitleHtml({ ...move, workspaceId: 3, count: 1 }), 'Move 1 chat to <b>k8s &lt;ops&gt;</b>');
+    assert.equal(suggestionTitleHtml({ action: 'delete', count: 6 }), 'Delete 6 chats');
+    assert.equal(suggestionTitleHtml({ action: 'rename', title: 'CSV & Python', count: 1 }),
+        'Name a conversation <b>“CSV &amp; Python”</b>');
+    assert.equal(suggestApplyLabel('move', 3), 'Move 3 chats');
+    assert.equal(suggestApplyLabel('move', 1), 'Move 1 chat');
+    assert.equal(suggestApplyLabel('delete', 2), 'Delete 2 chats');
+    assert.equal(suggestApplyLabel('rename', 1), 'Rename');
+    assert.equal(suggestionsStats(3, ''), '3 suggestions to review');
+    assert.equal(suggestionsStats(1, ''), '1 suggestion to review');
+    assert.equal(suggestionsStats(0, ''), 'No suggestions');
+    assert.equal(suggestionsStats(1, 'kafka'), '1 suggestion for “kafka”');
+});
+
+test('Suggestions: a card lists its chats to untick, leaves starred ones out of a delete, and shows the AI tool\'s words as text', () => {
+    const { suggestionCardHtml } = render;
+    const now = new Date('2026-12-07T10:00:00Z');
+    // 05:00 UTC on Dec 1 is still Nov 30 in Los Angeles: the day is the person's (UTC and India say Dec 1)
+    const chat = (id, prompt, extra) => ({ id, workspaceId: 1, workspace: 'default', prompt, source: 'chatgpt-export',
+        model: 'gpt-5', createdAt: '2026-12-01T05:00:00Z', starred: false, conversationTitle: null, ...extra });
+    const del = { id: 9, action: 'delete', workspace: null, workspaceId: null, title: null, previousTitle: null,
+        questions: null, reason: '<img src=x onerror=alert(1)> Test messages', source: 'claude-code-mcp',
+        createdAt: '2026-12-07T09:55:00Z', count: 7, missing: 1,
+        chats: [chat(1, 'test'), chat(2, 'keep me', { starred: true }), chat(3, 'a\n  second line'), chat(4, 'four'),
+            chat(5, 'five'), chat(6, 'six'), chat(7, 'seven')] };
+    const html = suggestionCardHtml(del, now, 'America/Los_Angeles');
+    assert.ok(!html.includes('<img'), 'the AI tool\'s words are text, never markup');
+    assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt; Test messages'));
+    assert.ok(html.includes('Suggested by Claude Code · 5 minutes ago · 1 of its chats was deleted since'), html);
+    assert.equal((html.match(/class="suggest-pick"/g) ?? []).length, 7, 'one box per chat');
+    assert.ok(html.includes('value="1" checked>'), 'ticked');
+    assert.ok(html.includes('value="2">'), 'a starred chat is left out of a delete unless ticked');
+    assert.ok(html.includes('They go to Recently deleted, where they wait 30 days. Starred chats are left out unless '
+        + 'you tick them.'), 'before pressing it: a delete can be taken back');
+    assert.ok(html.includes('>a second line<'), 'the question on one line');
+    assert.ok(html.includes('default · ChatGPT (imported) · Mon, Nov 30, 2026 · starred'), html);
+    assert.equal((html.match(/<li class="suggest-chat" hidden>/g) ?? []).length, 2, 'five shown, the rest on request');
+    assert.ok(html.includes('aria-expanded="false">Show all 7 chats</button>'));
+    assert.ok(html.includes('data-act="sg-apply">Delete 6 chats</button>'), 'the button counts the ticked ones');
+    assert.ok(html.includes('data-act="sg-dismiss">Dismiss</button>'));
+    assert.ok(html.includes('aria-labelledby="sg-9"') && html.includes('id="sg-9"'));
+
+    const move = { ...del, id: 4, action: 'move', workspace: 'k8s', workspaceId: null, reason: null, source: null,
+        count: 150, missing: 0, chats: Array.from({ length: 100 }, (_, i) => chat(i + 10, `q${i}`)) };
+    const moveHtml = suggestionCardHtml(move, now, 'UTC');
+    assert.ok(moveHtml.includes('Suggested by an AI tool · 5 minutes ago<'), moveHtml.slice(0, 600));
+    assert.ok(!moveHtml.includes('suggest-why'), 'no reason given: no line for it');
+    assert.ok(moveHtml.includes('<p class="suggest-rest">50 more are not listed here: applying takes them too.</p>'));
+    assert.ok(moveHtml.includes('data-act="sg-apply">Move 150 chats</button>'));
+    assert.ok(!moveHtml.includes('left out unless'), 'starred chats move like the others');
+    assert.ok(!moveHtml.includes('Recently deleted'));
+    assert.ok(suggestionCardHtml({ ...del, chats: del.chats.map(c => ({ ...c, starred: false })) }, now, 'UTC')
+        .includes('<p class="suggest-note">They go to Recently deleted, where they wait 30 days.</p>'));
+
+    const rename = { ...del, id: 5, action: 'rename', title: 'CSV parsing', previousTitle: 'New chat', questions: 12,
+        reason: 'Says what it is about.', count: 1, missing: 0, chats: [chat(40, 'How do I parse CSV?')] };
+    const renameHtml = suggestionCardHtml(rename, now, 'UTC');
+    assert.ok(renameHtml.includes('Now “New chat” · 12 questions · in default'), renameHtml);
+    assert.ok(!renameHtml.includes('suggest-pick'), 'a rename names the whole conversation: nothing to untick');
+    assert.ok(renameHtml.includes('data-act="sg-read" data-id="40"'));
+    assert.ok(renameHtml.includes('data-act="sg-apply">Rename</button>'));
+    assert.ok(suggestionCardHtml({ ...rename, previousTitle: null }, now, 'UTC')
+        .includes('Now without a name, starting “How do I parse CSV?” · 12 questions · in default'));
+
+    const gone = suggestionCardHtml({ ...del, count: 0, missing: 7, chats: [] }, now, 'UTC');
+    assert.ok(gone.includes('Its chats were deleted since: there is nothing left to do.'), gone);
+    assert.ok(!gone.includes('sg-apply'), 'only Dismiss is left');
+    assert.ok(!gone.includes('of its chats'), 'all gone: said once, under the reason');
+    // drawn again (back from another window, after another card was applied): the boxes stay as its user left them
+    const kept = suggestionCardHtml(del, now, 'UTC', new Set([1]));
+    assert.ok(kept.includes('value="1">') && kept.includes('value="2" checked>'), 'a starred chat ticked by hand stays');
+    assert.ok(kept.includes('data-act="sg-apply">Delete 6 chats</button>'));
+    const few = suggestionCardHtml({ ...del, count: 3, missing: 0, chats: del.chats.slice(0, 3) }, now, 'UTC');
+    assert.ok(!few.includes('sg-more') && !few.includes(' hidden>'), 'three chats: all shown, nothing to open');
+});
+
+test('Suggestions: the empty list says how to ask an AI tool for them', () => {
+    const { suggestionsEmptyHtml } = render;
+    const none = suggestionsEmptyHtml('');
+    assert.match(none, /<h3>No suggestions<\/h3>/);
+    assert.match(none, /Nothing changes until you apply/);
+    assert.match(none, /data-copy="[^"]+"/, 'the example to ask, ready to copy');
+    assert.match(suggestionsEmptyHtml('k8s <x>'), /No suggestions match “k8s &lt;x&gt;”/);
+});
+
+test('Suggestions: a place in the sidebar and in Quick actions while some wait, and their look', () => {
+    assert.deepEqual(render.sidebarTarget({ view: 'prompts', starred: true }, { view: 'suggestions', ws: '' }),
+        { view: 'suggestions', workspaceId: null, notebookId: null, starred: false });
+    const screen = { view: 'prompts', starred: false, filtersOn: false, year: 2026, today: '2026-12-07', chats: 3,
+        secrets: 0, trash: 0, workspaces: [], savedSearches: [], templates: [], sources: [], models: [], tags: [],
+        windowTitle: '', windowActions: [], remindersDue: 0, suggestions: 3 };
+    const entry = render.finderEntries(screen).find(e => e.label === 'Suggestions');
+    assert.deepEqual(entry.action, { go: { view: 'suggestions', ws: '' } });
+    assert.equal(entry.hint, '3 to review');
+    assert.ok(!render.finderEntries({ ...screen, suggestions: 0 }).some(e => e.label === 'Suggestions'));
+    assert.ok(render.ICONS.idea.includes('aria-hidden="true"'));
+    assert.match(STYLES, /\.suggest-card\s*\{[^}]*border/);
+    assert.match(STYLES, /\.suggest-chat\s*\{[^}]*display:\s*flex/);
+    assert.match(STYLES, /\.suggest-why\s*\{/);
+});
+
 test('Highlights into a note: a button over the list, named for what it does', () => {
     const html = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
     assert.match(html, /<button[^>]*id="gather-highlights"[^>]*>Save as note<\/button>/);

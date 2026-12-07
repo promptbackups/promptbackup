@@ -231,6 +231,11 @@ const ICONS = {
     bell: '<svg class="icon bell-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
         + '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 21.5h4" fill="none" stroke="currentColor" '
         + 'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    // a suggestion from an AI tool: a light bulb
+    idea: '<svg class="icon idea-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<path d="M9.5 18h5M10.5 21.5h3M12 2.5a6.5 6.5 0 0 0-3.8 11.8c.5.4.8 1 .8 1.6v.6h6v-.6c0-.6.3-1.2.8-1.6A6.5 '
+        + '6.5 0 0 0 12 2.5z" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" '
+        + 'stroke-linejoin="round"/></svg>',
 };
 
 /** How the code library names languages (the server keeps one lower-case id per language). */
@@ -458,6 +463,11 @@ const api = {
     forgetReminder: id => request('DELETE', `/api/prompts/${id}/reminder`),
     reminders: params => request('GET', `/api/prompts/reminders?${query(params)}`),
     reminderSummary: today => request('GET', `/api/prompts/reminders/summary?${query({ today })}`),
+    suggestions: params => request('GET', `/api/suggestions?${query(params)}`),
+    suggestionSummary: () => request('GET', '/api/suggestions/summary'),
+    applySuggestion: (id, except) => request('POST', `/api/suggestions/${id}/apply`, { except }),
+    dismissSuggestion: id => request('DELETE', `/api/suggestions/${id}`),
+    dismissSuggestions: ids => request('POST', '/api/suggestions/dismiss', { ids }),
 
     searchCode: params => request('GET', `/api/code?${query(params)}`),
     getCode: id => request('GET', `/api/code/${id}`),
@@ -791,6 +801,7 @@ const PLACEHOLDER = {
     trash: 'Search recently deleted chats…  e.g.  retry   "dead letter"',
     conversations: 'Find a conversation by its name or first question…  e.g.  kafka retry',
     reminders: 'Find a reminder by its words…  e.g.  certificate',
+    suggestions: 'Find a suggestion by its words or workspace…  e.g.  kubernetes',
 };
 /** The orders of the conversations list, the first being the one it starts in. */
 const CONVERSATION_ORDERS = ['recent', 'started', 'questions', 'name'];
@@ -800,7 +811,7 @@ const CODE_PREVIEW_LINES = 14;
 const state = {
     view: 'prompts',        // 'prompts' | 'notes' | 'code' (the code blocks of the answers) | 'highlights' | 'trash'
                             // | 'conversations' (every conversation and session once) | 'reminders' (chats to
-                            // come back to)
+                            // come back to) | 'suggestions' (changes AI tools suggested, to apply or dismiss)
     order: 'recent',        // conversations view: one of CONVERSATION_ORDERS
     language: '',           // code view: one language, '' for any
     workspaceId: null,      // selected workspace id or null for all
@@ -818,6 +829,7 @@ const state = {
     secrets: null,          // sidebar "Keys and passwords": { count, answers, pending } or null before the first look
     trash: null,            // sidebar "Recently deleted": { count, keepDays } or null before the first look
     reminders: null,        // sidebar "Reminders": { count, due } or null before the first look
+    suggestions: null,      // sidebar "Suggestions": { count } or null before the first look
     facets: { models: [], tags: [] },
     result: null,
     shown: null,            // the search on screen: { key, params } (its page aside)
@@ -942,7 +954,8 @@ function changed(original, edited) {
 
 function readUrl() {
     const p = new URLSearchParams(location.search);
-    state.view = ['notes', 'code', 'highlights', 'trash', 'conversations', 'reminders'].includes(p.get('view'))
+    state.view = ['notes', 'code', 'highlights', 'trash', 'conversations', 'reminders', 'suggestions']
+        .includes(p.get('view'))
         ? p.get('view')
         : 'prompts';
     state.order = state.view === 'conversations' && CONVERSATION_ORDERS.includes(p.get('order')) ? p.get('order')
@@ -968,7 +981,7 @@ function writeUrl() {
     const p = new URLSearchParams();
     const code = state.view === 'code'; // searches inside code: no mode, field, sort, model or tags
     // words of the highlights and their notes, of the deleted chats or of the conversations' names: no filters at all
-    const marked = ['highlights', 'trash', 'conversations', 'reminders'].includes(state.view);
+    const marked = ['highlights', 'trash', 'conversations', 'reminders', 'suggestions'].includes(state.view);
     const plain = code || marked;
     if (state.view !== 'prompts') p.set('view', state.view);
     if (state.view === 'conversations' && state.order !== CONVERSATION_ORDERS[0]) p.set('order', state.order);
@@ -1004,7 +1017,7 @@ function syncControls() {
     const notes = state.view === 'notes';
     const code = state.view === 'code';
     // the conversations list, like the highlights and the bin: words only, no filters, nothing to select
-    const marked = ['highlights', 'trash', 'conversations', 'reminders'].includes(state.view);
+    const marked = ['highlights', 'trash', 'conversations', 'reminders', 'suggestions'].includes(state.view);
     // note mode hides the prompt-only controls (field, sort, model); the code view searches inside code, by language;
     // the highlights view finds words in the highlights and their notes, with no filters
     el.mode.hidden = code || marked;
@@ -1027,9 +1040,10 @@ function syncControls() {
 
 async function refreshWorkspaces() {
     // the keys-and-passwords and recently-deleted counts are extra: if one can't be read, the sidebar shows without it
-    [state.workspaces, state.savedSearches, state.secrets, state.trash, state.reminders] = await Promise.all([
-        api.workspaces(), api.savedSearches(), api.secretSummary().catch(() => state.secrets),
-        api.trashSummary().catch(() => state.trash), api.reminderSummary(localDay()).catch(() => state.reminders)]);
+    [state.workspaces, state.savedSearches, state.secrets, state.trash, state.reminders, state.suggestions] =
+        await Promise.all([api.workspaces(), api.savedSearches(), api.secretSummary().catch(() => state.secrets),
+            api.trashSummary().catch(() => state.trash), api.reminderSummary(localDay()).catch(() => state.reminders),
+            api.suggestionSummary().catch(() => state.suggestions)]);
     if (state.workspaceId && !state.workspaces.some(w => w.id === state.workspaceId)) {
         state.workspaceId = null;
     }
@@ -1043,7 +1057,7 @@ async function refreshWorkspaces() {
 
 async function refreshFacets() {
     // no facets; code languages come with a search
-    if (['code', 'highlights', 'trash', 'conversations', 'reminders'].includes(state.view)) return;
+    if (['code', 'highlights', 'trash', 'conversations', 'reminders', 'suggestions'].includes(state.view)) return;
     const facets = state.view === 'notes' ? await api.noteFacets(state.workspaceId)
         : await api.promptFacets(state.workspaceId);
     state.facets = facets;
@@ -1069,6 +1083,8 @@ async function runSearch({ keepSelection = false } = {}) {
         params = { q: state.q, workspaceId: state.workspaceId, sort: state.order, page: state.page, size: PAGE_SIZE };
     } else if (state.view === 'reminders') {
         params = { q: state.q, today: localDay() }; // all of them, on one page: people set reminders one at a time
+    } else if (state.view === 'suggestions') {
+        params = { q: state.q }; // all of them, on one page: a few at a time, each to decide on
     } else if (state.view === 'prompts') {
         params.scope = state.scope;
         params.model = state.model;
@@ -1091,7 +1107,8 @@ async function runSearch({ keepSelection = false } = {}) {
                     : state.view === 'trash' ? await api.trash(params)
                         : state.view === 'conversations' ? await api.conversations(params)
                             : state.view === 'reminders' ? await api.reminders(params)
-                                : await api.searchPrompts(params);
+                                : state.view === 'suggestions' ? await api.suggestions(params)
+                                    : await api.searchPrompts(params);
         if (seq !== state.seq) return;
         if (result.items.length === 0 && result.total > 0 && state.page > 0) {
             state.page = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
@@ -1194,6 +1211,11 @@ function renderSidebar() {
             title: `Chats to come back to: ${remindersStats({ total: state.reminders?.count ?? 0,
                 due: state.reminders?.due ?? 0 })}`,
             active: state.view === 'reminders', data: { view: 'reminders', ws: '' } })] : []),
+        // while some wait (or the list is on screen): changes an AI tool suggested, to apply or dismiss
+        ...(state.suggestions?.count > 0 || state.view === 'suggestions' ? [sideItem({ name: 'Suggestions',
+            count: state.suggestions?.count ?? 0, icon: 'idea',
+            title: 'Changes your AI tool suggested for your chats: apply or dismiss each one',
+            active: state.view === 'suggestions', data: { view: 'suggestions', ws: '' } })] : []),
         sideItem({ name: 'Code', count: totalCode, icon: 'code',
             title: 'Code from the answers of every workspace, ready to copy', active: code && !state.workspaceId,
             data: { view: 'code', ws: '' } }),
@@ -1263,7 +1285,7 @@ function sidebarTarget(current, data) {
     const notebookId = data.notebook ? Number(data.notebook) : null;
     let starred = current.starred;
     if (view === 'prompts' && data.starred === '1') starred = true;
-    else if (['prompts', 'code', 'highlights', 'trash', 'conversations', 'reminders'].includes(view)
+    else if (['prompts', 'code', 'highlights', 'trash', 'conversations', 'reminders', 'suggestions'].includes(view)
         && workspaceId === null) {
         starred = false;
     }
@@ -2301,7 +2323,9 @@ function jumpCalendar(day) {
 
 function hasFilters() {
     if (state.view === 'code') return Boolean(state.q || state.language || state.from || state.to || state.starred);
-    if (['highlights', 'trash', 'conversations', 'reminders'].includes(state.view)) return Boolean(state.q);
+    if (['highlights', 'trash', 'conversations', 'reminders', 'suggestions'].includes(state.view)) {
+        return Boolean(state.q);
+    }
     return state.q || state.model || state.tags.length || state.from || state.to
         || (state.view === 'prompts' && (state.starred || state.contains.length || state.source));
 }
@@ -2313,6 +2337,7 @@ function renderResults() {
     if (state.view === 'trash') return renderTrash();
     if (state.view === 'conversations') return renderConversations();
     if (state.view === 'reminders') return renderReminders();
+    if (state.view === 'suggestions') return renderSuggestions();
     const { items, total, tookMs } = state.result;
     const noun = state.view === 'prompts' && state.starred ? 'starred answer' : 'result';
     const summary = [plural(total, noun) + (state.q ? ` for “${state.q}”` : ''), `${tookMs} ms`];
@@ -2665,6 +2690,7 @@ function revealCode(box, item) {
 function onResultsClick(event) {
     const suggest = event.target.closest('[data-suggest]')?.dataset.suggest;
     if (suggest) return onSuggestion(suggest);
+    if (state.view === 'suggestions') return onSuggestionCardClick(event);
     const card = event.target.closest('.card');
     if (!card) return;
     if (state.view === 'code') return onCodeClick(event, card);
@@ -3584,6 +3610,281 @@ async function doneReminder(id, card) {
     const index = [...el.results.querySelectorAll('.card')].indexOf(card);
     const previous = state.result?.items.find(i => i.id === id)?.remindOn ?? null;
     if (await setReminder(id, null, previous)) focusCard(index, 'button[data-act="remind-done"]');
+}
+
+// ---------------------------------------------------------------- suggestions from AI tools: they suggest, you decide
+
+/** The chats of a suggestion listed before "Show all". */
+const SUGGEST_SHOWN = 5;
+/** Suggestion id -> the chats its user unticked, so a list drawn again keeps them out. */
+const suggestUnticked = new Map();
+/** What to ask an AI tool to get suggestions (the empty list offers it to copy). */
+const SUGGEST_EXAMPLE = 'Look through my PromptBackup chats in the default workspace and suggest where each one '
+    + 'belongs, names for unnamed conversations, and chats I no longer need.';
+
+/** "just now", "5 minutes ago", "yesterday", "4 days ago": how long ago, from milliseconds. */
+function agoText(since) {
+    const minute = 60_000;
+    const hour = 60 * minute;
+    const day = 24 * hour;
+    return since < minute ? 'just now'
+        : since < hour ? `${plural(Math.floor(since / minute), 'minute')} ago`
+            : since < day ? `${plural(Math.floor(since / hour), 'hour')} ago`
+                : since < 2 * day ? 'yesterday' : `${plural(Math.floor(since / day), 'day')} ago`;
+}
+
+/** Text on one line: its white space as single spaces. */
+function oneLine(text) {
+    return String(text ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/** What a suggestion asks, as its heading: "Move 14 chats to k8s", "Delete 6 chats", "Name a conversation “…”". */
+function suggestionTitleHtml(s) {
+    if (s.action === 'rename') return `Name a conversation <b>“${escapeHtml(s.title)}”</b>`;
+    if (s.action === 'delete') return `Delete ${plural(s.count, 'chat')}`;
+    return `Move ${plural(s.count, 'chat')} to <b>${escapeHtml(s.workspace)}</b>${s.workspaceId == null
+        ? ' <span class="suggest-tag">new workspace</span>' : ''}`;
+}
+
+/** The button that applies a suggestion, with how many chats are ticked. */
+function suggestApplyLabel(action, ticked) {
+    if (action === 'rename') return 'Rename';
+    return `${action === 'delete' ? 'Delete' : 'Move'} ${plural(ticked, 'chat')}`;
+}
+
+/** "3 suggestions to review"; with words looked for: "1 suggestion for “kafka”". */
+function suggestionsStats(total, q = '') {
+    if (q) return `${plural(total, 'suggestion')} for “${q}”`;
+    return total ? `${plural(total, 'suggestion')} to review` : 'No suggestions';
+}
+
+/** "Suggested by Claude Code · 5 minutes ago · 1 of its chats was deleted since". */
+function suggestionMeta(s, now = new Date()) {
+    const parts = [`Suggested by ${s.source ? toolName(s.source) : 'an AI tool'}`, agoText(now - new Date(s.createdAt))];
+    if (s.missing > 0 && s.count > 0) {
+        parts.push(`${s.missing} of its chats ${s.missing === 1 ? 'was' : 'were'} deleted since`);
+    }
+    return parts.join(' · ');
+}
+
+/** One chat of a suggestion: a box to untick it, its question on one line, where it is now, and Open. */
+function suggestionChatHtml(c, { checked, hidden, timeZone }) {
+    const where = [c.workspace, c.source ? toolName(c.source) : '', noteDay(c.createdAt, timeZone),
+        c.starred ? 'starred' : ''].filter(Boolean).join(' · ');
+    return `<li class="suggest-chat"${hidden ? ' hidden' : ''}><label class="suggest-label"><input type="checkbox"
+        class="suggest-pick" value="${c.id}"${checked ? ' checked' : ''}> <span class="suggest-q">${
+        escapeHtml(oneLine(c.prompt) || 'Untitled question')}</span></label>
+        <span class="suggest-where">${escapeHtml(where)}</span>
+        <button type="button" class="link-btn" data-act="sg-open" data-id="${c.id}" aria-label="Open chat #${c.id}"
+        >Open</button></li>`;
+}
+
+/**
+ * A suggestion as a card: what it asks, why (the AI tool's words, shown as text), who suggested it and when, its
+ * chats with a box each (a delete leaves starred chats out unless ticked), and Apply / Dismiss. A rename shows the
+ * conversation's name now instead; a suggestion whose chats are all gone only offers Dismiss. {@code unticked}: the
+ * chats its user left out so far, when the card is drawn again.
+ */
+function suggestionCardHtml(s, now = new Date(), timeZone = undefined, unticked = null) {
+    const titleId = `sg-${s.id}`;
+    const why = s.reason ? `<p class="suggest-why"><span class="sr-only">Why: </span>${escapeHtml(s.reason)}</p>` : '';
+    let body;
+    let ticked = s.count;
+    if (s.count === 0) {
+        body = '<p class="suggest-gone">Its chats were deleted since: there is nothing left to do.</p>';
+    } else if (s.action === 'rename') {
+        const chat = s.chats[0];
+        const name = s.previousTitle ? `Now “${escapeHtml(s.previousTitle)}”`
+            : `Now without a name, starting “${escapeHtml(oneLine(chat.prompt))}”`;
+        body = `<p class="suggest-conv">${name} · ${plural(s.questions ?? 1, 'question')} · in ${
+            escapeHtml(chat.workspace)} <button type="button" class="link-btn" data-act="sg-read" data-id="${chat.id}"
+            >Read it</button></p>`;
+    } else {
+        const keepStarred = s.action === 'delete';
+        const starred = keepStarred ? s.chats.filter(c => c.starred).length : 0;
+        const left = c => (unticked ? unticked.has(c.id) : keepStarred && c.starred);
+        ticked = s.count - s.chats.filter(left).length;
+        const items = s.chats.map((c, i) => suggestionChatHtml(c, { checked: !left(c), hidden: i >= SUGGEST_SHOWN,
+            timeZone })).join('');
+        const more = s.chats.length > SUGGEST_SHOWN ? `<button type="button" class="link-btn suggest-more"
+            data-act="sg-more" aria-expanded="false">Show all ${plural(s.chats.length, 'chat')}</button>` : '';
+        const rest = s.count > s.chats.length ? `<p class="suggest-rest">${(s.count - s.chats.length)
+            .toLocaleString('en-US')} more are not listed here: applying takes them too.</p>` : '';
+        const note = keepStarred ? `<p class="suggest-note">They go to Recently deleted, where they wait 30 days.${
+            starred ? ' Starred chats are left out unless you tick them.' : ''}</p>` : '';
+        body = `<fieldset class="suggest-chats"><legend class="sr-only">${keepStarred ? 'Chats to delete'
+            : 'Chats to move'}</legend><ul class="suggest-list">${items}</ul>${more}${rest}</fieldset>${note}`;
+    }
+    const apply = s.count === 0 ? '' : `<button type="button" class="btn btn-primary btn-sm" data-act="sg-apply">${
+        escapeHtml(suggestApplyLabel(s.action, ticked))}</button>`;
+    return `<article class="suggest-card" data-id="${s.id}" aria-labelledby="${titleId}">
+        <h3 class="suggest-title" id="${titleId}">${ICONS.idea}<span>${suggestionTitleHtml(s)}</span></h3>
+        ${why}<p class="suggest-meta">${escapeHtml(suggestionMeta(s, now))}</p>
+        ${body}
+        <div class="suggest-foot">${apply}<button type="button" class="btn btn-outline btn-sm"
+            data-act="sg-dismiss">Dismiss</button></div></article>`;
+}
+
+function suggestionsEmptyHtml(q) {
+    if (q) {
+        return `<div class="empty-state"><h3>No suggestions match “${escapeHtml(q)}”</h3>
+            <p>Every word must be in the suggestion's reason, its workspace or its name, in any case.</p></div>`;
+    }
+    return `<div class="empty-state"><h3>No suggestions</h3>
+        <p>Your AI tool can help you tidy up your chats: sort them into workspaces, name conversations and find the
+        ones you no longer need. Ask it in Claude Code or GitHub Copilot, for example:</p>
+        <blockquote class="suggest-example">${escapeHtml(SUGGEST_EXAMPLE)}</blockquote>
+        <p><button type="button" class="btn btn-outline btn-sm" data-copy="${escapeHtml(SUGGEST_EXAMPLE)}">Copy the
+        example</button></p>
+        <p>Each change it suggests waits here. Nothing changes until you apply it, and you can leave out any chat.</p>
+        </div>`;
+}
+
+/** The suggestions waiting, oldest first, each to apply or dismiss. */
+function renderSuggestions() {
+    const { items, total } = state.result;
+    el.stats.textContent = suggestionsStats(total, state.q);
+    renderSidebar();
+    el.pager.replaceChildren();
+    if (!items.length) {
+        el.results.innerHTML = suggestionsEmptyHtml(state.q);
+        return;
+    }
+    const intro = document.createElement('div');
+    intro.className = 'trash-intro suggest-intro';
+    intro.innerHTML = '<p>Your AI tool suggested these changes. Nothing changes until you apply one, and you can '
+        + 'untick the chats to leave out.</p>';
+    if (items.length > 1) {
+        intro.append(button('Dismiss all', 'btn btn-outline btn-sm', dismissAllSuggestions,
+            { title: 'Dismiss every suggestion listed: your chats stay as they are' }));
+    }
+    el.results.replaceChildren(intro);
+    const now = new Date();
+    el.results.insertAdjacentHTML('beforeend', items.map(s => suggestionCardHtml(s, now, undefined,
+        suggestUnticked.get(s.id) ?? null)).join(''));
+}
+
+function onSuggestionCardClick(event) {
+    const copy = event.target.closest('[data-copy]');
+    if (copy) {
+        return navigator.clipboard.writeText(copy.dataset.copy).then(() => toast('Copied: paste it into your AI tool'),
+            () => toast('Could not copy: select the text and copy it', 'error'));
+    }
+    const card = event.target.closest('.suggest-card');
+    if (!card) return;
+    const item = state.result?.items.find(s => s.id === Number(card.dataset.id));
+    if (event.target.classList.contains('suggest-pick')) return updateSuggestApply(card, item);
+    const act = event.target.closest('[data-act]');
+    if (!act || !item) return;
+    if (act.dataset.act === 'sg-open') return openPrompt(Number(act.dataset.id));
+    if (act.dataset.act === 'sg-read') {
+        return item.questions > 1 ? openReader(Number(act.dataset.id)) : openPrompt(Number(act.dataset.id));
+    }
+    if (act.dataset.act === 'sg-more') {
+        const open = act.getAttribute('aria-expanded') !== 'true';
+        card.querySelectorAll('.suggest-chat').forEach((li, i) => { li.hidden = !open && i >= SUGGEST_SHOWN; });
+        act.setAttribute('aria-expanded', String(open));
+        act.textContent = open ? 'Show fewer' : `Show all ${plural(item.chats.length, 'chat')}`;
+        return;
+    }
+    if (act.dataset.act === 'sg-apply') return applySuggestion(card, item);
+    if (act.dataset.act === 'sg-dismiss') return dismissSuggestion(card);
+}
+
+/** The Apply button counts the chats still ticked, and can't be pressed with none; the choice is remembered. */
+function updateSuggestApply(card, item) {
+    const apply = card.querySelector('[data-act="sg-apply"]');
+    if (!item || !apply) return;
+    const unticked = [...card.querySelectorAll('.suggest-pick:not(:checked)')].map(box => Number(box.value));
+    suggestUnticked.set(item.id, new Set(unticked));
+    const ticked = item.count - unticked.length;
+    apply.textContent = suggestApplyLabel(item.action, ticked);
+    apply.disabled = ticked === 0;
+}
+
+/** After a card left the list, the keyboard goes on to the one in its place (or to the search box). */
+function focusSuggestion(index) {
+    const cards = el.results.querySelectorAll('.suggest-card');
+    const card = cards[Math.min(index, cards.length - 1)];
+    (card?.querySelector('[data-act="sg-apply"]') ?? card?.querySelector('[data-act="sg-dismiss"]') ?? el.q).focus();
+}
+
+/**
+ * Applies a suggestion to its ticked chats, as if its user had made the change here: a move or a delete (to
+ * Recently deleted) or a rename, each with Undo.
+ */
+async function applySuggestion(card, item) {
+    const index = [...el.results.querySelectorAll('.suggest-card')].indexOf(card);
+    const except = [...card.querySelectorAll('.suggest-pick:not(:checked)')].map(box => Number(box.value));
+    let done;
+    try {
+        done = await api.applySuggestion(item.id, except);
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    suggestUnticked.delete(item.id);
+    if (done.action === 'move') {
+        if (done.move.moved.length) undoToast(movedMessage(done.move), () => undoMove(done.move));
+        else toast(movedMessage(done.move));
+    } else if (done.action === 'delete') {
+        if (done.deleted.length) undoToast(deletedMessage(done.deleted.length), () => restoreChats(done.deleted));
+        else toast('Those chats were deleted already');
+    } else {
+        undoToast(renamedMessage(done.title), () => renameBack(done.chatId, done.previousTitle));
+    }
+    await refreshAll();
+    focusSuggestion(index);
+}
+
+/** Undo of a rename: the conversation gets its name back (or none, as before). */
+async function renameBack(chatId, previous) {
+    try {
+        await api.renameConversation(chatId, previous ?? '');
+        toast(previous ? `Named “${previous}” again` : 'Name removed again');
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+    await refreshAll();
+}
+
+async function dismissSuggestion(card) {
+    const index = [...el.results.querySelectorAll('.suggest-card')].indexOf(card);
+    try {
+        await api.dismissSuggestion(Number(card.dataset.id));
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    suggestUnticked.delete(Number(card.dataset.id));
+    toast('Dismissed: the chats stay as they are');
+    await refreshSuggestions({ always: true });
+    focusSuggestion(index);
+}
+
+async function dismissAllSuggestions() {
+    const ids = state.result.items.map(s => s.id);
+    if (!await confirmDialog(`Dismiss all ${ids.length} suggestions${state.q ? ` that match “${state.q}”` : ''}? `
+        + 'Your chats stay as they are.', 'Dismiss all', 'btn btn-primary')) return;
+    try {
+        const { dismissed } = await api.dismissSuggestions(ids);
+        toast(`Dismissed ${plural(dismissed, 'suggestion')}: the chats stay as they are`);
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    ids.forEach(id => suggestUnticked.delete(id));
+    await refreshSuggestions({ always: true });
+    el.q.focus();
+}
+
+/**
+ * Looks again how many suggestions wait (the sidebar's count); when it changed, and the list is on screen, lists them
+ * again (the chats unticked stay unticked). {@code always}: list them again anyway, after a dismiss.
+ */
+async function refreshSuggestions({ always = false } = {}) {
+    const before = state.suggestions?.count;
+    state.suggestions = await api.suggestionSummary().catch(() => state.suggestions);
+    if (state.suggestions?.count === before && !always) return;
+    if (state.view === 'suggestions') await runSearch();
+    else renderSidebar();
 }
 
 // ---------------------------------------------------------------- stars
@@ -6130,16 +6431,10 @@ async function openCompare({ ids, anchor = null, choices = [], back = null }) {
 
 /** "Deleted 3 hours ago · 30 days left · starred · 2 highlights": when, how long it stays, and what comes back with it. */
 function deletedLine(item, now = new Date()) {
-    const minute = 60_000;
-    const hour = 60 * minute;
-    const day = 24 * hour;
-    const since = now - new Date(item.deletedAt);
-    const ago = since < minute ? 'just now'
-        : since < hour ? `${plural(Math.floor(since / minute), 'minute')} ago`
-            : since < day ? `${plural(Math.floor(since / hour), 'hour')} ago`
-                : since < 2 * day ? 'yesterday' : `${plural(Math.floor(since / day), 'day')} ago`;
+    const day = 24 * 60 * 60_000;
     const left = new Date(item.keepUntil) - now;
-    const parts = [`Deleted ${ago}`, left < day ? 'less than a day left' : `${plural(Math.round(left / day), 'day')} left`];
+    const parts = [`Deleted ${agoText(now - new Date(item.deletedAt))}`,
+        left < day ? 'less than a day left' : `${plural(Math.round(left / day), 'day')} left`];
     if (item.starred) parts.push('starred');
     if (item.highlightCount) parts.push(plural(item.highlightCount, 'highlight'));
     return parts.join(' · ');
@@ -7981,6 +8276,11 @@ function finderEntries(s) {
     add('Go to', 'Reminders', { go: { view: 'reminders', ws: '' } }, {
         words: 'remind reminder later come back follow up snooze due', hint: s.remindersDue ? `${s.remindersDue} due` : '',
         icon: 'bell' });
+    if (s.suggestions > 0) {
+        add('Go to', 'Suggestions', { go: { view: 'suggestions', ws: '' } }, {
+            words: 'suggested changes ai tidy up organise organize sort clean up review approve',
+            hint: `${s.suggestions} to review`, icon: 'idea' });
+    }
     add('Go to', 'Code', { go: { view: 'code', ws: '' } }, { words: 'code library snippets blocks',
         icon: 'code' });
     add('Go to', 'Highlights', { go: { view: 'highlights', ws: '' } }, { words: 'marks marked passages',
@@ -8101,6 +8401,7 @@ function finderSnapshot() {
             || state.contains.length || state.language),
         chats: state.workspaces.reduce((n, w) => n + w.promptCount, 0),
         secrets: state.secrets?.count ?? 0, trash: state.trash?.count ?? 0, remindersDue: state.reminders?.due ?? 0,
+        suggestions: state.suggestions?.count ?? 0,
         workspaces: state.workspaces, savedSearches: state.savedSearches, templates: state.templates,
         sources: state.facets.sources ?? [], models: state.facets.models ?? [], tags: state.facets.tags ?? [],
         windowTitle: el.modal.open ? el.modalTitle.textContent : '',
@@ -8735,6 +9036,8 @@ if (typeof document !== 'undefined') {
     refreshAll();
     loadTemplates();
     if (linked) openPrompt(linked.id, { highlightId: linked.highlightId });
+    // back from the AI tool (a terminal, an editor): the suggestions it made meanwhile show at once
+    window.addEventListener('focus', () => { if (state.suggestions) refreshSuggestions(); });
 }
 
 // Pure helpers for scripts/test-markdown.js (the browser ignores these exports).
@@ -8749,7 +9052,9 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     restoredMessage, savedSearchState,
     searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,
     sidebarTarget, snippetHtml, templateFields, threadNav, toggleContains, tokenEstimate, toolChoices, toolName,
-    trashStats,
+    trashStats, ICONS,
+    agoText, suggestApplyLabel, suggestionCardHtml, suggestionMeta, suggestionsEmptyHtml, suggestionsStats,
+    suggestionTitleHtml,
     deleteAllPlan, inChunks, mergeResults, selectAllLine, selectionKey,
     barShare, daysSoFar, hourText, recapChange, recapPeak, recapSearch, recapSummary, recapYear,
     datePick, finderEntries, finderLabelHtml, finderMatch, finderOptionHtml, finderResults, keyCaps, shortcutsHtml,

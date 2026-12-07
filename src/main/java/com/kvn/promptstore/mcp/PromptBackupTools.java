@@ -6,6 +6,7 @@ import java.util.Optional;
 import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.ai.mcp.annotation.McpToolParam;
 import org.springframework.stereotype.Component;
+import org.springframework.core.env.Environment;
 import tools.jackson.databind.json.JsonMapper;
 import com.kvn.promptstore.code.CodePage;
 import com.kvn.promptstore.code.CodeQuery;
@@ -27,11 +28,15 @@ import com.kvn.promptstore.search.SearchCriteria;
 import com.kvn.promptstore.search.SearchMode;
 import com.kvn.promptstore.search.SearchScope;
 import com.kvn.promptstore.search.SortOrder;
+import com.kvn.promptstore.suggestion.SuggestionRequest;
+import com.kvn.promptstore.suggestion.SuggestionService;
+import com.kvn.promptstore.trash.TrashService;
 import com.kvn.promptstore.workspace.Workspace;
 import com.kvn.promptstore.workspace.WorkspaceService;
 
 /**
- * MCP tools served at {@code /mcp} (server "prompt-backup"). Deliberately no delete tools: deletion is UI/API only.
+ * MCP tools served at {@code /mcp} (server "prompt-backup"). Deliberately no tools that delete or move chats: that is
+ * the user's to do, in the app or its API. An AI tool can only suggest it (suggest_change), for the user to apply.
  * Results are compact JSON text so agents can read them cheaply.
  */
 @Component
@@ -46,16 +51,21 @@ public class PromptBackupTools {
     private final NotebookService notebooks;
     private final CodeService code;
     private final ConversationService conversations;
+    private final SuggestionService suggestions;
+    private final Environment environment;
     private final JsonMapper json;
 
     PromptBackupTools(PromptService prompts, NoteService notes, WorkspaceService workspaces, NotebookService notebooks,
-            CodeService code, ConversationService conversations, JsonMapper json) {
+            CodeService code, ConversationService conversations, SuggestionService suggestions, Environment environment,
+            JsonMapper json) {
         this.prompts = prompts;
         this.notes = notes;
         this.workspaces = workspaces;
         this.notebooks = notebooks;
         this.code = code;
         this.conversations = conversations;
+        this.suggestions = suggestions;
+        this.environment = environment;
         this.json = json;
     }
 
@@ -209,6 +219,50 @@ public class PromptBackupTools {
             java.time.LocalDate set = prompts.remind(id, day);
             return "Reminder set: #" + id + " comes back under Reminders in PromptBackup on " + REMIND_DAY.format(set)
                     + ".";
+        });
+    }
+
+    @McpTool(name = "suggest_change", title = "Suggest a change to the user's chats",
+            description = """
+                    Suggest a change to the user's saved chats, for them to approve: move chats to a workspace \
+                    (action move: ids and workspace, an existing name or a new one), name a conversation (action \
+                    rename: the id of any chat of it and name) or delete chats (action delete: ids). It changes \
+                    nothing: the suggestion waits under Suggestions in PromptBackup until the user applies it (they \
+                    can leave chats out) or dismisses it. Give why in one short sentence the user reads first. Use it \
+                    when the user asks to tidy up, sort, organise or clean up their chats: find them with \
+                    search_prompts or list_conversations, then make one suggestion per group of chats.""",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = false, destructiveHint = false, idempotentHint = true,
+                    openWorldHint = false))
+    public String suggestChange(
+            @McpToolParam(description = "move, rename or delete") String action,
+            @McpToolParam(description = "Ids of the chats (from search_prompts or list_conversations); for rename, "
+                    + "one id of the conversation") List<Long> ids,
+            @McpToolParam(required = false, description = "For move: the workspace to move them to; a new name makes "
+                    + "a new workspace") String workspace,
+            @McpToolParam(required = false, description = "For rename: the conversation's new name") String name,
+            @McpToolParam(required = false, description = "Why, in one short sentence the user reads before deciding")
+            String why,
+            @McpToolParam(required = false, description = "Client id, e.g. claude-code-mcp or copilot-mcp") String source) {
+        return ToolErrors.plain("suggestChange", () -> {
+            SuggestionService.Created made = suggestions.suggest(new SuggestionRequest(action, ids, workspace, name,
+                    why, source));
+            String where = "under Suggestions in PromptBackup (http://localhost:"
+                    + environment.getProperty("local.server.port", environment.getProperty("server.port", "18080"))
+                    + "/?view=suggestions)";
+            if (made.duplicate()) {
+                return "Already suggested as #" + made.id() + ": it is waiting for the user " + where + ".";
+            }
+            String chats = made.chats() + (made.chats() == 1 ? " chat" : " chats");
+            String what = switch (made.action()) {
+                case "move" -> "move " + chats + " to “" + made.workspace() + "”"
+                        + (made.newWorkspace() ? " (a new workspace)" : "");
+                case "rename" -> "name the conversation “" + made.title() + "”"
+                        + (made.previousTitle() == null ? "" : " (now “" + made.previousTitle() + "”)");
+                default -> "delete " + chats + " (they would wait " + TrashService.KEEP_DAYS
+                        + " days in Recently deleted)";
+            };
+            return "Suggested #" + made.id() + ": " + what + ". Nothing has changed: the user applies or dismisses it "
+                    + where + ".";
         });
     }
 

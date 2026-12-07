@@ -42,7 +42,8 @@ public abstract class ApiTestSupport {
 
     @BeforeEach
     void cleanDatabase() {
-        jdbc.sql("TRUNCATE workspace, attachment, prompt_template, secret_ignored RESTART IDENTITY CASCADE").update();
+        jdbc.sql("TRUNCATE workspace, attachment, prompt_template, secret_ignored, suggestion RESTART IDENTITY CASCADE")
+                .update();
     }
 
     protected MvcTestResult postJson(String uri, Object body) {

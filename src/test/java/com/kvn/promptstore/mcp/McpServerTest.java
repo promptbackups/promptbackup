@@ -54,11 +54,53 @@ class McpServerTest extends ApiTestSupport {
     }
 
     @Test
-    void listsAllFourteenTools() {
+    void listsAllFifteenTools() {
         List<String> names = client.listTools().tools().stream().map(McpSchema.Tool::name).toList();
         assertThat(names).containsExactlyInAnyOrder("backup_prompt", "search_prompts", "get_prompt", "list_workspaces",
                 "list_notebooks", "save_note", "search_notes", "get_note", "promote_prompt_to_note", "star_prompt",
-                "set_reminder", "search_code", "list_conversations", "get_conversation");
+                "set_reminder", "search_code", "list_conversations", "get_conversation", "suggest_change");
+    }
+
+    @Test
+    void noToolDeletesOrMovesChatsAnAiToolCanOnlySuggestThat() {
+        assertThat(client.listTools().tools()).allSatisfy(tool -> assertThat(tool.name())
+                .doesNotContain("delete").doesNotContain("move").doesNotContain("remove"));
+        McpSchema.Tool suggest = client.listTools().tools().stream().filter(t -> t.name().equals("suggest_change"))
+                .findFirst().orElseThrow();
+        assertThat(suggest.annotations().destructiveHint()).isFalse();
+        assertThat(suggest.description()).contains("changes nothing", "Suggestions", "move", "rename", "delete");
+    }
+
+    @Test
+    void suggestChangeLeavesTheChatsAsTheyAreAndTellsWhereTheUserDecides() {
+        long first = chat("default", "How do I roll out a Deployment?", "Use kubectl rollout.", "chatgpt-export",
+                null, null, "2026-12-01T10:00:00Z");
+        long second = chat("default", "What is a Kubernetes Service?", "A stable address.", "chatgpt-export", null,
+                null, "2026-12-02T10:00:00Z");
+        long named = chat("default", "Parse CSV in Python", "Use the csv module.", "chatgpt-export", "c1", "New chat",
+                "2026-12-03T10:00:00Z");
+
+        String moved = call("suggest_change", Map.of("action", "move", "ids", List.of(first, second),
+                "workspace", "k8s", "why", "Both are about Kubernetes.", "source", "claude-code-mcp"));
+        long id = readLong(get("/api/suggestions"), "$.items[0].id");
+        assertThat(moved).contains("Suggested #" + id, "move 2 chats to “k8s”", "a new workspace",
+                "Nothing has changed", "Suggestions", "http://localhost:" + port + "/?view=suggestions");
+        assertThat((String) read(get("/api/prompts/{id}", first), "$.workspace")).isEqualTo("default");
+        assertThat((String) read(get("/api/suggestions"), "$.items[0].reason")).isEqualTo("Both are about Kubernetes.");
+        assertThat((String) read(get("/api/suggestions"), "$.items[0].source")).isEqualTo("claude-code-mcp");
+
+        assertThat(call("suggest_change", Map.of("action", "move", "ids", List.of(second, first), "workspace", "K8S")))
+                .contains("Already suggested as #" + id);
+        assertThat(call("suggest_change", Map.of("action", "rename", "ids", List.of(named), "name", "CSV in Python")))
+                .contains("name the conversation “CSV in Python” (now “New chat”)");
+        assertThat(call("suggest_change", Map.of("action", "delete", "ids", List.of(first))))
+                .contains("delete 1 chat", "Recently deleted");
+        assertThat(readLong(get("/api/suggestions/summary"), "$.count")).isEqualTo(3);
+
+        assertThat(toolError("suggest_change", Map.of("action", "archive", "ids", List.of(first))))
+                .contains("move, rename or delete");
+        assertThat(toolError("suggest_change", Map.of("action", "delete", "ids", List.of(999_999))))
+                .contains("#999999");
     }
 
     @Test
@@ -71,7 +113,8 @@ class McpServerTest extends ApiTestSupport {
     @Test
     void instructionsCoverBackupNotesAndRecall() {
         assertThat(init.instructions()).contains("every", "verbatim", "only when the user explicitly asks", "search_prompts",
-                "list_workspaces", "list_notebooks", "search_code", "list_conversations", "get_conversation");
+                "list_workspaces", "list_notebooks", "search_code", "list_conversations", "get_conversation",
+                "suggest_change");
     }
 
     private String toolError(String tool, Map<String, Object> args) {
