@@ -111,8 +111,28 @@ class PromptController {
         return service.renameConversation(id, request == null ? null : request.title());
     }
 
-    /** The body of a conversation rename. */
+    /** The body of a rename: of a conversation, or of a chapter. */
     record TitleRequest(String title) {
+    }
+
+    /**
+     * Starts a chapter at this question, named {@code title}, or renames the one that starts here: the questions from
+     * here to the next chapter are that chapter's.
+     */
+    @PutMapping("/{id}/chapter")
+    ChapterState nameChapter(@PathVariable long id, @RequestBody(required = false) TitleRequest request) {
+        return new ChapterState(id, service.nameChapter(id, request == null ? null : request.title()));
+    }
+
+    /** Removes the chapter that starts at this question (its questions join the chapter before). */
+    @DeleteMapping("/{id}/chapter")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void removeChapter(@PathVariable long id) {
+        service.removeChapter(id);
+    }
+
+    /** The chapter that starts at a question: its name. */
+    record ChapterState(long id, String chapter) {
     }
 
     /** Earlier answers to similar questions, most alike first ({@code limit} 1..20, default 5). */

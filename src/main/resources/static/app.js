@@ -223,6 +223,10 @@ const ICONS = {
     fold: '<svg class="icon fold-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">'
         + '<path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" '
         + 'stroke-linejoin="round"/></svg>',
+    // a chapter of a conversation: a flag where a new topic starts
+    flag: '<svg class="icon flag-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<path d="M5 21V4h11.5l-2.25 4.25L16.5 12.5H5" fill="none" stroke="currentColor" stroke-width="2.2" '
+        + 'stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
 
 /** How the code library names languages (the server keeps one lower-case id per language). */
@@ -429,6 +433,8 @@ const api = {
     conversationPart: (id, params) => request('GET', `/api/prompts/${id}/conversation?${query(params)}`),
     conversationOutline: id => request('GET', `/api/prompts/${id}/conversation/outline`),
     renameConversation: (id, title) => request('PUT', `/api/prompts/${id}/conversation-title`, { title }),
+    nameChapter: (id, title) => request('PUT', `/api/prompts/${id}/chapter`, { title }),
+    removeChapter: id => request('DELETE', `/api/prompts/${id}/chapter`),
     sameQuestion: id => request('GET', `/api/prompts/${id}/answers`),
     createPrompt: body => request('POST', '/api/prompts', body),
     updatePrompt: (id, body) => request('PUT', `/api/prompts/${id}`, body),
@@ -3740,10 +3746,24 @@ function storeQuestionsOnly(on, storage = globalThis.localStorage) {
 }
 
 /**
+ * The name of the chapter that starts at question {@code n}, over it (a heading, like the days), with Rename and
+ * Remove.
+ */
+function readerChapterHtml(n, name) {
+    return `<div class="read-chapter-row">
+        <h3 class="read-chapter" id="read-c-${n}">${ICONS.flag}<span class="sr-only">Chapter: </span><span
+            class="read-chapter-name">${escapeHtml(name)}</span></h3>
+        <button type="button" class="text-btn" data-chapter-rename="${n}" aria-describedby="read-c-${n}">Rename</button>
+        <button type="button" class="text-btn" data-chapter-remove="${n}" aria-describedby="read-c-${n}">Remove</button>
+    </div>`;
+}
+
+/**
  * One question of a conversation read on one page, with its answer: its number (a heading, to jump between them),
- * time, model and star, and Open chat for everything else; over it the day, shown when a new day starts. The answer
- * folds away under its question ({@code folded}: folded to start with), showing its first line and length; folded,
- * it is still in the page, so the browser's find opens it where the words are.
+ * time, model and star, New chapter, and Open chat for everything else; over it the day, shown when a new day starts,
+ * and the chapter that starts here. The answer folds away under its question ({@code folded}: folded to start with),
+ * showing its first line and length; folded, it is still in the page, so the browser's find opens it where the words
+ * are.
  */
 function readerTurnHtml(turn, timeZone = undefined, { folded = false } = {}) {
     const n = Number(turn.position);
@@ -3752,10 +3772,14 @@ function readerTurnHtml(turn, timeZone = undefined, { folded = false } = {}) {
     const day = readerDayKey(turn.createdAt, timeZone);
     return `<article class="read-turn" data-pos="${n}" data-id="${id}" data-day="${day}" aria-labelledby="read-q-${n}">
         <h3 class="read-day">${escapeHtml(readerDayLabel(turn.createdAt, timeZone))}</h3>
+        ${turn.chapter ? readerChapterHtml(n, turn.chapter) : ''}
         <div class="read-head">
             <h4 class="read-n" id="read-q-${n}" tabindex="-1">Question ${n}</h4>
             <span class="card-meta">${meta(clockTime(turn.createdAt, timeZone), turn.model)}</span>${turn.starredAt
                 ? `<span class="read-star">${ICONS.star}<span class="sr-only">Starred</span></span>` : ''}
+            <button type="button" class="text-btn read-chapter-new" data-chapter-new="${n}" aria-describedby="read-q-${n
+                }" title="Start a chapter here: name the topic that begins with this question"${turn.chapter ? ' hidden'
+                : ''}>New chapter</button>
             <button type="button" class="text-btn read-open" data-read-open="${id}"
                 aria-describedby="read-q-${n}">Open chat</button>
         </div>
@@ -3771,28 +3795,103 @@ function readerTurnHtml(turn, timeZone = undefined, { folded = false } = {}) {
     </article>`;
 }
 
-/** The outline: every question, numbered, under the day it was asked on; {@code current}: the one being read. */
-function readerOutlineHtml(items, current, timeZone = undefined) {
+/** The box to name the chapter that starts at question {@code n} (or to rename it), over the question. */
+function readerChapterFormHtml(n) {
+    return `<form class="read-chapter-form">
+        <input type="text" class="form-field read-chapter-input" name="chapter-name" maxlength="200" autocomplete="off"
+            required aria-label="Name of the chapter that starts at question ${Number(n)}"
+            placeholder="Name of the chapter, e.g. Setting up the database">
+        <button type="submit" class="btn btn-primary btn-sm">Save</button>
+        <button type="button" class="btn btn-outline btn-sm" data-chapter-cancel>Cancel</button>
+    </form>`;
+}
+
+/** What is said once a chapter is named ("Chapter “Physics” starts at question 2"), or removed. */
+function chapterMessage(name, n, what = 'starts') {
+    return what === 'removed' ? `Chapter “${name}” removed` : `Chapter “${name}” starts at question ${n}`;
+}
+
+/**
+ * Where an outline line's own headings begin: a question's day and chapter lines just over it, so they come into view
+ * with it; a chapter line (Chapters only) is its own.
+ */
+function outlineHead(line) {
+    let head = line;
+    if (!head || head.classList.contains('read-toc-chapter')) return head;
+    while (head.previousElementSibling?.matches('.read-toc-day, .read-toc-chapter')) head = head.previousElementSibling;
+    return head;
+}
+
+/** The chapters of a conversation's outline, in order: the question each starts at and its name. */
+function readerChapterStarts(items) {
+    return items.filter(item => item.chapter).map(item => ({ position: Number(item.position), name: item.chapter }));
+}
+
+/** The chapter a question is in: the last that starts at or before it; null before the first ({@code starts} in order). */
+function chapterAt(starts, position) {
+    let found = null;
+    for (const start of starts) {
+        if (start.position > position) break;
+        found = start;
+    }
+    return found;
+}
+
+/** A chapter in the outline: its name and how many questions it has, a button to its first question. */
+function readerTocChapterHtml(name, position, size, current, lead = false) {
+    return `<li class="read-toc-chapter${lead ? ' read-toc-lead' : ''}"><button type="button"
+        class="thread-item read-toc-chapter-btn" data-read-go="${position}"${current ? ' aria-current="true"' : ''}>${
+        ICONS.flag}${lead ? '' : '<span class="sr-only">Chapter: </span>'}<span class="thread-q">${escapeHtml(name)
+        }</span><span class="read-toc-count">${plural(size, 'question')}</span></button></li>`;
+}
+
+/**
+ * The outline: every question, numbered, under the day it was asked on and the chapter it is in; {@code current}: the
+ * one being read. {@code starts}: the conversation's chapters (readerChapterStarts of the whole outline, so a chapter
+ * heads its questions even when its first one is filtered out); {@code total}: how many questions it has in all, for
+ * the size of the last chapter. {@code chaptersOnly}: the chapters alone, the one being read marked, and the
+ * questions before the first chapter as one more line.
+ */
+function readerOutlineHtml(items, current, timeZone = undefined, { starts = [], total = 0, chaptersOnly = false } = {}) {
     const day = readFormat('shortDay', timeZone);
-    const starts = dayStarts(items.map(item => readerDayKey(item.createdAt, timeZone)));
+    const days = dayStarts(items.map(item => readerDayKey(item.createdAt, timeZone)));
+    const here = chapterAt(starts, current);
+    const sizeOf = chapter => {
+        const next = starts[starts.indexOf(chapter) + 1];
+        return (next ? next.position : Math.max(total, chapter.position) + 1) - chapter.position;
+    };
+    let last; // the chapter of the line written before: undefined before the first line, null before the first chapter
     return items.map((item, i) => {
         const n = Number(item.position);
-        const dayLine = starts[i]
+        const chapter = chapterAt(starts, n);
+        let chapterLine = '';
+        if (chapter !== last && chapter) {
+            chapterLine = readerTocChapterHtml(chapter.name, chapter.position, sizeOf(chapter), chaptersOnly && chapter === here);
+        } else if (chapter !== last && chaptersOnly && starts.length) { // the questions before the first chapter
+            chapterLine = readerTocChapterHtml('Before the first chapter', 1, starts[0].position - 1, here === null, true);
+        }
+        last = chapter;
+        if (chaptersOnly) return chapterLine;
+        const dayLine = days[i]
             ? `<li class="read-toc-day">${escapeHtml(day.format(new Date(item.createdAt)))}</li>` : '';
         const starred = item.starredAt ? '<span class="sr-only">, starred</span>' : '';
-        return `${dayLine}<li><button type="button" class="thread-item read-toc-item" data-read-go="${n}"${
+        return `${dayLine}${chapterLine}<li><button type="button" class="thread-item read-toc-item" data-read-go="${n}"${
             item.position === current ? ' aria-current="true"' : ''}><span class="thread-n">${n}</span><span
             class="related-star">${item.starredAt ? ICONS.star : ''}</span><span class="thread-q">${
             escapeHtml(item.prompt)}</span>${starred}</button></li>`;
     }).join('');
 }
 
-/** The questions of the outline that have every word typed, in any case and without accents; all of them for none. */
+/**
+ * The questions of the outline that have every word typed, in their own words or in the name of the chapter they are
+ * in, in any case and without accents; all of them for none.
+ */
 function readerFilter(items, text) {
     const words = finderFold(text).folded.split(/\s+/).filter(Boolean);
     if (!words.length) return items;
+    const starts = readerChapterStarts(items);
     return items.filter(item => {
-        const folded = finderFold(item.prompt).folded;
+        const folded = finderFold(`${item.prompt} ${chapterAt(starts, Number(item.position))?.name ?? ''}`).folded;
         return words.every(word => folded.includes(word));
     });
 }
@@ -3855,8 +3954,13 @@ function readerShellHtml(part, { questionsOnly = false } = {}) {
             <div class="read-cols">
                 <nav class="read-toc" aria-label="Questions of this ${what}">
                     <div class="read-toc-bar">
-                        <button type="button" class="text-btn read-toc-toggle" aria-expanded="true"
-                            aria-controls="read-toc-list">Questions (${part.questions.toLocaleString('en-US')})</button>
+                        <div class="read-toc-line">
+                            <button type="button" class="text-btn read-toc-toggle" aria-expanded="true"
+                                aria-controls="read-toc-list">Questions (${part.questions.toLocaleString('en-US')})</button>
+                            <button type="button" class="btn btn-outline btn-sm read-chapters-only" aria-pressed="false"
+                                aria-controls="read-toc-list" title="List only the chapters of this ${what}"
+                                hidden>Chapters only</button>
+                        </div>
                         <input class="form-field read-filter" type="search" name="read-filter" autocomplete="off"
                             placeholder="Filter the questions" aria-label="Filter the questions" aria-keyshortcuts="/">
                     </div>
@@ -3896,11 +4000,12 @@ async function openReader(id, { last = false } = {}) {
     const questionsOnly = storedQuestionsOnly();
     const root = fragment(readerShellHtml(part, { questionsOnly })).firstElementChild;
     const reader = { from: part.from, to: part.to, next: part.next, total: part.questions, current: 0, busy: false,
-        shownAt: -1, questionsOnly, flipped: new Set() };
+        shownAt: -1, questionsOnly, flipped: new Set(), starts: readerChapterStarts(outline.items),
+        chaptersOnly: false };
     const find = selector => root.querySelector(selector);
-    const [main, turnsBox, list, filter, note, earlier, later, end, status, toggle, foldAll] = ['.read-main',
-        '.read-turns', '.read-toc-list', '.read-filter', '.read-toc-note', '.read-earlier', '.read-later', '.read-end',
-        '.read-status', '.read-toc-toggle', '.read-fold-all'].map(find);
+    const [main, turnsBox, list, filter, note, earlier, later, end, status, toggle, foldAll, chaptersOnly] = [
+        '.read-main', '.read-turns', '.read-toc-list', '.read-filter', '.read-toc-note', '.read-earlier', '.read-later',
+        '.read-end', '.read-status', '.read-toc-toggle', '.read-fold-all', '.read-chapters-only'].map(find);
     const turnAt = pos => turnsBox.querySelector(`.read-turn[data-pos="${Number(pos)}"]`);
     const insert = (loaded, atStart) => {
         const holder = fragment(loaded.items.map(turn => readerTurnHtml(turn, undefined,
@@ -3923,26 +4028,32 @@ async function openReader(id, { last = false } = {}) {
     };
     const renderOutline = () => {
         const shown = readerFilter(outline.items, filter.value);
-        list.innerHTML = readerOutlineHtml(shown, reader.current);
+        list.innerHTML = readerOutlineHtml(shown, reader.current, undefined,
+            { starts: reader.starts, total: outline.total, chaptersOnly: reader.chaptersOnly });
         const words = filter.value.trim();
         note.textContent = words && !shown.length ? 'No question has these words.'
             : !words && outline.total > outline.items.length
                 ? `The first ${plural(outline.items.length, 'question')} are listed.` : '';
         note.hidden = !note.textContent;
+        chaptersOnly.hidden = !reader.starts.length; // offered once the conversation has a chapter
     };
     const revealCurrent = () => { // the question being read stays in view in the outline, nothing else moves
         const item = list.querySelector('[aria-current]');
         if (!item) return;
         const r = item.getBoundingClientRect();
+        const top = outlineHead(item.closest('li')).getBoundingClientRect().top; // with its day and chapter
         const box = list.getBoundingClientRect();
-        if (r.top < box.top) list.scrollTop -= box.top - r.top;
+        if (top < box.top) list.scrollTop -= box.top - top;
         else if (r.bottom > box.bottom) list.scrollTop += r.bottom - box.bottom;
     };
     const setCurrent = pos => {
         if (pos === reader.current) return;
         reader.current = pos;
         list.querySelector('[aria-current]')?.removeAttribute('aria-current');
-        list.querySelector(`[data-read-go="${pos}"]`)?.setAttribute('aria-current', 'true');
+        const chapter = chapterAt(reader.starts, pos); // Chapters only marks the chapter being read
+        list.querySelector(!reader.chaptersOnly ? `.read-toc-item[data-read-go="${pos}"]`
+            : chapter ? `.read-toc-chapter-btn[data-read-go="${chapter.position}"]`
+                : '.read-toc-lead .read-toc-chapter-btn')?.setAttribute('aria-current', 'true');
         revealCurrent();
     };
     const show = (pos, focus = true) => {
@@ -4044,15 +4155,116 @@ async function openReader(id, { last = false } = {}) {
         if (small()) setOutline(false); // on a small window the outline would leave little room to read
         go(Number(item.dataset.readGo));
     });
+    const setChaptersOnly = on => {
+        reader.chaptersOnly = on;
+        chaptersOnly.setAttribute('aria-pressed', String(on));
+        renderOutline();
+        revealCurrent();
+    };
+    chaptersOnly.addEventListener('click', () => setChaptersOnly(!reader.chaptersOnly));
+    /** The question at {@code pos} now starts the chapter {@code name} (null: none), on the page and in the outline. */
+    const chapterChanged = (pos, name) => {
+        const turn = turnAt(pos);
+        if (turn) {
+            turn.querySelector('.read-chapter-row')?.remove();
+            if (name) turn.querySelector('.read-day').insertAdjacentHTML('afterend', readerChapterHtml(pos, name));
+            turn.querySelector('.read-chapter-new').hidden = Boolean(name);
+        }
+        const item = outline.items.find(entry => Number(entry.position) === pos);
+        if (item) item.chapter = name;
+        reader.starts = readerChapterStarts(outline.items);
+        if (!reader.starts.length && reader.chaptersOnly) setChaptersOnly(false);
+        else renderOutline();
+    };
+    let chapterForm = null; // the box naming a chapter, while one is open
+    const closeChapterForm = focusTo => {
+        if (!chapterForm) return;
+        const turn = chapterForm.closest('.read-turn');
+        const row = turn?.querySelector('.read-chapter-row');
+        row?.removeAttribute('hidden');
+        if (turn) turn.querySelector('.read-chapter-new').hidden = Boolean(row); // New chapter only without one
+        chapterForm.remove();
+        chapterForm = null;
+        focusTo?.focus({ preventScroll: true });
+    };
+    /** The box to name the chapter that starts at question {@code pos}, or to rename it, over the question. */
+    const openChapterForm = (pos, opener = null) => {
+        const turn = turnAt(pos);
+        if (!turn) return;
+        closeChapterForm();
+        const row = turn.querySelector('.read-chapter-row');
+        const form = fragment(readerChapterFormHtml(pos)).firstElementChild;
+        const box = form.querySelector('input');
+        box.value = row?.querySelector('.read-chapter-name').textContent ?? '';
+        if (row) row.hidden = true;
+        turn.querySelector('.read-chapter-new').hidden = true; // the box is its New chapter
+        turn.querySelector('.read-day').after(form);
+        chapterForm = form;
+        box.focus();
+        box.select();
+        const back = opener ?? turn.querySelector('.read-n');
+        form.addEventListener('submit', async e => {
+            e.preventDefault();
+            if (!box.value.trim()) { // only spaces: the browser's own check lets them through
+                toast('Give the chapter a name', 'error');
+                return box.focus();
+            }
+            let saved;
+            try {
+                saved = await api.nameChapter(Number(turn.dataset.id), box.value);
+            } catch (err) {
+                toast(err.message, 'error');
+                box.focus();
+                return;
+            }
+            closeChapterForm();
+            chapterChanged(pos, saved.chapter);
+            turn.querySelector('.read-n').focus({ preventScroll: true });
+            toast(chapterMessage(saved.chapter, pos));
+        });
+        form.querySelector('[data-chapter-cancel]').addEventListener('click', () => closeChapterForm(back));
+        box.addEventListener('keydown', e => {
+            if (e.key === 'Escape') {
+                e.preventDefault(); // the chapter stays as it was; the page stays open
+                closeChapterForm(back.isConnected ? back : turn.querySelector('.read-n'));
+            }
+        });
+    };
+    /** Removes the chapter that starts at question {@code pos}; Undo names it again. */
+    const removeChapter = async pos => {
+        const turn = turnAt(pos);
+        const name = turn?.querySelector('.read-chapter-name')?.textContent;
+        if (!name) return;
+        const id = Number(turn.dataset.id);
+        try {
+            await api.removeChapter(id);
+        } catch (e) {
+            return toast(e.message, 'error');
+        }
+        chapterChanged(pos, null);
+        turn.querySelector('.read-chapter-new').focus({ preventScroll: true });
+        undoToast(chapterMessage(name, pos, 'removed'), async () => {
+            try {
+                chapterChanged(pos, (await api.nameChapter(id, name)).chapter);
+                toast(chapterMessage(name, pos));
+            } catch (e) {
+                toast(e.message, 'error');
+            }
+        });
+    };
     turnsBox.addEventListener('click', e => {
         const open = e.target.closest('[data-read-open]');
-        if (open) openPrompt(Number(open.dataset.readOpen), { focusTitle: true });
+        if (open) return openPrompt(Number(open.dataset.readOpen), { focusTitle: true });
+        const name = e.target.closest('[data-chapter-new], [data-chapter-rename]');
+        if (name) return openChapterForm(Number(name.dataset.chapterNew ?? name.dataset.chapterRename), name);
+        const remove = e.target.closest('[data-chapter-remove]');
+        if (remove) removeChapter(Number(remove.dataset.chapterRemove));
     });
     filter.addEventListener('input', renderOutline);
     filter.addEventListener('keydown', e => {
         if (e.key === 'Enter') {
             e.preventDefault();
-            const first = list.querySelector('[data-read-go]');
+            const first = list.querySelector(reader.chaptersOnly ? '[data-read-go]' : '.read-toc-item[data-read-go]');
             if (first) go(Number(first.dataset.readGo));
         } else if (e.key === 'Escape' && filter.value) {
             e.preventDefault(); // clears the words; the next Escape closes
@@ -4083,6 +4295,7 @@ async function openReader(id, { last = false } = {}) {
         trackSoon();
     }, true); // 'toggle' doesn't bubble
     root.addEventListener('reader-step', e => go((reader.current || reader.from) + e.detail));
+    root.addEventListener('reader-chapter', () => openChapterForm(reader.current || reader.from));
     if (small()) setOutline(false); // a small window: the outline waits behind its button
     insert(part, false);
     showEnds();
@@ -7014,6 +7227,15 @@ function bind() {
                 fold.click();
             }
         }
+        // C while a conversation is read on one page: a chapter at the question being read (or its chapter renamed)
+        if (e.key.toLowerCase() === 'c' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
+            && !document.querySelector('dialog[open][role="alertdialog"]')) {
+            const reading = document.querySelector('dialog[open] .reader');
+            if (reading) {
+                e.preventDefault();
+                reading.dispatchEvent(new CustomEvent('reader-chapter'));
+            }
+        }
         // R: the open chat's whole conversation on one page
         if (e.key.toLowerCase() === 'r' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
             && !document.querySelector('dialog[open][role="alertdialog"]')) {
@@ -7153,6 +7375,7 @@ const SHORTCUTS = [
     { where: 'Reading a conversation', keys: [
         { keys: ['N', 'P'], what: 'The next or the previous question' },
         { keys: ['Q'], what: 'Questions only: every answer folded away; again to show the answers' },
+        { keys: ['C'], what: 'Start a chapter at the question you are reading, or rename its chapter' },
         { keys: ['/'], what: 'Filter the questions of the outline' },
     ] },
     { where: 'Comparing two answers', keys: [
@@ -8103,4 +8326,5 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     readerTitle, readerTurnHtml,
     answerPeek, foldAllTitle, readerFolded, readerPeekText, readerShellHtml, READ_QUESTIONS_ONLY, storedQuestionsOnly,
     storeQuestionsOnly,
+    chapterAt, chapterMessage, outlineHead, readerChapterFormHtml, readerChapterHtml, readerChapterStarts,
     nextThemeChoice, themeFor, THEME_KEY };

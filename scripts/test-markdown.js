@@ -2396,4 +2396,146 @@ test('Questions only: an open answer hides its first line, a folded one turns it
     assert.match(STYLES, /\.read-fold > summary::-webkit-details-marker\s*\{[^}]*display:\s*none/);
 });
 
+// ---------------------------------------------------------------- chapters of a conversation
+
+test('Chapters: the question where one starts shows its name above it, to rename or remove; the others offer one', () => {
+    const { readerTurnHtml } = render;
+    const named = readerTurnHtml({ ...READ_TURN, chapter: 'Retries <b>' }, 'UTC').replace(/\s+/g, ' ');
+    assert.ok(named.includes('<div class="read-chapter-row">'), named);
+    assert.ok(named.includes('<h3 class="read-chapter" id="read-c-3">'), named);
+    assert.ok(named.includes('<span class="sr-only">Chapter: </span><span class="read-chapter-name">Retries &lt;b&gt;</span>'),
+        named);
+    assert.ok(!named.includes('<b>'), named);
+    assert.ok(named.includes('flag-icon'), named);
+    assert.ok(/data-chapter-rename="3" aria-describedby="read-c-3">Rename<\/button>/.test(named), named);
+    assert.ok(/data-chapter-remove="3" aria-describedby="read-c-3">Remove<\/button>/.test(named), named);
+    assert.ok(named.indexOf('class="read-day"') < named.indexOf('read-chapter-row'), 'under the day');
+    assert.ok(named.indexOf('read-chapter-row') < named.indexOf('id="read-q-3"'), 'over the question');
+    assert.ok(/class="text-btn read-chapter-new"[^>]*hidden/.test(named), 'no second chapter at the same question');
+    const plain = readerTurnHtml(READ_TURN, 'UTC').replace(/\s+/g, ' ');
+    assert.ok(!plain.includes('read-chapter-row'), plain);
+    const offer = /<button type="button" class="text-btn read-chapter-new"[^>]*>New chapter<\/button>/.exec(plain);
+    assert.ok(offer, plain);
+    assert.ok(offer[0].includes('data-chapter-new="3"') && offer[0].includes('aria-describedby="read-q-3"'), offer[0]);
+    assert.ok(!offer[0].includes('hidden'), offer[0]);
+    assert.ok(plain.indexOf('read-chapter-new') < plain.indexOf('>Open chat<'), 'before Open chat');
+});
+
+const CHAPTERED = [
+    { position: 1, id: 10, createdAt: '2026-12-01T10:00:00Z', prompt: 'How does MRI work?', starredAt: null, chapter: null },
+    { position: 2, id: 11, createdAt: '2026-12-01T10:10:00Z', prompt: 'What is T1?', starredAt: null, chapter: 'Physics' },
+    { position: 3, id: 12, createdAt: '2026-12-01T10:20:00Z', prompt: 'And T2?', starredAt: null, chapter: null },
+    { position: 4, id: 13, createdAt: '2026-12-02T09:00:00Z', prompt: 'Which agent?', starredAt: null,
+        chapter: 'Contrast <x>' },
+    { position: 5, id: 14, createdAt: '2026-12-02T09:10:00Z', prompt: 'Is it safe?', starredAt: null, chapter: null }];
+
+test('Chapters: where each starts, and the chapter a question is in', () => {
+    const { readerChapterStarts, chapterAt } = render;
+    const starts = readerChapterStarts(CHAPTERED);
+    assert.deepEqual(starts, [{ position: 2, name: 'Physics' }, { position: 4, name: 'Contrast <x>' }]);
+    assert.equal(chapterAt(starts, 1), null, 'before the first chapter');
+    assert.equal(chapterAt(starts, 2).name, 'Physics');
+    assert.equal(chapterAt(starts, 3).name, 'Physics');
+    assert.equal(chapterAt(starts, 4).name, 'Contrast <x>');
+    assert.equal(chapterAt(starts, 99).name, 'Contrast <x>');
+    assert.equal(chapterAt([], 3), null);
+    assert.deepEqual(readerChapterStarts([]), []);
+});
+
+test('Chapters: the outline shows each chapter over its questions, with how many it has, to jump to', () => {
+    const { readerOutlineHtml, readerChapterStarts } = render;
+    const starts = readerChapterStarts(CHAPTERED);
+    const html = readerOutlineHtml(CHAPTERED, 3, 'UTC', { starts, total: 6 }).replace(/\s+/g, ' ');
+    assert.equal(html.match(/class="read-toc-chapter"/g).length, 2, html);
+    const physics = /<li class="read-toc-chapter"><button type="button" class="thread-item read-toc-chapter-btn" data-read-go="2">([\s\S]*?)<\/button><\/li>/
+        .exec(html);
+    assert.ok(physics, html);
+    assert.ok(physics[1].includes('flag-icon') && physics[1].includes('<span class="sr-only">Chapter: </span>'), physics[1]);
+    assert.ok(physics[1].includes('Physics') && physics[1].includes('2 questions'), physics[1]);
+    assert.ok(html.includes('Contrast &lt;x&gt;') && !html.includes('<x>'), html);
+    assert.ok(/data-read-go="4">[\s\S]*?3 questions/.test(html), 'the last chapter runs to the end of all of it');
+    assert.ok(html.indexOf('read-toc-chapter-btn" data-read-go="2"') < html.indexOf('read-toc-item" data-read-go="2"'));
+    assert.ok(html.indexOf('read-toc-item" data-read-go="1"') < html.indexOf('read-toc-chapter-btn'), 'no chapter yet');
+    assert.ok(html.indexOf('Wed, Dec 2, 2026') < html.indexOf('read-toc-chapter-btn" data-read-go="4"'),
+        'a new day first, then the chapter starting that day');
+    assert.ok(html.includes('class="thread-item read-toc-item" data-read-go="3" aria-current="true"'), html);
+    assert.equal(html.match(/aria-current/g).length, 1, 'the question read, not its chapter');
+    // filtered: a chapter whose first question is not listed still heads the ones that are
+    const some = readerOutlineHtml([CHAPTERED[2], CHAPTERED[4]], 3, 'UTC', { starts, total: 5 });
+    assert.ok(/read-toc-chapter-btn" data-read-go="2">[\s\S]*?Physics[\s\S]*?read-toc-item" data-read-go="3"/.test(some),
+        some);
+    assert.ok(/read-toc-chapter-btn" data-read-go="4">[\s\S]*?read-toc-item" data-read-go="5"/.test(some), some);
+    assert.equal(readerOutlineHtml(CHAPTERED, 3, 'UTC').includes('read-toc-chapter'), false, 'without chapters');
+});
+
+test('Chapters only: the outline lists the chapters alone, the one being read marked', () => {
+    const { readerOutlineHtml, readerChapterStarts } = render;
+    const starts = readerChapterStarts(CHAPTERED);
+    const html = readerOutlineHtml(CHAPTERED, 3, 'UTC', { starts, total: 5, chaptersOnly: true }).replace(/\s+/g, ' ');
+    assert.ok(!html.includes('read-toc-item') && !html.includes('read-toc-day'), html);
+    assert.equal(html.match(/<li class="read-toc-chapter/g).length, 3, html);
+    assert.ok(/<li class="read-toc-chapter read-toc-lead"><button type="button" class="thread-item read-toc-chapter-btn" data-read-go="1">[\s\S]*?Before the first chapter[\s\S]*?1 question</.test(html),
+        html);
+    assert.ok(html.includes('read-toc-chapter-btn" data-read-go="2" aria-current="true"'), html);
+    assert.equal(html.match(/aria-current/g).length, 1, html);
+    const first = readerOutlineHtml(CHAPTERED, 1, 'UTC', { starts, total: 5, chaptersOnly: true });
+    assert.ok(first.includes('read-toc-chapter-btn" data-read-go="1" aria-current="true"'), first);
+    const late = [{ ...CHAPTERED[0] }, { ...CHAPTERED[1], chapter: null }, { ...CHAPTERED[2], chapter: 'Later' }];
+    const filtered = readerOutlineHtml(late.slice(1), 3, 'UTC', { starts: readerChapterStarts(late), total: 3,
+        chaptersOnly: true });
+    assert.ok(/read-toc-lead"><button[^>]*data-read-go="1">[\s\S]*?2 questions/.test(filtered),
+        'the lines before the first chapter start at question 1, listed or not');
+    const fromStart = [{ ...CHAPTERED[0], chapter: 'Basics' }, CHAPTERED[1]];
+    const noLead = readerOutlineHtml(fromStart, 1, 'UTC', { starts: readerChapterStarts(fromStart), total: 2,
+        chaptersOnly: true });
+    assert.ok(!noLead.includes('read-toc-lead') && noLead.includes('Basics'), noLead);
+});
+
+test('Chapters: the outline filter finds the questions of a chapter by its name too', () => {
+    const { readerFilter } = render;
+    assert.deepEqual(readerFilter(CHAPTERED, 'physics').map(i => i.position), [2, 3]);
+    assert.deepEqual(readerFilter(CHAPTERED, 'contrast safe').map(i => i.position), [5], 'words of both count');
+    assert.deepEqual(readerFilter(CHAPTERED, 'mri').map(i => i.position), [1]);
+    assert.equal(readerFilter(CHAPTERED, ' '), CHAPTERED);
+});
+
+test('Chapters: the box to name one, what is said after, and C while reading', () => {
+    const { readerChapterFormHtml, chapterMessage, SHORTCUTS } = render;
+    const form = readerChapterFormHtml(3).replace(/\s+/g, ' ');
+    assert.ok(form.startsWith('<form class="read-chapter-form"'), form);
+    assert.ok(form.includes('name="chapter-name"') && form.includes('maxlength="200"') && form.includes('required'),
+        form);
+    assert.ok(form.includes('aria-label="Name of the chapter that starts at question 3"'), form);
+    assert.ok(form.includes('<button type="submit" class="btn btn-primary btn-sm">Save</button>'), form);
+    assert.ok(form.includes('data-chapter-cancel>Cancel</button>'), form);
+    assert.equal(chapterMessage('Physics', 2), 'Chapter “Physics” starts at question 2');
+    assert.equal(chapterMessage('Physics', 2, 'removed'), 'Chapter “Physics” removed');
+    const reading = SHORTCUTS.find(group => group.where === 'Reading a conversation');
+    assert.ok(reading.keys.some(k => k.keys.join() === 'C' && /chapter/.test(k.what)), JSON.stringify(reading));
+});
+
+test('Chapters: scrolled into view, a question of the outline brings its day and chapter with it', () => {
+    const { outlineHead } = render;
+    const row = (classes, prev = null) => ({ previousElementSibling: prev, classList: { contains: c => classes.includes(c) },
+        matches: selector => selector.split(',').some(s => classes.includes(s.trim().slice(1))) });
+    const q2 = row([], row([]));
+    assert.equal(outlineHead(q2), q2, 'in the middle of a day and a chapter: itself');
+    const day = row(['read-toc-day'], q2);
+    const chapter = row(['read-toc-chapter'], day);
+    const q3 = row([], chapter);
+    assert.equal(outlineHead(q3), day, 'its day and chapter over it');
+    const firstChapter = row(['read-toc-chapter']);
+    assert.equal(outlineHead(row([], firstChapter)), firstChapter);
+    const lead = row(['read-toc-chapter', 'read-toc-lead']);
+    const second = row(['read-toc-chapter'], lead);
+    assert.equal(outlineHead(second), second, 'Chapters only: a chapter is its own line');
+    assert.equal(outlineHead(null), null);
+});
+
+test('Chapters: a chapter heading stands out over its question, and in the outline', () => {
+    assert.match(STYLES, /\.read-chapter-row\s*\{[^}]*border-bottom/);
+    assert.match(STYLES, /\.read-toc-chapter-btn\s*\{[^}]*font-weight:\s*600/);
+    assert.match(STYLES, /\.read-chapter-form\s*\{[^}]*display:\s*flex/);
+});
+
 console.log(`\n${passed} passed`);

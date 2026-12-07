@@ -16,9 +16,10 @@ public record ConversationPart(String kind, String conversationId, String title,
 
     /**
      * A question and its answer, whole unless they alone are longer than a part: {@code promptCut} and
-     * {@code responseCut} are how many characters were left out at the end.
+     * {@code responseCut} are how many characters were left out at the end; {@code chapter} the name of the chapter
+     * its user started at this question (null for most).
      */
     public record Turn(int position, long id, Instant createdAt, String model, Instant starredAt, String prompt,
-            String response, int promptCut, int responseCut) {
+            String response, int promptCut, int responseCut, String chapter) {
     }
 }

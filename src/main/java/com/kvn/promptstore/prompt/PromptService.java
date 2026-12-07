@@ -50,6 +50,8 @@ public class PromptService {
     public static final int FIND_LIMIT = 200;
     /** The longest name a conversation may have (an imported one is cut to it). */
     public static final int MAX_CONVERSATION_TITLE = 200;
+    /** The longest name of a chapter, in characters as people count them. */
+    public static final int MAX_CHAPTER = 200;
     /**
      * How many characters of questions and answers one part of a conversation read in full holds, unless asked for
      * more or fewer within the bounds: about 8,000 tokens, below what AI tools take from a tool at once.
@@ -339,7 +341,7 @@ public class PromptService {
     private static ConversationPart.Turn turn(PromptRepository.TurnRow row, int promptKeep, int responseKeep) {
         return new ConversationPart.Turn(row.position(), row.id(), row.createdAt(), row.model(), row.starredAt(),
                 firstCharacters(row.prompt(), promptKeep), firstCharacters(row.response(), responseKeep),
-                row.promptLength() - promptKeep, row.responseLength() - responseKeep);
+                row.promptLength() - promptKeep, row.responseLength() - responseKeep, row.chapter());
     }
 
     /** The first {@code count} characters as people count them (an emoji is one, never cut in two). */
@@ -385,12 +387,50 @@ public class PromptService {
      * {@value #MAX_CONVERSATION_TITLE} characters (nothing is left out for a long title); null when blank.
      */
     public static String cutConversationTitle(String title) {
-        if (title == null || title.isBlank()) {
+        return cut(title, MAX_CONVERSATION_TITLE);
+    }
+
+    /** A chapter's name as a restore keeps it: stripped, cut to {@value #MAX_CHAPTER} characters; null when blank. */
+    public static String cutChapter(String name) {
+        return cut(name, MAX_CHAPTER);
+    }
+
+    private static String cut(String text, int most) {
+        if (text == null || text.isBlank()) {
             return null;
         }
+        String name = text.strip();
+        return name.codePointCount(0, name.length()) <= most ? name
+                : name.substring(0, name.offsetByCodePoints(0, most)).strip();
+    }
+
+    /**
+     * Starts a chapter at this question, or renames the one that starts here: the name stripped, at most
+     * {@value #MAX_CHAPTER} characters. Not an edit: the chat's times stay.
+     */
+    @Transactional
+    public String nameChapter(long id, String title) {
+        if (title == null || title.isBlank()) {
+            throw new BadRequestException("Give the chapter a name");
+        }
         String name = title.strip();
-        return name.codePointCount(0, name.length()) <= MAX_CONVERSATION_TITLE ? name
-                : name.substring(0, name.offsetByCodePoints(0, MAX_CONVERSATION_TITLE)).strip();
+        int length = name.codePointCount(0, name.length());
+        if (length > MAX_CHAPTER) {
+            throw new BadRequestException("The chapter's name is too long (" + length + " characters): use at most "
+                    + MAX_CHAPTER);
+        }
+        if (!repository.setChapter(id, name)) {
+            throw notFound(id);
+        }
+        return name;
+    }
+
+    /** Removes the chapter that starts at this question; removing it again is fine. Not an edit. */
+    @Transactional
+    public void removeChapter(long id) {
+        if (!repository.setChapter(id, null)) {
+            throw notFound(id);
+        }
     }
 
     /** A conversation's name as kept: stripped, null when blank; longer than allowed is refused. */

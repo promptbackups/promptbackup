@@ -735,9 +735,9 @@ dialog.modal.reading .modal-body { flex: 1; min-height: 0; overflow: hidden; }
 .reader { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; }
 .read-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 .read-meta { margin: 0; }
-/* Questions only: pressed, it looks like the main button */
-.read-fold-all[aria-pressed="true"] { border-color: var(--fill); background: var(--fill); color: var(--on-fill); }
-.read-fold-all[aria-pressed="true"]:hover:not(:disabled) { background: var(--fill-hover); }
+/* Questions only and Chapters only: pressed, they look like the main button */
+.read-fold-all[aria-pressed="true"], .read-chapters-only[aria-pressed="true"] { border-color: var(--fill); background: var(--fill); color: var(--on-fill); }
+.read-fold-all[aria-pressed="true"]:hover:not(:disabled), .read-chapters-only[aria-pressed="true"]:hover:not(:disabled) { background: var(--fill-hover); }
 .read-cols { display: grid; flex: 1; grid-template-columns: minmax(200px, 280px) minmax(0, 1fr); gap: 18px; min-height: 0; }
 .read-toc {
     display: flex;
@@ -750,26 +750,52 @@ dialog.modal.reading .modal-body { flex: 1; min-height: 0; overflow: hidden; }
     background: var(--teal-50);
 }
 .read-toc-bar { display: flex; flex-direction: column; gap: 6px; }
+.read-toc-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
 .read-toc-toggle { align-self: flex-start; color: var(--teal-800); font-weight: 600; }
 .read-filter { width: 100%; }
 .read-toc-list { display: flex; flex: 1; flex-direction: column; gap: 2px; min-height: 0; margin: 0; padding: 0; overflow: auto; list-style: none; }
 .read-toc-day { padding: 8px 8px 2px; color: var(--teal-800); font-size: 12px; font-weight: 700; }
 .read-toc-day:first-child { padding-top: 2px; }
+/* a chapter in the outline: over its questions, its name and how many it has; a button to its first question */
+.read-toc-chapter { margin-top: 6px; }
+.read-toc-chapter:first-child { margin-top: 0; }
+.read-toc-chapter-btn { align-items: center; color: var(--teal-900); font-weight: 600; }
+.read-toc-chapter-btn .flag-icon { flex: none; width: 13px; height: 13px; color: var(--teal-600); }
+.read-toc-count { flex: none; color: var(--muted); font-size: 12px; font-weight: 400; }
+.read-toc-lead .read-toc-chapter-btn { color: var(--teal-800); font-weight: 400; }
 .read-toc-note { margin: 0; font-size: 13px; }
 .reader.toc-closed .read-cols { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
 .reader.toc-closed .read-toc { padding: 4px 8px; }
-.reader.toc-closed .read-filter, .reader.toc-closed .read-toc-list, .reader.toc-closed .read-toc-note { display: none; }
+.reader.toc-closed .read-filter, .reader.toc-closed .read-toc-list, .reader.toc-closed .read-toc-note,
+.reader.toc-closed .read-chapters-only { display: none; }
 .read-main { position: relative; display: flex; flex-direction: column; gap: 12px; min-height: 0; padding: 0 6px 0 2px; overflow: auto; }
 .read-turns { display: flex; flex-direction: column; gap: 26px; }
 .read-turn { display: flex; flex-direction: column; gap: 8px; }
 .read-day { margin: 4px 0 0; padding-bottom: 4px; border-bottom: 1px solid var(--teal-200); color: var(--teal-800); font-size: 14px; }
+/* a chapter its user started here: its name over the question, a stronger line than a day's */
+.read-chapter-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 12px;
+    margin-top: 10px;
+    padding-bottom: 6px;
+    border-bottom: 2px solid var(--teal-500);
+}
+.read-chapter { display: flex; align-items: center; gap: 7px; min-width: 0; margin: 0; color: var(--teal-900); font-size: 18px; }
+.read-chapter .flag-icon { flex: none; color: var(--teal-600); }
+.read-chapter-name { overflow-wrap: anywhere; }
+.read-chapter-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.read-chapter-input { flex: 1 1 16em; min-width: 0; max-width: 32em; padding: 5px 9px; font: inherit; font-size: 14px; }
+.read-chapter-input:focus { border-color: var(--teal-600); box-shadow: 0 0 0 2px var(--teal-200); }
 .read-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .read-n { margin: 0; color: var(--teal-800); font-size: 13px; }
 .read-n:focus { outline: none; }
 .read-n:focus-visible { outline: 2px solid var(--teal-500); outline-offset: 2px; border-radius: 4px; }
 .read-star .star-icon { width: 14px; height: 14px; vertical-align: -2px; }
 .read-star .star-icon path { fill: var(--star); stroke: var(--star-edge); }
-.read-open { margin-left: auto; }
+.read-open, .read-chapter-new { margin-left: auto; }
+.read-chapter-new:not([hidden]) + .read-open { margin-left: 0; }
 .read-prompt { padding: 10px 14px; border: 1px solid var(--teal-100); border-radius: 10px; background: var(--teal-50); }
 .read-answer { padding: 0 2px; }
 p.read-answer { margin: 0; }

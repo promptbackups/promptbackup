@@ -251,7 +251,8 @@ public class PromptBackupTools {
                     or search_prompts. A long conversation comes in parts of about maxChars characters: `next` is \
                     where the next part starts (call again with from=next); from=-5 reads its last five questions, to \
                     pick up where it left off. A question or answer longer than a whole part is cut: promptCut and \
-                    responseCut say how many characters were left out (get_prompt has it whole).""",
+                    responseCut say how many characters were left out (get_prompt has it whole). A question where \
+                    its user started a chapter has `chapter`, the name of the topic that begins there.""",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
                     openWorldHint = false))
     public String getConversation(
@@ -269,7 +270,7 @@ public class PromptBackupTools {
                     "startedAt", part.startedAt().toString(), "lastAt", part.lastAt().toString(),
                     "from", part.from(), "to", part.to(), "next", part.next(),
                     "items", part.items().stream().map(t -> compact("position", t.position(), "id", t.id(),
-                            "createdAt", t.createdAt().toString(), "model", t.model(),
+                            "chapter", t.chapter(), "createdAt", t.createdAt().toString(), "model", t.model(),
                             "starred", t.starredAt() != null ? Boolean.TRUE : null, "prompt", t.prompt(),
                             "response", t.response(), "promptCut", t.promptCut() > 0 ? t.promptCut() : null,
                             "responseCut", t.responseCut() > 0 ? t.responseCut() : null)).toList()));

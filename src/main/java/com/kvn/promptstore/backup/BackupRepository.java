@@ -48,13 +48,13 @@ class BackupRepository {
     List<PromptRow> prompts() {
         return jdbc.sql("""
                 select id, workspace_id, prompt, response, model, source, conversation_id, tags, created_at, updated_at,
-                       auto_tags, tagged_version, starred_at, conversation_title
+                       auto_tags, tagged_version, starred_at, conversation_title, chapter
                 from prompt_entry order by id""")
                 .query((rs, n) -> new PromptRow(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("prompt"),
                         rs.getString("response"), rs.getString("model"), rs.getString("source"),
                         rs.getString("conversation_id"), tags(rs), instant(rs, "created_at"), instant(rs, "updated_at"),
                         strings(rs, "auto_tags"), rs.getShort("tagged_version"), instant(rs, "starred_at"),
-                        rs.getString("conversation_title")))
+                        rs.getString("conversation_title"), rs.getString("chapter")))
                 .list();
     }
 
@@ -96,15 +96,15 @@ class BackupRepository {
         return jdbc.sql("""
                 insert into prompt_entry(workspace_id, prompt, response, model, source, conversation_id, tags,
                                          content_hash, created_at, updated_at, auto_tags, tagged_version, starred_at,
-                                         conversation_title)
+                                         conversation_title, chapter)
                 values (?, ?, ?, ?, coalesce(?, 'manual'), ?, ?::text[], ?, coalesce(cast(? as timestamptz), now()),
-                        coalesce(cast(? as timestamptz), now()), ?::text[], ?, cast(? as timestamptz), ?)
+                        coalesce(cast(? as timestamptz), now()), ?::text[], ?, cast(? as timestamptz), ?, ?)
                 on conflict (workspace_id, content_hash) do nothing
                 returning id""")
                 .params(workspaceId, p.prompt(), p.response() == null ? "" : p.response(), p.model(), p.source(),
                         p.conversationId(), array(p.tags()), hash, odt(p.createdAt()), odt(p.updatedAt()),
                         array(p.autoTags()), p.taggedVersion() == null ? 0 : p.taggedVersion(), odt(p.starredAt()),
-                        p.conversationTitle())
+                        p.conversationTitle(), p.chapter())
                 .query(Long.class).optional();
     }
 
@@ -112,6 +112,11 @@ class BackupRepository {
     void addStar(long id, Instant starredAt) {
         jdbc.sql("update prompt_entry set starred_at = ? where id = ? and starred_at is null")
                 .params(odt(starredAt), id).update();
+    }
+
+    /** An imported chapter for a question that was already here: added when none starts there, never renamed. */
+    void addChapter(long id, String chapter) {
+        jdbc.sql("update prompt_entry set chapter = ? where id = ? and chapter is null").params(chapter, id).update();
     }
 
     Optional<Long> findPrompt(long workspaceId, String hash) {

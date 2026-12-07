@@ -195,6 +195,20 @@ class McpServerTest extends ApiTestSupport {
     }
 
     @Test
+    void getConversationSaysWhereTheChaptersItsUserNamedStart() {
+        long mri = chat("alpha", "How does MRI work?", "Magnets.", "chatgpt-export", "c1", null, "2026-12-01T10:00:00Z");
+        long agents = chat("alpha", "Which contrast agent?", "Gadolinium.", "chatgpt-export", "c1", null,
+                "2026-12-01T10:05:00Z");
+        putJson("/api/prompts/" + agents + "/chapter", Map.of("title", "Contrast agents"));
+
+        String read = call("get_conversation", Map.of("id", mri));
+        assertThat(JsonPath.<List<String>>read(read, "$.items[*].chapter")).containsExactly("Contrast agents");
+        assertThat(JsonPath.<String>read(read, "$.items[1].chapter")).isEqualTo("Contrast agents");
+        assertThat(client.listTools().tools().stream().filter(t -> t.name().equals("get_conversation")).findFirst()
+                .orElseThrow().description()).contains("chapter");
+    }
+
+    @Test
     void aLongConversationComesInPartsAndANegativeFromCountsFromTheEnd() {
         List<Long> ids = new ArrayList<>();
         for (int i = 1; i <= 5; i++) { // 10 + 1,500 characters a question: two fit in 4,000
