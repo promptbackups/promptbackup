@@ -13,7 +13,9 @@ privately ([SECURITY.md](SECURITY.md)).
 - **UI** — http://localhost:18080 (search, filters, saved searches, a code library of every code block in the answers,
   prompt templates (a prompt you reuse, with `{{fields}}` to fill in and copy; also a slash command in AI tools),
   **Continue in new chat** (an answer's whole conversation, or the selected answers or notes, as one message to paste
-  into a new chat in any AI tool: pick the questions, shorten long answers, add your next message),
+  into a new chat in any AI tool: pick the questions, shorten long answers, add your next message; or select words in
+  an open chat and choose **Ask about this**, or press `A`, to ask about just that part: it comes quoted after the
+  conversation up to it, with your question, and Back or Copy takes you back to it),
   **Keys and passwords** (API keys, tokens, private keys and passwords pasted into your chats, found on this PC and
   blanked out on request: the value becomes a note like `[OpenAI API key removed]`; or marked "not a secret", with Undo),
   **Highlights** (select words in an open chat and choose Highlight, or press `H`; add a note to say why; **Highlights**

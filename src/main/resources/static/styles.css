@@ -915,6 +915,19 @@ mark.diff.diff-current { outline: 2px solid var(--teal-700); outline-offset: 1px
 .handoff-size.warn { color: var(--warn-text); font-weight: 600; }
 .handoff-details summary { width: fit-content; color: var(--teal-700); font-size: 13px; font-weight: 600; cursor: pointer; }
 .handoff-preview { margin: 8px 0 0; }
+.handoff-quote { margin: 0; }
+.handoff-quote figcaption { margin-bottom: 4px; font-size: 13px; font-weight: 600; }
+.handoff-quote blockquote {
+    max-height: 9.5em;
+    margin: 0;
+    padding: 6px 12px;
+    overflow: auto;
+    border-left: 3px solid var(--teal-500);
+    border-radius: 0 6px 6px 0;
+    background: var(--white);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
 
 /* ---------- the code library: a card per code block, the code itself first; a darker left edge than answers ---------- */
 .card.code-card { grid-template-columns: minmax(0, 1fr); border-left-color: var(--teal-700); }

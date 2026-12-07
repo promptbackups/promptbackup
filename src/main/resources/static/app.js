@@ -3569,7 +3569,7 @@ function unionRect(nodes) {
     return { top, bottom, left, right, width: right - left, height: bottom - top };
 }
 
-/** Offers "Highlight" and "Add note" over text selected in the open chat. */
+/** Offers "Highlight", "Add note" and "Ask about this" over text selected in the open chat. */
 function offerHighlight(chat) {
     closeHighlightBar();
     const found = hlUi.pop?.node.isConnected ? null : selectedPassage(chat);
@@ -3579,9 +3579,12 @@ function offerHighlight(chat) {
     bar.setAttribute('role', 'toolbar');
     bar.setAttribute('aria-label', 'Selected text');
     bar.innerHTML = `<button type="button" class="hl-bar-btn" data-hl-add="mark" aria-keyshortcuts="H">${
-        ICONS.highlight}<span>Highlight</span></button><button type="button" class="hl-bar-btn" data-hl-add="note">Add note</button>`;
+        ICONS.highlight}<span>Highlight</span></button>`
+        + '<button type="button" class="hl-bar-btn" data-hl-add="note">Add note</button>'
+        + '<button type="button" class="hl-bar-btn" data-ask aria-keyshortcuts="A">Ask about this</button>';
     bar.addEventListener('mousedown', e => e.preventDefault()); // keeps the selection
     bar.addEventListener('click', e => {
+        if (e.target.closest('[data-ask]')) return askAbout(chat, found);
         const choice = e.target.closest('[data-hl-add]')?.dataset.hlAdd;
         if (choice) addHighlight(chat, found, { note: choice === 'note' });
     });
@@ -3712,6 +3715,46 @@ function revealHighlight(id) {
     firstMark(id)?.focus({ preventScroll: true });
     marks.forEach(m => m.classList.add('hl-target'));
     setTimeout(() => marks.forEach(m => m.classList.remove('hl-target')), 2500);
+}
+
+/**
+ * The shown text [start, end) of box as a DOM range; a formula it touches is taken whole. Null when it is not there.
+ */
+function shownRange(box, start, end) {
+    const range = document.createRange();
+    let started = false;
+    for (const { node, start: at, text, whole } of shownParts(box).parts) {
+        const stop = at + text.length;
+        if (!started && start < stop) {
+            if (whole) range.setStartBefore(node);
+            else range.setStart(node, Math.max(0, start - at));
+            started = true;
+        }
+        if (started && end <= stop) {
+            if (whole) range.setEndAfter(node);
+            else range.setEnd(node, Math.max(0, end - at));
+            return range;
+        }
+    }
+    return null;
+}
+
+/**
+ * Back from "Ask about this" (or after its copy): the passage selected again and scrolled into view, with the bar over
+ * it once the scroll is drawn (a scroll closes the bar). Nothing when the chat was changed and the passage is gone.
+ */
+function revealPassage(chat, { field, anchor }) {
+    const box = chat.boxes[field];
+    if (!box?.isConnected || chat.raw) return;
+    const at = findHighlight(shownText(box), anchor);
+    const range = at && shownRange(box, at.start, at.end);
+    if (!range) return;
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const start = range.startContainer;
+    (start.nodeType === Node.ELEMENT_NODE ? start : start.parentElement).scrollIntoView({ block: 'center' });
+    requestAnimationFrame(() => requestAnimationFrame(() => offerHighlight(chat)));
 }
 
 function renderHighlights() {
@@ -5762,7 +5805,7 @@ function errorSpan() {
  * this conversation" looked for, carried to this question of the same conversation, with where the focus goes.
  */
 async function openPrompt(id, { focusTitle = false, code = null, highlightId = null, find = null, step = false,
-    travel = false } = {}) {
+    travel = false, passage = null } = {}) {
     let entry;
     let highlights;
     try {
@@ -5780,7 +5823,8 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
             <span class="card-tags">${chips(entry.tags)}</span>
         </div>
         <p class="hl-tip"${totalHighlights() > 0 ? ' hidden' : ''}>Select words in the question or the answer to
-            highlight them and add a note; they all come together under <b>Highlights</b>.</p>
+            highlight them, add a note or ask an AI about them. Highlights all come together under
+            <b>Highlights</b>.</p>
         <nav class="thread" aria-label="Conversation" hidden></nav>
         <p class="asked" hidden></p>
         <div class="section-label">Prompt <span><button class="text-btn" data-raw>Raw</button>
@@ -5892,9 +5936,10 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
     }
     if (code) revealCode(responseBox, code);
     if (highlightId) revealHighlight(highlightId);
-    showThread(entry.id, body.querySelector('.thread'), chat, find?.focus ?? null);
-    showAsked(entry, body.querySelector('.asked'));
+    const above = Promise.allSettled([showThread(entry.id, body.querySelector('.thread'), chat, find?.focus ?? null),
+        showAsked(entry, body.querySelector('.asked'))]);
     showRelated(entry.id, body.querySelector('.related'));
+    if (passage) above.then(() => revealPassage(chat, passage)); // once what shows above it is in place
     return true;
 }
 
@@ -7873,6 +7918,13 @@ const HANDOFF_LONG_TOKENS = 30000;
 /** How the message ends when the person adds no next message of their own. */
 const HANDOFF_SUM_UP = 'First, sum up in a few lines what this covers and where it got to: what was decided and what is '
     + 'still open. Then wait for my next message.';
+/** How a message about a selected passage ends when the person types no question about it. */
+const HANDOFF_EXPLAIN = 'Explain this part in more detail.';
+/** A selected passage asked about on its own, without its conversation. */
+const HANDOFF_PART_ALONE = {
+    answer: 'Here is part of an answer an AI assistant gave me earlier',
+    question: 'Here is part of a question I asked an AI assistant earlier',
+};
 /** Shown in the preview at most; Copy always takes the whole message. */
 const HANDOFF_PREVIEW_MAX = 40000;
 
@@ -7941,9 +7993,11 @@ function handoffIntro(items, conversation) {
  * Earlier questions and answers (or notes) as one message to paste into a new chat in any AI tool: a sentence on what
  * it is, every text verbatim inside plain tags (what all of them share on the outer tag, what differs on each
  * question), then the person's next message or a request to sum up first. {@code items}: prompt entries
- * ({@code kind: 'prompt'}) or notes ({@code kind: 'note'}), oldest first.
+ * ({@code kind: 'prompt'}) or notes ({@code kind: 'note'}), oldest first. With {@code quote} ({id, field, text}: a
+ * passage selected in one of the chats), it ends with the passage, word for word, and the question about it (or a
+ * request to explain it); with no items, the passage goes on its own.
  */
-function handoffText(items, { conversation = false, shorten = false, next = '' } = {}) {
+function handoffText(items, { conversation = false, shorten = false, next = '', quote = null } = {}) {
     const list = items ?? [];
     const shared = {};
     for (const [key, field] of [['workspace', 'workspace'], ['tool', 'source']]) {
@@ -7971,6 +8025,15 @@ function handoffText(items, { conversation = false, shorten = false, next = '' }
     const context = `<context${handoffAttrs([['workspace', shared.workspace], ['tool', shared.tool]])}>\n`
         + `${parts.join('\n')}\n</context>`;
     const ask = String(next ?? '').trim();
+    if (quote) {
+        const word = quote.field === 'prompt' ? 'question' : 'answer';
+        const passage = `<quote>\n${readableQuote(String(quote.text ?? '').trim())}\n</quote>\n\n`
+            + (ask || HANDOFF_EXPLAIN);
+        if (!list.length) return `${HANDOFF_PART_ALONE[word]}:\n\n${passage}`;
+        const at = list.findIndex(item => item.kind !== 'note' && item.id === quote.id);
+        return `${handoffIntro(list, conversation)}\n\n${context}\n\nWith that as context, my next message is `
+            + `about this part of ${at < 0 ? `an earlier ${word}` : `${word} ${at + 1}`}:\n\n${passage}`;
+    }
     return `${handoffIntro(list, conversation)}\n\n${context}\n\n${ask
         ? `With that as context, here is my next message:\n\n${ask}` : HANDOFF_SUM_UP}`;
 }
@@ -7990,13 +8053,59 @@ function tokenEstimate(text) {
     return Math.ceil(ascii / 4 + other / 2 + wide);
 }
 
-/** "5 questions · 12,340 characters · about 3,100 tokens", and whether that is long for some AI chats. */
+/**
+ * "5 questions · 12,340 characters · about 3,100 tokens", and whether that is long for some AI chats. With no
+ * questions, a selected passage goes on its own.
+ */
 function handoffSize(text, count, noun = 'question') {
     const tokens = tokenEstimate(text);
     const step = tokens < 100 ? 1 : tokens < 1000 ? 10 : 100;
     const about = Math.round(tokens / step) * step;
-    return { line: `${plural(count, noun)} · ${plural(text.length, 'character')} · about ${plural(about, 'token')}`,
+    const what = count ? plural(count, noun) : 'Only the part you selected';
+    return { line: `${what} · ${plural(text.length, 'character')} · about ${plural(about, 'token')}`,
         long: tokens > HANDOFF_LONG_TOKENS };
+}
+
+/**
+ * The questions ticked when the dialog opens, by place: all of them; with a passage asked about, the conversation up
+ * to the chat it is from (what came after it left out, like a branch from that point).
+ */
+function handoffChosen(items, quote = null) {
+    const at = quote ? items.findIndex(item => item.kind !== 'note' && item.id === quote.id) : -1;
+    return items.map((_, i) => i).filter(i => at < 0 || i <= at);
+}
+
+/**
+ * What the dialog shows for the questions picked: the message, its size line (or what to do when there is nothing to
+ * copy) and whether it is long for some AI chats. A passage asked about can go on its own.
+ */
+function handoffState(picked, { conversation = false, shorten = false, next = '', quote = null, noun = 'question',
+    missing = 0 } = {}) {
+    const text = picked.length || quote ? handoffText(picked, { conversation, shorten, next, quote }) : '';
+    if (!text) return { text, line: `Choose at least one ${noun} to copy`, long: false };
+    const { line, long } = handoffSize(text, picked.length, noun);
+    const lost = missing ? ` (${plural(missing, noun)} could not be loaded)` : '';
+    const advice = shorten ? 'Leave some out.' : 'Shorten the answers or leave some out.';
+    return { text, line: `${line}${long ? `: long for some AI chats. ${advice}` : ''}${lost}`, long };
+}
+
+/**
+ * The questions (or notes) to pick from: each ticked when {@code chosen} has its place, and the answer opened marked,
+ * also to a screen reader.
+ */
+function handoffListHtml(items, chosen, currentId = null) {
+    const notes = items.every(item => item.kind === 'note');
+    return items.map((item, i) => {
+        const what = item.kind === 'note' ? item.title || item.sourcePrompt || item.content : item.prompt;
+        const firstLine = String(what ?? '').trim().split('\n')[0];
+        const current = item.id === currentId && !notes;
+        return `<li><label class="handoff-item${current ? ' current' : ''}">
+            <input type="checkbox"${chosen.has(i) ? ' checked' : ''} data-i="${i}">
+            <span class="thread-n">${i + 1}</span>
+            <span class="thread-q">${escapeHtml(firstLine.slice(0, 200))}${current
+                ? '<span class="sr-only"> (the answer you opened)</span>' : ''}</span>
+            <span class="thread-time">${escapeHtml(formatDate(item.createdAt))}</span></label></li>`;
+    }).join('');
 }
 
 /** Fetches items in full, 8 at a time, in the order given; any that fail (deleted meanwhile) are left out. */
@@ -8020,8 +8129,8 @@ async function fetchInFull(ids, fetchOne, progress = () => {}) {
     return { items, missing: ids.length - items.length };
 }
 
-/** "Continue in new chat" on an open answer: its whole conversation (or the answer alone), to carry on elsewhere. */
-async function continueConversation(entry) {
+/** An open answer's whole conversation (or the answer alone), fetched in full, oldest first: {items, missing}. */
+async function conversationInFull(entry) {
     let items = [{ kind: 'prompt', ...entry }];
     let missing = 0;
     try {
@@ -8034,7 +8143,27 @@ async function continueConversation(entry) {
     } catch {
         // the thread could not be loaded: the open answer alone still carries on
     }
+    return { items, missing };
+}
+
+/** "Continue in new chat" on an open answer: its whole conversation (or the answer alone), to carry on elsewhere. */
+async function continueConversation(entry) {
+    const { items, missing } = await conversationInFull(entry);
     openHandoff(items, { conversation: true, currentId: entry.id, missing, back: () => openPrompt(entry.id) });
+}
+
+/**
+ * "Ask about this" over words selected in the open chat: Continue in a new chat, with the passage quoted and the
+ * conversation up to it ticked. Back, or a copy, goes back to the passage.
+ */
+async function askAbout(chat, found) {
+    closeHighlightBar();
+    const entry = chat.entry;
+    const { items, missing } = await conversationInFull(entry);
+    if (!chat.boxes[found.field].isConnected) return; // the chat was closed meanwhile
+    openHandoff(items, { conversation: true, currentId: entry.id, missing,
+        quote: { id: entry.id, field: found.field, text: found.anchor.quote },
+        back: () => openPrompt(entry.id, { passage: found }) });
 }
 
 /** "Continue in new chat" for the selected results: fetched in full, oldest first. */
@@ -8053,16 +8182,23 @@ async function continueSelected() {
 
 /**
  * The "Continue in a new chat" dialog: which questions go in (all to start with), shorter answers, the person's next
- * message, the size, a preview, and Copy (Ctrl+Enter). Back returns to the answer it came from.
+ * message, the size, a preview, and Copy (Ctrl+Enter). Back returns to the answer it came from. With {@code quote} (a
+ * passage selected in the open chat), "Ask about this part": the passage shown, the questions up to it ticked, and
+ * the person's question about it; Back and Copy go back to the passage.
  */
-function openHandoff(items, { conversation = false, currentId = null, missing = 0, back = null } = {}) {
+function openHandoff(items, { conversation = false, currentId = null, missing = 0, back = null, quote = null } = {}) {
     const notes = items.every(item => item.kind === 'note');
     const noun = notes ? 'note' : 'question';
-    const chosen = new Set(items.map((_, i) => i));
+    const chosen = new Set(handoffChosen(items, quote));
     let text = '';
     const body = fragment(`
-        <p class="muted small handoff-intro">Copies ${notes ? 'these notes' : 'these questions and their answers'} as one
-            message. Paste it into a new chat in any AI tool, and the AI picks up where you left off.</p>
+        <p class="muted small handoff-intro">${quote ? `Copies your question about the part you selected, with the
+            questions ticked below as context, as one message. Paste it into a new chat in any AI tool.`
+            : `Copies ${notes ? 'these notes' : 'these questions and their answers'} as one message. Paste it into a new
+            chat in any AI tool, and the AI picks up where you left off.`}</p>
+        ${quote ? `<figure class="handoff-quote"><figcaption>The part you selected, from the ${quote.field === 'prompt'
+            ? 'question' : 'answer'}</figcaption><blockquote tabindex="0">${escapeHtml(readableQuote(
+            String(quote.text ?? '').trim()))}</blockquote></figure>` : ''}
         <fieldset class="handoff-pick">
             <legend>${notes ? 'Notes' : 'Questions'} to include${items.length > 10
                 ? '<span class="muted small handoff-hint">Shift+click ticks or clears a whole range</span>' : ''}
@@ -8076,15 +8212,7 @@ function openHandoff(items, { conversation = false, currentId = null, missing = 
             <pre class="template-preview handoff-preview" tabindex="0" aria-label="The message as it will be copied"></pre>
         </details>`);
     const list = body.querySelector('.handoff-list');
-    list.innerHTML = items.map((item, i) => {
-        const what = item.kind === 'note' ? item.title || item.sourcePrompt || item.content : item.prompt;
-        const firstLine = String(what ?? '').trim().split('\n')[0];
-        return `<li><label class="handoff-item${item.id === currentId && !notes ? ' current' : ''}">
-            <input type="checkbox" checked data-i="${i}"><span class="thread-n">${i + 1}</span>
-            <span class="thread-q">${escapeHtml(firstLine.slice(0, 200))}${item.id === currentId && !notes
-                ? '<span class="sr-only"> (the answer you opened)</span>' : ''}</span>
-            <span class="thread-time">${escapeHtml(formatDate(item.createdAt))}</span></label></li>`;
-    }).join('');
+    list.innerHTML = handoffListHtml(items, chosen, currentId);
     const all = body.querySelector('[data-all]');
     const shorten = body.querySelector('[data-shorten]');
     const size = body.querySelector('.handoff-size');
@@ -8092,8 +8220,9 @@ function openHandoff(items, { conversation = false, currentId = null, missing = 
     const preview = body.querySelector('.handoff-preview');
     const next = fieldBox(); // grows with what is typed, like a template's fields
     next.rows = 2;
-    next.placeholder = 'What do you want to ask next? Leave it empty and the AI starts by summing up.';
-    const nextRow = formRow('Your next message (optional)', next);
+    next.placeholder = quote ? 'What do you want to know about it? Leave it empty to ask for more detail.'
+        : 'What do you want to ask next? Leave it empty and the AI starts by summing up.';
+    const nextRow = formRow(quote ? 'Your question (optional)' : 'Your next message (optional)', next);
     size.before(nextRow);
     const showPreview = () => {
         if (!details.open) return;
@@ -8106,14 +8235,12 @@ function openHandoff(items, { conversation = false, currentId = null, missing = 
     const update = ({ quiet = false } = {}) => {
         size.setAttribute('aria-live', quiet ? 'off' : 'polite');
         const picked = items.filter((_, i) => chosen.has(i));
-        text = picked.length ? handoffText(picked, { conversation, shorten: shorten.checked, next: next.value }) : '';
-        const { line, long } = handoffSize(text, picked.length, noun);
-        const lost = missing ? ` (${plural(missing, noun)} could not be loaded)` : '';
-        const advice = shorten.checked ? 'Leave some out.' : 'Shorten the answers or leave some out.';
-        size.textContent = picked.length ? `${line}${long ? `: long for some AI chats. ${advice}` : ''}${lost}`
-            : `Choose at least one ${noun} to copy`;
-        size.classList.toggle('warn', long);
-        copyBtn.disabled = !picked.length;
+        const shown = handoffState(picked, { conversation, shorten: shorten.checked, next: next.value, quote, noun,
+            missing });
+        text = shown.text;
+        size.textContent = shown.line;
+        size.classList.toggle('warn', shown.long);
+        copyBtn.disabled = !text;
         all.textContent = chosen.size === items.length ? 'Clear all' : 'Select all';
         showPreview();
     };
@@ -8125,8 +8252,9 @@ function openHandoff(items, { conversation = false, currentId = null, missing = 
             return toast("Couldn't copy: open the preview, select the message and press Ctrl+C", 'error');
         }
         const count = chosen.size;
-        closeModal();
-        toast(`Copied ${plural(count, noun)} as one message: paste it into a new chat`);
+        quote ? back() : closeModal(); // asked about a passage: back to reading where you were
+        toast(quote ? `Copied the part you selected${count ? `, with ${plural(count, noun)} as context` : ''}: paste `
+            + 'it into a new chat' : `Copied ${plural(count, noun)} as one message: paste it into a new chat`);
     };
     list.addEventListener('change', e => {
         const i = Number(e.target.dataset.i);
@@ -8166,7 +8294,7 @@ function openHandoff(items, { conversation = false, currentId = null, missing = 
     });
     update();
     openModal({
-        title: 'Continue in a new chat',
+        title: quote ? 'Ask about this part' : 'Continue in a new chat',
         body,
         foot: [button(back ? 'Back' : 'Cancel', 'btn btn-outline', () => (back ?? closeModal)()), copyBtn],
     });
@@ -8614,6 +8742,14 @@ function bind() {
                 addHighlight(hlUi.chat, found, { focus: true });
             }
         }
+        // A: ask about the text selected in the open chat, in a new chat in any AI tool
+        if (e.key.toLowerCase() === 'a' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && el.modal.open) {
+            const found = selectedPassage(hlUi.chat);
+            if (found) {
+                e.preventDefault();
+                askAbout(hlUi.chat, found);
+            }
+        }
         // F: the popup full screen and back (not while a confirmation is on top of it)
         if (e.key.toLowerCase() === 'f' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && el.modal.open
             && !document.querySelector('dialog[open][role="alertdialog"]')) {
@@ -8874,6 +9010,7 @@ const SHORTCUTS = [
         { keys: ['M'], what: 'Move the chat to another workspace' },
         { keys: ['C'], what: 'Compare the answer with the other answers to its question' },
         { keys: ['H'], what: 'Highlight the words you selected' },
+        { keys: ['A'], what: 'Ask about the words you selected, in a new chat in any AI tool' },
         { keys: ['F'], what: 'Full screen, and back' },
         { keys: ['ArrowLeft', 'ArrowRight'], what: 'The question before or after it in its conversation' },
         { keys: ['/'], what: 'Find in this conversation: every question and answer of it' },
@@ -10168,4 +10305,5 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     linkedPlace, placeParams, samePlace, placeEntry, closeSteps, chatLinkPlace, trail, trailStart, trailOpen,
     trailClosed, trailPush, trailReplace, trailHeard, trailStay, trailMoved, trailGuard,
     nextThemeChoice, themeFor, THEME_KEY,
-    cardFocusSelector, orderButtonsHtml, starMovedText, starOrderShown, starPage };
+    cardFocusSelector, orderButtonsHtml, starMovedText, starOrderShown, starPage,
+    handoffChosen, handoffListHtml, handoffState };

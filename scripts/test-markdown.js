@@ -721,6 +721,142 @@ test('continue in a new chat: a rough token count, and a size line that says whe
     assert.equal(handoffSize('x'.repeat(120004), 9).long, true);
 });
 
+// "Ask about this part": a passage selected in an open chat, asked about in a new chat in any AI tool
+const ASK_EXPLAIN = 'Explain this part in more detail.';
+const ASK_CHATS = [
+    { kind: 'prompt', id: 4, prompt: 'How do I retry in Kafka?', response: 'Use a DefaultErrorHandler.',
+        model: 'claude-opus-5-5', source: 'claude-code-mcp', workspace: 'shop', createdAt: localIso(3, 14, 2) },
+    { kind: 'prompt', id: 9, prompt: 'And dead letters?',
+        response: 'Add a DeadLetterPublishingRecoverer.\n\nIt sends the record on.', model: 'claude-opus-5-5',
+        source: 'claude-code-mcp', workspace: 'shop', createdAt: localIso(3, 14, 10) },
+    { kind: 'prompt', id: 12, prompt: 'And the order of retries?', response: 'Per partition.', model: 'claude-opus-5-5',
+        source: 'claude-code-mcp', workspace: 'shop', createdAt: localIso(3, 14, 20) },
+];
+
+test('Ask about this part: the passage comes after the conversation, word for word, then the question', () => {
+    const { handoffText } = render;
+    const quote = { id: 9, field: 'response', text: 'DeadLetterPublishingRecoverer' };
+    assert.equal(handoffText(ASK_CHATS.slice(0, 2), { conversation: true, quote }),
+        'Here is an earlier conversation of mine with an AI assistant: my questions and its answers, oldest first. '
+        + 'Read it so you have the context.\n\n'
+        + '<context workspace="shop" tool="claude-code-mcp">\n'
+        + '<question n="1" date="2026-12-03 14:02">\nHow do I retry in Kafka?\n</question>\n'
+        + '<answer n="1" model="claude-opus-5-5">\nUse a DefaultErrorHandler.\n</answer>\n'
+        + '<question n="2" date="2026-12-03 14:10">\nAnd dead letters?\n</question>\n'
+        + '<answer n="2" model="claude-opus-5-5">\nAdd a DeadLetterPublishingRecoverer.\n\nIt sends the record on.\n'
+        + '</answer>\n</context>\n\n'
+        + 'With that as context, my next message is about this part of answer 2:\n\n'
+        + `<quote>\nDeadLetterPublishingRecoverer\n</quote>\n\n${ASK_EXPLAIN}`);
+    assert.ok(handoffText(ASK_CHATS.slice(0, 2), { conversation: true, quote, next: ' Where does it send it?\n' })
+        .endsWith('</context>\n\nWith that as context, my next message is about this part of answer 2:\n\n'
+            + '<quote>\nDeadLetterPublishingRecoverer\n</quote>\n\nWhere does it send it?'), 'the question typed');
+    assert.ok(handoffText(ASK_CHATS.slice(0, 2), { conversation: true, quote, next: ' \n ' })
+        .endsWith(`</quote>\n\n${ASK_EXPLAIN}`), 'blank counts as no question');
+    assert.ok(handoffText(ASK_CHATS.slice(0, 2), { conversation: true,
+        quote: { id: 4, field: 'prompt', text: 'retry' } })
+        .endsWith(`about this part of question 1:\n\n<quote>\nretry\n</quote>\n\n${ASK_EXPLAIN}`),
+        'a part of a question');
+});
+
+test('Ask about this part: numbered as in the message, "earlier" when its answer is left out, or on its own', () => {
+    const { handoffText } = render;
+    const quote = { id: 12, field: 'response', text: 'Per partition.' };
+    assert.ok(handoffText([ASK_CHATS[0], ASK_CHATS[2]], { conversation: true, quote })
+        .includes('</context>\n\nWith that as context, my next message is about this part of answer 2:\n\n'),
+        'the second answer of the message');
+    assert.ok(handoffText(ASK_CHATS.slice(0, 2), { conversation: true, quote })
+        .includes('</context>\n\nWith that as context, my next message is about this part of an earlier answer:\n\n'
+            + '<quote>\nPer partition.\n</quote>'), 'its answer left out of the message');
+    assert.equal(handoffText([], { quote }), 'Here is part of an answer an AI assistant gave me earlier:\n\n'
+        + `<quote>\nPer partition.\n</quote>\n\n${ASK_EXPLAIN}`);
+    assert.equal(handoffText([], { quote: { id: 12, field: 'prompt', text: 'the order' }, next: 'Why ask this?' }),
+        'Here is part of a question I asked an AI assistant earlier:\n\n<quote>\nthe order\n</quote>\n\nWhy ask this?');
+    // the passage as it reads on screen: no white space around it, the blank lines of a list shrunk to one; long
+    // answers can be shortened, the passage never is
+    assert.ok(handoffText([], { quote: { id: 1, field: 'response', text: '\n  one\n\n\n\ntwo  \n' } })
+        .includes('<quote>\none\n\ntwo\n</quote>'));
+    const long = 'w '.repeat(2000).trim();
+    const text = handoffText([{ ...ASK_CHATS[0], response: long }], { shorten: true,
+        quote: { id: 4, field: 'response', text: long } });
+    assert.ok(text.includes('more characters left out]\n</answer>'));
+    assert.ok(text.includes(`<quote>\n${long}\n</quote>`));
+});
+
+test('Ask about this part: the questions up to the passage start ticked; the size of the passage alone', () => {
+    const { handoffChosen, handoffSize } = render;
+    const four = [...ASK_CHATS, { ...ASK_CHATS[2], id: 15 }];
+    assert.deepEqual(handoffChosen(four, { id: 12 }), [0, 1, 2], 'what came after it is left out');
+    assert.deepEqual(handoffChosen(four), [0, 1, 2, 3], 'Continue in a new chat: all of it');
+    assert.deepEqual(handoffChosen(four, { id: 99 }), [0, 1, 2, 3], 'not in the conversation: all of it');
+    assert.deepEqual(handoffSize('x'.repeat(120), 0),
+        { line: 'Only the part you selected · 120 characters · about 30 tokens', long: false });
+});
+
+test('Ask about this part: the passage alone can be copied; with nothing to copy, the dialog says what to do', () => {
+    const { handoffState, tokenEstimate } = render;
+    const quote = { id: 12, field: 'response', text: 'Per partition.' };
+    const alone = handoffState([], { quote, conversation: true });
+    assert.equal(alone.text, 'Here is part of an answer an AI assistant gave me earlier:\n\n'
+        + `<quote>\nPer partition.\n</quote>\n\n${ASK_EXPLAIN}`);
+    assert.equal(alone.line, `Only the part you selected · ${alone.text.length} characters · about `
+        + `${tokenEstimate(alone.text)} tokens`);
+    assert.equal(alone.long, false);
+    assert.deepEqual(handoffState([]), { text: '', line: 'Choose at least one question to copy', long: false });
+    assert.equal(handoffState([], { noun: 'note' }).line, 'Choose at least one note to copy');
+    const two = handoffState(ASK_CHATS.slice(0, 2), { conversation: true, quote, missing: 1 });
+    assert.ok(two.text.includes('about this part of an earlier answer:'));
+    assert.match(two.line, /^2 questions · [\d,]+ characters · about [\d,]+ tokens/);
+    assert.ok(two.line.endsWith(' (1 question could not be loaded)'), two.line);
+    const huge = [{ ...ASK_CHATS[0], response: 'x'.repeat(130000) }];
+    assert.equal(handoffState(huge).long, true);
+    assert.match(handoffState(huge).line, /: long for some AI chats\. Shorten the answers or leave some out\.$/);
+    assert.equal(handoffState(huge, { shorten: true }).long, false, 'shortened, it fits');
+});
+
+test('Ask about this part: the list ticks only the questions that go in, and marks the answer you opened', () => {
+    const { handoffListHtml } = render;
+    const html = handoffListHtml(ASK_CHATS, new Set([0, 1]), 9);
+    assert.deepEqual([...html.matchAll(/<input type="checkbox"( checked)? data-i="(\d+)">/g)]
+        .map(m => [Number(m[2]), Boolean(m[1])]), [[0, true], [1, true], [2, false]], 'what came after: not ticked');
+    assert.match(html, /<label class="handoff-item current">\s*<input type="checkbox" checked data-i="1">/);
+    assert.equal(html.split('(the answer you opened)').length, 2, 'said once, on the answer you opened');
+    assert.ok(html.includes('<span class="thread-q">And the order of retries?</span>'));
+    assert.equal(handoffListHtml([{ kind: 'note', id: 9, title: 'A <b>note</b>' }], new Set([0]), 9),
+        handoffListHtml([{ kind: 'note', id: 9, title: 'A <b>note</b>' }], new Set([0])), 'notes: none is "opened"');
+});
+
+test('Ask about this part: wired up: over the selected words and with A, back to the passage', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.match(app, /'<button type="button" class="hl-bar-btn" data-ask aria-keyshortcuts="A">Ask about this/);
+    assert.match(app, /if \(e\.target\.closest\('\[data-ask\]'\)\) return askAbout\(chat, found\);/);
+    assert.match(app, /\/\/ A: ask about the text selected[^\n]*\n\s*if \(e\.key\.toLowerCase\(\) === 'a'/);
+    assert.match(app, /=== 'a' && !typing && !e\.ctrlKey && !e\.metaKey && !e\.altKey && el\.modal\.open\) \{/,
+        'A, not while typing or with Ctrl, Alt or Cmd');
+    assert.match(app, /if \(found\) \{\s*e\.preventDefault\(\);\s*askAbout\(hlUi\.chat, found\);/);
+    const keys = render.SHORTCUTS.find(group => group.where === 'In an open chat').keys;
+    assert.ok(keys.some(k => k.keys[0] === 'A' && /^Ask about the words you selected/.test(k.what)));
+    const start = app.indexOf('async function askAbout(');
+    assert.ok(start > 0);
+    const ask = app.slice(start, app.indexOf('\n}\n', start));
+    assert.match(ask, /quote: \{ id: entry\.id, field: found\.field, text: found\.anchor\.quote \}/);
+    assert.match(ask, /back: \(\) => openPrompt\(entry\.id, \{ passage: found \}\)/, 'Back goes to the passage');
+    const from = app.indexOf('function openHandoff(');
+    const handoff = app.slice(from, app.indexOf('\n}\n', from));
+    assert.match(handoff, /title: quote \? 'Ask about this part' : 'Continue in a new chat'/);
+    assert.match(handoff, /class="handoff-quote"/);
+    assert.match(handoff, /new Set\(handoffChosen\(items, quote\)\)/);
+    assert.match(handoff, /list\.innerHTML = handoffListHtml\(items, chosen, currentId\);/, 'ticked as chosen');
+    assert.match(handoff, /handoffState\(picked, \{ conversation, shorten: shorten\.checked, next: next\.value, quote/);
+    assert.match(handoff, /copyBtn\.disabled = !text;/, 'Copy works whenever there is a message');
+    assert.match(handoff, /formRow\(quote \? 'Your question \(optional\)' : 'Your next message \(optional\)', next\)/);
+    assert.match(handoff, /quote \? back\(\) : closeModal\(\)/, 'after a copy, back to reading where you were');
+    assert.match(app, /if \(passage\) above\.then\(\(\) => revealPassage\(chat, passage\)\);/,
+        'once the conversation bar above it is in place');
+    assert.match(css, /\.handoff-quote blockquote \{[^}]*max-height: [^}]*overflow: auto;[^}]*white-space: pre-wrap;/,
+        'a long passage scrolls, its lines kept');
+});
+
 test('keys and passwords: the line above the list says what was found and what is still being checked', () => {
     const { secretsHeadline } = render;
     assert.equal(secretsHeadline({ total: 0, answers: 0, pending: 0 }),
