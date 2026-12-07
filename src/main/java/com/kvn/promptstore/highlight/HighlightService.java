@@ -2,6 +2,7 @@ package com.kvn.promptstore.highlight;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,6 +28,8 @@ public class HighlightService {
     public static final int MAX_PER_CHAT = 500;
     public static final int DEFAULT_SIZE = 20;
     public static final int MAX_SIZE = 100;
+    /** The most highlights gathered for one note; more are refused, with what to do instead. */
+    public static final int MOST_GATHERED = 1_000;
     /**
      * Blanking out a key also blanks out the pieces of it a highlight holds at its edges (its passage, or the text kept
      * around it, may start or end inside the key), down to this many characters; shorter pieces give nothing away.
@@ -81,18 +84,40 @@ public class HighlightService {
      */
     @Transactional(readOnly = true)
     public HighlightPage search(String q, Long workspaceId, Integer page, Integer size) {
-        String text = q == null ? "" : q;
-        if (text.length() > SearchCriteria.MAX_QUERY) {
-            throw new BadRequestException("The search text is too long (" + text.length() + " characters): use at most "
-                    + SearchCriteria.MAX_QUERY + ". A few words of the passage or the note are enough to find it.");
-        }
-        List<String> terms = terms(text);
+        List<String> terms = wordsOf(q);
         int pageNumber = page == null ? 0 : Math.max(0, page);
         int pageSize = size == null || size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
         long total = repository.count(workspaceId, terms);
         List<HighlightPage.Item> items = total == 0 ? List.of()
                 : repository.page(workspaceId, terms, pageSize, (long) pageNumber * pageSize);
         return new HighlightPage(items, total, pageNumber, pageSize);
+    }
+
+    /**
+     * Every highlight the list finds with these words in this workspace (null: every workspace), for one note of them:
+     * the chat asked first first, and in a chat the question's before the answer's, each by its place. More than
+     * {@value #MOST_GATHERED} are refused.
+     */
+    public HighlightGather gather(String q, Long workspaceId) {
+        List<String> terms = wordsOf(q);
+        long total = repository.count(workspaceId, terms);
+        if (total > MOST_GATHERED) {
+            throw new BadRequestException(String.format(Locale.ENGLISH, "These are %,d highlights, more than one note "
+                    + "holds (%,d). Add words or pick a workspace to gather fewer.", total, MOST_GATHERED));
+        }
+        List<HighlightPage.Item> items = total == 0 ? List.of()
+                : repository.inReadingOrder(workspaceId, terms, MOST_GATHERED);
+        return new HighlightGather(items, items.stream().map(HighlightPage.Item::promptId).distinct().count());
+    }
+
+    /** The words looked for in the passages and their notes; a text longer than a search takes is refused. */
+    private static List<String> wordsOf(String q) {
+        String text = q == null ? "" : q;
+        if (text.length() > SearchCriteria.MAX_QUERY) {
+            throw new BadRequestException("The search text is too long (" + text.length() + " characters): use at most "
+                    + SearchCriteria.MAX_QUERY + ". A few words of the passage or the note are enough to find it.");
+        }
+        return terms(text);
     }
 
     /**

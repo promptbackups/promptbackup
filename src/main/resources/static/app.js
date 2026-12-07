@@ -467,6 +467,7 @@ const api = {
     updateHighlight: (id, body) => request('PUT', `/api/highlights/${id}`, body),
     removeHighlight: id => request('DELETE', `/api/highlights/${id}`),
     searchHighlights: params => request('GET', `/api/highlights?${query(params)}`),
+    gatherHighlights: params => request('GET', `/api/highlights/gather?${query(params)}`),
 
     conversations: params => request('GET', `/api/conversations?${query(params)}`),
 
@@ -706,7 +707,8 @@ function closeOpenFence(text) {
 
 function linkMedia(text, origin) {
     return origin ? text.replaceAll('](/api/attachments/', `](${origin}/api/attachments/`)
-        .replaceAll('src="/api/attachments/', `src="${origin}/api/attachments/`) : text;
+        .replaceAll('src="/api/attachments/', `src="${origin}/api/attachments/`)
+        .replaceAll('](/?chat=', `](${origin}/?chat=`) : text; // a note's links to its chats (highlights gathered)
 }
 
 function markdownProperties(items, title, now, notes) {
@@ -829,6 +831,7 @@ const el = typeof document === 'undefined' ? {} : {
     addBtn: $('#add-btn'), workspaceList: $('#workspace-list'), notesList: $('#notes-list'),
     order: $('#order'),
     savedSection: $('#saved-section'), savedList: $('#saved-list'), saveSearch: $('#save-search'),
+    gather: $('#gather-highlights'),
     addWorkspace: $('#add-workspace'), addNote: $('#add-note'),
     templatesList: $('#templates-list'), templatesHint: $('#templates-hint'), addTemplate: $('#add-template'),
     model: $('#model-filter'), modelLabel: $('#model-label'), source: $('#source-filter'),
@@ -1605,6 +1608,8 @@ function updateSaveButton() {
     // saved searches keep answer and note searches; the code view is one click away in the sidebar
     el.saveSearch.hidden = ['code', 'highlights', 'trash', 'conversations'].includes(state.view) || !hasFilters()
         || activeSavedSearch() !== null;
+    // the Highlights list's own button: every highlight it finds, gathered into a note
+    el.gather.hidden = state.view !== 'highlights' || !state.result?.total;
 }
 
 function onSavedClick(event) {
@@ -2782,6 +2787,157 @@ function readableQuote(quote) {
 /** "12 highlights for “retry” in alpha" */
 function highlightStats({ total, q = '', workspace = '' }) {
     return plural(total, 'highlight') + (q ? ` for “${q}”` : '') + (workspace ? ` in ${workspace}` : '');
+}
+
+// ---------------------------------------------------------------- highlights gathered into a note
+
+/** Day formats for notes ("Mon, Dec 7, 2026"), made once per time zone. */
+const NOTE_DAYS = new Map();
+
+/** The day of a moment as a note says it, in the person's time zone (or the one given). */
+function noteDay(when, timeZone) {
+    const key = timeZone ?? '';
+    if (!NOTE_DAYS.has(key)) {
+        NOTE_DAYS.set(key, new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric',
+            year: 'numeric', timeZone }));
+    }
+    return NOTE_DAYS.get(key).format(new Date(when));
+}
+
+/** The address that opens a chat in this app, at one of its highlights: /?chat=3&hl=11. */
+function chatLink(id, highlightId) {
+    return `/?chat=${id}${highlightId ? `&hl=${highlightId}` : ''}`;
+}
+
+/**
+ * A passage as a Markdown quote, word for word: every line marked and kept a line (two spaces end it when another
+ * follows), the blank lines between its parts kept to one.
+ */
+function quoteLines(text) {
+    const lines = readableQuote(String(text ?? '').replace(/\r\n?/g, '\n').trim()).split('\n');
+    return lines.map((line, i) => {
+        if (!line.trim()) return '>';
+        return `> ${line}${lines[i + 1]?.trim() ? '  ' : ''}`;
+    }).join('\n');
+}
+
+/**
+ * The text of a note gathered from highlights, in the order given (the server's: the chat asked first first, and in
+ * a chat its question before its answer): a line on what was gathered, then for each chat its question as a heading,
+ * its AI tool, day and conversation with a link that opens it at its first highlight, and each passage quoted, word
+ * for word, with its note.
+ */
+function highlightsNoteText(items, { q = '', workspace = '', on = new Date(), timeZone } = {}) {
+    const words = String(q ?? '').trim();
+    const chats = new Set(items.map(h => h.promptId)).size;
+    const blocks = [`${plural(items.length, 'highlight')} from ${plural(chats, 'chat')}${workspace ? ` in ${workspace}` : ''}`
+        + `${words ? ` with the words “${words}”` : ''}, gathered on ${noteDay(on, timeZone)}.`];
+    let chat = null;
+    for (const h of items) {
+        if (h.promptId !== chat) {
+            chat = h.promptId;
+            const question = String(h.promptPreview ?? '').replace(/\s+/g, ' ').trim() || 'Untitled question';
+            const where = [toolName(h.source), noteDay(h.promptCreatedAt, timeZone),
+                h.conversationTitle ? `in “${h.conversationTitle}”` : '', `[Open the chat](${chatLink(h.promptId, h.id)})`];
+            blocks.push(`## ${question}`, where.filter(Boolean).join(' · '));
+        }
+        if (h.field === 'prompt') blocks.push('From the question:');
+        blocks.push(quoteLines(h.quote));
+        // the note's own line breaks stay: two spaces end a line in Markdown
+        if (h.note?.trim()) blocks.push(`**Note:** ${h.note.trim().split(/\r?\n/).join('  \n')}`);
+    }
+    return `${blocks.join('\n\n')}\n`;
+}
+
+/** The title a note of highlights starts with: the words they were found by, else their workspace. */
+function highlightsNoteTitle(q, workspace) {
+    const words = String(q ?? '').trim();
+    if (words) return `Highlights: ${words}`;
+    return workspace ? `Highlights from ${workspace}` : 'Highlights';
+}
+
+/** Where a note of these highlights goes: the list's own workspace, else the one most of them are in. */
+function gatherWorkspace(items, current) {
+    if (current) return current;
+    const counts = new Map();
+    items.forEach(h => counts.set(h.workspaceId, (counts.get(h.workspaceId) ?? 0) + 1));
+    let most = null;
+    counts.forEach((count, ws) => {
+        if (most === null || count > counts.get(most)) most = ws;
+    });
+    return most;
+}
+
+/** What "Save as note" puts in the note, in words, over its fields. */
+function gatherSummary(count, chats) {
+    const order = chats > 1 ? ', chat by chat in the order they were asked' : '';
+    const each = count > 1 ? 'each passage' : 'the passage';
+    const stay = chats > 1 ? 'The chats stay as they are' : 'The chat stays as it is';
+    return `${plural(count, 'highlight')} from ${plural(chats, 'chat')}${order}: ${each} word for word, with its note `
+        + `and a link to its chat. ${stay}, and you can edit the note afterwards.`;
+}
+
+function gatheredMessage(count, notebook) {
+    return `Saved ${plural(count, 'highlight')} as a note in My Notes › ${notebook}`;
+}
+
+/** The chat a link asks to open (?chat=17, and &hl=45 for one of its highlights), or null. */
+function linkedChat(search) {
+    const p = new URLSearchParams(search);
+    const id = /^[1-9]\d*$/.test(p.get('chat') ?? '') ? Number(p.get('chat')) : null;
+    if (!id) return null;
+    const highlight = p.get('hl') ?? '';
+    return { id, highlightId: /^[1-9]\d*$/.test(highlight) ? Number(highlight) : null };
+}
+
+/** "Save as note" over the Highlights list: every highlight it finds (not only this page), gathered into a new note. */
+async function openGatherForm() {
+    let gathered;
+    try {
+        gathered = await api.gatherHighlights({ q: state.q, workspaceId: state.workspaceId ?? '' });
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    const { items, chats } = gathered;
+    if (!items.length) return toast('There are no highlights here to gather');
+    const listed = state.workspaceId ? workspaceName(state.workspaceId) : '';
+    const ws = input(workspaceName(gatherWorkspace(items, state.workspaceId)), { list: 'workspace-names',
+        placeholder: 'default' });
+    const { field: notebook, datalist } = notebookField('General', ws);
+    const title = input(highlightsNoteTitle(state.q, listed), { maxlength: 500 });
+    const grid = document.createElement('div');
+    grid.className = 'form-grid four';
+    grid.append(formRow('Workspace', ws), formRow('Notebook', notebook), formRow('Title', title));
+    const what = document.createElement('p');
+    what.className = 'save-search-what'; // the same band as the "Save search" dialog's: what goes in, in words
+    what.textContent = gatherSummary(items.length, chats);
+    const error = errorSpan();
+    const save = async () => {
+        error.textContent = '';
+        try {
+            const note = await api.createNote({ workspace: ws.value, notebook: notebook.value, title: title.value,
+                content: highlightsNoteText(items, { q: state.q, workspace: listed }), source: 'from-highlights' });
+            toast(gatheredMessage(items.length, note.notebook));
+            await refreshAll();
+            openNote(note.id);
+        } catch (e) {
+            error.textContent = e.message;
+        }
+    };
+    title.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.isComposing) {
+            e.preventDefault();
+            save();
+        }
+    });
+    openModal({
+        title: `Save ${plural(items.length, 'highlight')} as a note`,
+        body: [what, grid, datalist],
+        foot: [error, button('Cancel', 'btn btn-outline', closeModal), button('Save as note', 'btn btn-primary', save)],
+        form: true,
+    });
+    title.focus();
+    title.select();
 }
 
 function totalHighlights() {
@@ -7290,6 +7446,7 @@ function bind() {
     el.templatesList.addEventListener('click', onTemplateClick);
     el.addTemplate.addEventListener('click', () => openTemplateForm());
     el.saveSearch.addEventListener('click', () => openSaveSearchForm());
+    el.gather.addEventListener('click', () => openGatherForm());
     for (const list of [el.workspaceList, el.savedList, el.templatesList, el.notesList]) {
         list.addEventListener('keydown', e => {
             if (e.key !== 'Enter' || !e.target.classList.contains('side-item')) return;
@@ -8570,12 +8727,14 @@ async function checkHealth() {
 if (typeof document !== 'undefined') {
     bindTheme();
     readUrl();
+    const linked = linkedChat(location.search); // a link to a chat (from a note of highlights) opens it
     placeIcons();
     syncControls();
     bind();
     bindFinder();
     refreshAll();
     loadTemplates();
+    if (linked) openPrompt(linked.id, { highlightId: linked.highlightId });
 }
 
 // Pure helpers for scripts/test-markdown.js (the browser ignores these exports).
@@ -8605,4 +8764,5 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     chapterAt, chapterMessage, outlineHead, readerChapterFormHtml, readerChapterHtml, readerChapterStarts,
     isDue, localDay, remindButtonLabel, remindChipHtml, remindChoices, remindDayText, reminderSideCount,
     remindersStats, remindFormHtml, remindMessage,
+    gatheredMessage, gatherSummary, gatherWorkspace, highlightsNoteText, highlightsNoteTitle, linkedChat,
     nextThemeChoice, themeFor, THEME_KEY };

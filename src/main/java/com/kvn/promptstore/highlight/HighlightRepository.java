@@ -25,6 +25,12 @@ class HighlightRepository {
              join workspace w on w.id = p.workspace_id
             where true""";
 
+    /** A highlight and its chat, for the list and for a note of them. */
+    private static final String ITEM_COLUMNS = """
+            select h.id, h.prompt_id, h.field, h.quote, h.note, h.created_at, h.updated_at, p.workspace_id,
+                   w.name as workspace, left(p.prompt, %d) as prompt_head, p.created_at as prompt_created_at,
+                   p.model, p.source, p.conversation_title""".formatted(PromptService.PROMPT_PREVIEW + 1);
+
     private final JdbcClient jdbc;
 
     HighlightRepository(JdbcClient jdbc) {
@@ -95,13 +101,20 @@ class HighlightRepository {
 
     /** One page of every highlight that has all the terms in its passage or its note, newest first. */
     List<HighlightPage.Item> page(Long workspaceId, List<String> terms, int limit, long offset) {
-        String sql = """
-                select h.id, h.prompt_id, h.field, h.quote, h.note, h.created_at, h.updated_at, p.workspace_id,
-                       w.name as workspace, left(p.prompt, %d) as prompt_head, p.created_at as prompt_created_at,
-                       p.model, p.source""".formatted(PromptService.PROMPT_PREVIEW + 1)
-                + FROM + where(workspaceId, terms) + " order by h.created_at desc, h.id desc limit :limit offset :offset";
+        String sql = ITEM_COLUMNS + FROM + where(workspaceId, terms)
+                + " order by h.created_at desc, h.id desc limit :limit offset :offset";
         return bind(jdbc.sql(sql), workspaceId, terms).param("limit", limit).param("offset", offset)
                 .query(HighlightRepository::item).list();
+    }
+
+    /**
+     * Every highlight that has all the terms, the way a note reads them: the chat asked first first, then in a chat the
+     * question's before the answer's, each by where it starts.
+     */
+    List<HighlightPage.Item> inReadingOrder(Long workspaceId, List<String> terms, int limit) {
+        String sql = ITEM_COLUMNS + FROM + where(workspaceId, terms)
+                + " order by p.created_at, p.id, h.field = 'response', h.position, h.id limit :limit";
+        return bind(jdbc.sql(sql), workspaceId, terms).param("limit", limit).query(HighlightRepository::item).list();
     }
 
     /** Each term must be in the passage or the note, ignoring case; nothing in a term is special ("%" is a percent). */
@@ -140,6 +153,7 @@ class HighlightRepository {
                 rs.getString("quote"), rs.getString("note"), instant(rs, "created_at"), instant(rs, "updated_at"),
                 rs.getLong("workspace_id"), rs.getString("workspace"),
                 Text.preview(rs.getString("prompt_head"), PromptService.PROMPT_PREVIEW),
-                instant(rs, "prompt_created_at"), rs.getString("model"), rs.getString("source"));
+                instant(rs, "prompt_created_at"), rs.getString("model"), rs.getString("source"),
+                rs.getString("conversation_title"));
     }
 }

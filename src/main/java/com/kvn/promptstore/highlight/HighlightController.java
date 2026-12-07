@@ -39,6 +39,12 @@ class HighlightController {
         return service.search(q, workspaceId, page, size);
     }
 
+    /** Every highlight the list finds, in the order of their chats and their text, for one note of them. */
+    @GetMapping("/api/highlights/gather")
+    HighlightGather gather(@RequestParam(required = false) String q, @RequestParam(required = false) Long workspaceId) {
+        return service.gather(q, workspaceId);
+    }
+
     /** Changes the note; the passage stays as it was marked. */
     @PutMapping("/api/highlights/{id}")
     Highlight changeNote(@PathVariable long id, @RequestBody NoteRequest request) {

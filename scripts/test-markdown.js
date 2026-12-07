@@ -2628,4 +2628,76 @@ test('Reminders: L in an open chat, a place in the sidebar and in Quick actions,
     assert.match(STYLES, /\.remind-choice\s*\{[^}]*display:\s*flex/);
 });
 
+test('Highlights into a note: chat by chat in reading order, each passage quoted with its note and a link to its chat', () => {
+    const { highlightsNoteText } = render;
+    const item = (id, promptId, field, quote, note, extra) => ({ id, promptId, field, quote, note, workspaceId: 1,
+        workspace: 'study', model: 'gpt-5.5', ...extra });
+    const power = { promptPreview: 'What is three-phase power?', promptCreatedAt: '2026-11-01T09:00:00Z',
+        source: 'chatgpt-export', conversationTitle: null };
+    const star = { promptPreview: 'What is a\n  star connection?', promptCreatedAt: '2026-11-02T09:00:00Z',
+        source: 'claude-code-mcp', conversationTitle: 'Electrical basics' };
+    const items = [item(11, 3, 'response', 'a third of a turn apart', '120 degrees', power),
+        item(12, 2, 'prompt', 'star connection', null, star),
+        item(13, 2, 'response', '  each winding\njoins a line\n\n\n\nto the neutral  ', 'line one\nline two', star)];
+    assert.equal(highlightsNoteText(items, { q: 'kafka', on: new Date('2026-12-07T06:00:00Z'), timeZone: 'UTC' }),
+        '3 highlights from 2 chats with the words “kafka”, gathered on Mon, Dec 7, 2026.\n\n'
+        + '## What is three-phase power?\n\n'
+        + 'ChatGPT (imported) · Sun, Nov 1, 2026 · [Open the chat](/?chat=3&hl=11)\n\n'
+        + '> a third of a turn apart\n\n'
+        + '**Note:** 120 degrees\n\n'
+        + '## What is a star connection?\n\n'
+        + 'Claude Code · Mon, Nov 2, 2026 · in “Electrical basics” · [Open the chat](/?chat=2&hl=12)\n\n'
+        + 'From the question:\n\n'
+        + '> star connection\n\n'
+        + '> each winding  \n> joins a line\n>\n> to the neutral\n\n' // its lines stay lines: two spaces end each
+        + '**Note:** line one  \nline two\n', 'a note keeps its line breaks (two spaces end a line in Markdown)');
+    // Los Angeles: still the day before, where UTC and this PC (India) are on the next day
+    const one = highlightsNoteText([item(5, 9, 'response', 'x', null, { promptPreview: '', promptCreatedAt:
+        '2026-11-02T05:00:00Z', source: null, conversationTitle: null })], { workspace: 'work',
+        on: new Date('2026-12-07T06:00:00Z'), timeZone: 'America/Los_Angeles' });
+    assert.equal(one, '1 highlight from 1 chat in work, gathered on Sun, Dec 6, 2026.\n\n'
+        + '## Untitled question\n\nSun, Nov 1, 2026 · [Open the chat](/?chat=9&hl=5)\n\n> x\n',
+        'the days in the person\'s time zone; a chat without a question or a tool');
+});
+
+test('Highlights into a note: its title, the workspace it goes to, the message, and a link that opens a chat', () => {
+    const { highlightsNoteTitle, gatherWorkspace, gatheredMessage, linkedChat, markdownDocument } = render;
+    assert.equal(highlightsNoteTitle('kafka retry', 'work'), 'Highlights: kafka retry');
+    assert.equal(highlightsNoteTitle('', 'work'), 'Highlights from work');
+    assert.equal(highlightsNoteTitle('  ', ''), 'Highlights');
+    const at = (workspaceId, promptId) => ({ workspaceId, promptId });
+    assert.equal(gatherWorkspace([at(1, 1), at(2, 2), at(2, 3)], 7), 7, 'the list\'s own workspace');
+    assert.equal(gatherWorkspace([at(1, 1), at(2, 2), at(2, 3)], null), 2, 'else the one most of them are in');
+    assert.equal(gatherWorkspace([at(4, 1), at(2, 2)], null), 4, 'a tie: the first one read');
+    assert.equal(gatherWorkspace([], null), null);
+    assert.equal(gatheredMessage(12, 'General'), 'Saved 12 highlights as a note in My Notes › General');
+    assert.equal(gatheredMessage(1, 'Study'), 'Saved 1 highlight as a note in My Notes › Study');
+    assert.equal(render.gatherSummary(7, 5), '7 highlights from 5 chats, chat by chat in the order they were asked: '
+        + 'each passage word for word, with its note and a link to its chat. The chats stay as they are, and you can '
+        + 'edit the note afterwards.');
+    assert.equal(render.gatherSummary(3, 1), '3 highlights from 1 chat: each passage word for word, with its note and '
+        + 'a link to its chat. The chat stays as it is, and you can edit the note afterwards.');
+    assert.equal(render.gatherSummary(1, 1), '1 highlight from 1 chat: the passage word for word, with its note and '
+        + 'a link to its chat. The chat stays as it is, and you can edit the note afterwards.');
+    assert.deepEqual(linkedChat('?chat=17&hl=45'), { id: 17, highlightId: 45 });
+    assert.deepEqual(linkedChat('?view=notes&chat=17'), { id: 17, highlightId: null });
+    for (const hl of ['x', '0', '-3', '1.5', '']) {
+        assert.deepEqual(linkedChat(`?chat=17&hl=${hl}`), { id: 17, highlightId: null }, hl);
+    }
+    for (const search of ['', '?chat=', '?chat=abc', '?chat=0', '?chat=-3', '?chat=1.5', '?hl=4']) {
+        assert.equal(linkedChat(search), null, search);
+    }
+    const note = { kind: 'note', id: 4, workspace: 'study', notebook: 'General', title: 'Highlights', tags: [],
+        createdAt: '2026-12-07T06:00:00Z', content: 'Claude Code · [Open the chat](/?chat=2&hl=12)' };
+    assert.ok(markdownDocument([note], { origin: 'http://localhost:18080' }).text
+        .includes('[Open the chat](http://localhost:18080/?chat=2&hl=12)'), 'an exported note\'s links open this app');
+});
+
+test('Highlights into a note: a button over the list, named for what it does', () => {
+    const html = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    assert.match(html, /<button[^>]*id="gather-highlights"[^>]*>Save as note<\/button>/);
+    assert.match(html, /id="gather-highlights"[^>]*hidden/);
+    assert.match(html, /id="gather-highlights"[^>]*title="[^"]*one note[^"]*"/);
+});
+
 console.log(`\n${passed} passed`);
