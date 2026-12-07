@@ -91,6 +91,11 @@ privately ([SECURITY.md](SECURITY.md)).
   **Dark theme** (follows the computer's light or dark setting; the moon at the right of the top bar, or Quick
   actions, switches to the other one, kept on this PC until switched back; the same teal, with words, lines and focus
   rings as clear as WCAG AA asks; printing stays light),
+  **Narrow windows and zoom** (the button at the left of the top bar, or Quick actions, hides the sidebar for a wider
+  list, kept on this PC; in a window narrower than 900 px — beside an AI tool, or a page zoomed in — the list takes
+  the whole width, the top bar names the place on screen, and the sidebar opens over the page from that button, with
+  Close, Escape and a click beside it to close it; picking a place closes it; in a short window the top bar scrolls
+  away with the page),
   notebooks, save-to-notes,
   **Export** from any prompt/note dialog (an answer's whole conversation, or the answer alone) or **Export selected**
   for several items: a **Markdown file** (.md) for Obsidian, Notion or any editor — YAML properties (title, dates,

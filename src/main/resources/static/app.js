@@ -236,6 +236,10 @@ const ICONS = {
         + '<path d="M9.5 18h5M10.5 21.5h3M12 2.5a6.5 6.5 0 0 0-3.8 11.8c.5.4.8 1 .8 1.6v.6h6v-.6c0-.6.3-1.2.8-1.6A6.5 '
         + '6.5 0 0 0 12 2.5z" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" '
         + 'stroke-linejoin="round"/></svg>',
+    // the sidebar's button: a window with its side panel
+    sidebar: '<svg class="icon sidebar-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">'
+        + '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/>'
+        + '<path d="M9.5 4.5v15" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
 };
 
 /** How the code library names languages (the server keeps one lower-case id per language). */
@@ -867,6 +871,8 @@ const el = typeof document === 'undefined' ? {} : {
     finder: $('#finder'), finderQ: $('#finder-q'), finderList: $('#finder-list'), finderStatus: $('#finder-status'),
     finderBtn: $('#finder-btn'),
     themeBtn: $('#theme-btn'),
+    topbar: $('.topbar'), main: $('#main'), sidebar: $('#sidebar'), sideToggle: $('#side-toggle'),
+    sideClose: $('#side-close'), sideScrim: $('#side-scrim'), sidePlace: $('#side-place'),
 };
 
 // ---------------------------------------------------------------- utilities
@@ -1262,6 +1268,7 @@ function renderSidebar() {
                 data: { view: 'notes', ws: w.id, notebook: nb.id } }))];
         }));
     updateSaveButton();
+    showPlace();
     if (focused) {
         [...document.querySelectorAll('.side-list .side-item')].find(li => JSON.stringify(li.dataset) === focused)?.focus();
     }
@@ -8070,6 +8077,150 @@ function bindTheme() {
     applyTheme();
 }
 
+// ---------------------------------------------------------------- the sidebar: hidden on request, over a narrow window
+
+/** Where "sidebar hidden" is kept on this PC (theme.js reads it before the page is drawn, so it never flashes). */
+const SIDEBAR_KEY = 'promptbackup.sidebar';
+/**
+ * Narrower than this (a window beside an AI tool, or a page zoomed in), the list takes the whole width and the
+ * sidebar opens over it from the top bar's button; styles.css uses the same width.
+ */
+const SIDEBAR_NARROW = '(max-width: 900px)';
+
+/** Whether what this PC keeps hides the sidebar in a wide window: only the word theme.js looks for. */
+function sidebarHiddenFor(stored) {
+    return stored === 'hidden';
+}
+
+/**
+ * The sidebar button for the window's width: in a wide window the sidebar stays beside the list unless it was
+ * hidden; in a narrow one it waits behind the button until opened, whatever was picked for a wide window.
+ */
+function sidebarButton({ narrow, hidden, open }) {
+    const shown = narrow ? open : !hidden;
+    return { expanded: shown, title: shown ? 'Hide the sidebar' : 'Show the sidebar' };
+}
+
+/**
+ * Whether a click on a sidebar entry closes the sidebar opened over a narrow window: a place does (the list behind
+ * shows it), a popup does not (closing the popup comes back to the sidebar), nor do the buttons beside an entry.
+ */
+function closesSidebar(data, onButton) {
+    return !onButton && !data.template && !data.secrets && !data.recap;
+}
+
+/** Hidden: picked for a wide window, kept on this PC. Open: over a narrow window, until a place is picked. */
+const sidebarUi = { hidden: false, open: false };
+
+function narrowWindow() {
+    return typeof matchMedia === 'function' && matchMedia(SIDEBAR_NARROW).matches;
+}
+
+function storedSidebar() {
+    try {
+        return localStorage.getItem(SIDEBAR_KEY);
+    } catch {
+        return null; // storage switched off: shown
+    }
+}
+
+/**
+ * Names the place on screen in the top bar, as the sidebar marks it (shown only while the sidebar is out of sight);
+ * a workspace's or a notebook's notes say so, as their names are the same as the workspaces'.
+ */
+function showPlace() {
+    const active = el.sidebar.querySelector('.side-item[aria-current="true"]');
+    const name = active?.querySelector('.name')?.textContent ?? '';
+    el.sidePlace.textContent = active && el.notesList.contains(active) && active.dataset.ws ? `Notes › ${name}` : name;
+}
+
+/** Whether the sidebar is on screen now (Quick actions offers the other). */
+function sidebarShown() {
+    return sidebarButton({ narrow: narrowWindow(), ...sidebarUi }).expanded;
+}
+
+/**
+ * Shows the sidebar as picked for the window's width. Open over a narrow window, the page behind it is out of reach
+ * (inert: no clicks, no keys, not read out) until it closes.
+ */
+function applySidebar() {
+    const narrow = narrowWindow();
+    const root = document.documentElement;
+    if (sidebarUi.hidden) root.dataset.sidebar = 'hidden';
+    else delete root.dataset.sidebar;
+    const open = narrow && sidebarUi.open;
+    root.classList.toggle('side-open', open);
+    for (const part of [el.topbar, el.banner, el.main]) part.inert = open;
+    const { expanded, title } = sidebarButton({ narrow, ...sidebarUi });
+    el.sideToggle.setAttribute('aria-expanded', String(expanded));
+    el.sideToggle.title = title;
+}
+
+/** Opens the sidebar over a narrow window, the keys on the place on screen (else on Close). */
+function openSidebar() {
+    sidebarUi.open = true;
+    applySidebar();
+    (el.sidebar.querySelector('.side-item[aria-current]') ?? el.sideClose).focus();
+}
+
+/** Closes the sidebar opened over a narrow window; the keys go back to its button. */
+function closeSidebar() {
+    if (!sidebarUi.open) return;
+    sidebarUi.open = false;
+    applySidebar();
+    el.sideToggle.focus();
+}
+
+/** The sidebar button (and Quick actions): opens it over a narrow window, else hides or shows it, kept on this PC. */
+function switchSidebar() {
+    if (narrowWindow()) return sidebarUi.open ? closeSidebar() : openSidebar();
+    sidebarUi.hidden = !sidebarUi.hidden;
+    try {
+        if (sidebarUi.hidden) localStorage.setItem(SIDEBAR_KEY, 'hidden');
+        else localStorage.removeItem(SIDEBAR_KEY);
+    } catch {
+        // storage switched off: hidden until the page is loaded again
+    }
+    applySidebar();
+}
+
+/** The sidebar button in the top bar, Close and the shade over a narrow window, and a choice made in another tab. */
+function bindSidebar() {
+    sidebarUi.hidden = sidebarHiddenFor(storedSidebar());
+    el.sideToggle.innerHTML = ICONS.sidebar;
+    el.sideToggle.addEventListener('click', switchSidebar);
+    el.sideClose.addEventListener('click', closeSidebar);
+    el.sideScrim.addEventListener('click', closeSidebar);
+    // the entry's own list has gone there already (this is its parent): the list behind shows the place picked
+    el.sidebar.addEventListener('click', e => {
+        const item = e.target.closest('.side-item');
+        if (sidebarUi.open && item && closesSidebar(item.dataset, Boolean(e.target.closest('.side-actions')))) {
+            closeSidebar();
+        }
+    });
+    // Escape closes it, unless a popup is open over it (the popup closes first)
+    document.addEventListener('keydown', e => {
+        if (e.key !== 'Escape' || !sidebarUi.open || document.querySelector('dialog[open]')) return;
+        e.preventDefault();
+        closeSidebar();
+    });
+    if (typeof matchMedia === 'function') {
+        matchMedia(SIDEBAR_NARROW).addEventListener('change', () => {
+            const narrow = narrowWindow();
+            // zoomed in with the keys in the sidebar: they go to its button instead of nowhere
+            if (narrow && el.sidebar.contains(document.activeElement)) el.sideToggle.focus();
+            if (!narrow) sidebarUi.open = false; // wide again: beside the list (or hidden, as picked)
+            applySidebar();
+        });
+    }
+    window.addEventListener('storage', e => {
+        if (e.key !== SIDEBAR_KEY && e.key !== null) return;
+        sidebarUi.hidden = sidebarHiddenFor(storedSidebar());
+        applySidebar();
+    });
+    applySidebar();
+}
+
 // ---------------------------------------------------------------- Quick actions (Ctrl+K) and keyboard shortcuts
 
 /** Every key the app answers to, for the "Keyboard shortcuts" sheet (aria-keyshortcuts names; a test keeps it whole). */
@@ -8079,7 +8230,7 @@ const SHORTCUTS = [
         { keys: ['/'], what: 'Search' },
         { keys: ['?', 'Control+/'], what: 'These keyboard shortcuts' },
         { keys: ['Control+Z'], what: 'Undo, while a message offers it' },
-        { keys: ['Escape'], what: 'Close the popup on top' },
+        { keys: ['Escape'], what: 'Close the popup on top, or the sidebar opened over a narrow window' },
     ] },
     { where: 'In an open chat', keys: [
         { keys: ['S'], what: 'Star the answer, or remove its star' },
@@ -8342,6 +8493,8 @@ function finderEntries(s) {
     add('Backup and import', 'Import from Claude Code', { open: 'claude-code' }, { words: 'sessions jsonl folder' });
     add('Appearance', s.theme === 'dark' ? 'Light theme' : 'Dark theme', { theme: 'switch' },
         { words: 'dark mode light mode night day theme colours colors look', icon: 'moon' });
+    add('Appearance', s.sidebar ? 'Hide the sidebar' : 'Show the sidebar', { sidebar: 'switch' }, {
+        words: 'side bar panel menu workspaces navigation collapse expand narrow window zoom room wider', icon: 'sidebar' });
     add('Help', 'Keyboard shortcuts', { open: 'shortcuts' }, { keys: '?', words: 'keys keyboard hotkeys help' });
     return entries;
 }
@@ -8406,12 +8559,13 @@ function finderSnapshot() {
         sources: state.facets.sources ?? [], models: state.facets.models ?? [], tags: state.facets.tags ?? [],
         windowTitle: el.modal.open ? el.modalTitle.textContent : '',
         windowActions: actions.filter(a => a.name && a.name !== 'Close' && a.name !== 'Cancel'),
-        theme: document.documentElement.dataset.theme,
+        theme: document.documentElement.dataset.theme, sidebar: sidebarShown(),
     };
 }
 
 function openFinder() {
     if (el.finder.open || document.querySelector('dialog[open][role="alertdialog"]')) return;
+    closeSidebar(); // open over a narrow window: Quick actions takes over, and closing it lands on the sidebar button
     finder.buttons = windowButtons();
     finder.entries = finderEntries(finderSnapshot());
     el.finderQ.value = '';
@@ -8539,6 +8693,10 @@ function finderAction(a) {
         // typed, not clicked: say what changed (a screen reader does not see it)
         switchTheme();
         return toast(document.documentElement.dataset.theme === 'dark' ? 'Dark theme on' : 'Light theme on');
+    }
+    if (a.sidebar) {
+        switchSidebar(); // over a narrow window it opens with the keys in it, which says enough
+        return narrowWindow() ? undefined : toast(sidebarUi.hidden ? 'Sidebar hidden' : 'Sidebar shown');
     }
     if (a.search !== undefined) {
         state.q = a.search;
@@ -9027,6 +9185,7 @@ async function checkHealth() {
 
 if (typeof document !== 'undefined') {
     bindTheme();
+    bindSidebar();
     readUrl();
     const linked = linkedChat(location.search); // a link to a chat (from a note of highlights) opens it
     placeIcons();
@@ -9053,6 +9212,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,
     sidebarTarget, snippetHtml, templateFields, threadNav, toggleContains, tokenEstimate, toolChoices, toolName,
     trashStats, ICONS,
+    closesSidebar, sidebarButton, sidebarHiddenFor, SIDEBAR_KEY, SIDEBAR_NARROW,
     agoText, suggestApplyLabel, suggestionCardHtml, suggestionMeta, suggestionsEmptyHtml, suggestionsStats,
     suggestionTitleHtml,
     deleteAllPlan, inChunks, mergeResults, selectAllLine, selectionKey,

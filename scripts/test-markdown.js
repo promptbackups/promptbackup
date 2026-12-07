@@ -1803,7 +1803,7 @@ test('Quick actions: the places carry the sidebar\u2019s icons', () => {
     assert.deepEqual(icons, { Conversations: 'conversation', Starred: 'star', Reminders: 'bell', Code: 'code',
         Highlights: 'highlight', 'Your 2026': 'year',
         'Keys and passwords': 'key', 'Recently deleted': 'trash', 'Notes in shop-api': 'folder',
-        'Kafka retries': 'search', 'Code review': 'template', 'Dark theme': 'moon' });
+        'Kafka retries': 'search', 'Code review': 'template', 'Dark theme': 'moon', 'Show the sidebar': 'sidebar' });
     assert.ok(all.every(e => typeof e.icon === 'string'));
 });
 
@@ -2289,7 +2289,8 @@ test('Dark theme: Quick actions switches to the other theme', () => {
     assert.deepEqual(toDark.action, { theme: 'switch' });
     assert.match(toDark.words, /dark mode/);
     assert.match(toDark.words, /night/);
-    assert.deepEqual(look(finderEntries({ ...screen, theme: 'dark' })).map(e => e.label), ['Light theme']);
+    assert.deepEqual(look(finderEntries({ ...screen, theme: 'dark' })).map(e => e.label),
+        ['Light theme', 'Show the sidebar']);
 });
 
 test('Questions only: a folded answer shows its first line, without Markdown signs, and how long it is', () => {
@@ -2804,6 +2805,163 @@ test('Highlights into a note: a button over the list, named for what it does', (
     assert.match(html, /<button[^>]*id="gather-highlights"[^>]*>Save as note<\/button>/);
     assert.match(html, /id="gather-highlights"[^>]*hidden/);
     assert.match(html, /id="gather-highlights"[^>]*title="[^"]*one note[^"]*"/);
+});
+
+// ---------------------------------------------------------------- the sidebar: hidden on request, over a narrow window
+
+/** Every rule inside the @media blocks with exactly this query, joined (braces counted, so nested rules stay whole). */
+function mediaRules(query) {
+    const head = `@media ${query} {`;
+    let rules = '';
+    for (let at = STYLES.indexOf(head); at >= 0; at = STYLES.indexOf(head, at + 1)) {
+        let depth = 1;
+        let i = at + head.length;
+        for (; i < STYLES.length && depth > 0; i++) {
+            if (STYLES[i] === '{') depth++;
+            else if (STYLES[i] === '}') depth--;
+        }
+        rules += `${STYLES.slice(at + head.length, i - 1)}\n`;
+    }
+    return rules;
+}
+
+/** The z-index of the first rule with exactly this selector in these rules. */
+function zIndex(rules, selector) {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return Number(new RegExp(`(?:^|[\\s}])${escaped}\\s*\\{[^}]*z-index:\\s*(\\d+)`).exec(rules)?.[1]);
+}
+
+test('Sidebar: a button at the start of the top bar, named once, its title saying what a press does', () => {
+    const html = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    const bar = html.slice(html.indexOf('<header class="topbar">'), html.indexOf('</header>'));
+    const button = /<button[^>]*id="side-toggle"[^>]*>/.exec(bar)?.[0];
+    assert.ok(button, 'the button in the top bar');
+    assert.ok(bar.indexOf('id="side-toggle"') < bar.indexOf('class="brand"'), 'before the name, where people look for it');
+    assert.match(button, /type="button"/);
+    assert.match(button, /aria-controls="sidebar"/);
+    assert.match(button, /aria-expanded="true"/);
+    assert.match(button, /aria-label="Sidebar"/); // its state is aria-expanded: the name stays the same
+    assert.match(button, /title="Hide the sidebar"/);
+    // over a narrow window: Close first in the sidebar, and a shade over the page behind it
+    const side = html.slice(html.indexOf('<aside class="sidebar"'), html.indexOf('</aside>'));
+    const close = /<button[^>]*id="side-close"[^>]*>([^<]*)<\/button>/.exec(side);
+    assert.ok(close, 'Close in the sidebar');
+    assert.match(close[0], /type="button"/);
+    assert.match(close[0], /aria-label="Close the sidebar"/);
+    assert.equal(close[1].trim(), 'Close'); // the word shown is in its name: a voice command finds it
+    assert.ok(side.indexOf('id="side-close"') < side.indexOf('id="workspace-list"'), 'first in the sidebar');
+    assert.match(html, /<\/aside>\s*<div class="side-scrim" id="side-scrim"><\/div>/);
+    assert.ok(render.ICONS.sidebar.includes('aria-hidden="true"'));
+    // while the sidebar is out of sight, the top bar names the place on screen, after the app's name
+    assert.match(bar, /<\/a>\s*<span class="side-place" id="side-place"><\/span>/);
+});
+
+test('Sidebar: the place on screen is named in the top bar only while the sidebar is out of sight', () => {
+    assert.match(STYLES, /(?:^|[\s}])\.side-place\s*\{[^}]*display:\s*none/);
+    assert.match(mediaRules('(max-width: 900px)'), /(?:^|[\s}])\.side-place\s*\{[^}]*display:\s*block/);
+    assert.match(mediaRules('(min-width: 901px)'), /:root\[data-sidebar="hidden"\] \.side-place\s*\{[^}]*display:\s*block/);
+    const place = /(?:^|[\s}])\.side-place\s*\{([^}]*)\}/.exec(STYLES)[1];
+    assert.match(place, /text-overflow:\s*ellipsis/); // a long workspace name keeps to one line
+    assert.match(place, /white-space:\s*nowrap/);
+});
+
+test('Sidebar: the button says what a press does, in a wide window and in a narrow one', () => {
+    const { sidebarButton } = render;
+    assert.deepEqual(sidebarButton({ narrow: false, hidden: false, open: false }),
+        { expanded: true, title: 'Hide the sidebar' });
+    assert.deepEqual(sidebarButton({ narrow: false, hidden: true, open: false }),
+        { expanded: false, title: 'Show the sidebar' });
+    // narrow: it waits behind the button until opened, whatever was picked for a wide window
+    assert.deepEqual(sidebarButton({ narrow: true, hidden: false, open: false }),
+        { expanded: false, title: 'Show the sidebar' });
+    assert.deepEqual(sidebarButton({ narrow: true, hidden: true, open: true }),
+        { expanded: true, title: 'Hide the sidebar' });
+});
+
+test('Sidebar: hidden in a wide window only when picked, kept on this PC, and hidden before the page is drawn', () => {
+    const { SIDEBAR_KEY, THEME_KEY, sidebarHiddenFor } = render;
+    assert.equal(SIDEBAR_KEY, 'promptbackup.sidebar');
+    assert.equal(sidebarHiddenFor('hidden'), true);
+    for (const stored of [null, 'shown', '', 'HIDDEN']) assert.equal(sidebarHiddenFor(stored), false, String(stored));
+    const code = readFileSync(resolve(STATIC, 'theme.js'), 'utf8');
+    for (const stored of [null, 'hidden', 'shown', 'storage off']) {
+        const root = { dataset: {} };
+        vm.runInNewContext(code, {
+            document: { documentElement: root },
+            localStorage: { getItem: key => {
+                if (stored === 'storage off') throw new Error('The storage is switched off');
+                return key === SIDEBAR_KEY ? stored : key === THEME_KEY ? 'dark' : null;
+            } },
+            matchMedia: () => ({ matches: false }),
+        });
+        assert.equal(root.dataset.sidebar, sidebarHiddenFor(stored) ? 'hidden' : undefined, String(stored));
+        assert.equal(root.dataset.theme, stored === 'storage off' ? 'light' : 'dark', 'the theme as before');
+    }
+});
+
+test('Sidebar: over a narrow window, picking a place closes it; a popup, a filter or a button beside an entry does not', () => {
+    const { closesSidebar } = render;
+    assert.equal(closesSidebar({ view: 'prompts', ws: '' }, false), true); // All workspaces
+    assert.equal(closesSidebar({ view: 'prompts', ws: '', starred: '1' }, false), true);
+    assert.equal(closesSidebar({ view: 'prompts', ws: '4' }, false), true);
+    assert.equal(closesSidebar({ view: 'notes', ws: '4', notebook: '9' }, false), true);
+    assert.equal(closesSidebar({ saved: '7' }, false), true);
+    // a popup opens over it: closing the popup comes back to the sidebar
+    assert.equal(closesSidebar({ template: '3' }, false), false);
+    assert.equal(closesSidebar({ secrets: '1' }, false), false);
+    assert.equal(closesSidebar({ recap: '1' }, false), false);
+    // Rename, Delete or New notebook beside an entry
+    assert.equal(closesSidebar({ view: 'prompts', ws: '4' }, true), false);
+});
+
+test('Sidebar: in a narrow window or a page zoomed in, the list takes the whole width and the sidebar opens over it', () => {
+    const { SIDEBAR_NARROW } = render;
+    assert.equal(SIDEBAR_NARROW, '(max-width: 900px)'); // the same width in app.js and styles.css
+    const narrow = mediaRules(SIDEBAR_NARROW);
+    assert.match(narrow, /(?:^|[\s}])\.layout\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/);
+    assert.match(narrow, /(?:^|[\s}])\.sidebar\s*\{[^}]*display:\s*none/);
+    const drawer = /\.side-open \.sidebar\s*\{([^}]*)\}/.exec(narrow)?.[1] ?? '';
+    assert.match(drawer, /position:\s*fixed/);
+    assert.match(drawer, /display:\s*flex/);
+    assert.match(drawer, /overflow-y:\s*auto/);
+    assert.match(drawer, /width:\s*min\(/);
+    assert.match(drawer, /animation:/); // it slides in
+    assert.match(narrow, /\.side-open \.side-head\s*\{[^}]*display:\s*flex/);
+    assert.match(narrow, /\.side-open \.side-scrim\s*\{[^}]*display:\s*block/);
+    assert.match(narrow, /(?:^|[\s}])\.side-open\s*\{[^}]*overflow:\s*hidden/); // the page behind stays still
+    // the shade covers the top bar too (it stays at the top), the sidebar is over the shade
+    assert.ok(zIndex(narrow, '.side-open .side-scrim') > zIndex(STYLES, '.topbar'), 'the shade over the top bar');
+    assert.ok(zIndex(narrow, '.side-open .sidebar') > zIndex(narrow, '.side-open .side-scrim'), 'the sidebar on top');
+    // a wide window: hidden only when picked; Close and the shade belong to the narrow window
+    const wide = mediaRules('(min-width: 901px)');
+    assert.match(wide, /:root\[data-sidebar="hidden"\] \.layout\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/);
+    assert.match(wide, /:root\[data-sidebar="hidden"\] \.sidebar\s*\{[^}]*display:\s*none/);
+    assert.match(STYLES, /(?:^|[\s}])\.side-head\s*\{[^}]*display:\s*none/);
+    assert.match(STYLES, /(?:^|[\s}])\.side-scrim\s*\{[^}]*display:\s*none/);
+    // less motion when the computer asks for it; an edge in high contrast, where the shadow is gone
+    assert.match(mediaRules('(prefers-reduced-motion: reduce)'), /\.side-open \.sidebar\s*\{[^}]*animation:\s*none/);
+    assert.match(mediaRules('(forced-colors: active)'), /\.side-open \.sidebar\s*\{[^}]*border-right:[^;]*CanvasText/);
+    // a short window (a page zoomed in): the top bar scrolls away instead of covering half the list
+    assert.match(mediaRules('(max-height: 560px)'), /\.topbar\s*\{[^}]*position:\s*static/);
+});
+
+test('Sidebar: Quick actions hides or shows it', () => {
+    const { finderEntries } = render;
+    const screen = { view: 'prompts', starred: false, filtersOn: false, year: 2026, today: '2026-12-07', chats: 3,
+        secrets: 0, trash: 0, workspaces: [], savedSearches: [], templates: [], sources: [], models: [], tags: [],
+        windowTitle: '', windowActions: [], theme: 'light', sidebar: true };
+    const entry = list => list.find(e => e.action.sidebar);
+    const hide = entry(finderEntries(screen));
+    assert.equal(hide.label, 'Hide the sidebar');
+    assert.equal(hide.group, 'Appearance');
+    assert.deepEqual(hide.action, { sidebar: 'switch' });
+    assert.equal(hide.icon, 'sidebar');
+    assert.match(hide.words, /menu/);
+    assert.match(hide.words, /narrow/);
+    assert.equal(entry(finderEntries({ ...screen, sidebar: false })).label, 'Show the sidebar');
+    // the keyboard shortcuts sheet: Escape closes it too
+    const anywhere = render.SHORTCUTS.find(group => group.where === 'Anywhere').keys;
+    assert.match(anywhere.find(k => k.keys.includes('Escape')).what, /sidebar/);
 });
 
 console.log(`\n${passed} passed`);

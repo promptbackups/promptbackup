@@ -14,10 +14,13 @@
 </head>
 <body>
 <header class="topbar">
+    <button type="button" class="icon-btn side-toggle" id="side-toggle" aria-controls="sidebar" aria-expanded="true"
+            aria-label="Sidebar" title="Hide the sidebar"></button>
     <a class="brand" href="/" aria-label="Prompt Backup home">
         <img class="brand-mark" src="/favicon.svg" alt="" width="30" height="30">
         <span class="wordmark">Prompt<b>Backup</b></span>
     </a>
+    <span class="side-place" id="side-place"></span>
     <form class="search" id="search-form" role="search" autocomplete="off">
         <input id="q" type="search" name="q" spellcheck="false"
                placeholder='Search prompts &amp; responses...  e.g.  kafka retry  "dead letter"  -spring  ^@Transactional'
@@ -58,6 +61,9 @@
 
 <div class="layout">
     <aside class="sidebar" id="sidebar" aria-label="Workspaces, saved searches, templates, notes and filters">
+        <div class="side-head">
+            <button type="button" class="btn btn-outline btn-sm" id="side-close" aria-label="Close the sidebar">Close</button>
+        </div>
         <section class="side-section">
             <div class="side-title">
                 <span>Workspaces</span>
@@ -127,6 +133,7 @@
 
         <div class="side-footer" id="side-footer"></div>
     </aside>
+    <div class="side-scrim" id="side-scrim"></div>
 
     <main class="main" id="main">
         <div class="result-bar">

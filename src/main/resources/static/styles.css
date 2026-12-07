@@ -1358,3 +1358,69 @@ mark.find-hit { box-shadow: inset 0 -2px 0 var(--teal-600); }
     .suggest-label { flex-basis: 100%; }
     .suggest-where { flex: 1 1 0; min-width: 0; white-space: normal; padding-left: 24px; }
 }
+
+/* ---------- the sidebar: the button at the start of the top bar hides it in a wide window; in a narrow one (beside
+   an AI tool, or a page zoomed in) the list takes the whole width and the sidebar opens over it, as a drawer ---------- */
+.side-toggle { width: 34px; height: 34px; flex: none; color: var(--on-fill); }
+.side-toggle:hover { background: rgba(255, 255, 255, .16); color: var(--on-fill); }
+.side-head { display: none; }
+.side-scrim { display: none; }
+/* the place on screen, named beside the app's name while the sidebar (which marks it) is out of sight */
+.side-place {
+    display: none;
+    min-width: 0;
+    max-width: 32vw;
+    padding-left: 10px;
+    border-left: 1px solid rgba(255, 255, 255, .45);
+    color: var(--on-fill);
+    font-size: 15px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.side-place:empty { visibility: hidden; }
+@media (min-width: 901px) {
+    :root[data-sidebar="hidden"] .layout { grid-template-columns: minmax(0, 1fr); }
+    :root[data-sidebar="hidden"] .sidebar { display: none; }
+    :root[data-sidebar="hidden"] .side-place { display: block; }
+}
+@media (max-width: 900px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .sidebar { display: none; }
+    .side-open { overflow: hidden; }
+    .side-open .sidebar {
+        position: fixed;
+        inset: 0 auto 0 0;
+        z-index: 50;
+        display: flex;
+        width: min(320px, 88vw);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        box-shadow: 6px 0 24px rgba(var(--shade), .35);
+        animation: side-in 160ms ease-out;
+    }
+    .side-open .side-head { display: flex; justify-content: flex-end; }
+    .side-open .side-scrim { display: block; position: fixed; inset: 0; z-index: 40; background: rgba(var(--shade), .45); }
+    /* the name and the buttons on one row, the search under them: the top bar keeps to two rows */
+    .topbar { gap: 8px 10px; padding: 8px 12px; }
+    .side-place { display: block; margin-right: auto; }
+    .search { order: 1; flex-basis: 100%; }
+    .search input { flex-basis: 160px; min-width: 160px; }
+    .main { padding: 12px 14px; }
+}
+@media (max-width: 600px) {
+    /* the logo alone (the link keeps its name), Quick actions without its keys */
+    .wordmark, .finder-btn kbd { display: none; }
+}
+@keyframes side-in { from { transform: translateX(-100%); } }
+@media (prefers-reduced-motion: reduce) {
+    .side-open .sidebar { animation: none; }
+}
+@media (forced-colors: active) {
+    .side-open .sidebar { border-right: 2px solid CanvasText; }
+}
+/* a short window (a page zoomed in): the top bar scrolls away with the page instead of covering half of it */
+@media (max-height: 560px) {
+    .topbar { position: static; }
+}
