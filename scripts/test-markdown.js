@@ -3453,4 +3453,121 @@ test('Back and Forward: wired to the browser: entries for views and popups, Back
     assert.ok(render.ICONS.back.includes('aria-hidden="true"'));
 });
 
+test('Starred in your own order: chats move only while the list shows every starred chat in that order', () => {
+    const { starOrderShown } = render;
+    const starred = { view: 'prompts', starred: true, q: '', model: '', source: '', tags: [], from: '', to: '',
+        contains: [], sort: 'auto' };
+    assert.equal(starOrderShown(starred), true);
+    assert.equal(starOrderShown({ ...starred, sort: 'custom' }), true);
+    for (const [what, change] of [['words', { q: 'kafka' }], ['a model', { model: 'gpt-5' }],
+        ['an AI tool', { source: 'claude-code' }], ['a tag', { tags: ['java'] }], ['a first day', { from: '2026-12-01' }],
+        ['a last day', { to: '2026-12-07' }], ['what the chats hold', { contains: ['code'] }],
+        ['newest first', { sort: 'newest' }], ['oldest first', { sort: 'oldest' }], ['relevance', { sort: 'relevance' }],
+        ['every chat', { starred: false }], ['notes', { view: 'notes' }], ['the code view', { view: 'code' }]]) {
+        assert.equal(starOrderShown({ ...starred, ...change }), false, what);
+    }
+});
+
+test('Starred in your own order: a card\'s Move up and Move down, dimmed at the ends, named for a screen reader', () => {
+    const { orderButtonsHtml } = render;
+    const middle = orderButtonsHtml(12, 3, 9, false);
+    assert.equal((middle.match(/<button type="button"/g) ?? []).length, 2);
+    assert.match(middle, /data-act="star-up"[^>]*aria-label="Move answer #12 up"/);
+    assert.match(middle, /data-act="star-down"[^>]*aria-label="Move answer #12 down"/);
+    assert.doesNotMatch(middle, /aria-disabled/);
+    assert.match(middle, /title="Move up \(Alt\+↑\); with Shift, to the top"/);
+    assert.match(middle, /title="Move down \(Alt\+↓\); with Shift, to the bottom"/);
+    const top = orderButtonsHtml(12, 0, 9);
+    assert.match(top, /data-act="star-up"[^>]*aria-disabled="true"/);
+    assert.doesNotMatch(top, /data-act="star-down"[^>]*aria-disabled/);
+    const bottom = orderButtonsHtml(12, 8, 9);
+    assert.match(bottom, /data-act="star-down"[^>]*aria-disabled="true"/);
+    assert.doesNotMatch(bottom, /data-act="star-up"[^>]*aria-disabled/);
+    assert.equal(orderButtonsHtml(12, 0, 1).match(/aria-disabled="true"/g).length, 2, 'the only one: nowhere to go');
+    assert.match(orderButtonsHtml(12, 3, 9, true), /title="Move up \(⌥↑\); with Shift, to the top"/, 'a Mac says ⌥');
+    assert.ok(render.ICONS.up.includes('aria-hidden="true"') && render.ICONS.down.includes('aria-hidden="true"'));
+});
+
+test('Starred in your own order: where a moved chat went, for a screen reader, and the page it is on now', () => {
+    const { starMovedText, starPage } = render;
+    assert.equal(starMovedText('up', 3, { position: 2, total: 9 }), 'Moved up: 2 of 9');
+    assert.equal(starMovedText('down', 3, { position: 4, total: 9 }), 'Moved down: 4 of 9');
+    assert.equal(starMovedText('top', 7, { position: 1, total: 9 }), 'Moved to the top: 1 of 9');
+    assert.equal(starMovedText('bottom', 7, { position: 9, total: 9 }), 'Moved to the bottom: 9 of 9');
+    assert.equal(starMovedText('up', 1, { position: 1, total: 9 }), 'Already at the top');
+    assert.equal(starMovedText('top', 1, { position: 1, total: 9 }), 'Already at the top');
+    assert.equal(starMovedText('down', 9, { position: 9, total: 9 }), 'Already at the bottom');
+    assert.equal(starMovedText('bottom', 9, { position: 9, total: 9 }), 'Already at the bottom');
+    assert.equal(starPage(1), 0);
+    assert.equal(starPage(20), 0, 'a page holds 20');
+    assert.equal(starPage(21), 1, 'the first chat of the second page');
+    assert.equal(starPage(41), 2);
+});
+
+test('Starred in your own order: after Alt+↑ or Alt+↓ the keyboard is back on the control it was on', () => {
+    const { cardFocusSelector } = render;
+    const on = (act, sel = false) => ({ dataset: act ? { act } : {}, matches: s => sel && s === 'input.sel' });
+    assert.equal(cardFocusSelector(on('star-down'), 'star-up'), 'button[data-act="star-down"]', 'the other arrow');
+    assert.equal(cardFocusSelector(on('open'), 'star-up'), 'button[data-act="open"]');
+    assert.equal(cardFocusSelector(on('star'), 'star-down'), 'button[data-act="star"]');
+    assert.equal(cardFocusSelector(on(null, true), 'star-up'), 'input.sel', 'the checkbox');
+    assert.equal(cardFocusSelector(on(null), 'star-up'), 'button[data-act="star-up"]', 'anything else: the arrow');
+    assert.equal(cardFocusSelector(null, 'star-down'), 'button[data-act="star-down"]');
+    assert.equal(cardFocusSelector(on('x"] *'), 'star-up'), 'button[data-act="star-up"]', 'never a made-up selector');
+});
+
+test('Starred in your own order: Alt+↑ and Alt+↓ on the keyboard shortcuts sheet, ⌥ on a Mac', () => {
+    const { shortcutsHtml, SHORTCUTS } = render;
+    const group = SHORTCUTS.find(g => g.where === 'In the Starred list');
+    assert.ok(group, 'a place of its own on the sheet');
+    assert.equal(group.keys[0].what, 'Move the chat up or down in your order; with Shift, to the top or the bottom');
+    assert.ok(shortcutsHtml().includes('<kbd>Alt</kbd>+<kbd>↑</kbd> or <kbd>Alt</kbd>+<kbd>↓</kbd>'));
+    assert.ok(shortcutsHtml(true).includes('<kbd>⌥</kbd>+<kbd>↑</kbd> or <kbd>⌥</kbd>+<kbd>↓</kbd>'));
+    assert.ok(shortcutsHtml(true).includes('<kbd>⌘</kbd>+<kbd>[</kbd>'), 'Back keeps its own keys on a Mac');
+});
+
+test('Starred in your own order: a saved search says it keeps your order', () => {
+    assert.equal(render.describeSearch({ ...SEARCH, starred: true, sort: 'custom' }),
+        'Answers in every workspace: starred only, in your order');
+});
+
+test('Starred in your own order: after a move the list shows the page the chat went to, quiet while it redraws', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /promptCard\(item, ordered \? state\.page \* PAGE_SIZE \+ i : null, total\)/,
+        'a card\'s place counts the pages before it: the top of page 2 is not the top of the list');
+    const move = app.slice(app.indexOf('async function moveStar('), app.indexOf('\n}\n', app.indexOf('async function moveStar(')));
+    assert.match(move, /state\.page = starPage\(place\.position\);\s+await runSearch\(\{ keepSelection: true \}\);/,
+        'the list goes to the page the chat went to');
+    for (const region of ['results', 'stats']) {
+        assert.match(move, new RegExp(`el\\.${region}\\.setAttribute\\('aria-live', 'off'\\);[\\s\\S]*?finally[\\s\\S]*?`
+            + `el\\.${region}\\.setAttribute\\('aria-live', 'polite'\\);`), `${region}: quiet while redrawn, then heard again`);
+    }
+});
+
+test('Starred in your own order: wired up: the sort, the cards, the keys, the request and what it says', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const html = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    const start = html.indexOf('<select id="sort"');
+    const sort = html.slice(start, html.indexOf('</select>', start));
+    assert.match(sort, /<option value="custom" id="sort-custom">Your order<\/option>/);
+    assert.match(app, /moveStar: \(id, to, workspaceId\) => request\('POST', `\/api\/prompts\/\$\{id\}\/star\/move`,\s+\{ to, workspaceId \}\)/);
+    assert.match(app, /const starredList = state\.view === 'prompts' && state\.starred;\s+if \(starredList\) el\.sort\.options\[0\]\.after\(el\.sortCustom\);[^\n]*\s+else el\.sortCustom\.remove\(\);/,
+        'Your order: a choice in the Starred list only, gone from the list anywhere else');
+    assert.match(app, /if \(!starredList && state\.sort === 'custom'\) state\.sort = 'auto';/);
+    assert.match(app, /function syncControls\(\) \{\s+syncSortChoices\(\);/);
+    assert.match(app, /el\.starred\.addEventListener\('change', \(\) => \{\s+state\.starred = el\.starred\.checked;\s+syncSortChoices\(\);/);
+    assert.match(app, /const ordered = starOrderShown\(state\);[\s\S]{0,300}?promptCard\(item, ordered \?/,
+        'the cards of the Starred list get their places');
+    assert.match(app, /if \(act === 'star-up' \|\| act === 'star-down'\) \{\s+return orderMove\(card, act, event\.shiftKey, event\.detail === 0\);/,
+        'Enter or Space on the button is the keyboard too');
+    assert.match(app, /\(e\.key === 'ArrowUp' \|\| e\.key === 'ArrowDown'\) && e\.altKey && !e\.ctrlKey && !e\.metaKey[\s\S]{0,400}?orderMove\(card, act, e\.shiftKey, true, cardFocusSelector\(document\.activeElement, act\)\)/);
+    assert.match(app, /async function moveStar\([\s\S]{0,900}?card\?\.querySelector\(focusOn\)\?\.focus\(\{ focusVisible: keyboard \}\)/,
+        'the button the redraw took away comes back with its focus ring for the keyboard');
+    assert.match(app, /SORT_WORDS = \{[^}]*custom: 'in your order'/);
+    assert.match(html, /<p class="sr-only" id="list-status" role="status"><\/p>/);
+    assert.match(css, /\.card\.unstarred \.order-btns \{ visibility: hidden; \}/, 'a star just taken off: no place');
+    assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s+\.card\.moved \{ animation: none; \}/);
+});
+
 console.log(`\n${passed} passed`);

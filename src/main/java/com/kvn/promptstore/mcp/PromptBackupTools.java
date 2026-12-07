@@ -112,7 +112,8 @@ public class PromptBackupTools {
             @McpToolParam(required = false, description = "fulltext (default), fuzzy, exact or regex") String mode,
             @McpToolParam(required = false, description = "all (default), prompt or response") String scope,
             @McpToolParam(required = false, description = "Max results, default 10, max 200") Integer limit,
-            @McpToolParam(required = false, description = "true: only answers the user starred") Boolean starred,
+            @McpToolParam(required = false, description = "true: only answers the user starred (with an empty "
+                    + "query, in the order the user put them in)") Boolean starred,
             @McpToolParam(required = false, description = "Only chats saved by this AI tool, its id as in each result's "
                     + "source, e.g. copilot-mcp") String source) {
         return ToolErrors.plain("searchPrompts", () -> {

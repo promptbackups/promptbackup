@@ -55,9 +55,12 @@ public final class TextSearchSql {
      * @param params   named bind parameters
      * @param tsquery  tsquery SQL expression for ts_headline (HEADLINE only)
      * @param pattern  Java pattern for window snippets (WINDOW only; may be null = head of text)
+     * @param starOrder   the user's own order of starred rows ({@link #starOrder}), or null when rows have no stars
+     * @param starredOnly only starred rows match: the Starred list, which shows them in the user's own order
      */
     public record Parts(String where, String rank, Map<String, Object> params, String sortColumn, String idColumn,
-            SnippetKind snippets, String tsquery, Pattern pattern, SearchScope scope) {
+            SnippetKind snippets, String tsquery, Pattern pattern, SearchScope scope, String starOrder,
+            boolean starredOnly) {
 
         public String scoreExpression() {
             return rank == null ? "null::float8" : "(" + rank + ")::float8";
@@ -66,9 +69,12 @@ public final class TextSearchSql {
         public String orderBy(SortOrder sort) {
             String newest = sortColumn + " desc, " + idColumn + " desc";
             return switch (sort) {
-                case AUTO, RELEVANCE -> rank == null ? newest : "score desc, " + newest;
+                case AUTO -> rank != null ? "score desc, " + newest
+                        : starredOnly && starOrder != null ? starOrder + ", " + newest : newest;
+                case RELEVANCE -> rank == null ? newest : "score desc, " + newest;
                 case NEWEST -> newest;
                 case OLDEST -> sortColumn + " asc, " + idColumn + " asc";
+                case CUSTOM -> starOrder == null ? newest : starOrder + ", " + newest;
             };
         }
 
@@ -77,7 +83,7 @@ public final class TextSearchSql {
             Map<String, Object> merged = new HashMap<>(params);
             merged.put(param, value);
             return new Parts("(" + where + ") and " + condition, rank, merged, sortColumn, idColumn, snippets, tsquery,
-                    pattern, scope);
+                    pattern, scope, starOrder, starredOnly);
         }
     }
 
@@ -215,7 +221,19 @@ public final class TextSearchSql {
             }
         }
         return new Parts(where.isEmpty() ? "true" : String.join(" and ", where), rank, params, t.sortColumn(),
-                a + ".id", snippets, tsquery, pattern, scope);
+                a + ".id", snippets, tsquery, pattern, scope, t.hasStars() ? starOrder(a) : null,
+                t.hasStars() && c.starred());
+    }
+
+    /**
+     * The user's own order of the starred chats (rows of {@code alias}): the starred ones first, by their place, lowest
+     * first, then those without a place (starred before there were places), newest star first. A chat whose star was
+     * taken off keeps its place for a star given back, but it counts only while the chat is starred. Callers add the
+     * newest-first tie-break, as the Starred list does.
+     */
+    public static String starOrder(String alias) {
+        return alias + ".starred_at is null, (case when " + alias + ".starred_at is not null then " + alias
+                + ".star_rank end) asc nulls last, " + alias + ".starred_at desc";
     }
 
     /** "spring boot" → "spring:* & boot:*" (tokens are letters/numbers/underscore only, so always valid syntax). */

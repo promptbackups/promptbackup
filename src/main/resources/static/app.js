@@ -221,6 +221,13 @@ const ICONS = {
     back: '<svg class="icon back-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">'
         + '<path d="M15 5.5 8.5 12l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.4" '
         + 'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    // a starred chat's Move up and Move down, in the Starred list
+    up: '<svg class="icon order-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">'
+        + '<path d="M5.5 15 12 8.5l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.4" '
+        + 'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    down: '<svg class="icon order-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">'
+        + '<path d="M5.5 9 12 15.5 18.5 9" fill="none" stroke="currentColor" stroke-width="2.4" '
+        + 'stroke-linecap="round" stroke-linejoin="round"/></svg>',
     // the dark theme's switch: a crescent moon (filled while the dark theme is on)
     moon: '<svg class="icon moon-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">'
         + '<path d="M20 14.5A8 8 0 1 1 9.5 4a7.5 7.5 0 0 0 10.5 10.5Z" fill="none" stroke="currentColor" '
@@ -469,6 +476,7 @@ const api = {
     promotePrompt: (id, body) => request('POST', `/api/prompts/${id}/promote`, body),
     starPrompt: id => request('PUT', `/api/prompts/${id}/star`),
     unstarPrompt: id => request('DELETE', `/api/prompts/${id}/star`),
+    moveStar: (id, to, workspaceId) => request('POST', `/api/prompts/${id}/star/move`, { to, workspaceId }),
     remind: (id, on) => request('PUT', `/api/prompts/${id}/reminder`, { on }),
     forgetReminder: id => request('DELETE', `/api/prompts/${id}/reminder`),
     reminders: params => request('GET', `/api/prompts/reminders?${query(params)}`),
@@ -859,7 +867,7 @@ const state = {
 const el = typeof document === 'undefined' ? {} : {
     form: $('#search-form'), q: $('#q'), mode: $('#mode'), scope: $('#scope'), sort: $('#sort'),
     addBtn: $('#add-btn'), workspaceList: $('#workspace-list'), notesList: $('#notes-list'),
-    order: $('#order'),
+    order: $('#order'), sortCustom: $('#sort-custom'), listStatus: $('#list-status'),
     savedSection: $('#saved-section'), savedList: $('#saved-list'), saveSearch: $('#save-search'),
     gather: $('#gather-highlights'),
     addWorkspace: $('#add-workspace'), addNote: $('#add-note'),
@@ -1350,7 +1358,20 @@ function showBackButton() {
 }
 
 
+/**
+ * "Your order" sorts the Starred list only: a choice there, right after "Auto sort", and out of the list anywhere else
+ * (where a list sorted that way goes back to the automatic sort).
+ */
+function syncSortChoices() {
+    const starredList = state.view === 'prompts' && state.starred;
+    if (starredList) el.sort.options[0].after(el.sortCustom); // where it is already, or back in
+    else el.sortCustom.remove();
+    if (!starredList && state.sort === 'custom') state.sort = 'auto';
+    el.sort.value = state.sort;
+}
+
 function syncControls() {
+    syncSortChoices();
     el.q.value = state.q;
     el.mode.value = state.mode;
     el.scope.value = state.scope;
@@ -1945,7 +1966,8 @@ function defaultSearchName(s, workspace = '', notebook = '') {
 
 const MODE_WORDS = { fuzzy: 'fuzzy', exact: 'exact text', regex: 'regular expression' };
 const SCOPE_WORDS = { prompt: 'prompt only', response: 'response only' };
-const SORT_WORDS = { relevance: 'best match first', newest: 'newest first', oldest: 'oldest first' };
+const SORT_WORDS = { relevance: 'best match first', newest: 'newest first', oldest: 'oldest first',
+    custom: 'in your order' };
 
 /** In plain words, what a saved search finds (its sidebar tooltip, and the line in the save dialog). */
 function describeSearch(s) {
@@ -2701,7 +2723,9 @@ function renderResults() {
         return;
     }
     const pattern = highlightPattern(state.q, state.mode);
-    el.results.replaceChildren(...items.map(item => state.view === 'notes' ? noteCard(item) : promptCard(item)));
+    const ordered = starOrderShown(state); // the Starred list in your order: each chat in it can move up and down
+    el.results.replaceChildren(...items.map((item, i) => state.view === 'notes' ? noteCard(item)
+        : promptCard(item, ordered ? state.page * PAGE_SIZE + i : null, total)));
     el.results.querySelectorAll('.card-response').forEach(box => {
         if (box.scrollHeight > box.clientHeight + 2) box.classList.add('long');
     });
@@ -2810,7 +2834,11 @@ function chips(tags) {
     return tags.map(t => `<span class="chip">${escapeHtml(t)}</span>`).join('');
 }
 
-function promptCard(p) {
+/**
+ * A chat's card. {@code at}: its place in the Starred list in your order (0 = the top, of {@code total}), which gives
+ * it Move up and Move down; null anywhere else.
+ */
+function promptCard(p, at = null, total = 0) {
     const reminders = state.view === 'reminders'; // a list to work through one by one: nothing to select there
     const card = document.createElement('article');
     card.className = `card${state.selected.has(p.id) ? ' selected' : ''}${reminders ? ' remind-card' : ''}`;
@@ -2828,6 +2856,7 @@ function promptCard(p) {
                 ${reminders ? `<button type="button" class="btn btn-outline btn-sm" data-act="remind-done"
                     aria-label="Done with the reminder for #${p.id}" title="Take the reminder off: you came back to it"
                     >Done</button>` : ''}
+                ${at === null ? '' : orderButtonsHtml(p.id, at, total)}
                 <button type="button" class="text-btn" data-act="open">Open</button>
                 <button type="button" class="btn btn-outline btn-sm" data-act="delete">Delete</button>
             </span>
@@ -3060,6 +3089,9 @@ function onResultsClick(event) {
     const act = event.target.closest('[data-act]')?.dataset.act;
     // a click on the preview opens it, but selecting some of its text doesn't
     if (act === 'open' && event.target.closest('.card-response') && String(window.getSelection() ?? '')) return;
+    if (act === 'star-up' || act === 'star-down') {
+        return orderMove(card, act, event.shiftKey, event.detail === 0); // detail 0: Enter or Space, the keyboard
+    }
     if (act === 'star') {
         const star = event.target.closest('.star-btn');
         return setStar(id, star.getAttribute('aria-pressed') !== 'true',
@@ -4340,6 +4372,108 @@ async function setStar(id, starred, workspaceId) {
         toast(e.message, 'error');
     } finally {
         if (starWrites.get(id) === write) starWrites.delete(id);
+    }
+}
+
+/**
+ * Whether the list on screen is the Starred list in your order with nothing left out (no words, no other filter), so
+ * its chats can move up and down: in a list that leaves some out, a move would pass chats that are not on screen.
+ */
+function starOrderShown(s) {
+    return s.view === 'prompts' && Boolean(s.starred) && !s.q && !s.model && !s.source && !s.tags.length && !s.from
+        && !s.to && !s.contains.length && (s.sort === 'auto' || s.sort === 'custom');
+}
+
+/**
+ * A starred chat's Move up and Move down, at {@code at} (0 = the top) of the {@code total} in the list, dimmed at the
+ * ends, with their keys on them for a screen reader.
+ */
+function orderButtonsHtml(id, at, total, mac = MAC) {
+    const button = (act, way, arrow, keys, end, edge) => `<button type="button" class="icon-btn order-btn"
+        data-act="${act}" aria-label="Move answer #${id} ${way}" aria-keyshortcuts="${keys}"
+        title="Move ${way} (${mac ? '⌥' : 'Alt+'}${arrow}); with Shift, to the ${edge}"${
+        end ? ' aria-disabled="true"' : ''}>${ICONS[way]}</button>`;
+    return `<span class="order-btns">${button('star-up', 'up', '↑', 'Alt+ArrowUp', at === 0, 'top')}${
+        button('star-down', 'down', '↓', 'Alt+ArrowDown', at >= total - 1, 'bottom')}</span>`;
+}
+
+/** What a screen reader hears after a move: where the chat is now, or that it can go no further that way. */
+function starMovedText(to, from, place) {
+    if (place.position === from) return to === 'up' || to === 'top' ? 'Already at the top' : 'Already at the bottom';
+    const moved = { up: 'Moved up', down: 'Moved down', top: 'Moved to the top', bottom: 'Moved to the bottom' }[to];
+    return `${moved}: ${place.position} of ${place.total}`;
+}
+
+/** The page (0 = the first) that shows the chat at this place of the list. */
+function starPage(position) {
+    return Math.floor((position - 1) / PAGE_SIZE);
+}
+
+/** A short message for a screen reader, through the list's status line (said again when it is the same). */
+function sayInList(text) {
+    el.listStatus.textContent = '';
+    setTimeout(() => { el.listStatus.textContent = text; }, 50);
+}
+
+let starMoving = false; // one move at a time: a key held down waits for the list to catch up
+let listQuiet = null; // the timer that lets the list speak again after a move
+
+/**
+ * Which control of a chat drawn again gets the keyboard back after a move from the keyboard: the one it was on (the
+ * checkbox, or a button by what it does), else the arrow pressed.
+ */
+function cardFocusSelector(element, act) {
+    if (element?.matches?.('input.sel')) return 'input.sel';
+    const was = element?.dataset?.act;
+    return `button[data-act="${/^[a-z-]+$/.test(was ?? '') ? was : act}"]`;
+}
+
+/**
+ * A card's Move up or Move down (with Shift, to the top or the bottom), from the keyboard or not; {@code focusOn}: the
+ * control of the chat that has the keyboard afterwards. At an end it only says so; otherwise the chat moves in the
+ * list on screen.
+ */
+function orderMove(card, act, shift, keyboard = false, focusOn = `button[data-act="${act}"]`) {
+    const button = card.querySelector(`[data-act="${act}"]`);
+    if (!button) return;
+    const up = act === 'star-up';
+    if (button.getAttribute('aria-disabled') === 'true') {
+        sayInList(up ? 'Already at the top' : 'Already at the bottom');
+        return;
+    }
+    const from = state.page * PAGE_SIZE + [...el.results.querySelectorAll('.card')].indexOf(card) + 1;
+    moveStar(Number(card.dataset.id), shift ? (up ? 'top' : 'bottom') : (up ? 'up' : 'down'), from, focusOn, keyboard);
+}
+
+/**
+ * Moves a chat of the Starred list on screen (its workspace's, or every workspace's) and shows the list again at the
+ * page it went to, with the keyboard on the same button of it and a ring that fades round it. The redraw takes away
+ * the button that had the keyboard, so the browser would not show the focus ring on the new one: a move made from the
+ * keyboard asks for it. The list redraws without reading every card aloud again: the status line says where it went.
+ */
+async function moveStar(id, to, from, focusOn, keyboard) {
+    if (starMoving) return;
+    starMoving = true;
+    clearTimeout(listQuiet);
+    el.results.setAttribute('aria-live', 'off');
+    el.stats.setAttribute('aria-live', 'off');
+    try {
+        const place = await api.moveStar(id, to, state.workspaceId);
+        state.page = starPage(place.position);
+        await runSearch({ keepSelection: true });
+        const card = el.results.querySelector(`.card[data-id="${id}"]`);
+        card?.querySelector(focusOn)?.focus({ focusVisible: keyboard });
+        card?.classList.add('moved');
+        card?.addEventListener('animationend', () => card.classList.remove('moved'), { once: true });
+        sayInList(starMovedText(to, from, place));
+    } catch (e) {
+        toast(e.message, 'error');
+    } finally {
+        starMoving = false;
+        listQuiet = setTimeout(() => {
+            el.results.setAttribute('aria-live', 'polite');
+            el.stats.setAttribute('aria-live', 'polite');
+        }, 400);
     }
 }
 
@@ -8193,6 +8327,7 @@ function bind() {
     });
     el.starred.addEventListener('change', () => {
         state.starred = el.starred.checked;
+        syncSortChoices();
         renderSidebar();
         search();
     });
@@ -8386,6 +8521,16 @@ function bind() {
             if (star) {
                 e.preventDefault();
                 star.click();
+            }
+        }
+        // Alt+Up and Alt+Down (Option on a Mac) on a chat of the Starred list: move it; with Shift, to an end
+        if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.altKey && !e.ctrlKey && !e.metaKey
+            && !document.querySelector('dialog[open]')) {
+            const card = document.activeElement?.closest?.('#results .card');
+            const act = e.key === 'ArrowUp' ? 'star-up' : 'star-down';
+            if (card?.querySelector(`[data-act="${act}"]`)) {
+                e.preventDefault();
+                orderMove(card, act, e.shiftKey, true, cardFocusSelector(document.activeElement, act));
             }
         }
         // M: move the open chat (or its conversation) to another workspace
@@ -8720,6 +8865,10 @@ const SHORTCUTS = [
         { keys: ['Alt+ArrowLeft', 'Alt+ArrowRight'], mac: ['Control+[', 'Control+]'],
             what: 'Back or forward through the chats, notes and lists you opened, as the browser\'s own buttons do' },
     ] },
+    { where: 'In the Starred list', keys: [
+        { keys: ['Alt+ArrowUp', 'Alt+ArrowDown'],
+            what: 'Move the chat up or down in your order; with Shift, to the top or the bottom' },
+    ] },
     { where: 'In an open chat', keys: [
         { keys: ['S'], what: 'Star the answer, or remove its star' },
         { keys: ['M'], what: 'Move the chat to another workspace' },
@@ -8765,9 +8914,11 @@ const KEY_CAPS = { Control: 'Ctrl', Escape: 'Esc', ArrowLeft: '\u2190', ArrowRig
     ArrowDown: '\u2193', PageUp: 'Page Up', PageDown: 'Page Down' };
 const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform ?? '');
 
-/** A key or a combination of keys (aria-keyshortcuts names) as the keyboard shows it; a Mac says Cmd for Ctrl. */
+const MAC_KEYS = { Control: '\u2318', Alt: '\u2325' }; // Cmd and Option
+
+/** A key or a combination of keys (aria-keyshortcuts names) as the keyboard shows it; a Mac says Cmd and Option. */
 function keyCaps(keys, mac = false) {
-    return keys.split('+').map(key => (mac && key === 'Control' ? '\u2318' : KEY_CAPS[key] ?? key));
+    return keys.split('+').map(key => (mac && MAC_KEYS[key]) || (KEY_CAPS[key] ?? key));
 }
 
 /** Keys as <kbd> caps: a combination joined by +; alternatives side by side, or with "or" when one is a combination. */
@@ -9722,4 +9873,5 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     gatheredMessage, gatherSummary, gatherWorkspace, highlightsNoteText, highlightsNoteTitle,
     linkedPlace, placeParams, samePlace, placeEntry, closeSteps, chatLinkPlace, trail, trailStart, trailOpen,
     trailClosed, trailPush, trailReplace, trailHeard, trailStay, trailMoved, trailGuard,
-    nextThemeChoice, themeFor, THEME_KEY };
+    nextThemeChoice, themeFor, THEME_KEY,
+    cardFocusSelector, orderButtonsHtml, starMovedText, starOrderShown, starPage };

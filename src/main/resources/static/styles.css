@@ -663,6 +663,18 @@ dialog.modal.full .template-preview { max-height: none; }
 @keyframes star-pop { 50% { transform: scale(1.3); } }
 @media (prefers-reduced-motion: reduce) { .star-btn.pop .star-icon { animation: none; } }
 .card.unstarred { opacity: .55; }
+/* a starred chat's Move up and Move down (the Starred list in your order); dimmed at the ends, gone with its star */
+.order-btns { display: inline-flex; gap: 2px; }
+.card .order-btn { width: 28px; height: 28px; }
+.order-btn[aria-disabled="true"] { opacity: .35; cursor: default; }
+.order-btn[aria-disabled="true"]:hover { background: transparent; color: var(--muted); }
+.card.unstarred .order-btns { visibility: hidden; }
+/* the chat that just moved: a ring that fades, so the eye finds it in its new place */
+.card.moved { animation: card-moved 1.2s ease-out; }
+@keyframes card-moved { from { box-shadow: 0 0 0 3px var(--teal-500); } }
+@media (prefers-reduced-motion: reduce) {
+    .card.moved { animation: none; }
+}
 .star-filter { margin: 2px 8px 6px; }
 kbd { padding: 0 5px; border: 1px solid var(--teal-200); border-bottom-width: 2px; border-radius: 4px; font: 600 12px var(--mono); }
 

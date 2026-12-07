@@ -28,10 +28,12 @@ class PromptController {
 
     private final PromptService service;
     private final PromptMover mover;
+    private final StarOrder stars;
 
-    PromptController(PromptService service, PromptMover mover) {
+    PromptController(PromptService service, PromptMover mover, StarOrder stars) {
         this.service = service;
         this.mover = mover;
+        this.stars = stars;
     }
 
     /** Idempotent backup: 201 when stored, 200 when the identical exchange already exists in the workspace. */
@@ -203,6 +205,15 @@ class PromptController {
     }
 
     /**
+     * Moves a starred chat in the Starred list: {@code to} up, down, top or bottom, among the starred chats of
+     * {@code workspaceId} (the list on screen) or, without it, of every workspace. Returns its place there.
+     */
+    @PostMapping("/{id}/star/move")
+    StarOrder.Place moveStar(@PathVariable long id, @RequestBody StarMove request) {
+        return stars.move(id, request.to(), request.workspaceId());
+    }
+
+    /**
      * Moves chats to another workspace, by its id or its name (made on first use); a chat whose same question and
      * answer are already there stays where it is. At most {@value PromptMover#MAX_CHATS} chats at a time;
      * {@code wholeThread: true} takes each with the rest of its conversation (or session).
@@ -220,7 +231,8 @@ class PromptController {
 
     /**
      * Search. {@code mode}: fulltext (default; "phrase", -exclude, OR, ^literal, -^literal) | fuzzy | exact | regex.
-     * {@code scope}: all | prompt | response. {@code sort}: auto | relevance | newest | oldest.
+     * {@code scope}: all | prompt | response. {@code sort}: auto | relevance | newest | oldest | custom (the user's own
+     * order of the starred chats).
      * {@code tags} / repeated {@code tag}: all must match. {@code field} is an alias of {@code scope}.
      * {@code from}/{@code to}: yyyy-MM-dd (whole days, inclusive) or ISO-8601. {@code starred=true}: only starred
      * exchanges. {@code contains} (repeated or comma-separated): only chats holding every kind named: code, image,
@@ -307,6 +319,9 @@ class PromptController {
     }
 
     record StarState(long id, java.time.Instant starredAt) {
+    }
+
+    record StarMove(String to, Long workspaceId) {
     }
 
     record MoveRequest(List<Long> ids, Long workspaceId, String workspace, Boolean wholeThread) {

@@ -577,13 +577,21 @@ class PromptRepository {
         return bound;
     }
 
-    /** Stars the exchange, keeping the first time if it already was one; empty when it doesn't exist. Not an edit. */
+    /**
+     * Stars the exchange, keeping the first time if it already was one; empty when it doesn't exist. Not an edit. A new
+     * star goes on top of the Starred list, or back to the place it had (a star given back after a slip); starring
+     * again moves nothing.
+     */
     Optional<java.time.Instant> star(long id) {
-        return jdbc.sql("update prompt_entry set starred_at = coalesce(starred_at, now()) where id = ? returning starred_at")
+        return jdbc.sql("""
+                update prompt_entry
+                set star_rank = case when starred_at is null then coalesce(star_rank, %s) else star_rank end,
+                    starred_at = coalesce(starred_at, now())
+                where id = ? returning starred_at""".formatted(StarOrder.NEW_PLACE))
                 .param(id).query((rs, n) -> instant(rs, "starred_at")).optional();
     }
 
-    /** Removes the star; false when the exchange doesn't exist. */
+    /** Removes the star; false when the exchange doesn't exist. Its place stays, for a star given back after a slip. */
     boolean unstar(long id) {
         return jdbc.sql("update prompt_entry set starred_at = null where id = ?").param(id).update() == 1;
     }

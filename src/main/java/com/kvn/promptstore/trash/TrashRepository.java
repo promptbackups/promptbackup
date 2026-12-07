@@ -15,6 +15,7 @@ import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import com.kvn.promptstore.prompt.PromptService;
+import com.kvn.promptstore.prompt.StarOrder;
 import com.kvn.promptstore.support.Text;
 
 /**
@@ -30,7 +31,8 @@ class TrashRepository {
      * {@code prompt_entry} must be named here, or a deleted chat would come back without it (a test checks).
      */
     static final List<String> CHAT_COLUMNS = List.of("model", "source", "conversation_id", "tags", "content_hash",
-            "created_at", "updated_at", "auto_tags", "tagged_version", "starred_at", "code_version", "secret_version",
+            "created_at", "updated_at", "auto_tags", "tagged_version", "starred_at", "star_rank", "code_version",
+            "secret_version",
             "conversation_title", "chapter", "remind_on");
 
     /**
@@ -68,7 +70,7 @@ class TrashRepository {
 
     /** A chat taken out of the bin to be put back. */
     record Deleted(long id, Long workspaceId, String workspace, String prompt, String response, String chat,
-            String contentHash, Instant starredAt, String highlights, List<Long> noteIds) {
+            String contentHash, Instant starredAt, Long starRank, String highlights, List<Long> noteIds) {
     }
 
     int moveIn(List<Long> ids) {
@@ -81,7 +83,7 @@ class TrashRepository {
                 delete from deleted_chat where id = any(?::bigint[])
                 returning id, workspace_id, workspace, prompt, response, chat::text as chat,
                           chat->>'content_hash' as content_hash, (chat->>'starred_at')::timestamptz as starred_at,
-                          highlights::text as highlights, note_ids""")
+                          (chat->>'star_rank')::bigint as star_rank, highlights::text as highlights, note_ids""")
                 .param(ids.toArray(Long[]::new)).query(TrashRepository::deleted).list();
     }
 
@@ -95,10 +97,18 @@ class TrashRepository {
                 .params(workspaceId, contentHash).query(Long.class).optional();
     }
 
-    /** Stars the chat when it isn't starred yet (the first star's time stays). */
-    void star(long promptId, Instant starredAt) {
-        jdbc.sql("update prompt_entry set starred_at = coalesce(starred_at, ?) where id = ?")
-                .params(OffsetDateTime.ofInstant(starredAt, ZoneOffset.UTC), promptId).update();
+    /**
+     * Stars the chat when it isn't starred yet (the first star's time stays), at the place the deleted chat had in the
+     * Starred list (else the one this chat had, else on top, as a new star).
+     */
+    void star(long promptId, Instant starredAt, Long starRank) {
+        jdbc.sql("""
+                update prompt_entry
+                set star_rank = case when starred_at is null then coalesce(cast(? as bigint), star_rank, %s)
+                                     else star_rank end,
+                    starred_at = coalesce(starred_at, ?)
+                where id = ?""".formatted(StarOrder.NEW_PLACE))
+                .params(starRank, OffsetDateTime.ofInstant(starredAt, ZoneOffset.UTC), promptId).update();
     }
 
     /**
@@ -209,6 +219,6 @@ class TrashRepository {
         List<Long> noteIds = notes == null ? List.of() : Arrays.asList((Long[]) notes.getArray());
         return new Deleted(rs.getLong("id"), rs.getObject("workspace_id", Long.class), rs.getString("workspace"),
                 rs.getString("prompt"), rs.getString("response"), rs.getString("chat"), rs.getString("content_hash"),
-                instant(rs, "starred_at"), rs.getString("highlights"), noteIds);
+                instant(rs, "starred_at"), rs.getObject("star_rank", Long.class), rs.getString("highlights"), noteIds);
     }
 }

@@ -8,7 +8,8 @@ import java.util.List;
  * timestamps, plus (since version 2) every stored attachment with its bytes (base64); text is exported verbatim. Ids
  * are the exporting database's and only link records inside the file, except attachment ids: those are the SHA-256 of
  * the bytes, the same in every database, so note Markdown that shows an attachment needs no rewriting. Version 1
- * files (no attachments) are still read. Prompts may carry {@code starredAt} (when someone starred them), and the file
+ * files (no attachments) are still read. Prompts may carry {@code starredAt} (when someone starred them) and
+ * {@code starRank} (the starred chat's place in the Starred list, lowest first), and the file
  * may carry {@code savedSearches}, {@code templates} and {@code highlights}; these were added later without a new
  * version: older apps ignore them, and files without them import unstarred and without saved searches, templates or
  * highlights.
@@ -29,7 +30,7 @@ public record BackupDocument(String format, Integer version, Instant exportedAt,
     public record PromptRow(long id, long workspaceId, String prompt, String response, String model, String source,
             String conversationId, List<String> tags, Instant createdAt, Instant updatedAt, List<String> autoTags,
             Short taggedVersion, Instant starredAt, String conversationTitle, String chapter,
-            java.time.LocalDate remindOn) {
+            java.time.LocalDate remindOn, Long starRank) {
     }
 
     public record NoteRow(long id, long workspaceId, long notebookId, String title, String content, List<String> tags,

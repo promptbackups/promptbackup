@@ -183,7 +183,7 @@ public class TrashService {
         long same = repository.sameChat(ws.id(), chat.contentHash())
                 .orElseThrow(() -> new IllegalStateException("Chat #" + chat.id() + " could not be put back"));
         if (chat.starredAt() != null) {
-            repository.star(same, chat.starredAt());
+            repository.star(same, chat.starredAt(), chat.starRank());
         }
         putBackExtras(chat, same);
         return new RestoreResult.Restored(chat.id(), same, ws.id(), ws.name(), true);

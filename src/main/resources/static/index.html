@@ -39,6 +39,7 @@
         </select>
         <select id="sort" aria-label="Sort" title="Sort">
             <option value="auto">Auto sort</option>
+            <option value="custom" id="sort-custom">Your order</option>
             <option value="relevance">Relevance</option>
             <option value="newest">Newest first</option>
             <option value="oldest">Oldest first</option>
@@ -161,6 +162,7 @@
         <div class="select-all" id="select-all"><span id="select-all-text" role="status"></span>
             <button type="button" class="select-all-btn" id="select-all-btn" hidden></button></div>
         <div id="results" class="results" aria-live="polite"></div>
+        <p class="sr-only" id="list-status" role="status"></p>
         <nav class="pager" id="pager" aria-label="Pages"></nav>
     </main>
 </div>

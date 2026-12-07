@@ -107,6 +107,10 @@ privately ([SECURITY.md](SECURITY.md)).
   a conversation is not one more step back; Back first closes a form or a box over the page, asking before unsaved
   words go; the address names the open chat, so a reload or a bookmark opens it again, and a link to a chat in a note
   opens it in place),
+  **Starred in your own order** (the Starred list keeps the order you give it: a new star goes on top, and each chat's
+  Move up and Move down, or Alt+↑ and Alt+↓, move it, with Shift to the top or the bottom, in the Starred list of a
+  workspace or of every workspace; a star taken off by mistake and given back returns to its place; the order stays
+  through Recently deleted and backups),
   notebooks, save-to-notes,
   **Export** from any prompt/note dialog (an answer's whole conversation, or the answer alone) or **Export selected**
   for several items: a **Markdown file** (.md) for Obsidian, Notion or any editor — YAML properties (title, dates,
@@ -271,6 +275,7 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | GET / PUT / DELETE | `/api/prompts/{id}` | PUT is partial (null = keep); DELETE moves the chat to Recently deleted (`/api/trash`) |
 | POST | `/api/prompts/{id}/promote` | `{notebookId or notebook, title, tags, includePrompt}` → 201 note |
 | PUT / DELETE | `/api/prompts/{id}/star` | star (starring again keeps the first time) → `{id, starredAt}` / remove the star → 204; not an edit |
+| POST | `/api/prompts/{id}/star/move` | `{to, workspaceId}`: `to` is `up`, `down`, `top` or `bottom`, among the starred chats of `workspaceId` (or of every workspace without it) → `{id, position, total}` (1 = the top); a new star goes on top, and `search?starred=true` lists them in this order (`sort=custom` asks for it anywhere: the starred first); not starred → 409; not an edit |
 | PUT / DELETE | `/api/prompts/{id}/reminder` | `{on}` (yyyy-MM-dd, at most 10 years ahead; missing or not a day → 400) → `{id, remindOn}`: the day to come back to the chat, from then on due / takes it off → 204 (again is fine); `remindOn` is also on the chat and on search results; not an edit |
 | GET | `/api/prompts/reminders` | `q` (words that must all be in the question, the answer or the conversation's name, ignoring case), `today` (the page's day, yyyy-MM-dd; else this PC's) → `{items, total, due, today}`: every chat with a reminder (the first 500), the oldest day first, so the due ones (`remindOn` ≤ `today`) lead; `/api/prompts/reminders/summary?today=` → `{count, due}` for the sidebar |
 | GET | `/api/prompts/{id}/related` | `limit` (1..20, default 5) → earlier answers to similar questions, most shared distinctive words first; the same conversation is left out |
