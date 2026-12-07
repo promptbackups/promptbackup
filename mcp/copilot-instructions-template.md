@@ -61,6 +61,10 @@ When the user asks to star or favourite an answer, call `star_prompt` with its `
 `search_prompts`); `starred: false` removes the star. Starred answers wait in the Starred view in PromptBackup, and
 `search_prompts` with `starred: true` looks only at them.
 
+When the user asks to be reminded of an answer or to come back to it later, call `set_reminder` with its `id` and the
+day: `on` (yyyy-MM-dd) or `days` from today (1 = tomorrow, 7 = in a week); `remove: true` takes it off. From that day
+on it waits under Reminders in PromptBackup.
+
 ## Recall
 
 To recall earlier conversations, use the `search_prompts` / `get_prompt` tools (`mode`: `fulltext` default, `fuzzy`,

@@ -170,6 +170,48 @@ public class PromptBackupTools {
         });
     }
 
+    private static final java.time.format.DateTimeFormatter REMIND_DAY =
+            java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM uuuu", java.util.Locale.ENGLISH);
+
+    @McpTool(name = "set_reminder", title = "Remind the user of a backed-up answer",
+            description = """
+                    Put a backed-up exchange on the user's Reminders in PromptBackup for a day, so they come back to \
+                    it: from that day on it is listed first under Reminders. Give the day as on (yyyy-MM-dd) or as days \
+                    from today (1 = tomorrow, 7 = in a week); remove=true takes the reminder off. Use it when the user \
+                    asks to be reminded of an answer or to come back to it later; the id comes from backup_prompt \
+                    ("Backed up as #12") or search_prompts.""",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = false, destructiveHint = false, idempotentHint = true,
+                    openWorldHint = false))
+    public String setReminder(
+            @McpToolParam(description = "Prompt entry id (from backup_prompt or search_prompts)") long id,
+            @McpToolParam(required = false, description = "The day to come back to it, yyyy-MM-dd") String on,
+            @McpToolParam(required = false, description = "Instead of on: days from today, 1 = tomorrow, 7 = in a week")
+            Integer days,
+            @McpToolParam(required = false, description = "true takes the reminder off") Boolean remove) {
+        return ToolErrors.plain("setReminder", () -> {
+            if (Boolean.TRUE.equals(remove)) {
+                prompts.removeReminder(id);
+                return "Removed the reminder from #" + id + ".";
+            }
+            String day;
+            if (on != null && !on.isBlank()) {
+                day = on;
+            } else if (days != null) {
+                if (days < 1) {
+                    throw new com.kvn.promptstore.web.BadRequestException(
+                            "days must be 1 (tomorrow) or more; for today, give on as today's date");
+                }
+                day = java.time.LocalDate.now().plusDays(days).toString();
+            } else {
+                throw new com.kvn.promptstore.web.BadRequestException(
+                        "Say when: on (yyyy-MM-dd) or days from today (1 = tomorrow, 7 = in a week)");
+            }
+            java.time.LocalDate set = prompts.remind(id, day);
+            return "Reminder set: #" + id + " comes back under Reminders in PromptBackup on " + REMIND_DAY.format(set)
+                    + ".";
+        });
+    }
+
     @McpTool(name = "list_notebooks", title = "List notebooks",
             description = """
                     List notebooks with their note counts — of one workspace (by name) or of all workspaces. Use it to \

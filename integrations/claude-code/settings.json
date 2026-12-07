@@ -14,6 +14,7 @@
       "mcp__prompt-backup__list_notebooks",
       "mcp__prompt-backup__promote_prompt_to_note",
       "mcp__prompt-backup__star_prompt",
+      "mcp__prompt-backup__set_reminder",
       "mcp__prompt-backup__search_code",
       "mcp__prompt-backup__list_conversations",
       "mcp__prompt-backup__get_conversation"

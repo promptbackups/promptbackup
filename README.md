@@ -21,6 +21,11 @@ privately ([SECURITY.md](SECURITY.md)).
   open/edit/delete, bulk delete, **Select all** the results of a search, not only the page on screen (tick **Select
   page**, then **Select all 3,412 results**; up to 10,000 at a time; untick the ones to keep): **Delete**, **Move** or
   **Export** them in one go (a delete asks first and keeps the starred chats unless you untick that),
+  **Reminders** (**Remind me** in an open chat, or `L`: tomorrow, in a week, in a month or a day you pick; from that
+  day on the chat is due: **Reminders** in the sidebar says how many, and the list there shows the due ones first,
+  then the ones coming up; each card shows its day, a click on it changes or removes it, and **Done** takes it off,
+  with Undo; the box over the list finds a reminder by its words; AI tools set one with `set_reminder`, kept with
+  the chats in backups and Recently deleted; everything stays on this PC, nothing is sent anywhere),
   **Recently deleted** (a deleted chat waits there 30 days: **Undo**, or `Ctrl+Z`, right after deleting, or
   **Restore** it later with its star, tags and highlights; **Restore all** brings back every one its search finds;
   Delete forever and Empty are final),
@@ -188,8 +193,9 @@ everywhere. Details: [integrations/claude-code](integrations/claude-code/README.
 
 The instruction files tell the agent to call `backup_prompt` after every answer with the prompt and its full answer
 verbatim (identical exchanges are deduplicated per workspace), to save notes only when asked, and to use the search
-tools for recall. Thirteen tools: `backup_prompt`, `search_prompts`, `get_prompt`, `list_workspaces`, `list_notebooks`,
-`save_note`, `search_notes`, `get_note`, `promote_prompt_to_note`, `star_prompt`, `search_code` (code blocks of earlier
+tools for recall. Fourteen tools: `backup_prompt`, `search_prompts`, `get_prompt`, `list_workspaces`, `list_notebooks`,
+`save_note`, `search_notes`, `get_note`, `promote_prompt_to_note`, `star_prompt`, `set_reminder` (the day the user
+wants to come back to an answer: `on` yyyy-MM-dd or `days` from today, `remove: true` takes it off), `search_code` (code blocks of earlier
 answers, exactly, so an agent can reuse them), `list_conversations` and `get_conversation` (an earlier conversation
 from any AI tool, found by its name or first question and read word for word, oldest question first, in parts of about
 30,000 characters, with the chapters its user named; `from: -5` reads its last five questions, so an agent can pick up
@@ -239,6 +245,8 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | GET / PUT / DELETE | `/api/prompts/{id}` | PUT is partial (null = keep); DELETE moves the chat to Recently deleted (`/api/trash`) |
 | POST | `/api/prompts/{id}/promote` | `{notebookId or notebook, title, tags, includePrompt}` → 201 note |
 | PUT / DELETE | `/api/prompts/{id}/star` | star (starring again keeps the first time) → `{id, starredAt}` / remove the star → 204; not an edit |
+| PUT / DELETE | `/api/prompts/{id}/reminder` | `{on}` (yyyy-MM-dd, at most 10 years ahead; missing or not a day → 400) → `{id, remindOn}`: the day to come back to the chat, from then on due / takes it off → 204 (again is fine); `remindOn` is also on the chat and on search results; not an edit |
+| GET | `/api/prompts/reminders` | `q` (words that must all be in the question, the answer or the conversation's name, ignoring case), `today` (the page's day, yyyy-MM-dd; else this PC's) → `{items, total, due, today}`: every chat with a reminder (the first 500), the oldest day first, so the due ones (`remindOn` ≤ `today`) lead; `/api/prompts/reminders/summary?today=` → `{count, due}` for the sidebar |
 | GET | `/api/prompts/{id}/related` | `limit` (1..20, default 5) → earlier answers to similar questions, most shared distinctive words first; the same conversation is left out |
 | GET | `/api/prompts/{id}/answers` | → `{total, answers: [{id, workspaceId, workspace, model, source, createdAt, starredAt}]}`: every answer to the same question (the same characters besides white space, whatever their case), this chat too, oldest first: a retry, the same question in another AI tool, or one asked again later; a question of fewer than 16 such characters (`continue`) lists the chat alone; at most the newest 50, the chat itself always among them |
 | GET | `/api/prompts/{id}/thread` | → `{kind, conversationId, position, total, items}`: the exchange's conversation (same `conversationId` in the workspace) or, without one, its session (same `source`, < 1 hour apart), in the order asked; `single` when alone |

@@ -135,6 +135,45 @@ class PromptController {
     record ChapterState(long id, String chapter) {
     }
 
+    /**
+     * The day to come back to the chat ({@code on}: yyyy-MM-dd, at most 10 years ahead): from then on it is due, first
+     * in the reminders. Setting it again moves it; not an edit.
+     */
+    @PutMapping("/{id}/reminder")
+    ReminderState remind(@PathVariable long id, @RequestBody(required = false) ReminderRequest request) {
+        return new ReminderState(id, service.remind(id, request == null ? null : request.on()));
+    }
+
+    /** Takes the reminder off the chat; taking it off again is fine. */
+    @DeleteMapping("/{id}/reminder")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void removeReminder(@PathVariable long id) {
+        service.removeReminder(id);
+    }
+
+    /**
+     * Every chat with a reminder (at most 500; {@code total} counts them all), the oldest day first, so the due ones
+     * lead; {@code q}: words each must have (question, answer or conversation name). {@code today} (yyyy-MM-dd, the
+     * page's day; else this PC's) counts the {@code due} ones: reminded for that day or before.
+     */
+    @GetMapping("/reminders")
+    Reminders reminders(@RequestParam(required = false) String q, @RequestParam(required = false) String today) {
+        return service.reminders(q, today);
+    }
+
+    /** How many chats have a reminder and how many of them are due by {@code today}: for the sidebar. */
+    @GetMapping("/reminders/summary")
+    Reminders.Summary reminderSummary(@RequestParam(required = false) String today) {
+        return service.reminderSummary(today);
+    }
+
+    record ReminderRequest(String on) {
+    }
+
+    /** A chat's reminder: the day to come back to it. */
+    record ReminderState(long id, java.time.LocalDate remindOn) {
+    }
+
     /** Earlier answers to similar questions, most alike first ({@code limit} 1..20, default 5). */
     @GetMapping("/{id}/related")
     List<PromptSummary> related(@PathVariable long id, @RequestParam(defaultValue = "5") int limit) {

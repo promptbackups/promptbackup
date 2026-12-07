@@ -1679,13 +1679,16 @@ test('Quick actions: the places, filters and actions offered for what is on scre
             { id: 2, name: 'blog', promptCount: 1, noteCount: 0 }],
         savedSearches: [{ id: 7, name: 'Kafka retries' }], templates: [{ id: 3, name: 'Code review' }],
         sources: [{ source: 'chatgpt-web', count: 5 }, { source: 'claude-code-mcp', count: 9 }], models: ['gpt-5'],
-        tags: [{ tag: 'kafka', count: 4 }], windowTitle: '', windowActions: [],
+        tags: [{ tag: 'kafka', count: 4 }], windowTitle: '', windowActions: [], remindersDue: 2,
     };
     const all = finderEntries(screen);
     const labels = (group, list = all) => list.filter(e => e.group === group).map(e => e.label);
     const entry = (label, list = all) => list.find(e => e.label === label);
-    assert.deepEqual(labels('Go to'), ['All workspaces', 'Conversations', 'Starred', 'Code', 'Highlights', 'Your 2026',
-        'Recently deleted', 'All notes']);
+    assert.deepEqual(labels('Go to'), ['All workspaces', 'Conversations', 'Starred', 'Reminders', 'Code', 'Highlights',
+        'Your 2026', 'Recently deleted', 'All notes']);
+    assert.deepEqual(entry('Reminders').action, { go: { view: 'reminders', ws: '' } });
+    assert.equal(entry('Reminders').hint, '2 due');
+    assert.equal(entry('Reminders', finderEntries({ ...screen, remindersDue: 0 })).hint, '');
     assert.deepEqual(entry('Conversations').action, { go: { view: 'conversations', ws: '' } });
     assert.equal(entry('Recently deleted').hint, '3 chats');
     assert.deepEqual(entry('Recently deleted').action, { go: { view: 'trash', ws: '' } });
@@ -1729,7 +1732,7 @@ test('Quick actions: the places, filters and actions offered for what is on scre
     assert.deepEqual(entry('Not only starred', open).action, { starred: false });
     assert.deepEqual(entry('Clear filters', open).action, { clear: true });
     assert.equal(entry('Keys and passwords', open).hint, '2 findings');
-    assert.deepEqual(labels('Go to', open).slice(5, 8), ['Your 2026', 'Keys and passwords', 'Recently deleted']);
+    assert.deepEqual(labels('Go to', open).slice(6, 9), ['Your 2026', 'Keys and passwords', 'Recently deleted']);
 
     // nothing saved yet: no year to look back on; an empty bin has no count
     assert.ok(!labels('Go to', finderEntries({ ...screen, chats: 0, trash: 0 })).includes('Your 2026'));
@@ -1797,8 +1800,8 @@ test('Quick actions: the places carry the sidebar\u2019s icons', () => {
         savedSearches: [{ id: 7, name: 'Kafka retries' }], templates: [{ id: 3, name: 'Code review' }], sources: [],
         models: [], tags: [], windowTitle: '', windowActions: [] });
     const icons = Object.fromEntries(all.filter(e => e.icon).map(e => [e.label, e.icon]));
-    assert.deepEqual(icons, { Conversations: 'conversation', Starred: 'star', Code: 'code', Highlights: 'highlight',
-        'Your 2026': 'year',
+    assert.deepEqual(icons, { Conversations: 'conversation', Starred: 'star', Reminders: 'bell', Code: 'code',
+        Highlights: 'highlight', 'Your 2026': 'year',
         'Keys and passwords': 'key', 'Recently deleted': 'trash', 'Notes in shop-api': 'folder',
         'Kafka retries': 'search', 'Code review': 'template', 'Dark theme': 'moon' });
     assert.ok(all.every(e => typeof e.icon === 'string'));
@@ -2536,6 +2539,93 @@ test('Chapters: a chapter heading stands out over its question, and in the outli
     assert.match(STYLES, /\.read-chapter-row\s*\{[^}]*border-bottom/);
     assert.match(STYLES, /\.read-toc-chapter-btn\s*\{[^}]*font-weight:\s*600/);
     assert.match(STYLES, /\.read-chapter-form\s*\{[^}]*display:\s*flex/);
+});
+
+// ---------------------------------------------------------------- reminders: come back to a chat on a day
+
+test('Reminders: the choices say their day, counted on the calendar of this PC', () => {
+    const { localDay, remindChoices } = render;
+    assert.equal(localDay(new Date(2026, 11, 7, 23, 59)), '2026-12-07');
+    assert.equal(localDay(new Date(2027, 0, 5, 0, 1)), '2027-01-05');
+    assert.deepEqual(remindChoices('2026-12-07').map(c => [c.label, c.day]),
+        [['Tomorrow', '2026-12-08'], ['In a week', '2026-12-14'], ['In a month', '2027-01-07']]);
+    assert.deepEqual(remindChoices('2026-01-31').map(c => c.day), ['2026-02-01', '2026-02-07', '2026-02-28'],
+        'a month on from the 31st: the last day of a shorter month');
+    assert.deepEqual(remindChoices('2026-12-31').map(c => c.day), ['2027-01-01', '2027-01-07', '2027-01-31']);
+});
+
+test('Reminders: a day reads as today, tomorrow, since a day gone by, or the day itself', () => {
+    const { remindDayText, isDue } = render;
+    assert.equal(remindDayText('2026-12-07', '2026-12-07'), 'Today');
+    assert.equal(remindDayText('2026-12-08', '2026-12-07'), 'Tomorrow');
+    assert.equal(remindDayText('2026-12-01', '2026-12-07'), 'Since Tue, Dec 1');
+    assert.equal(remindDayText('2026-12-14', '2026-12-07'), 'Mon, Dec 14');
+    assert.equal(remindDayText('2027-01-07', '2026-12-07'), 'Thu, Jan 7, 2027', 'another year says which');
+    assert.equal(remindDayText('2025-12-31', '2026-12-07'), 'Since Wed, Dec 31, 2025');
+    assert.ok(isDue('2026-12-07', '2026-12-07') && isDue('2026-12-01', '2026-12-07'));
+    assert.ok(!isDue('2026-12-08', '2026-12-07') && !isDue(null, '2026-12-07'));
+});
+
+test('Reminders: a chat with one shows its day on its card, as a button to change it', () => {
+    const { remindChipHtml } = render;
+    const later = remindChipHtml(12, '2026-12-14', '2026-12-07').replace(/\s+/g, ' ');
+    assert.ok(later.startsWith('<button type="button" class="remind-chip" data-act="remind" data-id="12"'), later);
+    assert.ok(later.includes('aria-label="Reminder for #12: Mon, Dec 14"'), later);
+    assert.ok(later.includes('title="Reminder: Mon, Dec 14. Click to change or remove it"'), later);
+    assert.ok(later.includes('<svg') && later.includes('<span>Mon, Dec 14</span>'), later);
+    const due = remindChipHtml(12, '2026-12-01', '2026-12-07');
+    assert.ok(due.includes('class="remind-chip due"') && due.includes('Since Tue, Dec 1'), due);
+    assert.equal(remindChipHtml(12, null, '2026-12-07'), '', 'none: nothing on the card');
+});
+
+test('Reminders: the box to pick the day offers three days and any other, the one set already picked', () => {
+    const { remindFormHtml } = render;
+    const fresh = remindFormHtml('2026-12-07', null).replace(/\s+/g, ' ');
+    const radios = fresh.match(/<input type="radio" name="remind-when"[^>]*>/g);
+    assert.equal(radios.length, 4, fresh);
+    assert.deepEqual(radios.map(r => /value="([^"]+)"/.exec(r)[1]), ['2026-12-08', '2026-12-14', '2027-01-07', 'pick']);
+    assert.deepEqual(radios.map(r => r.includes(' checked')), [true, false, false, false], 'tomorrow, at first');
+    assert.ok(/Tomorrow<\/span> <span class="remind-day">Tue, Dec 8<\/span>/.test(fresh), fresh);
+    assert.ok(/In a month<\/span> <span class="remind-day">Thu, Jan 7, 2027<\/span>/.test(fresh), fresh);
+    const pick = /<input type="date"[^>]*>/.exec(fresh)[0];
+    for (const part of ['name="remind-day"', 'min="2026-12-07"', 'max="2036-12-07"', 'aria-label="The day to come back to it"']) {
+        assert.ok(pick.includes(part), `${part} in ${pick}`);
+    }
+    const inAWeek = remindFormHtml('2026-12-07', '2026-12-14');
+    assert.ok(/value="2026-12-14" checked/.test(inAWeek), 'the reminder set: its choice');
+    const other = remindFormHtml('2026-12-07', '2026-12-20').replace(/\s+/g, ' ');
+    assert.ok(/value="pick" checked/.test(other) && /type="date"[^>]*value="2026-12-20"/.test(other), other);
+    const gone = remindFormHtml('2026-12-07', '2026-12-01').replace(/\s+/g, ' ');
+    assert.ok(/min="2026-12-01"/.test(gone) && /value="2026-12-01"/.test(gone), 'a day gone by still shows: ' + gone);
+});
+
+test('Reminders: the sidebar counts the due ones; the list, its button and its messages say it in words', () => {
+    const { reminderSideCount, remindersStats, remindMessage, remindButtonLabel } = render;
+    assert.equal(reminderSideCount({ count: 5, due: 2 }), '2 due');
+    assert.equal(reminderSideCount({ count: 5, due: 0 }), null);
+    assert.equal(reminderSideCount(null), null);
+    assert.equal(remindersStats({ total: 5, due: 2 }), '2 due · 3 coming up');
+    assert.equal(remindersStats({ total: 2, due: 2 }), '2 due');
+    assert.equal(remindersStats({ total: 3, due: 0 }), '3 coming up');
+    assert.equal(remindersStats({ total: 0, due: 0 }), 'No reminders');
+    assert.equal(remindersStats({ total: 1, due: 1 }, 'kafka'), '1 reminder for “kafka”');
+    assert.equal(remindMessage('2026-12-14', '2026-12-07'),
+        'Reminder set for Mon, Dec 14: the chat comes back under Reminders that day');
+    assert.equal(remindMessage('2026-12-08', '2026-12-07'),
+        'Reminder set for tomorrow: the chat comes back under Reminders that day');
+    assert.equal(remindMessage('2026-12-07', '2026-12-07'), 'Reminder set for today: the chat is under Reminders now');
+    assert.equal(remindButtonLabel(null, '2026-12-07'), 'Remind me');
+    assert.equal(remindButtonLabel('2026-12-14', '2026-12-07'), 'Reminder: Mon, Dec 14');
+});
+
+test('Reminders: L in an open chat, a place in the sidebar and in Quick actions, and their look', () => {
+    const open = render.SHORTCUTS.find(group => group.where === 'In an open chat');
+    assert.ok(open.keys.some(k => k.keys.join() === 'L' && /Remind me/.test(k.what)), JSON.stringify(open));
+    assert.deepEqual(render.sidebarTarget({ view: 'prompts', starred: true }, { view: 'reminders', ws: '' }),
+        { view: 'reminders', workspaceId: null, notebookId: null, starred: false });
+    assert.match(STYLES, /\.remind-chip\s*\{[^}]*border-radius/);
+    assert.match(STYLES, /\.remind-chip\.due\s*\{/);
+    assert.match(STYLES, /\.remind-choice\s*\{[^}]*display:\s*flex/);
 });
 
 console.log(`\n${passed} passed`);

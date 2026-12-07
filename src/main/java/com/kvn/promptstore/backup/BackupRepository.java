@@ -48,13 +48,14 @@ class BackupRepository {
     List<PromptRow> prompts() {
         return jdbc.sql("""
                 select id, workspace_id, prompt, response, model, source, conversation_id, tags, created_at, updated_at,
-                       auto_tags, tagged_version, starred_at, conversation_title, chapter
+                       auto_tags, tagged_version, starred_at, conversation_title, chapter, remind_on
                 from prompt_entry order by id""")
                 .query((rs, n) -> new PromptRow(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("prompt"),
                         rs.getString("response"), rs.getString("model"), rs.getString("source"),
                         rs.getString("conversation_id"), tags(rs), instant(rs, "created_at"), instant(rs, "updated_at"),
                         strings(rs, "auto_tags"), rs.getShort("tagged_version"), instant(rs, "starred_at"),
-                        rs.getString("conversation_title"), rs.getString("chapter")))
+                        rs.getString("conversation_title"), rs.getString("chapter"),
+                        rs.getObject("remind_on", java.time.LocalDate.class)))
                 .list();
     }
 
@@ -96,15 +97,16 @@ class BackupRepository {
         return jdbc.sql("""
                 insert into prompt_entry(workspace_id, prompt, response, model, source, conversation_id, tags,
                                          content_hash, created_at, updated_at, auto_tags, tagged_version, starred_at,
-                                         conversation_title, chapter)
+                                         conversation_title, chapter, remind_on)
                 values (?, ?, ?, ?, coalesce(?, 'manual'), ?, ?::text[], ?, coalesce(cast(? as timestamptz), now()),
-                        coalesce(cast(? as timestamptz), now()), ?::text[], ?, cast(? as timestamptz), ?, ?)
+                        coalesce(cast(? as timestamptz), now()), ?::text[], ?, cast(? as timestamptz), ?, ?,
+                        cast(? as date))
                 on conflict (workspace_id, content_hash) do nothing
                 returning id""")
                 .params(workspaceId, p.prompt(), p.response() == null ? "" : p.response(), p.model(), p.source(),
                         p.conversationId(), array(p.tags()), hash, odt(p.createdAt()), odt(p.updatedAt()),
                         array(p.autoTags()), p.taggedVersion() == null ? 0 : p.taggedVersion(), odt(p.starredAt()),
-                        p.conversationTitle(), p.chapter())
+                        p.conversationTitle(), p.chapter(), p.remindOn())
                 .query(Long.class).optional();
     }
 
@@ -117,6 +119,11 @@ class BackupRepository {
     /** An imported chapter for a question that was already here: added when none starts there, never renamed. */
     void addChapter(long id, String chapter) {
         jdbc.sql("update prompt_entry set chapter = ? where id = ? and chapter is null").params(chapter, id).update();
+    }
+
+    /** An imported reminder for a chat that was already here: added when it has none, never moved. */
+    void addReminder(long id, java.time.LocalDate on) {
+        jdbc.sql("update prompt_entry set remind_on = ? where id = ? and remind_on is null").params(on, id).update();
     }
 
     Optional<Long> findPrompt(long workspaceId, String hash) {

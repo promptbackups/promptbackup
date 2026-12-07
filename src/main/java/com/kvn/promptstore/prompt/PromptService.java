@@ -52,6 +52,10 @@ public class PromptService {
     public static final int MAX_CONVERSATION_TITLE = 200;
     /** The longest name of a chapter, in characters as people count them. */
     public static final int MAX_CHAPTER = 200;
+    /** How far ahead a reminder may be set, in years. */
+    public static final int REMIND_YEARS = 10;
+    /** The most chats the reminders list shows (it counts them all): people set reminders one at a time. */
+    public static final int REMINDERS_MOST = 500;
     /**
      * How many characters of questions and answers one part of a conversation read in full holds, unless asked for
      * more or fewer within the bounds: about 8,000 tokens, below what AI tools take from a tool at once.
@@ -445,6 +449,70 @@ public class PromptService {
                     + MAX_CONVERSATION_TITLE);
         }
         return name;
+    }
+
+    /**
+     * The day its user wants to come back to the chat (yyyy-MM-dd, at most {@value #REMIND_YEARS} years ahead): from
+     * that day on it is due, first in the reminders. Setting it again moves it. Not an edit: the chat's times stay.
+     */
+    @Transactional
+    public LocalDate remind(long id, String on) {
+        LocalDate day = remindDay(on);
+        if (!repository.setReminder(id, day)) {
+            throw notFound(id);
+        }
+        return day;
+    }
+
+    private static LocalDate remindDay(String on) {
+        if (on == null || on.isBlank()) {
+            throw new BadRequestException("Pick the day to be reminded on (yyyy-MM-dd, for example 2026-12-14)");
+        }
+        LocalDate day = day(on);
+        // a day of slack: the page's today may be ahead of this PC's
+        if (day.isAfter(LocalDate.now().plusYears(REMIND_YEARS).plusDays(1))) {
+            throw new BadRequestException("Pick a day within the next " + REMIND_YEARS + " years");
+        }
+        return day;
+    }
+
+    private static LocalDate day(String text) {
+        try {
+            return LocalDate.parse(text.strip());
+        } catch (java.time.format.DateTimeParseException e) {
+            throw new BadRequestException("Invalid day \"" + text + "\" (use yyyy-MM-dd, for example 2026-12-14)");
+        }
+    }
+
+    /** Takes the reminder off the chat; taking it off again is fine. Not an edit. */
+    @Transactional
+    public void removeReminder(long id) {
+        if (!repository.setReminder(id, null)) {
+            throw notFound(id);
+        }
+    }
+
+    /**
+     * The chats with a reminder that have every word of {@code q} (in the question, the answer or the conversation's
+     * name), the oldest day first, with what's inside each; {@code today}: the page's day (yyyy-MM-dd), else this
+     * PC's, counts the due ones.
+     */
+    public Reminders reminders(String q, String today) {
+        LocalDate day = today == null || today.isBlank() ? LocalDate.now() : day(today);
+        List<String> terms = SearchTerms.of(q);
+        PromptRepository.ReminderCounts counts = repository.reminderCounts(terms, day);
+        List<PromptSummary> items = counts.total() == 0 ? List.of() : repository.reminders(terms, REMINDERS_MOST);
+        Map<Long, PromptSummary.Contents> inside = repository.contents(items.stream().map(PromptSummary::id).toList());
+        return new Reminders(items.stream()
+                .map(p -> p.withContents(inside.getOrDefault(p.id(), PromptSummary.Contents.NONE))).toList(),
+                counts.total(), counts.due(), day);
+    }
+
+    /** How many chats have a reminder, and how many are due by {@code today} (else this PC's day): the sidebar's. */
+    public Reminders.Summary reminderSummary(String today) {
+        LocalDate day = today == null || today.isBlank() ? LocalDate.now() : day(today);
+        PromptRepository.ReminderCounts counts = repository.reminderCounts(List.of(), day);
+        return new Reminders.Summary(counts.total(), counts.due());
     }
 
     /** Stars the exchange so it shows in the Starred view; starring again keeps the first time. Not an edit. */

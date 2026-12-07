@@ -43,6 +43,7 @@ Most tools offer MCP tools only in **Agent** mode and ask once to start or trust
 | `promote_prompt_to_note` | turn a backed-up answer (`id`) into a note; optional `notebook`, `title`, `tags`, `includePrompt` |
 | `search_prompts` / `get_prompt` | `query`, optional `workspace`, `mode`, `scope`, `limit` (≤ 200), `starred` (only starred answers) / full exchange by `id` |
 | `star_prompt` | star a backed-up answer (`id`) so it waits in the Starred view; `starred: false` removes the star |
+| `set_reminder` | the day to come back to a backed-up answer (`id`): `on` (yyyy-MM-dd) or `days` from today; from that day on it waits under Reminders; `remove: true` takes it off |
 | `search_notes` / `get_note` | optional `query` (none = newest), `workspace`, `notebook`, `tags`, `limit`, `page` / full note by `id` |
 
 ## Check it

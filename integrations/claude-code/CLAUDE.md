@@ -17,6 +17,9 @@ The `prompt-backup` MCP server keeps every chat turn verbatim, per workspace, pl
 - When the user asks to star or favourite an answer, call `star_prompt` with its id (from `backup_prompt`'s reply,
   e.g. "Backed up as #12", or from `search_prompts`); `starred: false` removes the star. Starred answers wait in the
   Starred view in PromptBackup, and `search_prompts` with `starred: true` looks only at them.
+- When the user asks to be reminded of an answer or to come back to it later, call `set_reminder` with its id and the
+  day: `on` (yyyy-MM-dd) or `days` from today (1 = tomorrow, 7 = in a week); `remove: true` takes it off. From that
+  day on it waits under Reminders in PromptBackup.
 - To recall earlier work use `search_prompts` / `get_prompt` and `search_notes` / `get_note` / `list_notebooks`; pass
   `workspace` to stay within the current project. When the user refers to an earlier conversation ("continue our
   Kafka conversation", "what did we decide yesterday?"), from any AI tool, find it with `list_conversations` and read

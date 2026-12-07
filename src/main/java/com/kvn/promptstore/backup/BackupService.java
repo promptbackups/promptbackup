@@ -118,7 +118,7 @@ public class BackupService {
         TagState s = tagState(p.tags(), auto, version);
         return new PromptRow(p.id(), p.workspaceId(), p.prompt(), p.response(), p.model(), p.source(), p.conversationId(),
                 p.tags(), p.createdAt(), p.updatedAt(), s.auto(), s.version(), p.starredAt(), p.conversationTitle(),
-                p.chapter());
+                p.chapter(), p.remindOn());
     }
 
     static NoteRow withTagState(NoteRow n, List<String> auto, Short version) {
@@ -212,7 +212,7 @@ public class BackupService {
                     Text.meta(p.model(), PromptService.MAX_MODEL), Text.meta(p.source(), PromptService.MAX_SOURCE),
                     conversation, Text.normalizeTags(p.tags()), p.createdAt(), p.updatedAt(), null, null, p.starredAt(),
                     conversation == null ? null : PromptService.cutConversationTitle(p.conversationTitle()),
-                    PromptService.cutChapter(p.chapter()));
+                    PromptService.cutChapter(p.chapter()), p.remindOn());
             clean = withTagState(clean, p.autoTags(), p.taggedVersion());
             var inserted = repository.insertPrompt(ws.id(), clean, hash);
             if (inserted.isPresent()) {
@@ -228,6 +228,9 @@ public class BackupService {
                     }
                     if (chapter != null) {
                         repository.addChapter(id, chapter);
+                    }
+                    if (p.remindOn() != null) {
+                        repository.addReminder(id, p.remindOn());
                     }
                 });
             }

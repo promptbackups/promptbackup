@@ -227,6 +227,10 @@ const ICONS = {
     flag: '<svg class="icon flag-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
         + '<path d="M5 21V4h11.5l-2.25 4.25L16.5 12.5H5" fill="none" stroke="currentColor" stroke-width="2.2" '
         + 'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    // a reminder: the day to come back to a chat
+    bell: '<svg class="icon bell-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 21.5h4" fill="none" stroke="currentColor" '
+        + 'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
 
 /** How the code library names languages (the server keeps one lower-case id per language). */
@@ -450,6 +454,10 @@ const api = {
     promotePrompt: (id, body) => request('POST', `/api/prompts/${id}/promote`, body),
     starPrompt: id => request('PUT', `/api/prompts/${id}/star`),
     unstarPrompt: id => request('DELETE', `/api/prompts/${id}/star`),
+    remind: (id, on) => request('PUT', `/api/prompts/${id}/reminder`, { on }),
+    forgetReminder: id => request('DELETE', `/api/prompts/${id}/reminder`),
+    reminders: params => request('GET', `/api/prompts/reminders?${query(params)}`),
+    reminderSummary: today => request('GET', `/api/prompts/reminders/summary?${query({ today })}`),
 
     searchCode: params => request('GET', `/api/code?${query(params)}`),
     getCode: id => request('GET', `/api/code/${id}`),
@@ -780,6 +788,7 @@ const PLACEHOLDER = {
     highlights: 'Search your highlights and their notes…  e.g.  retry   "dead letter"',
     trash: 'Search recently deleted chats…  e.g.  retry   "dead letter"',
     conversations: 'Find a conversation by its name or first question…  e.g.  kafka retry',
+    reminders: 'Find a reminder by its words…  e.g.  certificate',
 };
 /** The orders of the conversations list, the first being the one it starts in. */
 const CONVERSATION_ORDERS = ['recent', 'started', 'questions', 'name'];
@@ -788,7 +797,8 @@ const CODE_PREVIEW_LINES = 14;
 
 const state = {
     view: 'prompts',        // 'prompts' | 'notes' | 'code' (the code blocks of the answers) | 'highlights' | 'trash'
-                            // | 'conversations' (every conversation and session once)
+                            // | 'conversations' (every conversation and session once) | 'reminders' (chats to
+                            // come back to)
     order: 'recent',        // conversations view: one of CONVERSATION_ORDERS
     language: '',           // code view: one language, '' for any
     workspaceId: null,      // selected workspace id or null for all
@@ -805,6 +815,7 @@ const state = {
     templates: [],          // sidebar "Templates" (prompts to reuse), sorted by name
     secrets: null,          // sidebar "Keys and passwords": { count, answers, pending } or null before the first look
     trash: null,            // sidebar "Recently deleted": { count, keepDays } or null before the first look
+    reminders: null,        // sidebar "Reminders": { count, due } or null before the first look
     facets: { models: [], tags: [] },
     result: null,
     shown: null,            // the search on screen: { key, params } (its page aside)
@@ -928,7 +939,8 @@ function changed(original, edited) {
 
 function readUrl() {
     const p = new URLSearchParams(location.search);
-    state.view = ['notes', 'code', 'highlights', 'trash', 'conversations'].includes(p.get('view')) ? p.get('view')
+    state.view = ['notes', 'code', 'highlights', 'trash', 'conversations', 'reminders'].includes(p.get('view'))
+        ? p.get('view')
         : 'prompts';
     state.order = state.view === 'conversations' && CONVERSATION_ORDERS.includes(p.get('order')) ? p.get('order')
         : CONVERSATION_ORDERS[0];
@@ -953,7 +965,7 @@ function writeUrl() {
     const p = new URLSearchParams();
     const code = state.view === 'code'; // searches inside code: no mode, field, sort, model or tags
     // words of the highlights and their notes, of the deleted chats or of the conversations' names: no filters at all
-    const marked = state.view === 'highlights' || state.view === 'trash' || state.view === 'conversations';
+    const marked = ['highlights', 'trash', 'conversations', 'reminders'].includes(state.view);
     const plain = code || marked;
     if (state.view !== 'prompts') p.set('view', state.view);
     if (state.view === 'conversations' && state.order !== CONVERSATION_ORDERS[0]) p.set('order', state.order);
@@ -989,7 +1001,7 @@ function syncControls() {
     const notes = state.view === 'notes';
     const code = state.view === 'code';
     // the conversations list, like the highlights and the bin: words only, no filters, nothing to select
-    const marked = state.view === 'highlights' || state.view === 'trash' || state.view === 'conversations';
+    const marked = ['highlights', 'trash', 'conversations', 'reminders'].includes(state.view);
     // note mode hides the prompt-only controls (field, sort, model); the code view searches inside code, by language;
     // the highlights view finds words in the highlights and their notes, with no filters
     el.mode.hidden = code || marked;
@@ -1012,8 +1024,9 @@ function syncControls() {
 
 async function refreshWorkspaces() {
     // the keys-and-passwords and recently-deleted counts are extra: if one can't be read, the sidebar shows without it
-    [state.workspaces, state.savedSearches, state.secrets, state.trash] = await Promise.all([api.workspaces(),
-        api.savedSearches(), api.secretSummary().catch(() => state.secrets), api.trashSummary().catch(() => state.trash)]);
+    [state.workspaces, state.savedSearches, state.secrets, state.trash, state.reminders] = await Promise.all([
+        api.workspaces(), api.savedSearches(), api.secretSummary().catch(() => state.secrets),
+        api.trashSummary().catch(() => state.trash), api.reminderSummary(localDay()).catch(() => state.reminders)]);
     if (state.workspaceId && !state.workspaces.some(w => w.id === state.workspaceId)) {
         state.workspaceId = null;
     }
@@ -1027,7 +1040,7 @@ async function refreshWorkspaces() {
 
 async function refreshFacets() {
     // no facets; code languages come with a search
-    if (['code', 'highlights', 'trash', 'conversations'].includes(state.view)) return;
+    if (['code', 'highlights', 'trash', 'conversations', 'reminders'].includes(state.view)) return;
     const facets = state.view === 'notes' ? await api.noteFacets(state.workspaceId)
         : await api.promptFacets(state.workspaceId);
     state.facets = facets;
@@ -1051,6 +1064,8 @@ async function runSearch({ keepSelection = false } = {}) {
         params = { q: state.q, page: state.page, size: PAGE_SIZE };
     } else if (state.view === 'conversations') {
         params = { q: state.q, workspaceId: state.workspaceId, sort: state.order, page: state.page, size: PAGE_SIZE };
+    } else if (state.view === 'reminders') {
+        params = { q: state.q, today: localDay() }; // all of them, on one page: people set reminders one at a time
     } else if (state.view === 'prompts') {
         params.scope = state.scope;
         params.model = state.model;
@@ -1072,7 +1087,8 @@ async function runSearch({ keepSelection = false } = {}) {
                 : state.view === 'highlights' ? await api.searchHighlights(params)
                     : state.view === 'trash' ? await api.trash(params)
                         : state.view === 'conversations' ? await api.conversations(params)
-                            : await api.searchPrompts(params);
+                            : state.view === 'reminders' ? await api.reminders(params)
+                                : await api.searchPrompts(params);
         if (seq !== state.seq) return;
         if (result.items.length === 0 && result.total > 0 && state.page > 0) {
             state.page = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
@@ -1127,7 +1143,7 @@ function sideItem({ name, count, active, data, folder = false, actions = false, 
     const li = document.createElement('li');
     li.className = `side-item${active ? ' active' : ''}${sub ? ' sub' : ''}${icon === 'star' ? ' starred-entry' : ''}`
         + (icon === 'code' ? ' code-entry' : '') + (icon === 'key' ? ' secret-entry' : '')
-        + (icon === 'trash' ? ' trash-entry' : '');
+        + (icon === 'trash' ? ' trash-entry' : '') + (icon === 'bell' ? ' remind-entry' : '');
     li.tabIndex = 0;
     if (active) li.setAttribute('aria-current', 'true');
     Object.entries(data).forEach(([k, v]) => { li.dataset[k] = v; });
@@ -1169,6 +1185,12 @@ function renderSidebar() {
             active: conversations && !state.workspaceId, data: { view: 'conversations', ws: '' } }),
         sideItem({ name: 'Starred', count: totalStarred, icon: 'star', title: 'Starred answers from every workspace',
             active: prompts && !state.workspaceId && state.starred, data: { view: 'prompts', ws: '', starred: '1' } }),
+        // while there are some (or the list is on screen): the chats to come back to, with how many are due
+        ...(state.reminders?.count > 0 || state.view === 'reminders' ? [sideItem({ name: 'Reminders',
+            count: reminderSideCount(state.reminders), icon: 'bell',
+            title: `Chats to come back to: ${remindersStats({ total: state.reminders?.count ?? 0,
+                due: state.reminders?.due ?? 0 })}`,
+            active: state.view === 'reminders', data: { view: 'reminders', ws: '' } })] : []),
         sideItem({ name: 'Code', count: totalCode, icon: 'code',
             title: 'Code from the answers of every workspace, ready to copy', active: code && !state.workspaceId,
             data: { view: 'code', ws: '' } }),
@@ -1238,7 +1260,8 @@ function sidebarTarget(current, data) {
     const notebookId = data.notebook ? Number(data.notebook) : null;
     let starred = current.starred;
     if (view === 'prompts' && data.starred === '1') starred = true;
-    else if (['prompts', 'code', 'highlights', 'trash', 'conversations'].includes(view) && workspaceId === null) {
+    else if (['prompts', 'code', 'highlights', 'trash', 'conversations', 'reminders'].includes(view)
+        && workspaceId === null) {
         starred = false;
     }
     if (view === 'prompts' && workspaceId !== null && ['code', 'highlights', 'conversations'].includes(current.view)) {
@@ -2273,7 +2296,7 @@ function jumpCalendar(day) {
 
 function hasFilters() {
     if (state.view === 'code') return Boolean(state.q || state.language || state.from || state.to || state.starred);
-    if (['highlights', 'trash', 'conversations'].includes(state.view)) return Boolean(state.q);
+    if (['highlights', 'trash', 'conversations', 'reminders'].includes(state.view)) return Boolean(state.q);
     return state.q || state.model || state.tags.length || state.from || state.to
         || (state.view === 'prompts' && (state.starred || state.contains.length || state.source));
 }
@@ -2284,6 +2307,7 @@ function renderResults() {
     if (state.view === 'highlights') return renderHighlights();
     if (state.view === 'trash') return renderTrash();
     if (state.view === 'conversations') return renderConversations();
+    if (state.view === 'reminders') return renderReminders();
     const { items, total, tookMs } = state.result;
     const noun = state.view === 'prompts' && state.starred ? 'starred answer' : 'result';
     const summary = [plural(total, noun) + (state.q ? ` for “${state.q}”` : ''), `${tookMs} ms`];
@@ -2408,17 +2432,23 @@ function chips(tags) {
 }
 
 function promptCard(p) {
+    const reminders = state.view === 'reminders'; // a list to work through one by one: nothing to select there
     const card = document.createElement('article');
-    card.className = `card${state.selected.has(p.id) ? ' selected' : ''}`;
+    card.className = `card${state.selected.has(p.id) ? ' selected' : ''}${reminders ? ' remind-card' : ''}`;
     card.dataset.id = p.id;
     card.innerHTML = `
-        <input type="checkbox" class="sel" aria-label="Select prompt ${p.id}" ${state.selected.has(p.id) ? 'checked' : ''}>
+        ${reminders ? '' : `<input type="checkbox" class="sel" aria-label="Select prompt ${p.id}" ${
+            state.selected.has(p.id) ? 'checked' : ''}>`}
         <div class="card-head">
             ${starButton(p.id, p.starredAt != null)}
             <span class="card-ws">${escapeHtml(p.workspace)}</span>
             <span class="card-meta">${meta(formatDate(p.createdAt), p.model, toolName(p.source))}</span>
+            ${remindChipHtml(p.id, p.remindOn, localDay())}
             <span class="card-tags">${chips(p.tags)}</span>
             <span class="card-actions">
+                ${reminders ? `<button type="button" class="btn btn-outline btn-sm" data-act="remind-done"
+                    aria-label="Done with the reminder for #${p.id}" title="Take the reminder off: you came back to it"
+                    >Done</button>` : ''}
                 <button type="button" class="text-btn" data-act="open">Open</button>
                 <button type="button" class="btn btn-outline btn-sm" data-act="delete">Delete</button>
             </span>
@@ -2655,6 +2685,11 @@ function onResultsClick(event) {
         return setStar(id, star.getAttribute('aria-pressed') !== 'true',
             state.result?.items.find(i => i.id === id)?.workspaceId);
     }
+    if (act === 'remind') {
+        return openRemindDialog({ id, day: state.result?.items.find(i => i.id === id)?.remindOn ?? null,
+            opener: event.target.closest('[data-act]') });
+    }
+    if (act === 'remind-done') return doneReminder(id, card);
     if (act === 'open') state.view === 'notes' ? openNote(id) : openPrompt(id);
     if (act === 'delete' && state.view === 'notes') deleteNotes([id]);
     if (act === 'delete' && state.view !== 'notes') {
@@ -3169,6 +3204,230 @@ async function removeHighlightCard(item, card) {
     await runSearch();
     const cards = el.results.querySelectorAll('.hl-card');
     (cards[Math.min(index, cards.length - 1)]?.querySelector('[data-act="open-hl"]') ?? el.q).focus();
+}
+
+// ---------------------------------------------------------------- reminders: come back to a chat on a day
+
+/** How far ahead a reminder may go, as the server allows (PromptService.REMIND_YEARS). */
+const REMIND_YEARS = 10;
+const REMIND_DAY = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
+const REMIND_DAY_YEAR = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric',
+    year: 'numeric', timeZone: 'UTC' });
+
+/** The quick days to come back to a chat: tomorrow, in a week, in a month (a shorter month: its last day). */
+function remindChoices(today) {
+    return [{ label: 'Tomorrow', day: shiftDay(today, 1) }, { label: 'In a week', day: shiftDay(today, 7) },
+        { label: 'In a month', day: shiftMonth(today, 1) }];
+}
+
+/** "Mon, Dec 14", with the year when it isn't this one. */
+function remindDayName(day, today) {
+    return (day.slice(0, 4) === today.slice(0, 4) ? REMIND_DAY : REMIND_DAY_YEAR).format(utcDay(day));
+}
+
+/** A reminder's day in words: Today, Tomorrow, "Since Tue, Dec 1" once it has gone by, else the day. */
+function remindDayText(day, today) {
+    if (day === today) return 'Today';
+    if (day === shiftDay(today, 1)) return 'Tomorrow';
+    return day < today ? `Since ${remindDayName(day, today)}` : remindDayName(day, today);
+}
+
+/** Due: its day has come (days are yyyy-MM-dd, so they compare as text). */
+function isDue(day, today) {
+    return Boolean(day) && day <= today;
+}
+
+/** The reminder on a chat's card: its day, as a button to change or remove it; nothing without one. */
+function remindChipHtml(id, day, today) {
+    if (!day) return '';
+    const text = escapeHtml(remindDayText(day, today));
+    return `<button type="button" class="remind-chip${isDue(day, today) ? ' due' : ''}" data-act="remind" data-id="${id}"
+        aria-label="Reminder for #${id}: ${text}" title="Reminder: ${text}. Click to change or remove it">${ICONS.bell
+        }<span>${text}</span></button>`;
+}
+
+/** The open chat's button: "Remind me", or the day already set. */
+function remindButtonLabel(day, today) {
+    return day ? `Reminder: ${remindDayText(day, today)}` : 'Remind me';
+}
+
+/**
+ * The box's choices: the three quick days with their dates and "On a day" with a date field (today to 10 years on);
+ * the reminder already set is picked (a day gone by stays pickable), else tomorrow.
+ */
+function remindFormHtml(today, current) {
+    const choices = remindChoices(today);
+    const picked = current ? (choices.find(c => c.day === current)?.day ?? 'pick') : choices[0].day;
+    const radio = (value, label, day) => `<label class="remind-choice"><input type="radio" name="remind-when"
+        value="${value}"${picked === value ? ' checked' : ''}> <span>${label}</span>${day
+        ? ` <span class="remind-day">${escapeHtml(day)}</span>` : ''}</label>`;
+    return `<p class="remind-lead">The chat comes back under <b>Reminders</b> on the day you pick, at the top of the
+        list.</p>
+        <fieldset class="remind-choices"><legend class="sr-only">When to come back to it</legend>
+            ${choices.map(c => radio(c.day, c.label, remindDayName(c.day, today))).join('\n            ')}
+            <div class="remind-other">${radio('pick', 'On a day', '')}
+                <input type="date" class="form-field remind-pick" name="remind-day"
+                    min="${current && current < today ? current : today}" max="${shiftMonth(today, 12 * REMIND_YEARS)}"
+                    value="${picked === 'pick' ? current : ''}" aria-label="The day to come back to it"></div>
+        </fieldset>`;
+}
+
+/** The sidebar's count beside Reminders: how many are due, in words; none while nothing is. */
+function reminderSideCount(summary) {
+    return summary?.due > 0 ? `${summary.due} due` : null;
+}
+
+/** "2 due · 3 coming up"; with words looked for: "1 reminder for “kafka”". */
+function remindersStats({ total, due }, q = '') {
+    if (q) return `${plural(total, 'reminder')} for “${q}”`;
+    if (!total) return 'No reminders';
+    return [due ? `${due} due` : '', total > due ? `${total - due} coming up` : ''].filter(Boolean).join(' · ');
+}
+
+/** What a toast says once a reminder is set. */
+function remindMessage(day, today) {
+    if (day <= today) {
+        return `Reminder set for ${day === today ? 'today' : remindDayName(day, today)}: the chat is under Reminders now`;
+    }
+    const when = day === shiftDay(today, 1) ? 'tomorrow' : remindDayName(day, today);
+    return `Reminder set for ${when}: the chat comes back under Reminders that day`;
+}
+
+function remindersEmptyHtml(q) {
+    if (q) {
+        return `<div class="empty-state"><h3>No reminders match “${escapeHtml(q)}”</h3>
+            <p>Every word must be in the question, the answer or the conversation's name, in any case.</p></div>`;
+    }
+    return `<div class="empty-state"><h3>No reminders</h3>
+        <p>Want to come back to an answer later: a plan to check on, something to try next week, a topic to revise?
+        Open the chat and choose <b>Remind me</b> (or press <kbd>L</kbd>). On the day you pick it is here, at the top.
+        </p></div>`;
+}
+
+/** The chats to come back to: the due ones first (Due), then the others by their day (Coming up). */
+function renderReminders() {
+    const { items, total, due } = state.result;
+    const today = state.shown?.params.today ?? localDay();
+    el.stats.textContent = remindersStats({ total, due }, state.q);
+    renderSidebar();
+    el.pager.replaceChildren();
+    if (!items.length) {
+        el.results.innerHTML = remindersEmptyHtml(state.q);
+        return;
+    }
+    const group = (text, list) => {
+        const heading = document.createElement('h2');
+        heading.className = 'remind-group';
+        heading.textContent = text;
+        return list.length ? [heading, ...list.map(promptCard)] : [];
+    };
+    el.results.replaceChildren(...group('Due', items.filter(p => isDue(p.remindOn, today))),
+        ...group('Coming up', items.filter(p => !isDue(p.remindOn, today))));
+    if (total > items.length) {
+        const more = document.createElement('p');
+        more.className = 'muted small';
+        more.textContent = `The first ${items.length} of ${total} are shown: words in the search box find the others.`;
+        el.results.append(more);
+    }
+    el.results.querySelectorAll('.card-response').forEach(box => {
+        if (box.scrollHeight > box.clientHeight + 2) box.classList.add('long');
+    });
+    const pattern = codePattern(state.q); // the same words the list looked for, in any case
+    if (pattern) el.results.querySelectorAll('.card-prompt, .card-response').forEach(n => highlight(n, pattern));
+}
+
+/** Asks for the day to come back to a chat, in a box over the page or the open chat; the keyboard goes back after. */
+function openRemindDialog({ id, day = null, opener = document.activeElement }) {
+    if (document.querySelector('dialog.remind-dialog')) return;
+    const today = localDay();
+    const dialog = document.createElement('dialog');
+    dialog.className = 'modal narrow remind-dialog';
+    dialog.setAttribute('aria-labelledby', 'remind-title');
+    dialog.innerHTML = `<form class="remind-form"><header class="modal-head"><h2 id="remind-title">Remind me of this
+        chat</h2></header><div class="modal-body">${remindFormHtml(today, day)}</div><footer class="modal-foot"></footer>
+        </form>`;
+    const form = dialog.querySelector('form');
+    const pick = form.querySelector('.remind-pick');
+    const other = form.querySelector('input[value="pick"]');
+    pick.addEventListener('input', () => { other.checked = true; });
+    pick.addEventListener('focus', () => { other.checked = true; });
+    const foot = dialog.querySelector('.modal-foot');
+    if (day) {
+        foot.append(button('Remove reminder', 'btn btn-outline', () => {
+            dialog.close();
+            setReminder(id, null, day);
+        }));
+    }
+    const spacer = document.createElement('span');
+    spacer.className = 'spacer';
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.className = 'btn btn-primary';
+    save.textContent = 'Remind me';
+    foot.append(spacer, button('Cancel', 'btn btn-outline', () => dialog.close()), save);
+    form.addEventListener('submit', e => {
+        e.preventDefault();
+        const when = form.querySelector('input[name="remind-when"]:checked')?.value;
+        const chosen = when === 'pick' ? pick.value : when;
+        if (!chosen || !pick.checkValidity()) {
+            toast(`Pick a day from today to ${REMIND_YEARS} years ahead`, 'error');
+            pick.focus();
+            return;
+        }
+        dialog.close();
+        if (chosen !== day) setReminder(id, chosen, day);
+    });
+    dialog.addEventListener('close', () => {
+        dialog.remove();
+        if (opener?.isConnected) opener.focus();
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    form.querySelector('input[name="remind-when"]:checked')?.focus();
+}
+
+/**
+ * Sets (a day) or takes off (null) a chat's reminder; once PromptBackup has it, the chat's cards, the open chat's
+ * button and the sidebar say so, and the reminders list sorts itself again. Taking one off offers Undo.
+ */
+async function setReminder(id, day, previous = null) {
+    try {
+        if (day) await api.remind(id, day);
+        else await api.forgetReminder(id);
+    } catch (e) {
+        toast(e.message, 'error');
+        return false;
+    }
+    const today = localDay();
+    showReminder(id, day, today);
+    if (day) toast(remindMessage(day, today));
+    else if (previous) undoToast('Reminder removed', () => setReminder(id, previous));
+    else toast('Reminder removed');
+    state.reminders = await api.reminderSummary(today).catch(() => state.reminders);
+    if (state.view === 'reminders') await runSearch();
+    else renderSidebar();
+    return true;
+}
+
+/** Every copy of a chat on the page shows its reminder: the cards' chips and the open chat's button. */
+function showReminder(id, day, today) {
+    const item = state.result?.items?.find(i => i.id === id);
+    if (item) item.remindOn = day;
+    if (hlUi.chat?.entry.id === id) hlUi.chat.entry.remindOn = day;
+    el.results.querySelectorAll(`.card[data-id="${id}"]`).forEach(card => {
+        card.querySelector('.remind-chip')?.remove();
+        card.querySelector('.card-meta')?.insertAdjacentHTML('afterend', remindChipHtml(id, day, today));
+    });
+    document.querySelectorAll(`.remind-btn[data-id="${id}"] .label`).forEach(label => {
+        label.textContent = remindButtonLabel(day, today);
+    });
+}
+
+/** Done in the reminders list: the reminder comes off (Undo puts it back) and the keyboard goes on to the next. */
+async function doneReminder(id, card) {
+    const index = [...el.results.querySelectorAll('.card')].indexOf(card);
+    const previous = state.result?.items.find(i => i.id === id)?.remindOn ?? null;
+    if (await setReminder(id, null, previous)) focusCard(index, 'button[data-act="remind-done"]');
 }
 
 // ---------------------------------------------------------------- stars
@@ -4575,6 +4834,10 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
                 e => setStar(entry.id, e.currentTarget.getAttribute('aria-pressed') !== 'true', entry.workspaceId),
                 { 'aria-pressed': String(entry.starredAt != null), 'data-id': entry.id, 'aria-keyshortcuts': 'S',
                     title: entry.starredAt ? STAR_TITLE.on : STAR_TITLE.off }, 'star'),
+            button(remindButtonLabel(entry.remindOn, localDay()), 'btn btn-outline remind-btn',
+                e => openRemindDialog({ id: entry.id, day: entry.remindOn ?? null, opener: e.currentTarget }),
+                { 'data-id': entry.id, 'aria-keyshortcuts': 'L',
+                    title: 'Pick a day to come back to this chat: it shows under Reminders from then on (L)' }, 'bell'),
             button('Continue in new chat', 'btn btn-outline', () => continueConversation(entry), {
                 title: 'Copy this conversation as one message, to carry on in a new chat in any AI tool' }),
             button('Export', 'btn btn-outline', () => exportPrompt(entry), {
@@ -7144,8 +7407,8 @@ function bind() {
             }
             return;
         }
-        // while the shortcuts are on top, a key does nothing to the popup under them
-        if (document.querySelector('dialog.keys-sheet')) return;
+        // while the shortcuts or the box to pick a reminder's day are on top, a key does nothing to the popup under them
+        if (document.querySelector('dialog.keys-sheet, dialog.remind-dialog')) return;
         // Ctrl+Z: what the toast on screen offers to undo (while typing, it undoes the typing)
         if (e.key.toLowerCase() === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !typing && undoAction) {
             e.preventDefault();
@@ -7243,6 +7506,15 @@ function bind() {
             if (read) {
                 e.preventDefault();
                 read.click();
+            }
+        }
+        // L: remind me later, on a day to pick, of the open chat
+        if (e.key.toLowerCase() === 'l' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
+            && !document.querySelector('dialog[open][role="alertdialog"]')) {
+            const remind = document.querySelector('dialog[open] .remind-btn');
+            if (remind) {
+                e.preventDefault();
+                remind.click();
             }
         }
         // H: highlight the text selected in the open chat
@@ -7366,6 +7638,7 @@ const SHORTCUTS = [
         { keys: ['ArrowLeft', 'ArrowRight'], what: 'The question before or after it in its conversation' },
         { keys: ['/'], what: 'Find in this conversation: every question and answer of it' },
         { keys: ['R'], what: 'Read its whole conversation on one page' },
+        { keys: ['L'], what: 'Remind me: pick the day to come back to this chat' },
     ] },
     { where: 'Finding in a conversation', keys: [
         { keys: ['Enter'], what: 'The next question with the words' },
@@ -7548,6 +7821,9 @@ function finderEntries(s) {
         words: 'conversation list names titles sessions threads library history', icon: 'conversation' });
     add('Go to', 'Starred', { go: { view: 'prompts', ws: '', starred: '1' } }, { words: 'favorites favourites stars',
         icon: 'star' });
+    add('Go to', 'Reminders', { go: { view: 'reminders', ws: '' } }, {
+        words: 'remind reminder later come back follow up snooze due', hint: s.remindersDue ? `${s.remindersDue} due` : '',
+        icon: 'bell' });
     add('Go to', 'Code', { go: { view: 'code', ws: '' } }, { words: 'code library snippets blocks',
         icon: 'code' });
     add('Go to', 'Highlights', { go: { view: 'highlights', ws: '' } }, { words: 'marks marked passages',
@@ -7667,7 +7943,7 @@ function finderSnapshot() {
         filtersOn: Boolean(state.model || state.source || state.tags.length || state.from || state.to || state.starred
             || state.contains.length || state.language),
         chats: state.workspaces.reduce((n, w) => n + w.promptCount, 0),
-        secrets: state.secrets?.count ?? 0, trash: state.trash?.count ?? 0,
+        secrets: state.secrets?.count ?? 0, trash: state.trash?.count ?? 0, remindersDue: state.reminders?.due ?? 0,
         workspaces: state.workspaces, savedSearches: state.savedSearches, templates: state.templates,
         sources: state.facets.sources ?? [], models: state.facets.models ?? [], tags: state.facets.tags ?? [],
         windowTitle: el.modal.open ? el.modalTitle.textContent : '',
@@ -8327,4 +8603,6 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     answerPeek, foldAllTitle, readerFolded, readerPeekText, readerShellHtml, READ_QUESTIONS_ONLY, storedQuestionsOnly,
     storeQuestionsOnly,
     chapterAt, chapterMessage, outlineHead, readerChapterFormHtml, readerChapterHtml, readerChapterStarts,
+    isDue, localDay, remindButtonLabel, remindChipHtml, remindChoices, remindDayText, reminderSideCount,
+    remindersStats, remindFormHtml, remindMessage,
     nextThemeChoice, themeFor, THEME_KEY };

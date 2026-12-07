@@ -54,11 +54,11 @@ class McpServerTest extends ApiTestSupport {
     }
 
     @Test
-    void listsAllThirteenTools() {
+    void listsAllFourteenTools() {
         List<String> names = client.listTools().tools().stream().map(McpSchema.Tool::name).toList();
         assertThat(names).containsExactlyInAnyOrder("backup_prompt", "search_prompts", "get_prompt", "list_workspaces",
                 "list_notebooks", "save_note", "search_notes", "get_note", "promote_prompt_to_note", "star_prompt",
-                "search_code", "list_conversations", "get_conversation");
+                "set_reminder", "search_code", "list_conversations", "get_conversation");
     }
 
     @Test
@@ -192,6 +192,27 @@ class McpServerTest extends ApiTestSupport {
         String single = call("get_conversation", Map.of("id", alone));
         assertThat(JsonPath.<String>read(single, "$.kind")).isEqualTo("single");
         assertThat(JsonPath.<List<String>>read(single, "$.items[*].response")).containsExactly("An answer.");
+    }
+
+    @Test
+    void setReminderPutsAChatOnTheUsersRemindersForADayAndTakesItOff() {
+        long id = chat("alpha", "When will iPhone prices drop?", "Usually in September.", "chatgpt-export", "c1", null,
+                "2026-12-01T10:00:00Z");
+
+        String set = call("set_reminder", Map.of("id", id, "on", "2027-01-07"));
+        assertThat(set).contains("#" + id, "7 January 2027", "Reminders");
+        assertThat(value(get("/api/prompts/{id}", id), "$.remindOn")).isEqualTo("2027-01-07");
+
+        call("set_reminder", Map.of("id", id, "days", 7));
+        assertThat(value(get("/api/prompts/{id}", id), "$.remindOn"))
+                .isEqualTo(java.time.LocalDate.now().plusDays(7).toString());
+
+        assertThat(call("set_reminder", Map.of("id", id, "remove", true))).contains("Removed", "#" + id);
+        assertThat(value(get("/api/prompts/{id}", id), "$.remindOn")).isNull();
+
+        assertThat(toolError("set_reminder", Map.of("id", id))).contains("on", "days");
+        assertThat(toolError("set_reminder", Map.of("id", id, "days", 0))).contains("days");
+        assertThat(toolError("set_reminder", Map.of("id", 999_999, "days", 1))).contains("#999999");
     }
 
     @Test

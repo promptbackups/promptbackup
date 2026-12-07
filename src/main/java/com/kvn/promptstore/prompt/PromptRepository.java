@@ -29,7 +29,7 @@ class PromptRepository {
     static final String SELECT_FULL = """
             select p.id, p.workspace_id, w.name as workspace, p.prompt, p.response, p.model, p.source,
                    p.conversation_id, p.tags, p.created_at, p.updated_at, p.starred_at, p.conversation_title,
-                   p.chapter
+                   p.chapter, p.remind_on
             from prompt_entry p join workspace w on w.id = p.workspace_id
             """;
 
@@ -163,7 +163,7 @@ class PromptRepository {
                        left(p.prompt, %d) as prompt_head, length(p.prompt) as prompt_len,
                        left(p.response, %d) as response_head, length(p.response) as response_len,
                        p.model, p.source, p.tags, p.created_at, p.updated_at, p.starred_at, p.conversation_title,
-                       s.shared::float8 / q.n as score, null as prompt_snippet, null as response_snippet
+                       p.remind_on, s.shared::float8 / q.n as score, null as prompt_snippet, null as response_snippet
                 from scored s join prompt_entry p on p.id = s.id join workspace w on w.id = p.workspace_id cross join q
                 where s.shared >= least(2, q.n)
                 order by s.shared desc, s.rank desc, p.created_at desc
@@ -522,6 +522,61 @@ class PromptRepository {
         return jdbc.sql("update prompt_entry set chapter = ? where id = ?").params(name, id).update() == 1;
     }
 
+    /** Sets the day to come back to the chat, or with null removes it; false when it doesn't exist. Not an edit. */
+    boolean setReminder(long id, java.time.LocalDate on) {
+        return jdbc.sql("update prompt_entry set remind_on = ? where id = ?").params(on, id).update() == 1;
+    }
+
+    /** How many chats with a reminder have every term, and how many of them are due by {@code today}. */
+    record ReminderCounts(long total, long due) {
+    }
+
+    ReminderCounts reminderCounts(List<String> terms, java.time.LocalDate today) {
+        String sql = "select count(*) as total, count(*) filter (where p.remind_on <= :today) as due"
+                + " from prompt_entry p where p.remind_on is not null" + reminderTerms(terms);
+        return bindTerms(jdbc.sql(sql), terms).param("today", today)
+                .query((rs, row) -> new ReminderCounts(rs.getLong("total"), rs.getLong("due"))).single();
+    }
+
+    /**
+     * The chats with a reminder that have every term, the oldest day first (the due ones lead), then the newest chat;
+     * at most {@code limit}. The partial index of V20 finds them; the terms are read only in their text.
+     */
+    List<PromptSummary> reminders(List<String> terms, int limit) {
+        String sql = """
+                select p.id, p.workspace_id, w.name as workspace,
+                       left(p.prompt, %d) as prompt_head, length(p.prompt) as prompt_len,
+                       left(p.response, %d) as response_head, length(p.response) as response_len,
+                       p.model, p.source, p.tags, p.created_at, p.updated_at, p.starred_at, p.conversation_title,
+                       p.remind_on, null as score, null as prompt_snippet, null as response_snippet
+                from prompt_entry p join workspace w on w.id = p.workspace_id
+                where p.remind_on is not null%s
+                order by p.remind_on, p.created_at desc, p.id desc
+                limit :limit""".formatted(PromptService.PROMPT_PREVIEW + 1, PromptService.RESPONSE_PREVIEW + 1,
+                reminderTerms(terms));
+        return bindTerms(jdbc.sql(sql), terms).param("limit", limit).query((rs, row) -> mapSummary(rs)).list();
+    }
+
+    /** Each term must be in the question, the answer or the conversation's name, ignoring case; nothing is special. */
+    private static String reminderTerms(List<String> terms) {
+        StringBuilder sql = new StringBuilder();
+        for (int i = 0; i < terms.size(); i++) {
+            String t = "lower(:t" + i + ")";
+            sql.append(" and (strpos(lower(p.prompt), ").append(t).append(") > 0")
+                    .append(" or strpos(lower(p.response), ").append(t).append(") > 0")
+                    .append(" or strpos(lower(coalesce(p.conversation_title, '')), ").append(t).append(") > 0)");
+        }
+        return sql.toString();
+    }
+
+    private static JdbcClient.StatementSpec bindTerms(JdbcClient.StatementSpec spec, List<String> terms) {
+        JdbcClient.StatementSpec bound = spec;
+        for (int i = 0; i < terms.size(); i++) {
+            bound = bound.param("t" + i, terms.get(i));
+        }
+        return bound;
+    }
+
     /** Stars the exchange, keeping the first time if it already was one; empty when it doesn't exist. Not an edit. */
     Optional<java.time.Instant> star(long id) {
         return jdbc.sql("update prompt_entry set starred_at = coalesce(starred_at, now()) where id = ? returning starred_at")
@@ -683,7 +738,7 @@ class PromptRepository {
                        left(p.prompt, %d) as prompt_head, length(p.prompt) as prompt_len,
                        left(p.response, %d) as response_head, length(p.response) as response_len,
                        p.model, p.source, p.tags, p.created_at, p.updated_at, p.starred_at, p.conversation_title,
-                       page.score as score,
+                       p.remind_on, page.score as score,
                        %s as prompt_snippet, %s as response_snippet
                 from page join prompt_entry p on p.id = page.id join workspace w on w.id = p.workspace_id
                 order by %s""".formatted(parts.scoreExpression(), parts.where(), parts.orderBy(sort),
@@ -709,7 +764,8 @@ class PromptRepository {
                 Text.preview(rs.getString("response_head"), PromptService.RESPONSE_PREVIEW),
                 rs.getInt("prompt_len"), rs.getInt("response_len"), rs.getString("model"), rs.getString("source"),
                 tags(rs), instant(rs, "created_at"), instant(rs, "updated_at"), score, promptSnippet, responseSnippet,
-                optionalInstant(rs, "starred_at"), null, rs.getString("conversation_title"));
+                optionalInstant(rs, "starred_at"), null, rs.getString("conversation_title"),
+                rs.getObject("remind_on", java.time.LocalDate.class));
     }
 
     /**
@@ -771,7 +827,8 @@ class PromptRepository {
         return new PromptEntry(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("workspace"),
                 rs.getString("prompt"), rs.getString("response"), rs.getString("model"), rs.getString("source"),
                 rs.getString("conversation_id"), tags(rs), instant(rs, "created_at"), instant(rs, "updated_at"),
-                optionalInstant(rs, "starred_at"), rs.getString("conversation_title"), rs.getString("chapter"));
+                optionalInstant(rs, "starred_at"), rs.getString("conversation_title"), rs.getString("chapter"),
+                rs.getObject("remind_on", java.time.LocalDate.class));
     }
 
     static List<String> tags(ResultSet rs) throws SQLException {
