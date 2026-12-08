@@ -29,11 +29,13 @@ class PromptController {
     private final PromptService service;
     private final PromptMover mover;
     private final StarOrder stars;
+    private final PromptTagger tagger;
 
-    PromptController(PromptService service, PromptMover mover, StarOrder stars) {
+    PromptController(PromptService service, PromptMover mover, StarOrder stars, PromptTagger tagger) {
         this.service = service;
         this.mover = mover;
         this.stars = stars;
+        this.tagger = tagger;
     }
 
     /** Idempotent backup: 201 when stored, 200 when the identical exchange already exists in the workspace. */
@@ -224,6 +226,22 @@ class PromptController {
                 Boolean.TRUE.equals(request.wholeThread()));
     }
 
+    /**
+     * Tag selected: adds tags to many chats at once and takes others off (at most {@value PromptTagger#MAX_CHATS}
+     * chats a call). A chat whose tags change is tagged by hand from then on, as an edit makes it. Says which chats
+     * each tag went on or came off, so the same call the other way round undoes it.
+     */
+    @PostMapping("/tags")
+    PromptTagger.TagResult tag(@RequestBody TagRequest request) {
+        return tagger.tag(request.ids(), request.add(), request.remove());
+    }
+
+    /** The tags of exactly these chats, the most used first: what Tag selected offers to take off. */
+    @PostMapping("/tags/summary")
+    List<PromptTagger.TagCount> tagSummary(@RequestBody TagSummaryRequest request) {
+        return tagger.summary(request.ids());
+    }
+
     @PostMapping("/bulk-delete")
     Map<String, Integer> bulkDelete(@RequestBody BulkDeleteRequest request) {
         return Map.of("deleted", service.bulkDelete(request.ids()));
@@ -325,6 +343,12 @@ class PromptController {
     }
 
     record MoveRequest(List<Long> ids, Long workspaceId, String workspace, Boolean wholeThread) {
+    }
+
+    record TagRequest(List<Long> ids, List<String> add, List<String> remove) {
+    }
+
+    record TagSummaryRequest(List<Long> ids) {
     }
 
     record BulkDeleteRequest(List<Long> ids) {

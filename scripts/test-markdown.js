@@ -4293,4 +4293,71 @@ test('Archive: wired up: the sidebar\'s actions and its Archived fold, the note,
     assert.match(css, /\.archived-note \{[^}]*border: 1px solid var\(--teal-200\)/);
 });
 
+test('Tag selected: the tags the selected chats have, the most used first, then A to Z', () => {
+    const { selectionTags } = render;
+    assert.deepEqual(selectionTags([{ tags: ['kafka', 'draft'] }, { tags: ['kafka'] }, { tags: [] }, {}, { tags: ['beta'] }]),
+        [{ tag: 'kafka', count: 2 }, { tag: 'beta', count: 1 }, { tag: 'draft', count: 1 }]);
+    assert.deepEqual(selectionTags([]), []);
+});
+
+test('Tag selected: a tag to take off is a button that says what it does, escaped', () => {
+    const { tagOffChipHtml } = render;
+    const chip = tagOffChipHtml({ tag: 'kafka', count: 7 }, 12);
+    assert.match(chip, /^<button type="button" class="chip tag-off" aria-pressed="false" data-tag="kafka"/);
+    assert.match(chip, /aria-label="Take off kafka \(on 7 of 12\)"/);
+    assert.match(chip, />kafka <span class="tag-off-n">7<\/span><\/button>$/);
+    assert.match(tagOffChipHtml({ tag: 'x', count: 1 }, 1), /aria-label="Take off x \(on 1 of 1\)"/);
+    const uncounted = tagOffChipHtml({ tag: 'x', count: null }, 5);
+    assert.match(uncounted, /aria-label="Take off x">x<\/button>$/, 'no count known: none shown');
+    const odd = tagOffChipHtml({ tag: '"><img src=x>', count: 2 }, 3);
+    assert.doesNotMatch(odd, /<img/);
+    assert.match(odd, /data-tag="&quot;&gt;&lt;img src=x&gt;"/);
+});
+
+test('Tag selected: what changed, in a sentence, and the calls that undo it, in rounds', () => {
+    const { tagChangeText, tagUndoRequests, mergeTagResults } = render;
+    assert.equal(tagChangeText({ changed: 12, added: { sherlock: [1, 2], 'case-12': [] }, removed: { draft: [3] } }),
+        'Changed the tags of 12 chats: added sherlock; took off draft');
+    assert.equal(tagChangeText({ changed: 1, added: { sherlock: [5] }, removed: {} }),
+        'Changed the tags of 1 chat: added sherlock');
+    assert.equal(tagChangeText({ changed: 2, added: { a: [1], b: [2] }, removed: { c: [1], d: [2] } }),
+        'Changed the tags of 2 chats: added a, b; took off c, d');
+    assert.equal(tagChangeText({ changed: 0, added: { sherlock: [] }, removed: {} }),
+        'Nothing changed: the chats were already tagged that way');
+    assert.deepEqual(tagUndoRequests({ changed: 3, added: { sherlock: [1, 2] }, removed: { draft: [3], old: [] } }),
+        [{ ids: [1, 2], add: [], remove: ['sherlock'] }, { ids: [3], add: ['draft'], remove: [] }]);
+    const big = tagUndoRequests({ changed: 2500, added: { x: Array.from({ length: 2500 }, (_, i) => i + 1) }, removed: {} });
+    assert.deepEqual(big.map(r => r.ids.length), [1000, 1000, 500], 'in rounds the server takes');
+    assert.deepEqual(mergeTagResults([{ changed: 2, added: { x: [1, 2] }, removed: { y: [] } },
+        { changed: 1, added: { x: [7] }, removed: { y: [7] } }]),
+    { changed: 3, added: { x: [1, 2, 7] }, removed: { y: [7] } });
+});
+
+test('Tag selected: wired up: the button by Move (chats only), the dialog, rounds and Undo', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const html = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    assert.match(html, /<button type="button" class="btn btn-outline btn-sm" id="tag-selected" disabled\s+title="[^"]+"><span class="label">Tag selected<\/span><\/button>/);
+    assert.ok(html.indexOf('id="tag-selected"') > html.indexOf('id="move-selected"'), 'next to Move');
+    assert.match(app, /tagChats: body => request\('POST', '\/api\/prompts\/tags', body\)/);
+    assert.match(app, /el\.tagSelected\.hidden = notes;/, 'chats only, like Move');
+    assert.match(app, /el\.tagSelected\.querySelector\('\.label'\)\.textContent = count \? `Tag selected \(\$\{n\}\)` : 'Tag selected';/);
+    assert.match(app, /el\.tagSelected\.addEventListener\('click', tagSelected\);/);
+    assert.match(app, /undoToast\(tagChangeText\(result\), \(\) => undoTags\(result\)\);/, 'Undo, or Ctrl+Z');
+    assert.match(app, /inChunks\(ids, TAG_ROUND,/, 'a whole search goes in rounds of what the server takes');
+    assert.match(app, /const TAG_ROUND = 1000;/);
+    assert.match(app, /if \(chip\) chip\.setAttribute\('aria-pressed', String\(chip\.getAttribute\('aria-pressed'\) !== 'true'\)\);/,
+        'a tag to take off is pressed and unpressed by a click (or Enter, Space)');
+    assert.match(app, /tagSummary: ids => request\('POST', '\/api\/prompts\/tags\/summary', \{ ids \}\)/);
+    assert.match(app, /present = many \? await api\.tagSummary\(ids\) : selectionTags\(picked\);/,
+        'after Select all, the tags of exactly those chats: the filters\' counts leave the search words out');
+    assert.match(app, /async function afterTags\(result, focusAt = null\) \{[\s\S]{0,320}?if \(focusAt !== null && !el\.modal\.open\) focusCard\(focusAt, 'button\[data-act="open"\]'\);/,
+        'after Apply the keys go to the first chat tagged, as after a move');
+    assert.match(app, /async function undoTags\(result\) \{[\s\S]{0,800}?el\.results\.querySelector\('\.card button\[data-act="open"\]'\)\?\.focus\(\);/,
+        'after Undo too, when nothing else has them');
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.match(css, /\.tag-off-n \{[^}]*margin-left: 6px/, 'a chip lays out its words as boxes: the space before the count is dropped');
+    assert.match(css, /button\.chip\.tag-off\[aria-pressed="true"\] \{[^}]*text-decoration: line-through/,
+        'a tag marked to come off is struck through');
+});
+
 console.log(`\n${passed} passed`);

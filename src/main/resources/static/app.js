@@ -642,6 +642,8 @@ const api = {
     createWorkspace: body => request('POST', '/api/workspaces', body),
     updateWorkspace: (id, body) => request('PUT', `/api/workspaces/${id}`, body),
     archiveWorkspace: id => request('PUT', `/api/workspaces/${id}/archive`),
+    tagChats: body => request('POST', '/api/prompts/tags', body),
+    tagSummary: ids => request('POST', '/api/prompts/tags/summary', { ids }),
     restoreWorkspace: id => request('DELETE', `/api/workspaces/${id}/archive`),
     deleteWorkspace: id => request('DELETE', `/api/workspaces/${id}`),
 
@@ -1081,6 +1083,7 @@ const el = typeof document === 'undefined' ? {} : {
     stats: $('#result-stats'), bulk: $('#bulk-controls'), selectPage: $('#select-page'),
     deleteSelected: $('#delete-selected'), exportSelected: $('#export-selected'), results: $('#results'),
     continueSelected: $('#continue-selected'), moveSelected: $('#move-selected'), compareSelected: $('#compare-selected'),
+    tagSelected: $('#tag-selected'),
     selectAll: $('#select-all'), selectAllText: $('#select-all-text'), selectAllBtn: $('#select-all-btn'),
     pager: $('#pager'),
     modal: $('#modal'), modalBox: $('#modal'), modalTitle: $('#modal-title'), modalBody: $('#modal-body'),
@@ -1597,6 +1600,7 @@ function syncControls() {
     el.filters.hidden = marked;
     el.bulk.hidden = code || marked;
     el.moveSelected.hidden = notes; // notes stay in their notebooks
+    el.tagSelected.hidden = notes; // chats only, like Move
     el.compareSelected.hidden = notes; // answers only
     el.addBtn.textContent = notes ? '+ Note' : '+ Add';
 }
@@ -5378,6 +5382,8 @@ function updateBulk() {
         : 'Copy the selected items as one message, to carry on in a new chat in any AI tool';
     el.moveSelected.disabled = count === 0;
     el.moveSelected.querySelector('.label').textContent = count ? `Move selected (${n})` : 'Move selected';
+    el.tagSelected.disabled = count === 0;
+    el.tagSelected.querySelector('.label').textContent = count ? `Tag selected (${n})` : 'Tag selected';
     el.compareSelected.disabled = count !== 2 || many;
     el.compareSelected.title = count === 2 && !many ? 'See the two selected answers side by side, with the differences marked'
         : 'Select two chats to see their answers side by side';
@@ -7435,6 +7441,178 @@ async function afterMove(result, { reopen = null, focusAt = null } = {}) {
     if (focusAt !== null && !el.modal.open) focusCard(focusAt, 'button[data-act="open"]');
 }
 
+// ---------------------------------------------------------------- tag selected
+
+/** The chats one call of Tag selected changes at most (PromptTagger.MAX_CHATS): more go in rounds. */
+const TAG_ROUND = 1000;
+
+/** The tags the selected chats have, with how many have each: the most used first, then A to Z. */
+function selectionTags(items) {
+    const counts = new Map();
+    for (const item of items) {
+        for (const tag of item.tags ?? []) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+    return [...counts].map(([tag, count]) => ({ tag, count }))
+        .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+}
+
+/** A tag the selected chats have, as a button that marks it to take off (pressed: it comes off). */
+function tagOffChipHtml({ tag, count }, total) {
+    const label = count == null ? `Take off ${tag}` : `Take off ${tag} (on ${count} of ${total})`;
+    const n = count == null ? '' : ` <span class="tag-off-n">${count}</span>`;
+    return `<button type="button" class="chip tag-off" aria-pressed="false" data-tag="${escapeHtml(tag)}" aria-label="${
+        escapeHtml(label)}">${escapeHtml(tag)}${n}</button>`;
+}
+
+/** What Tag selected did, for its message. */
+function tagChangeText({ changed, added = {}, removed = {} }) {
+    if (!changed) return 'Nothing changed: the chats were already tagged that way';
+    const went = Object.keys(added).filter(tag => added[tag].length);
+    const off = Object.keys(removed).filter(tag => removed[tag].length);
+    const parts = [];
+    if (went.length) parts.push(`added ${went.join(', ')}`);
+    if (off.length) parts.push(`took off ${off.join(', ')}`);
+    return `Changed the tags of ${plural(changed, 'chat')}: ${parts.join('; ')}`;
+}
+
+/** The calls that undo Tag selected: each tag off the chats it went on, back on those it came off; in rounds. */
+function tagUndoRequests({ added = {}, removed = {} }) {
+    const calls = [];
+    const push = (ids, add, remove) => {
+        for (let i = 0; i < ids.length; i += TAG_ROUND) calls.push({ ids: ids.slice(i, i + TAG_ROUND), add, remove });
+    };
+    for (const [tag, ids] of Object.entries(added)) push(ids, [], [tag]);
+    for (const [tag, ids] of Object.entries(removed)) push(ids, [tag], []);
+    return calls;
+}
+
+/** One result out of the rounds of a big Tag selected. */
+function mergeTagResults(results) {
+    const merged = { changed: 0, added: {}, removed: {} };
+    for (const result of results) {
+        merged.changed += result.changed;
+        for (const key of ['added', 'removed']) {
+            for (const [tag, ids] of Object.entries(result[key] ?? {})) {
+                merged[key][tag] = [...(merged[key][tag] ?? []), ...ids];
+            }
+        }
+    }
+    return merged;
+}
+
+/** Tag selected: the chats of the page that are ticked, or a whole search after "Select all". */
+async function tagSelected() {
+    const many = state.everything !== null;
+    const picked = (state.result?.items ?? []).filter(item => state.selected.has(item.id));
+    const ids = many ? selectedInOrder() : picked.map(item => item.id);
+    if (!ids.length) return;
+    // the tags they have: counted on the cards of the page, else by PromptBackup for exactly those chats
+    let present;
+    try {
+        present = many ? await api.tagSummary(ids) : selectionTags(picked);
+    } catch (e) {
+        toast(e.message, 'error');
+        return;
+    }
+    openTagDialog(ids, present, many ? 0 : (state.result?.items ?? []).indexOf(picked[0]));
+}
+
+/** Tags to add to the chats (with commas, the ones in use offered) and theirs to take off; Undo afterwards. */
+function openTagDialog(ids, present, focusAt = null) {
+    const total = ids.length;
+    const field = input('', { list: 'tag-choices', placeholder: 'e.g. sherlock, case-12', autocomplete: 'off',
+        spellcheck: 'false', 'aria-describedby': 'tag-add-hint' });
+    const body = fragment(`
+        <form class="export-form tag-form">
+            <p class="export-count">${plural(total, 'selected chat')}</p>
+            <p class="muted tag-hint" id="tag-add-hint">Several at once with commas. Tags you add or take off here stay
+                as you set them: PromptBackup doesn't redo them.</p>
+            <fieldset class="tag-off-set"${present.length ? '' : ' hidden'}><legend>Take off</legend>
+                <div class="tag-off-list">${present.map(t => tagOffChipHtml(t, total)).join('')}</div>
+            </fieldset>
+            <datalist id="tag-choices">${(state.facets.tags ?? []).map(t => `<option value="${escapeHtml(t.tag)}">`)
+                .join('')}</datalist>
+            <p class="form-error" role="alert" hidden></p>
+        </form>`);
+    const form = body.querySelector('form');
+    form.querySelector('.tag-hint').before(formRow('Add tags', field));
+    const error = form.querySelector('.form-error');
+    form.querySelector('.tag-off-list').addEventListener('click', e => {
+        const chip = e.target.closest('.tag-off');
+        if (chip) chip.setAttribute('aria-pressed', String(chip.getAttribute('aria-pressed') !== 'true'));
+    });
+    const apply = button('Apply', 'btn btn-primary', () => form.requestSubmit(), { title: 'Apply (Ctrl+Enter)' });
+    form.addEventListener('keydown', e => {
+        if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
+        e.preventDefault();
+        form.requestSubmit();
+    });
+    form.addEventListener('submit', async e => {
+        e.preventDefault();
+        const add = parseTags(field.value);
+        const remove = [...form.querySelectorAll('.tag-off[aria-pressed="true"]')].map(chip => chip.dataset.tag);
+        error.hidden = true;
+        if (!add.length && !remove.length) {
+            error.textContent = 'Type a tag to add, or pick one to take off';
+            error.hidden = false;
+            field.focus();
+            return;
+        }
+        apply.disabled = true;
+        try {
+            await afterTags(await tagInRounds(ids, add, remove, (done, all) => {
+                apply.textContent = `Tagging… ${done.toLocaleString('en-US')} of ${all.toLocaleString('en-US')}`;
+            }), focusAt);
+        } catch (err) {
+            error.textContent = err.message;
+            error.hidden = false;
+            apply.disabled = false;
+            apply.textContent = 'Apply';
+        }
+    });
+    openModal({ title: `Tag ${plural(total, 'chat')}`, body, narrow: true,
+        foot: [button('Cancel', 'btn btn-outline', () => closeModal()), apply] });
+    field.focus();
+}
+
+/** Tag selected over many chats: rounds of what the server takes, the results as one. */
+async function tagInRounds(ids, add, remove, progress) {
+    if (ids.length <= TAG_ROUND) return api.tagChats({ ids, add, remove });
+    const { results, error, done } = await inChunks(ids, TAG_ROUND, chunk => api.tagChats({ ids: chunk, add, remove }),
+        progress);
+    if (error && !results.length) throw error;
+    if (error) toast(`Stopped after ${plural(done, 'chat')}: ${error.message}`, 'error');
+    return mergeTagResults(results);
+}
+
+/** After Tag selected: what changed (with Undo when something did), and the list and its tags again. */
+async function afterTags(result, focusAt = null) {
+    if (result.changed) {
+        undoToast(tagChangeText(result), () => undoTags(result));
+    } else {
+        toast(tagChangeText(result));
+    }
+    closeModal();
+    await refreshAll();
+    // Tag selected went off with the selection: the keys go to the card of the first chat tagged
+    if (focusAt !== null && !el.modal.open) focusCard(focusAt, 'button[data-act="open"]');
+}
+
+/** Undo of Tag selected: the same calls the other way round. */
+async function undoTags(result) {
+    try {
+        for (const call of tagUndoRequests(result)) await api.tagChats(call);
+        toast('The tags are as they were');
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+    await refreshAll();
+    // the Undo button went with its toast: the keys go on to the list, unless they are somewhere already
+    if (!el.modal.open && (!document.activeElement || document.activeElement === document.body)) {
+        el.results.querySelector('.card button[data-act="open"]')?.focus();
+    }
+}
+
 /** Undo of a move: each chat goes back to the workspace it came from. */
 async function undoMove(result) {
     const groups = new Map();
@@ -9350,6 +9528,7 @@ function bind() {
     el.exportSelected.addEventListener('click', exportSelected);
     el.continueSelected.addEventListener('click', continueSelected);
     el.moveSelected.addEventListener('click', moveSelected);
+    el.tagSelected.addEventListener('click', tagSelected);
     el.compareSelected.addEventListener('click', compareSelected);
     el.deleteSelected.addEventListener('click', () => state.view === 'notes' ? deleteNotes([...state.selected])
         : state.everything ? deleteEverything() : deletePrompts([...state.selected]));
@@ -11151,6 +11330,7 @@ if (typeof document !== 'undefined') {
 export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, calendarDayLabel, chatImportSummary, claudeCodeFolder,
     CODE_ALIASES, codeBarHtml, codeFileName, codeFileText, codeLanguage, copiedCode,
     archivedNoteHtml, archiveToastText, restoreToastText, workspaceGroups,
+    mergeTagResults, selectionTags, tagChangeText, tagOffChipHtml, tagUndoRequests,
     claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate,

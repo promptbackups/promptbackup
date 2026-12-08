@@ -122,6 +122,33 @@ class PromptRepository {
         return jdbc.sql("select exists(select 1 from prompt_entry where id = ?)").param(id).query(Boolean.class).single();
     }
 
+    /** A chat and its tags. */
+    record TagRow(long id, List<String> tags) {
+    }
+
+    /** The tags of these chats, locked until the transaction ends (in id order, so two callers never deadlock). */
+    List<TagRow> tagsForUpdate(List<Long> ids) {
+        return jdbc.sql("""
+                select id, tags from prompt_entry where id = any(cast(:ids as bigint[])) order by id for update""")
+                .param("ids", ids.toArray(Long[]::new))
+                .query((rs, n) -> new TagRow(rs.getLong("id"), array(rs, "tags"))).list();
+    }
+
+    /** The tags of these chats with how many have each, the most used first, then A to Z. */
+    List<PromptTagger.TagCount> tagCounts(List<Long> ids) {
+        return jdbc.sql("""
+                select t.tag, count(*) as n from prompt_entry p, unnest(p.tags) as t(tag)
+                where p.id = any(cast(:ids as bigint[])) group by t.tag order by n desc, t.tag""")
+                .param("ids", ids.toArray(Long[]::new))
+                .query((rs, row) -> new PromptTagger.TagCount(rs.getString("tag"), rs.getLong("n"))).list();
+    }
+
+    /** Tags a person chose for a chat (Tag selected): kept as they are, never worked out again. */
+    void setChosenTags(long id, List<String> tags) {
+        jdbc.sql("update prompt_entry set tags = ?::text[], auto_tags = '{}', tagged_version = ? where id = ?")
+                .params(array(tags), Tagging.CHOSEN, id).update();
+    }
+
     /**
      * Earlier answers to similar questions. Up to 12 distinctive words of the question (its longest stems, plain
      * letters and digits only, so they can be quoted safely; from the start of the answer as well when the question
