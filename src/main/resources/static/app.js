@@ -4602,12 +4602,27 @@ function listenLeft(words, rate = 1) {
     return `about ${Math.floor(minutes / 60)} h${rest ? ` ${rest} min` : ''} left`;
 }
 
-/** What the player shows: its main button's word, where it is ("12 of 140 · about 5 min left") and its two ends. */
-function listenView({ playing = false, done = false, at = 0, total = 0, wordsLeft = 0, rate = 1 }) {
+/**
+ * What the player shows: its main button's word, where it is ("12 of 140 · about 5 min left") and its two ends. Over a
+ * conversation read on one page ({@code question}: {n, total, what}), the question it is at, and its ends are the
+ * conversation's: the player steps a question back or on.
+ */
+function listenView({ playing = false, done = false, at = 0, total = 0, wordsLeft = 0, rate = 1, question = null }) {
     const place = `${at + 1} of ${total}`;
     const left = listenLeft(wordsLeft, rate);
+    const play = done ? 'Play again' : playing ? 'Pause' : 'Resume';
+    if (question) {
+        return {
+            play,
+            status: done ? `Finished: the end of the ${question.what}`
+                : `Question ${question.n} of ${question.total} · sentence ${place}`,
+            valuetext: `Question ${question.n}, sentence ${place}`,
+            first: question.n <= 1,
+            last: question.n >= question.total,
+        };
+    }
     return {
-        play: done ? 'Play again' : playing ? 'Pause' : 'Resume',
+        play,
         status: done ? 'Finished' : left ? `${place} · ${left}` : place,
         valuetext: `Sentence ${place}`,
         first: at <= 0,
@@ -4660,19 +4675,21 @@ function storeListen(prefs, storage = globalThis.localStorage) {
 
 /**
  * The player under the open chat: a sentence back, play or pause (K), a sentence on, where to read from, where it is,
- * the speed, the voice (this PC's only) and Stop. The ends are aria-disabled: a disabled button drops the focus.
+ * the speed, the voice (this PC's only) and Stop. The ends are aria-disabled: a disabled button drops the focus. Over
+ * a conversation read on one page ({@code question}), its ends step a question back or on.
  */
 function listenBarHtml({ playing = true, done = false, at = 0, total = 0, wordsLeft = 0, rate = 1, voices = [],
-    voice = '' }) {
-    const view = listenView({ playing, done, at, total, wordsLeft, rate });
+    voice = '', question = null }) {
+    const view = listenView({ playing, done, at, total, wordsLeft, rate, question });
+    const step = question ? 'question' : 'sentence';
     const go = (delta, label, end) => `<button type="button" class="icon-btn listen-go" data-listen-go="${delta}"
         aria-label="${label}" title="${label}" aria-disabled="${end}">${
         delta < 0 ? ICONS.previous : ICONS.next}</button>`;
-    return `<div class="listen-controls">${go(-1, 'Previous sentence', view.first)}
+    return `<div class="listen-controls">${go(-1, `Previous ${step}`, view.first)}
         <button type="button" class="btn btn-primary btn-sm listen-play" data-listen-play aria-keyshortcuts="K">
             <span class="listen-play-icon">${playing && !done ? ICONS.pause : ICONS.play}</span>
             <span class="listen-play-label">${view.play}</span></button>
-        ${go(1, 'Next sentence', view.last)}</div>
+        ${go(1, `Next ${step}`, view.last)}</div>
         <input type="range" class="listen-seek" name="listen-seek" min="0" max="${Math.max(0, total - 1)}" value="${at}" step="1"
             aria-label="Where to read from" aria-valuetext="${view.valuetext}">
         <span class="listen-status">${escapeHtml(view.status)}</span>
@@ -4797,6 +4814,51 @@ function planIndexAt(plan, node, offset) {
     return at < 0 ? 0 : at;
 }
 
+/**
+ * What is read aloud of a question of a conversation on one page, in order, as the page shows it: the chapter that
+ * starts there, "Question n.", its words, then "Answer." and the answer, and the line saying it goes on in its chat.
+ * An answer folded away is passed over (Questions only and Listen read the questions alone), and so is a question set
+ * aside while it stays folded: a detour. Each part is a cue said over a heading ({@code at}) or a box read
+ * ({@code read}).
+ */
+function readerListenParts({ n, chapter = '', folded = false, answer = true, aside = false, asideOpen = false,
+    cut = false }) {
+    if (aside && !asideOpen) return [];
+    const parts = [];
+    const name = String(chapter ?? '').trim();
+    if (name) parts.push({ cue: `Chapter: ${name}${/[.!?…]$/u.test(name) ? '' : '.'}`, at: 'chapter' });
+    parts.push({ cue: `Question ${n}.`, at: 'number' }, { read: 'question' });
+    if (answer && !folded) parts.push({ cue: 'Answer.', at: 'answer' }, { read: 'answer' });
+    if (cut && !folded) parts.push({ read: 'cut' });
+    return parts;
+}
+
+/** Where each part of readerListenParts is on a question of the page: the heading a cue is said over, the box read. */
+const READ_CUES = { chapter: '.read-chapter-row:not([hidden]) .read-chapter-name', number: '.read-n',
+    answer: '.read-fold-name' };
+const READ_BOXES = { question: '.read-prompt', answer: '.read-answer', cut: '.read-cut' };
+
+/** The sentences read aloud of a question of a conversation on one page ({@code turn}: its article), as it shows. */
+function turnPlan(turn, locale = LOCALE) {
+    const fold = turn.querySelector('details.read-fold');
+    const aside = turn.querySelector('details.read-aside-fold');
+    const parts = readerListenParts({ n: Number(turn.dataset.pos),
+        chapter: turn.querySelector(READ_CUES.chapter)?.textContent ?? '', folded: Boolean(fold && !fold.open),
+        answer: Boolean(fold), aside: Boolean(aside), asideOpen: Boolean(aside?.open),
+        cut: Boolean(turn.querySelector(READ_BOXES.cut)) });
+    return parts.flatMap(part => {
+        if (part.read) {
+            const box = turn.querySelector(READ_BOXES[part.read]);
+            return box ? listenPlan(box, locale) : [];
+        }
+        const node = turn.querySelector(READ_CUES[part.at]);
+        if (!node) return [];
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return [{ text: part.cue, range, words: part.cue.split(' ').length }];
+    });
+}
+
 /** Where words selected in the answer start, as a point on the page, from their anchor; null when not found. */
 function passageStart(chat, { field, anchor }) {
     const box = chat.boxes[field];
@@ -4805,9 +4867,13 @@ function passageStart(chat, { field, anchor }) {
     return range ? { node: range.startContainer, offset: range.startOffset } : null;
 }
 
-/** The answer being read aloud: its chat, its sentences, the one at, how (voice, speed) and the utterance speaking. */
-const listen = { chat: null, plan: [], left: [], at: 0, playing: false, done: false, utter: null, voices: [],
-    voice: null, rate: 1, shown: null };
+/**
+ * What is being read aloud: the open chat's answer (chat), or a conversation on one page (reader: the page's side of
+ * it, from openReader, with the question being read); its sentences, the one at, how (voice, speed) and the
+ * utterance speaking.
+ */
+const listen = { chat: null, reader: null, plan: [], left: [], at: 0, playing: false, done: false, utter: null,
+    voices: [], voice: null, rate: 1, shown: null };
 
 /** The browser's voices; Chrome lists them a moment after the page loads (voiceschanged): a second at most. */
 function voicesReady(synth) {
@@ -4885,6 +4951,7 @@ function speakFrom(i, bring = false) {
     utter.onend = () => {
         if (listen.utter !== utter) return;
         if (listen.at + 1 < listen.plan.length) speakFrom(listen.at + 1);
+        else if (listen.reader) listen.reader.next(); // on to the next question the page shows
         else finishListening();
     };
     utter.onerror = e => {
@@ -4897,9 +4964,13 @@ function speakFrom(i, bring = false) {
     synth.speak(utter);
 }
 
-/** The player's main button and K: pause, carry on, or once finished play it again from the top. */
+/**
+ * The player's main button and K: pause, carry on, or once finished play it again from the top (a conversation on
+ * one page: from its first question).
+ */
 function playOrPause() {
     if (listen.playing) pauseListening();
+    else if (listen.done && listen.reader) listen.reader.again();
     else speakFrom(listen.done ? 0 : listen.at, true);
 }
 
@@ -4933,36 +5004,96 @@ function listenGo(i) {
 
 /** Stops reading aloud and puts the player away; where it was is kept for next time. */
 function stopListening() {
-    if (!listen.chat) return;
+    if (!listen.chat && !listen.reader) return;
     keepListenSpot();
     listen.utter = null;
     listen.playing = false;
     globalThis.speechSynthesis?.cancel();
     globalThis.CSS?.highlights?.delete('listen');
-    listen.chat.boxes.response.closest('.modal-body')?.querySelector('[data-listen]')
-        ?.setAttribute('aria-pressed', 'false');
+    listenOpener()?.setAttribute('aria-pressed', 'false');
     el.listenBar.hidden = true;
     el.listenBar.replaceChildren();
-    Object.assign(listen, { chat: null, plan: [], left: [], shown: null, done: false });
+    Object.assign(listen, { chat: null, reader: null, plan: [], left: [], shown: null, done: false });
+}
+
+/** The Listen that put the player out: by the open answer, or on the page a conversation is read on. */
+function listenOpener() {
+    return listen.reader?.opener ?? listen.chat?.boxes.response.closest('.modal-body')?.querySelector('[data-listen]');
 }
 
 function keepListenSpot() {
-    if (!listen.chat) return;
+    if (!listen.chat && !listen.reader) return;
     const prefs = storedListen();
-    prefs.spots = keepSpot(prefs.spots, listen.chat.entry.id, listen.done ? listen.plan.length : listen.at,
-        listen.plan.length);
+    const key = listen.reader ? listen.reader.key : listen.chat.entry.id;
+    prefs.spots = keepSpot(prefs.spots, key, listen.done ? listen.plan.length : listen.at, listen.plan.length);
     storeListen(prefs);
 }
 
-/** Whether a range shows in the open chat: inside the answer's own scrolling box and the popup's. */
+/**
+ * Reads a conversation on one page aloud ({@code source}: the page's side of it, from openReader): from the words
+ * selected on it ({@code point}: where they start, in question {@code pos}), else from question {@code pos}, where
+ * listening to it stopped last time or its start. A question with nothing shown to read is passed over.
+ */
+async function startReaderListening(source, pos, { point = null } = {}) {
+    const synth = globalThis.speechSynthesis;
+    if (!synth) return;
+    const all = await voicesReady(synth);
+    const voices = localVoices(all);
+    if (!voices.length) return toast(noVoiceText(all), 'error');
+    const found = await source.readable(pos);
+    if (!source.opener.isConnected) return; // the page went away meanwhile
+    if (!found) return toast(`There are no words to read from question ${pos} on`, 'error');
+    stopListening();
+    const prefs = storedListen();
+    const at = point?.node.isConnected && found.pos === pos ? planIndexAt(found.plan, point.node, point.offset)
+        : spotAt(prefs.spots, found.key, found.plan.length);
+    Object.assign(listen, { reader: source, plan: found.plan, left: wordsLeftOf(found.plan), at, voices,
+        rate: prefs.rate, done: false, shown: null, voice: pickVoice(voices, prefs.voice) });
+    Object.assign(source, { pos: found.pos, key: found.key });
+    el.listenBar.innerHTML = listenBarHtml({ at, total: found.plan.length, rate: listen.rate, voices,
+        voice: listen.voice.voiceURI, question: source.question() });
+    el.listenBar.hidden = false;
+    source.opener.setAttribute('aria-pressed', 'true');
+    if (!point && at > 0) {
+        toast(`Carrying on where you stopped: question ${found.pos}, sentence ${at + 1} of ${found.plan.length}`);
+    }
+    speakFrom(at, true);
+}
+
+/**
+ * The reading of a conversation on one page goes on at another question ({@code found}: from the page's readable),
+ * from its start: read at once while playing ({@code speak}), else marked there to carry on from.
+ */
+function listenToQuestion(found, { bring = false, speak = true } = {}) {
+    const source = listen.reader;
+    const prefs = storedListen();
+    prefs.spots = keepSpot(prefs.spots, source.key, 0, 0); // the question left: nothing to carry on from in it
+    storeListen(prefs);
+    Object.assign(source, { pos: found.pos, key: found.key });
+    Object.assign(listen, { plan: found.plan, left: wordsLeftOf(found.plan), at: 0, done: false });
+    if (speak) return speakFrom(0, bring);
+    markListening(bring);
+}
+
+/** Whether a range shows where it is read: the open answer's own scrolling box (or the page's) and the popup's. */
 function inView(range) {
     const rect = range.getBoundingClientRect();
     if (!rect.width && !rect.height) return false;
-    return [listen.chat?.boxes.response, el.modalBody].every(box => {
+    return [listen.chat?.boxes.response ?? listen.reader?.area, el.modalBody].every(box => {
         if (!box) return true;
         const area = box.getBoundingClientRect();
         return rect.bottom > area.top && rect.top < area.bottom;
     });
+}
+
+/**
+ * The element a range starts in, to scroll to: the one its words are in, or the node it starts with (a code block read
+ * whole), or the one its start is inside of when that is words (a cue said over a heading: the heading).
+ */
+function rangeElement({ startContainer: node, startOffset: offset }) {
+    const TEXT = 3; // Node.TEXT_NODE
+    const start = node.nodeType === TEXT ? node : node.childNodes[offset] ?? node;
+    return start.nodeType === TEXT ? start.parentElement : start;
 }
 
 /** Marks the sentence being read; brings it into view when asked, or while the one before showed (followed). */
@@ -4971,8 +5102,7 @@ function markListening(bring = false) {
     const followed = listen.shown ? inView(listen.shown.range) : true;
     if (globalThis.CSS?.highlights && globalThis.Highlight) CSS.highlights.set('listen', new Highlight(sentence.range));
     if ((bring || followed) && !inView(sentence.range)) {
-        const { startContainer: node, startOffset: offset } = sentence.range;
-        const target = node.nodeType === Node.TEXT_NODE ? node.parentElement : node.childNodes[offset] ?? node;
+        const target = rangeElement(sentence.range);
         const still = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
         target.scrollIntoView({ block: 'center', behavior: still ? 'auto' : 'smooth' });
     }
@@ -4982,9 +5112,9 @@ function markListening(bring = false) {
 
 function syncListenBar() {
     const bar = el.listenBar;
-    if (bar.hidden || !listen.chat) return;
+    if (bar.hidden || (!listen.chat && !listen.reader)) return;
     const view = listenView({ playing: listen.playing, done: listen.done, at: listen.at, total: listen.plan.length,
-        wordsLeft: listen.left[listen.at] ?? 0, rate: listen.rate });
+        wordsLeft: listen.left[listen.at] ?? 0, rate: listen.rate, question: listen.reader?.question() ?? null });
     bar.querySelector('.listen-play-icon').innerHTML = listen.playing ? ICONS.pause : ICONS.play;
     bar.querySelector('.listen-play-label').textContent = view.play;
     bar.querySelector('.listen-status').textContent = view.status;
@@ -5012,9 +5142,12 @@ function wireListenBar() {
     el.listenBar.addEventListener('click', e => {
         if (e.target.closest('[data-listen-play]')) return playOrPause();
         const go = e.target.closest('[data-listen-go]');
-        if (go && go.getAttribute('aria-disabled') !== 'true') return listenGo(listen.at + Number(go.dataset.listenGo));
+        if (go && go.getAttribute('aria-disabled') !== 'true') {
+            return listen.reader ? listen.reader.step(Number(go.dataset.listenGo))
+                : listenGo(listen.at + Number(go.dataset.listenGo));
+        }
         if (e.target.closest('[data-listen-stop]')) {
-            const opener = listen.chat?.boxes.response.closest('.modal-body')?.querySelector('[data-listen]');
+            const opener = listenOpener();
             stopListening();
             opener?.focus(); // the keyboard goes back to Listen
         }
@@ -6584,13 +6717,19 @@ function foldAllTitle(on) {
 /** The page a conversation is read on: the line about it, Questions only, the outline and room for the questions. */
 function readerShellHtml(part, { questionsOnly = false } = {}) {
     const what = part.kind === 'session' ? 'session' : 'conversation';
+    const listenTitle = `Read this ${what} aloud from the question you are at: each question, then its answer. `
+        + 'What is folded away is passed over (K)';
     return `
         <div class="reader">
             <div class="read-top">
                 <p class="read-meta card-meta">${readerMeta(part)}</p>
-                <button type="button" class="btn btn-outline btn-sm read-fold-all"
-                    aria-pressed="${Boolean(questionsOnly)}" aria-keyshortcuts="Q"
-                    title="${foldAllTitle(questionsOnly)}">Questions only</button>
+                <div class="read-top-btns">
+                    <button type="button" class="btn btn-outline btn-sm read-listen" aria-pressed="false"
+                        aria-keyshortcuts="K" title="${listenTitle}">Listen</button>
+                    <button type="button" class="btn btn-outline btn-sm read-fold-all"
+                        aria-pressed="${Boolean(questionsOnly)}" aria-keyshortcuts="Q"
+                        title="${foldAllTitle(questionsOnly)}">Questions only</button>
+                </div>
             </div>
             <div class="read-cols">
                 <nav class="read-toc" aria-label="Questions of this ${what}">
@@ -6772,7 +6911,17 @@ async function openReader(id, { last = false, travel = false } = {}) {
             else if (pos === reader.from - 1) await loadEarlier();
             else await loadAt(pos);
         }
+        if (listen.reader === listening && !turnAt(listening.pos)) { // the question read aloud went off the page
+            stopListening();
+            toast(`Reading aloud stopped: press K to read from question ${pos}`);
+        }
         show(pos);
+    };
+    /** Whether a question shows on the page, under the reading line. */
+    const shows = turn => {
+        const r = turn.getBoundingClientRect();
+        const box = main.getBoundingClientRect();
+        return r.bottom > box.top + READ_LINE && r.top < box.bottom;
     };
     const track = () => {
         if (!root.isConnected) return; // taken away (another view in the popup): 0 px high, nothing to track
@@ -6782,7 +6931,9 @@ async function openReader(id, { last = false, travel = false } = {}) {
             const atEnd = reader.next == null && main.scrollTop + main.clientHeight >= main.scrollHeight - 4;
             const at = atEnd ? turns.length - 1
                 : readerCurrent(turns.map(turn => turn.offsetTop), main.scrollTop + READ_LINE);
-            setCurrent(Number(turns[at].dataset.pos));
+            // read aloud, the question being heard is the one being read while it shows (Back and K carry on there)
+            const heard = listen.reader === listening && !listen.done ? turnAt(listening.pos) : null;
+            setCurrent(heard && shows(heard) ? listening.pos : Number(turns[at].dataset.pos));
         }
         // the next part loads before the end of the page is reached
         if (!later.hidden && later.offsetTop - (main.scrollTop + main.clientHeight) < 800) loadLater();
@@ -6953,10 +7104,115 @@ async function openReader(id, { last = false, travel = false } = {}) {
         const turn = redraw(pos);
         renderOutline();
         if (wasCurrent) show(pos, false); // folded near the end, a shorter page would make the one before current
+        if (listen.reader === listening && pos === listening.pos) replan();
         turn?.querySelector('[data-read-aside]').focus({ preventScroll: true });
         toast(asideMessage(pos, aside));
         trackSoon(); // a shorter page may need the next part
     };
+    // Listen (K): the page read aloud from the question being read, each question and then its answer, to the end
+    const what = part.kind === 'session' ? 'session' : 'conversation';
+    const listenBtn = find('.read-listen');
+    listenBtn.hidden = !globalThis.speechSynthesis;
+    const settled = async () => { // a part on its way to the page first
+        while (reader.busy) await new Promise(done => setTimeout(done, 50));
+    };
+    /**
+     * The first question from {@code pos} on ({@code delta} -1: back) with words to read as the page shows it, with
+     * its sentences and the key its place is kept under; the part next to the page loads when the reading gets there.
+     * Null at an end, or once the page is gone.
+     */
+    const readable = async (pos, delta = 1) => {
+        for (let at = pos; at >= 1 && at <= reader.total; at += delta) {
+            await settled();
+            if (!root.isConnected) return null;
+            if (!turnAt(at) && at === (delta > 0 ? reader.next : reader.from - 1)) {
+                await (delta > 0 ? loadLater() : loadEarlier());
+                await settled();
+            }
+            const turn = turnAt(at);
+            if (!turn) return null;
+            const plan = turnPlan(turn);
+            if (plan.length) return { pos: at, plan, key: `read-${turn.dataset.id}` };
+        }
+        return null;
+    };
+    /** The page's side of reading it aloud (listen.reader while the player is out): see listenToQuestion. */
+    const listening = {
+        opener: listenBtn, area: main, pos: 0, key: '', readable,
+        question: () => ({ n: listening.pos, total: reader.total, what }),
+        /** The question read to its end, or gone out of sight: on to the next one the page shows; none left: done. */
+        next: async () => {
+            const { pos } = listening;
+            const playing = listen.playing;
+            const found = await readable(pos + 1);
+            if (listen.reader !== listening || listening.pos !== pos || listen.playing !== playing) return; // moved on
+            if (found) {
+                listenToQuestion(found, { speak: playing });
+                followHeard();
+            } else {
+                finishListening();
+            }
+        },
+        /** The player's ends: the question before or after, read from its start (paused: marked there). */
+        step: async delta => {
+            const { pos } = listening;
+            const found = await readable(pos + delta, delta);
+            if (found && listen.reader === listening && listening.pos === pos) {
+                listenToQuestion(found, { bring: true, speak: listen.playing });
+                followHeard();
+            }
+        },
+        /** Play again, once finished: from the first question. */
+        again: async () => {
+            if (!turnAt(1) && !await loadAt(1)) return;
+            const found = await readable(1);
+            if (found && listen.reader === listening) {
+                listenToQuestion(found, { bring: true });
+                followHeard();
+            }
+        },
+    };
+    /** The question read aloud is the one being read once it shows (on to one already in view: nothing scrolls). */
+    const followHeard = () => {
+        const turn = turnAt(listening.pos);
+        if (listen.reader === listening && turn && shows(turn)) setCurrent(listening.pos);
+    };
+    /**
+     * What the page shows of the question read aloud changed (its answer folded or shown, the question set aside):
+     * the reading goes on over what it shows now, at the same sentence; that one out of sight, at the next question.
+     */
+    const replan = () => {
+        if (listen.reader !== listening || listen.done) return;
+        const turn = turnAt(listening.pos);
+        const plan = turn ? turnPlan(turn) : [];
+        const now = listen.plan[listen.at];
+        const nth = listen.plan.slice(0, listen.at + 1).filter(s => s.text === now?.text).length;
+        let seen = 0;
+        const at = plan.findIndex(s => s.text === now?.text && ++seen === nth);
+        if (at < 0) return listening.next();
+        Object.assign(listen, { plan, left: wordsLeftOf(plan), at });
+        markListening(false);
+    };
+    /** The words selected on the page: the question they start in, and where; null for none. */
+    const selectedStart = () => {
+        const selection = window.getSelection();
+        if (!selection?.rangeCount || selection.isCollapsed) return null;
+        const { startContainer: node, startOffset: offset } = selection.getRangeAt(0);
+        const turn = (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest('.read-turn');
+        return turn && turnsBox.contains(turn) ? { pos: Number(turn.dataset.pos), node, offset } : null;
+    };
+    /** Listen or K: read aloud from the words selected on the page, else from the question being read. */
+    const listenHere = () => {
+        const point = selectedStart();
+        if (point) window.getSelection()?.removeAllRanges(); // the sentence being read is marked instead
+        const from = point?.pos ?? (reader.current || reader.from);
+        return startReaderListening(listening, from, { point }).then(followHeard);
+    };
+    // pressed while the player is out: it goes away
+    listenBtn.addEventListener('click', () => (listen.reader === listening ? stopListening() : listenHere()));
+    // K: pause and carry on while reading (words selected: from them); else read aloud from here
+    root.addEventListener('reader-listen', () => (listen.reader === listening && !selectedStart() ? playOrPause()
+        : listenHere()));
     turnsBox.addEventListener('click', e => {
         const open = e.target.closest('[data-read-open]');
         if (open) {
@@ -6998,6 +7254,7 @@ async function openReader(id, { last = false, travel = false } = {}) {
     // an answer opened or folded by hand, or opened by the browser's find, stays so when its part loads again
     turnsBox.addEventListener('toggle', e => {
         const fold = e.target;
+        if (listen.reader === listening && Number(fold.closest('.read-turn')?.dataset.pos) === listening.pos) replan();
         if (fold.matches?.('details.read-aside-fold')) return trackSoon(); // opened only for now: set aside it stays
         if (!fold.matches?.('details.read-fold')) return;
         const pos = Number(fold.closest('.read-turn').dataset.pos);
@@ -7023,6 +7280,7 @@ async function openReader(id, { last = false, travel = false } = {}) {
                 openReader(Number(turnAt(reader.current)?.dataset.id) || id) }), {
                 title: 'Keep the questions worth keeping, with their answers, as one note' }),
             button('Close', 'btn btn-primary', closeModal)] });
+    hlUi.chat = null; // the keys of an open chat (K, H, A) have no chat here
     show(last ? part.to : part.from);
     requestAnimationFrame(track);
     return true;
@@ -10676,6 +10934,15 @@ function bind() {
                 askAbout(hlUi.chat, found);
             }
         }
+        // K while a conversation is read on one page: read aloud from the question being read; again to pause
+        if (e.key.toLowerCase() === 'k' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
+            && !document.querySelector('dialog[open][role="alertdialog"]')) {
+            const reading = document.querySelector('dialog[open] .reader');
+            if (reading) {
+                e.preventDefault();
+                reading.dispatchEvent(new CustomEvent('reader-listen'));
+            }
+        }
         // K: the open answer read aloud, from the words selected in it or where it stopped; again to pause
         if (e.key.toLowerCase() === 'k' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && el.modal.open
             && hlUi.chat && !hlUi.chat.raw) {
@@ -10963,6 +11230,8 @@ const SHORTCUTS = [
         { keys: ['Q'], what: 'Questions only: every answer folded away; again to show the answers' },
         { keys: ['C'], what: 'Start a chapter at the question you are reading, or rename its chapter' },
         { keys: ['A'], what: 'Set aside the question you are reading, folded away also next time, or bring it back' },
+        { keys: ['K'], what: 'Read the conversation aloud from the question you are reading, or from the words you '
+            + 'selected; again to pause' },
         { keys: ['/'], what: 'Filter the questions of the outline' },
     ] },
     { where: 'Comparing two answers', keys: [
@@ -11232,6 +11501,7 @@ const KEYED_ACTIONS = { ArrowLeft: 'Previous question in this conversation',
 function actionName({ text = '', label = '', keys = '', pressed = null }) {
     if (keys === 'S' && pressed !== null) return pressed ? 'Remove the star' : 'Star this answer';
     if (keys === 'Q' && pressed !== null) return pressed ? 'Show the answers' : 'Questions only';
+    if (keys === 'K' && pressed !== null) return pressed ? 'Stop listening' : 'Listen';
     if (KEYED_ACTIONS[keys]) return KEYED_ACTIONS[keys];
     return (label || text).replace(/\s+/g, ' ').replace(/^[^\p{L}\p{N}]+/u, '').replace(/[^\p{L}\p{N}\u2026)]+$/u, '');
 }
@@ -12267,4 +12537,5 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     handoffChosen, handoffListHtml, handoffState,
     handoffCopiedText, marksChoiceText, marksKind,
     codeCue, keepSpot, listenBarHtml, listenLeft, listenView, LISTEN_RATES, localVoices, noVoiceText, pickVoice,
-    runSentences, sentenceSpans, spokenTex, spotAt, storedListen, storeListen, voiceLabel };
+    rangeElement, READ_BOXES, READ_CUES, readerListenParts, runSentences, sentenceSpans, spokenTex, spotAt, storedListen,
+    storeListen, voiceLabel };

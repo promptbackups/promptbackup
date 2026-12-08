@@ -33,7 +33,12 @@ privately ([SECURITY.md](SECURITY.md)).
   **Listen** (**Listen** by an open answer, or `K`: the answer read aloud with a voice on this PC, never an online one,
   so the words never leave it; sentence by sentence, the one being read marked; `K` pauses, a sentence back or on, a
   slider to any place, the speed (0.75× to 2×) and the voice; select words and choose **Listen from here**; code blocks
-  are named, not read out; it carries on where you stopped, even after a restart),
+  are named, not read out; it carries on where you stopped, even after a restart; in **Read on one page**, **Listen**
+  (or `K`) reads the whole conversation from the question you are at, or from words you selected: a chapter's name
+  where it starts, "Question 3", the question, "Answer" and the answer, then on to the next question, the page
+  following along and loading the rest as the reading gets there; what is folded away is passed over (questions set
+  aside, and folded answers: with **Questions only** you hear just the questions); the player steps a question back or
+  on, and **Play again** starts from the first question),
   **Code blocks** (each one in an answer, a question or a note has a bar with its language, **Copy** and **Save**, which
   stays in view while you scroll through a long block; **Save** keeps the block as a file named as the answer names it,
   such as `docker-compose.yml`, else `code.py`, made on this PC; a copied block leaves out its last line break, so a

@@ -4206,6 +4206,149 @@ test('Listen: only this PC\'s voices are offered; a sentence cut off (Pause, a s
         'the reading scrolls only while it is followed: scrolled away to read something else, it leaves the page be');
 });
 
+test('Listen: a sentence brought into view scrolls to an element, also when its range starts in a heading\'s own words', () => {
+    const { rangeElement } = render;
+    const p = { nodeType: 1 };
+    const words = { nodeType: 3, parentElement: p };
+    assert.equal(rangeElement({ startContainer: words, startOffset: 4 }), p, 'a sentence in a paragraph: the paragraph');
+    const heading = { nodeType: 1, childNodes: [] };
+    const own = { nodeType: 3, parentElement: heading };
+    heading.childNodes.push(own);
+    assert.equal(rangeElement({ startContainer: heading, startOffset: 0 }), heading,
+        '"Question 2." said over its heading: the range starts in the heading, before its words (a text is no element)');
+    const pre = { nodeType: 1 };
+    const box = { nodeType: 1, childNodes: [pre] };
+    assert.equal(rangeElement({ startContainer: box, startOffset: 0 }), pre, 'a code block read whole: the block');
+    assert.equal(rangeElement({ startContainer: box, startOffset: 1 }), box, 'nothing after the offset: the box itself');
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /const target = rangeElement\(sentence\.range\);\s+const still = /, 'markListening scrolls to it');
+});
+
+test('Listen to a conversation: the chapter, "Question n.", its words, then "Answer." and the answer, as the page shows them', () => {
+    const { readerListenParts } = render;
+    assert.deepEqual(readerListenParts({ n: 3 }), [{ cue: 'Question 3.', at: 'number' }, { read: 'question' },
+        { cue: 'Answer.', at: 'answer' }, { read: 'answer' }]);
+    assert.deepEqual(readerListenParts({ n: 1, chapter: 'Setting up the database' }).slice(0, 2),
+        [{ cue: 'Chapter: Setting up the database.', at: 'chapter' }, { cue: 'Question 1.', at: 'number' }],
+        'a chapter that starts at the question is named before it');
+    assert.equal(readerListenParts({ n: 1, chapter: '  Why not Kafka?  ' })[0].cue, 'Chapter: Why not Kafka?',
+        'a name that ends a sentence gets no second stop');
+    assert.equal(readerListenParts({ n: 1, chapter: '   ' })[0].cue, 'Question 1.', 'a name of spaces is no chapter');
+    assert.deepEqual(readerListenParts({ n: 4, folded: true }), [{ cue: 'Question 4.', at: 'number' }, { read: 'question' }],
+        'an answer folded away (Questions only, or by hand) is passed over: Questions only and Listen read the questions');
+    assert.deepEqual(readerListenParts({ n: 5, answer: false }), [{ cue: 'Question 5.', at: 'number' }, { read: 'question' }],
+        'no answer stored: nothing is said of it');
+    assert.deepEqual(readerListenParts({ n: 6, aside: true }), [], 'a question set aside, folded away: a detour, passed over');
+    assert.deepEqual(readerListenParts({ n: 6, aside: true, asideOpen: true }), readerListenParts({ n: 6 }),
+        'opened by hand to read it: read like any other');
+    assert.deepEqual(readerListenParts({ n: 7, cut: true }).at(-1), { read: 'cut' },
+        'the answer goes on in its chat: the line saying so is read after it');
+    assert.deepEqual(readerListenParts({ n: 7, cut: true, folded: true }).at(-1), { read: 'question' },
+        'folded: the line about the rest of the answer is not read either');
+    assert.deepEqual(readerListenParts({ n: 8, cut: true, answer: false }).at(-1), { read: 'cut' },
+        'a long question without an answer: the line saying it goes on is read');
+});
+
+test('Listen to a conversation: the cues are said over the page\'s own headings, and its own boxes are read', () => {
+    const { READ_CUES, READ_BOXES, readerTurnHtml, readerChapterHtml } = render;
+    const turn = readerTurnHtml({ position: 3, id: 9, createdAt: '2026-12-01T10:00:00Z', prompt: 'Why?', response: 'So.',
+        responseCut: 5, model: 'gpt-5.5' }, 'UTC');
+    for (const name of ['read-n', 'read-fold-name', 'read-prompt', 'read-answer', 'read-cut']) {
+        assert.ok(turn.includes(`class="${name}`), name);
+    }
+    assert.deepEqual(READ_CUES, { chapter: '.read-chapter-row:not([hidden]) .read-chapter-name', number: '.read-n',
+        answer: '.read-fold-name' }, 'a chapter being renamed (its name hidden under the box) is not named');
+    assert.deepEqual(READ_BOXES, { question: '.read-prompt', answer: '.read-answer', cut: '.read-cut' });
+    const chapter = readerChapterHtml(3, 'Consumers');
+    assert.ok(chapter.includes('<div class="read-chapter-row">') && chapter.includes('class="read-chapter-name">Consumers'),
+        chapter);
+});
+
+test('Listen to a conversation: the player says which question it reads, steps a question back or on, and ends with it', () => {
+    const { listenView, listenBarHtml } = render;
+    const q = { n: 3, total: 12, what: 'conversation' };
+    assert.deepEqual(listenView({ playing: true, at: 4, total: 20, wordsLeft: 300, rate: 1, question: q }),
+        { play: 'Pause', status: 'Question 3 of 12 · sentence 5 of 20', valuetext: 'Question 3, sentence 5 of 20',
+            first: false, last: false });
+    assert.deepEqual(listenView({ playing: false, done: true, at: 19, total: 20, question: { n: 12, total: 12, what: 'session' } }),
+        { play: 'Play again', status: 'Finished: the end of the session', valuetext: 'Question 12, sentence 20 of 20',
+            first: false, last: true });
+    const one = listenView({ playing: true, at: 0, total: 1, question: { n: 1, total: 1, what: 'conversation' } });
+    assert.equal(one.first && one.last, true, 'a conversation of one question: nothing before it, nothing after');
+    assert.equal(listenView({ at: 8, total: 9, question: { n: 1, total: 4, what: 'conversation' } }).last, false,
+        'the last sentence of a question: the next question is still to come');
+    assert.equal(listenView({ at: 0, total: 9, question: { n: 2, total: 4, what: 'conversation' } }).first, false,
+        'the first sentence of question 2: question 1 is before it');
+    const html = listenBarHtml({ playing: true, at: 0, total: 20, rate: 1, voices: [], voice: '', question: q });
+    assert.match(html, /data-listen-go="-1"\s+aria-label="Previous question" title="Previous question" aria-disabled="false">/);
+    assert.match(html, /data-listen-go="1"\s+aria-label="Next question" title="Next question" aria-disabled="false">/);
+    assert.match(html, /<span class="listen-status">Question 3 of 12 · sentence 1 of 20<\/span>/);
+    assert.match(html, /aria-label="Where to read from" aria-valuetext="Question 3, sentence 1 of 20">/);
+    assert.match(listenBarHtml({ at: 0, total: 20, voices: [], question: { n: 1, total: 12, what: 'conversation' } }),
+        /data-listen-go="-1"\s+aria-label="Previous question" title="Previous question" aria-disabled="true">/);
+});
+
+test('Listen to a conversation: Listen and K on the page, named in Quick actions and on the keyboard sheet', () => {
+    const { readerShellHtml, SHORTCUTS, actionName } = render;
+    const part = { kind: 'conversation', questions: 12, source: 'chatgpt-import', startedAt: '2026-12-01T10:00:00Z',
+        lastAt: '2026-12-02T09:00:00Z', workspace: 'alpha' };
+    const shell = readerShellHtml(part).replace(/\s+/g, ' ');
+    assert.ok(shell.includes('<button type="button" class="btn btn-outline btn-sm read-listen" aria-pressed="false" '
+        + 'aria-keyshortcuts="K" title="Read this conversation aloud from the question you are at: each question, then '
+        + 'its answer. What is folded away is passed over (K)">Listen</button>'), shell);
+    assert.ok(shell.indexOf('read-listen') < shell.indexOf('read-fold-all'), 'beside Questions only, before it');
+    assert.ok(/<div class="read-top-btns">\s*<button[^>]*read-listen[\s\S]*?read-fold-all[^>]*>Questions only<\/button>\s*<\/div>/
+        .test(shell), shell);
+    assert.ok(readerShellHtml({ ...part, kind: 'session' }).includes('Read this session aloud'));
+    const reading = SHORTCUTS.find(group => group.where === 'Reading a conversation');
+    assert.ok(reading.keys.some(k => k.keys.join() === 'K'
+        && k.what === 'Read the conversation aloud from the question you are reading, or from the words you selected; again to pause'),
+        JSON.stringify(reading));
+    assert.equal(actionName({ text: 'Listen', keys: 'K', pressed: true }), 'Stop listening',
+        'pressed, Listen puts the player away');
+    assert.equal(actionName({ text: 'Listen', keys: 'K', pressed: false }), 'Listen');
+});
+
+test('Listen to a conversation: wired up: K on the page, the reading going on from question to question, stopped with it', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.match(app, /\/\/ K while a conversation is read on one page[^\n]*\n\s+if \(e\.key\.toLowerCase\(\) === 'k' && !typing && !e\.ctrlKey && !e\.metaKey && !e\.altKey\s+&& !document\.querySelector\('dialog\[open\]\[role="alertdialog"\]'\)\) \{\s+const reading = document\.querySelector\('dialog\[open\] \.reader'\);\s+if \(reading\) \{\s+e\.preventDefault\(\);\s+reading\.dispatchEvent\(new CustomEvent\('reader-listen'\)\);/);
+    assert.match(app, /hlUi\.chat = null; \/\/ the keys of an open chat \(K, H, A\) have no chat here/,
+        'K reads the page, not the chat it was opened from');
+    assert.match(app, /listenBtn\.hidden = !globalThis\.speechSynthesis;/);
+    assert.match(app, /if \(listen\.at \+ 1 < listen\.plan\.length\) speakFrom\(listen\.at \+ 1\);\s+else if \(listen\.reader\) listen\.reader\.next\(\);[^\n]*\n\s+else finishListening\(\);/,
+        'the end of a question: on to the next one the page shows');
+    assert.match(app, /if \(listen\.playing\) pauseListening\(\);\s+else if \(listen\.done && listen\.reader\) listen\.reader\.again\(\);/,
+        'Play again at the end of a conversation: from its first question');
+    assert.match(app, /return listen\.reader \? listen\.reader\.step\(Number\(go\.dataset\.listenGo\)\)\s+: listenGo\(listen\.at \+ Number\(go\.dataset\.listenGo\)\);/,
+        'the player\'s ends step a question on the page, a sentence in a chat');
+    assert.match(app, /function stopListening\(\) \{\s+if \(!listen\.chat && !listen\.reader\) return;[\s\S]*?listenOpener\(\)\?\.setAttribute\('aria-pressed', 'false'\);[\s\S]*?Object\.assign\(listen, \{ chat: null, reader: null,/);
+    assert.match(app, /return \[listen\.chat\?\.boxes\.response \?\? listen\.reader\?\.area, el\.modalBody\]\.every\(/,
+        'followed on the page: the sentence in view in the page\'s own scrolling box');
+    assert.match(app, /const key = listen\.reader \? listen\.reader\.key : listen\.chat\.entry\.id;/,
+        'the place is kept per question of the page, apart from the answer\'s own');
+    assert.match(app, /if \(listen\.reader === listening && !turnAt\(listening\.pos\)\) \{ \/\/ [^\n]*\n\s+stopListening\(\);/,
+        'a jump far away in the outline takes the question being read off the page: the reading stops, said so');
+    assert.match(app, /if \(listen\.reader === listening && Number\(fold\.closest\('\.read-turn'\)\?\.dataset\.pos\) === listening\.pos\) replan\(\);/,
+        'an answer folded or shown in the question being read: the reading goes on over what the page shows');
+    assert.match(app, /if \(wasCurrent\) show\(pos, false\);[^\n]*\n\s+if \(listen\.reader === listening && pos === listening\.pos\) replan\(\);/,
+        'the question being read set aside: on to the next one');
+    assert.match(css, /\.read-listen\[aria-pressed="true"\], \.read-fold-all\[aria-pressed="true"\], \.read-chapters-only\[aria-pressed="true"\] \{ border-color: var\(--fill\); background: var\(--fill\); color: var\(--on-fill\); \}/,
+        'Listen looks pressed while the player is out, as Questions only does');
+    assert.match(css, /\.read-top-btns \{[^}]*display: flex;/);
+});
+
+test('Listen to a conversation: the outline and the address follow the question read aloud while it shows', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /const heard = listen\.reader === listening && !listen\.done \? turnAt\(listening\.pos\) : null;\s+setCurrent\(heard && shows\(heard\) \? listening\.pos : Number\(turns\[at\]\.dataset\.pos\)\);/,
+        'scrolled along with the reading, the page marks the question being heard, not the one above it: Back, a reload '
+        + 'and K again carry on there');
+    assert.match(app, /if \(found\) \{\s+listenToQuestion\(found, \{ speak: playing \}\);\s+followHeard\(\);/,
+        'on to the next question already in view (no scroll): marked at once');
+    assert.match(app, /listenToQuestion\(found, \{ bring: true, speak: listen\.playing \}\);\s+followHeard\(\);/);
+    assert.match(app, /return startReaderListening\(listening, [^;]*\{ point \}\)\.then\(followHeard\);/);
+});
+
 test('Code bar: a code block\'s language is named as the code library names it (the server\'s own aliases)', () => {
     const { codeLanguage, CODE_ALIASES } = render;
     const java = readFileSync(resolve(here, '../src/main/java/com/kvn/promptstore/code/CodeBlocks.java'), 'utf8');

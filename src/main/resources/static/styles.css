@@ -834,9 +834,11 @@ dialog.modal.reading .modal-body { flex: 1; min-height: 0; overflow: hidden; }
 .reader { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; }
 .read-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 .read-meta { margin: 0; }
-/* Questions only and Chapters only: pressed, they look like the main button */
-.read-fold-all[aria-pressed="true"], .read-chapters-only[aria-pressed="true"] { border-color: var(--fill); background: var(--fill); color: var(--on-fill); }
-.read-fold-all[aria-pressed="true"]:hover:not(:disabled), .read-chapters-only[aria-pressed="true"]:hover:not(:disabled) { background: var(--fill-hover); }
+/* Listen and Questions only, side by side on the right */
+.read-top-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+/* Listen, Questions only and Chapters only: pressed, they look like the main button */
+.read-listen[aria-pressed="true"], .read-fold-all[aria-pressed="true"], .read-chapters-only[aria-pressed="true"] { border-color: var(--fill); background: var(--fill); color: var(--on-fill); }
+.read-listen[aria-pressed="true"]:hover:not(:disabled), .read-fold-all[aria-pressed="true"]:hover:not(:disabled), .read-chapters-only[aria-pressed="true"]:hover:not(:disabled) { background: var(--fill-hover); }
 .read-cols { display: grid; flex: 1; grid-template-columns: minmax(200px, 280px) minmax(0, 1fr); gap: 18px; min-height: 0; }
 .read-toc {
     display: flex;
