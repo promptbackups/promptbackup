@@ -56,6 +56,9 @@ privately ([SECURITY.md](SECURITY.md)).
   **Tag selected** (tick chats, or **Select all** the results of a search, then **Tag selected**: add tags, several at
   once with commas, or click tags they have to take them off; across workspaces, with **Undo** or `Ctrl+Z`; tags
   changed this way stay as you set them),
+  **Manage tags** (under the tag filter, or Quick actions: every tag with how many chats and notes have it, a box to
+  find one; **Rename** it everywhere in place, or onto a tag in use to merge the two (asked first); **Delete** it from
+  every chat and note (asked first; they stay); a tag filter on screen follows; chats in Recently deleted keep theirs),
   **Compare** answers side by side (an open chat says "Asked 3 times" when its question has other answers: a retry,
   the same question in another AI tool, or asked again later; **Compare answers**, or `C`, puts two of them next to
   each other with the words only one of them has marked, and `N` and `P` go through the differences; **Compare** in the
@@ -306,6 +309,9 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | POST | `/api/prompts/bulk-delete` | `{ids:[…]}` → `{deleted}`: the chats move to Recently deleted |
 | POST | `/api/prompts/tags` | `{ids:[…] (≤1,000), add:[…], remove:[…]}` → `{changed, added: {tag: [ids]}, removed: {tag: [ids]}}`: tags added to the chats that lack them and taken off; a chat whose tags change is tagged by hand from then on (as an edit makes it); the same call the other way round undoes it |
 | POST | `/api/prompts/tags/summary` | `{ids:[…] (≤10,000)}` → `[{tag, count}]`: the tags of exactly those chats, the most used first |
+| GET | `/api/tags` | every tag in use: `[{tag, chats, notes}]`, the most used first, then A to Z |
+| POST | `/api/tags/rename` | `{from, to}` → `{chats, notes, merged}`: renamed in every chat and note in its place; onto a tag in use the two become one (`merged`); 404 when nothing has `from` |
+| POST | `/api/tags/delete` | `{tag}` → `{chats, notes}`: taken off every chat and note; 404 when nothing has it |
 | POST | `/api/prompts/move` | `{ids:[…] (≤1,000), workspaceId or workspace (a name: made on first use), wholeThread}` → `{workspaceId, workspace, moved: [{id, from}], alreadyThere, duplicates, missing}`: the chats change workspace and nothing else (id, times, star, tags, highlights, code and notes stay with them); `wholeThread: true` takes each with the rest of its conversation (or session), however long (≤10,000); a chat whose same question and answer are already in that workspace stays where it is (`duplicates`; of several such twins moved at once, the oldest goes); `from` is where each came from, to move it back |
 | GET | `/api/trash` | `q` (words or "phrases" that must all be in the question or the answer, ignoring case; nothing else is special), `page, size` (≤100) → `{items, total, page, size, keepDays}`: Recently deleted, last deleted first, each `{id, workspaceId (null when that workspace was deleted too), workspace, promptPreview, responsePreview, model, source, createdAt, starred, highlightCount, deletedAt, keepUntil}`. A deleted chat is kept 30 days, then deleted for good (checked every hour); it is in no search, count, thread or backup file meanwhile |
 | GET | `/api/trash/ids` | `q`, `limit` (default and at most 10,000) → `{total, ids}`: every deleted chat the bin's search finds, last deleted first (Restore all) |

@@ -644,6 +644,9 @@ const api = {
     archiveWorkspace: id => request('PUT', `/api/workspaces/${id}/archive`),
     tagChats: body => request('POST', '/api/prompts/tags', body),
     tagSummary: ids => request('POST', '/api/prompts/tags/summary', { ids }),
+    tagList: () => request('GET', '/api/tags'),
+    renameTag: (from, to) => request('POST', '/api/tags/rename', { from, to }),
+    deleteTag: tag => request('POST', '/api/tags/delete', { tag }),
     restoreWorkspace: id => request('DELETE', `/api/workspaces/${id}/archive`),
     deleteWorkspace: id => request('DELETE', `/api/workspaces/${id}`),
 
@@ -1074,6 +1077,7 @@ const el = typeof document === 'undefined' ? {} : {
     templatesList: $('#templates-list'), templatesHint: $('#templates-hint'), addTemplate: $('#add-template'),
     model: $('#model-filter'), modelLabel: $('#model-label'), source: $('#source-filter'),
     sourceLabel: $('#source-label'), tagFilter: $('#tag-filter'), tagsLabel: $('#tags-label'),
+    manageTags: $('#manage-tags'),
     languageFilter: $('#language-filter'), languageLabel: $('#language-label'),
     from: $('#from-filter'), to: $('#to-filter'), clear: $('#clear-filters'), filters: $('#filters-section'),
     calendar: $('#calendar'), calMonth: $('#cal-month'), calPrev: $('#cal-prev'), calNext: $('#cal-next'),
@@ -1592,7 +1596,7 @@ function syncControls() {
     el.scope.hidden = el.sort.hidden = notes || code || marked;
     el.model.hidden = el.modelLabel.hidden = notes || code;
     el.source.hidden = el.sourceLabel.hidden = notes || code; // chats only, like the model
-    el.tagFilter.hidden = el.tagsLabel.hidden = code;
+    el.tagFilter.hidden = el.tagsLabel.hidden = el.manageTags.hidden = code;
     el.languageFilter.hidden = el.languageLabel.hidden = !code;
     el.starred.checked = state.starred;
     el.starredLabel.hidden = notes;
@@ -7613,6 +7617,149 @@ async function undoTags(result) {
     }
 }
 
+// ---------------------------------------------------------------- manage tags
+
+/** How many chats and notes have a tag, for the list: "12 chats · 2 notes". */
+function tagUseText({ chats = 0, notes = 0 }) {
+    return [chats ? plural(chats, 'chat') : '', notes ? plural(notes, 'note') : ''].filter(Boolean).join(' · ');
+}
+
+/** The same in a sentence: "12 chats and 2 notes". */
+function tagUseWords({ chats = 0, notes = 0 }) {
+    return [chats ? plural(chats, 'chat') : '', notes ? plural(notes, 'note') : ''].filter(Boolean).join(' and ');
+}
+
+/** A tag in the list: its name, how many have it, Rename and Delete. */
+function tagRowHtml(use) {
+    const name = escapeHtml(use.tag);
+    return `<li class="tag-row" data-tag="${name}"><span class="tag-name">${name}</span><span class="tag-use">${
+        tagUseText(use)}</span><span class="tag-acts"><button type="button" class="text-btn" data-tag-rename `
+        + `aria-label="Rename ${name}">Rename</button><button type="button" class="text-btn tag-delete" `
+        + `data-tag-delete aria-label="Delete ${name}">Delete</button></span></li>`;
+}
+
+/** The tags that hold every word typed, in any case and without accents; all of them for none. */
+function filterTagUses(uses, text) {
+    const words = finderFold(text).folded.split(/\s+/).filter(Boolean);
+    return words.length ? uses.filter(u => words.every(w => finderFold(u.tag).folded.includes(w))) : uses;
+}
+
+function mergeConfirmText(from, to) {
+    return `Merge "${from.tag}" into "${to.tag}"? Everything tagged "${from.tag}" (${tagUseWords(from)}) gets `
+        + `"${to.tag}" instead, which is on ${tagUseWords(to)} already.`;
+}
+
+function deleteTagConfirmText(use) {
+    return `Take "${use.tag}" off ${tagUseWords(use)}? They stay as they are: only the tag goes.`;
+}
+
+function tagRenamedText(result, from, to) {
+    return result.merged ? `Merged "${from}" into "${to}" on ${tagUseWords(result)}`
+        : `Renamed "${from}" to "${to}" on ${tagUseWords(result)}`;
+}
+
+function tagDeletedText(result, tag) {
+    return `Took "${tag}" off ${tagUseWords(result)}`;
+}
+
+/**
+ * Manage tags: every tag with how many chats and notes have it, a box to find one; Rename in place (onto a tag in use,
+ * the two become one, asked first) and Delete (asked first). {@code focusTag}: the row whose Rename gets the keys.
+ */
+async function openTags(focusTag = null) {
+    let uses;
+    try {
+        uses = await api.tagList();
+    } catch (e) {
+        toast(e.message, 'error');
+        return;
+    }
+    const filter = input('', { type: 'search', placeholder: 'Find a tag', 'aria-label': 'Find a tag',
+        autocomplete: 'off', name: 'tag-find' });
+    const list = document.createElement('ul');
+    list.className = 'tag-list';
+    const note = document.createElement('p');
+    note.className = 'muted tag-list-note';
+    note.setAttribute('role', 'status');
+    const draw = () => {
+        const shown = filterTagUses(uses, filter.value);
+        list.innerHTML = shown.map(tagRowHtml).join('');
+        note.textContent = !uses.length ? 'No tags yet: add them with Edit in a chat, or Tag selected in the list.'
+            : !shown.length ? 'No tag has these letters.' : '';
+        note.hidden = !note.textContent;
+    };
+    draw();
+    filter.addEventListener('input', draw);
+    list.addEventListener('click', e => {
+        const row = e.target.closest('.tag-row');
+        const use = row && uses.find(u => u.tag === row.dataset.tag);
+        if (!use) return;
+        if (e.target.closest('[data-tag-rename]')) startTagRename(row, use, uses, draw);
+        else if (e.target.closest('[data-tag-delete]')) deleteTagEverywhere(use, uses);
+    });
+    openModal({ title: 'Tags', body: [filter, note, list], narrow: true,
+        foot: [button('Close', 'btn btn-primary', () => closeModal())] });
+    const row = focusTag && [...list.querySelectorAll('.tag-row')].find(li => li.dataset.tag === focusTag);
+    (row?.querySelector('[data-tag-rename]') ?? filter).focus();
+}
+
+/** Rename in the row itself: the name becomes a box, Enter saves, Escape leaves it as it was. */
+function startTagRename(row, use, uses, draw) {
+    const field = input(use.tag, { 'aria-label': `New name for ${use.tag}`, name: 'tag-new-name', autocomplete: 'off',
+        spellcheck: 'false', maxlength: '100' });
+    const cancel = () => {
+        draw();
+        [...document.querySelectorAll('.tag-list .tag-row')].find(li => li.dataset.tag === use.tag)
+            ?.querySelector('[data-tag-rename]')?.focus();
+    };
+    const save = button('Save', 'btn btn-primary btn-sm', () => renameTagEverywhere(use, field.value, uses, cancel));
+    field.addEventListener('keydown', e => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            save.click();
+        } else if (e.key === 'Escape') { // the box, not the dialog
+            e.preventDefault();
+            e.stopPropagation();
+            cancel();
+        }
+    });
+    row.querySelector('.tag-name').replaceWith(field);
+    row.querySelector('.tag-acts').replaceChildren(save, button('Cancel', 'btn btn-outline btn-sm', cancel));
+    field.focus();
+    field.select();
+}
+
+async function renameTagEverywhere(use, value, uses, cancel) {
+    const name = value.trim().toLowerCase();
+    if (!name || name === use.tag) return cancel();
+    const target = uses.find(u => u.tag === name);
+    if (target && !await confirmDialog(mergeConfirmText(use, target), 'Merge', 'btn btn-primary')) return;
+    try {
+        toast(tagRenamedText(await api.renameTag(use.tag, name), use.tag, name));
+    } catch (e) {
+        toast(e.message, 'error');
+        return;
+    }
+    state.tags = [...new Set(state.tags.map(t => (t === use.tag ? name : t)))];
+    await refreshAll();
+    await openTags(name);
+}
+
+async function deleteTagEverywhere(use, uses) {
+    if (!await confirmDialog(deleteTagConfirmText(use), 'Delete tag')) return;
+    // the keys go to the row that takes its place
+    const after = uses[uses.indexOf(use) + 1] ?? uses[uses.indexOf(use) - 1];
+    try {
+        toast(tagDeletedText(await api.deleteTag(use.tag), use.tag));
+    } catch (e) {
+        toast(e.message, 'error');
+        return;
+    }
+    state.tags = state.tags.filter(t => t !== use.tag);
+    await refreshAll();
+    await openTags(after?.tag ?? null);
+}
+
 /** Undo of a move: each chat goes back to the workspace it came from. */
 async function undoMove(result) {
     const groups = new Map();
@@ -9476,6 +9623,7 @@ function bind() {
     });
     el.calPrev.addEventListener('click', () => jumpCalendar(cal.data?.previous));
     el.calNext.addEventListener('click', () => jumpCalendar(cal.data?.next));
+    el.manageTags.addEventListener('click', () => openTags());
     el.clear.addEventListener('click', () => {
         Object.assign(state, { model: '', source: '', tags: [], from: '', to: '', starred: false, contains: [],
             language: '' });
@@ -10319,6 +10467,7 @@ function finderEntries(s) {
     add('Create', 'New note', { create: 'note' }, { words: 'add write' });
     add('Create', 'New workspace', { create: 'workspace' }, { words: 'add project' });
     add('Create', 'New template', { create: 'template' }, { words: 'add prompt reuse' });
+    add('Tags', 'Manage tags', { open: 'tags' }, { words: 'tags labels rename merge delete remove tidy clean up' });
     add('Backup and import', 'Backup & restore', { open: 'backup' }, { words: 'export download restore copy' });
     add('Backup and import', 'Import a ChatGPT or Claude export', { open: 'import-chats' },
         { words: 'zip json conversations file' });
@@ -10517,6 +10666,7 @@ function finderAction(a) {
         return template && openTemplate(template);
     }
     const opens = { recap: () => openRecap(), secrets: () => openSecrets(), backup: () => openBackupDialog(),
+        tags: () => openTags(),
         'claude-code': () => openBackupAt('[data-choose-code]'), 'import-chats': () => openBackupAt('[data-chats-file]') };
     if (a.open) return opens[a.open]?.();
     const creates = { chat: () => openPromptForm(), note: () => openNoteForm(), workspace: () => openWorkspaceForm(),
@@ -11331,6 +11481,8 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     CODE_ALIASES, codeBarHtml, codeFileName, codeFileText, codeLanguage, copiedCode,
     archivedNoteHtml, archiveToastText, restoreToastText, workspaceGroups,
     mergeTagResults, selectionTags, tagChangeText, tagOffChipHtml, tagUndoRequests,
+    deleteTagConfirmText, filterTagUses, mergeConfirmText, tagDeletedText, tagRenamedText, tagRowHtml, tagUseText,
+    tagUseWords,
     claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate,

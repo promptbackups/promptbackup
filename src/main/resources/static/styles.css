@@ -377,6 +377,17 @@ button.chip.on { background: var(--fill); border-color: var(--fill); color: var(
 .tag-off-n { margin-left: 6px; color: var(--muted); font-size: 12px; }
 button.chip.tag-off[aria-pressed="true"] { border-style: dashed; color: var(--muted); text-decoration: line-through; }
 .tag-hint { margin: -6px 0 0; font-size: 13px; }
+/* Manage tags: one row per tag, Rename and Delete at its end; renaming, the name becomes a box */
+.tag-list { display: flex; flex-direction: column; gap: 2px; max-height: 55vh; margin: 0; padding: 0; overflow-y: auto;
+    list-style: none; }
+.tag-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 4px 6px; border-radius: 6px; }
+.tag-row:hover { background: var(--teal-50); }
+.tag-name { font-weight: 600; overflow-wrap: anywhere; }
+.tag-use { flex: 1; color: var(--muted); font-size: 13px; }
+.tag-acts { display: flex; gap: 4px; margin-left: auto; }
+.tag-row .form-field { flex: 1 1 160px; min-width: 0; }
+.tag-delete { color: var(--danger); }
+.tag-list-note { margin: 0; }
 /* "Contains" chips carry the icon of the card line's kind */
 .contains-chip .icon { width: 12px; height: 12px; margin-right: 4px; flex: none; }
 mark { background: var(--teal-200); color: inherit; padding: 0 1px; border-radius: 2px; }

@@ -4360,4 +4360,76 @@ test('Tag selected: wired up: the button by Move (chats only), the dialog, round
         'a tag marked to come off is struck through');
 });
 
+test('Manage tags: how many chats and notes have a tag, in the list and in a sentence', () => {
+    const { tagUseText, tagUseWords } = render;
+    assert.equal(tagUseText({ chats: 12, notes: 2 }), '12 chats · 2 notes');
+    assert.equal(tagUseText({ chats: 1, notes: 0 }), '1 chat');
+    assert.equal(tagUseText({ chats: 0, notes: 3 }), '3 notes');
+    assert.equal(tagUseText({ chats: 1200, notes: 0 }), '1,200 chats');
+    assert.equal(tagUseWords({ chats: 4, notes: 1 }), '4 chats and 1 note');
+    assert.equal(tagUseWords({ chats: 0, notes: 2 }), '2 notes');
+    assert.equal(tagUseWords({ chats: 1, notes: 0 }), '1 chat');
+});
+
+test('Manage tags: a row (the tag, how many, Rename and Delete named for a screen reader); found by its letters', () => {
+    const { tagRowHtml, filterTagUses } = render;
+    const row = tagRowHtml({ tag: 'kafka', chats: 12, notes: 2 });
+    assert.match(row, /^<li class="tag-row" data-tag="kafka">/);
+    assert.match(row, /<span class="tag-name">kafka<\/span><span class="tag-use">12 chats · 2 notes<\/span>/);
+    assert.match(row, /<button type="button" class="text-btn" data-tag-rename aria-label="Rename kafka">Rename<\/button>/);
+    assert.match(row, /<button type="button" class="text-btn tag-delete" data-tag-delete aria-label="Delete kafka">Delete<\/button>/);
+    const odd = tagRowHtml({ tag: '<b>x"', chats: 1, notes: 0 });
+    assert.doesNotMatch(odd, /<b>x/);
+    assert.match(odd, /data-tag="&lt;b&gt;x&quot;"/);
+    const uses = [{ tag: 'kafka' }, { tag: 'kubernetes' }, { tag: 'café' }];
+    assert.deepEqual(filterTagUses(uses, 'k').map(u => u.tag), ['kafka', 'kubernetes']);
+    assert.deepEqual(filterTagUses(uses, 'CAFE').map(u => u.tag), ['café'], 'any case, accents not needed');
+    assert.equal(filterTagUses(uses, '  ').length, 3);
+});
+
+test('Manage tags: the questions before a merge or a delete, and the messages after, in plain words', () => {
+    const { mergeConfirmText, deleteTagConfirmText, tagRenamedText, tagDeletedText } = render;
+    assert.equal(mergeConfirmText({ tag: 'k8s', chats: 4, notes: 0 }, { tag: 'kubernetes', chats: 9, notes: 1 }),
+        'Merge "k8s" into "kubernetes"? Everything tagged "k8s" (4 chats) gets "kubernetes" instead, which is on 9 '
+        + 'chats and 1 note already.');
+    assert.equal(deleteTagConfirmText({ tag: 'draft', chats: 12, notes: 2 }),
+        'Take "draft" off 12 chats and 2 notes? They stay as they are: only the tag goes.');
+    assert.equal(tagRenamedText({ chats: 4, notes: 1, merged: false }, 'k8s', 'kubernetes'),
+        'Renamed "k8s" to "kubernetes" on 4 chats and 1 note');
+    assert.equal(tagRenamedText({ chats: 4, notes: 0, merged: true }, 'k8s', 'kubernetes'),
+        'Merged "k8s" into "kubernetes" on 4 chats');
+    assert.equal(tagDeletedText({ chats: 12, notes: 2 }, 'draft'), 'Took "draft" off 12 chats and 2 notes');
+});
+
+test('Manage tags: wired up: by the tag filter and in Quick actions; rename, merge (asked first) and delete', () => {
+    const { finderEntries } = render;
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const html = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    assert.match(html, /<button type="button" class="link-btn" id="manage-tags">Manage tags<\/button>/);
+    assert.ok(html.indexOf('id="manage-tags"') > html.indexOf('id="tag-filter"'), 'under the tags it manages');
+    assert.match(app, /tagList: \(\) => request\('GET', '\/api\/tags'\)/);
+    assert.match(app, /renameTag: \(from, to\) => request\('POST', '\/api\/tags\/rename', \{ from, to \}\)/);
+    assert.match(app, /deleteTag: tag => request\('POST', '\/api\/tags\/delete', \{ tag \}\)/);
+    assert.match(app, /el\.manageTags\.addEventListener\('click', \(\) => openTags\(\)\);/);
+    assert.match(app, /tags: \(\) => openTags\(\)/, 'Quick actions opens it');
+    const screen = { view: 'prompts', starred: false, filtersOn: false, year: 2026, today: '2026-12-08', chats: 1,
+        secrets: 0, trash: 0, remindersDue: 0, savedSearches: [], templates: [], sources: [], models: [], tags: [],
+        windowTitle: '', windowActions: [], workspaces: [] };
+    const entry = finderEntries(screen).find(e => e.label === 'Manage tags');
+    assert.deepEqual(entry.action, { open: 'tags' });
+    assert.match(entry.words, /\brename\b/);
+    assert.match(app, /if \(target && !await confirmDialog\(mergeConfirmText\(use, target\), 'Merge', 'btn btn-primary'\)\) return;/,
+        'a merge is asked first');
+    assert.match(app, /if \(!await confirmDialog\(deleteTagConfirmText\(use\), 'Delete tag'\)\) return;/);
+    assert.match(app, /state\.tags = \[\.\.\.new Set\(state\.tags\.map\(t => \(t === use\.tag \? name : t\)\)\)\];/,
+        'a tag filter on screen follows the rename');
+    assert.match(app, /state\.tags = state\.tags\.filter\(t => t !== use\.tag\);/, 'and drops a deleted tag');
+    assert.match(app, /\} else if \(e\.key === 'Escape'\) \{ \/\/ the box, not the dialog\s+e\.preventDefault\(\);\s+e\.stopPropagation\(\);\s+cancel\(\);/,
+        'Escape leaves the name as it was and keeps the list open');
+    assert.match(app, /await refreshAll\(\);\s+await openTags\(name\);/, 'after a rename the keys go to its row');
+    assert.match(app, /await refreshAll\(\);\s+await openTags\(after\?\.tag \?\? null\);/, 'after a delete, to the next row');
+    assert.match(app, /el\.tagFilter\.hidden = el\.tagsLabel\.hidden = el\.manageTags\.hidden = code;/,
+        'shown with the tag filter, not over the code library');
+});
+
 console.log(`\n${passed} passed`);
