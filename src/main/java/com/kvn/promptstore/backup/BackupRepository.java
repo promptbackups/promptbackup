@@ -54,14 +54,15 @@ class BackupRepository {
         return jdbc.sql("""
                 select id, workspace_id, prompt, response, model, source, conversation_id, tags, created_at, updated_at,
                        auto_tags, tagged_version, starred_at, conversation_title, chapter, remind_on,
-                       case when starred_at is not null then star_rank end as star_rank
+                       case when starred_at is not null then star_rank end as star_rank, set_aside_at
                 from prompt_entry order by id""")
                 .query((rs, n) -> new PromptRow(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("prompt"),
                         rs.getString("response"), rs.getString("model"), rs.getString("source"),
                         rs.getString("conversation_id"), tags(rs), instant(rs, "created_at"), instant(rs, "updated_at"),
                         strings(rs, "auto_tags"), rs.getShort("tagged_version"), instant(rs, "starred_at"),
                         rs.getString("conversation_title"), rs.getString("chapter"),
-                        rs.getObject("remind_on", java.time.LocalDate.class), rs.getObject("star_rank", Long.class)))
+                        rs.getObject("remind_on", java.time.LocalDate.class), rs.getObject("star_rank", Long.class),
+                        instant(rs, "set_aside_at")))
                 .list();
     }
 
@@ -103,17 +104,23 @@ class BackupRepository {
         return jdbc.sql("""
                 insert into prompt_entry(workspace_id, prompt, response, model, source, conversation_id, tags,
                                          content_hash, created_at, updated_at, auto_tags, tagged_version, starred_at,
-                                         conversation_title, chapter, remind_on, star_rank)
+                                         conversation_title, chapter, remind_on, star_rank, set_aside_at)
                 values (?, ?, ?, ?, coalesce(?, 'manual'), ?, ?::text[], ?, coalesce(cast(? as timestamptz), now()),
                         coalesce(cast(? as timestamptz), now()), ?::text[], ?, cast(? as timestamptz), ?, ?,
-                        cast(? as date), cast(? as bigint))
+                        cast(? as date), cast(? as bigint), cast(? as timestamptz))
                 on conflict (workspace_id, content_hash) do nothing
                 returning id""")
                 .params(workspaceId, p.prompt(), p.response() == null ? "" : p.response(), p.model(), p.source(),
                         p.conversationId(), array(p.tags()), hash, odt(p.createdAt()), odt(p.updatedAt()),
                         array(p.autoTags()), p.taggedVersion() == null ? 0 : p.taggedVersion(), odt(p.starredAt()),
-                        p.conversationTitle(), p.chapter(), p.remindOn(), p.starRank())
+                        p.conversationTitle(), p.chapter(), p.remindOn(), p.starRank(), odt(p.setAsideAt()))
                 .query(Long.class).optional();
+    }
+
+    /** An imported "set aside" for a question that was already here: added when it isn't set aside, never taken off. */
+    void addAside(long id, Instant setAsideAt) {
+        jdbc.sql("update prompt_entry set set_aside_at = ? where id = ? and set_aside_at is null")
+                .params(odt(setAsideAt), id).update();
     }
 
     /**

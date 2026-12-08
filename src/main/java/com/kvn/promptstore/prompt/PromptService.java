@@ -348,7 +348,8 @@ public class PromptService {
     private static ConversationPart.Turn turn(PromptRepository.TurnRow row, int promptKeep, int responseKeep) {
         return new ConversationPart.Turn(row.position(), row.id(), row.createdAt(), row.model(), row.starredAt(),
                 firstCharacters(row.prompt(), promptKeep), firstCharacters(row.response(), responseKeep),
-                row.promptLength() - promptKeep, row.responseLength() - responseKeep, row.chapter());
+                row.promptLength() - promptKeep, row.responseLength() - responseKeep, row.chapter(),
+                row.setAsideAt());
     }
 
     /** The first {@code count} characters as people count them (an emoji is one, never cut in two). */
@@ -528,6 +529,23 @@ public class PromptService {
     @Transactional
     public void unstar(long id) {
         if (!repository.unstar(id)) {
+            throw notFound(id);
+        }
+    }
+
+    /**
+     * Sets the question aside, a detour of its conversation: read on one page, it folds away with its answer. Setting
+     * it aside again keeps the first time. Not an edit: the chat stays as it is, and search still finds it.
+     */
+    @Transactional
+    public java.time.Instant setAside(long id) {
+        return repository.setAside(id).orElseThrow(() -> notFound(id));
+    }
+
+    /** Brings the question back into its conversation's main line; bringing it back again is fine. */
+    @Transactional
+    public void bringBack(long id) {
+        if (!repository.bringBack(id)) {
             throw notFound(id);
         }
     }

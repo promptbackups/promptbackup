@@ -664,6 +664,8 @@ const api = {
     renameConversation: (id, title) => request('PUT', `/api/prompts/${id}/conversation-title`, { title }),
     nameChapter: (id, title) => request('PUT', `/api/prompts/${id}/chapter`, { title }),
     removeChapter: id => request('DELETE', `/api/prompts/${id}/chapter`),
+    setAside: id => request('PUT', `/api/prompts/${id}/aside`),
+    bringBack: id => request('DELETE', `/api/prompts/${id}/aside`),
     sameQuestion: id => request('GET', `/api/prompts/${id}/answers`),
     createPrompt: body => request('POST', '/api/prompts', body),
     updatePrompt: (id, body) => request('PUT', `/api/prompts/${id}`, body),
@@ -3643,11 +3645,17 @@ async function openGatherForm() {
 /** A note keeps at most this many questions of a conversation: more is a book, not a note (keep them in two). */
 const KEEP_MOST = 500;
 
-/** What "Save as note" in Read on one page does, in words, over its fields. */
-function keepSummary(kind) {
+/**
+ * What "Save as note" in Read on one page does, in words, over its fields; {@code asides}: how many questions its user
+ * set aside, which start unticked.
+ */
+function keepSummary(kind, asides = 0) {
     const what = kind === 'session' ? 'session' : 'conversation';
-    return 'Pick the questions worth keeping: each goes into the note with its answer, word for word, and a link to '
-        + `its chat. The ${what} stays as it is, and you can edit the note afterwards.`;
+    const summary = 'Pick the questions worth keeping: each goes into the note with its answer, word for word, and a '
+        + `link to its chat. The ${what} stays as it is, and you can edit the note afterwards.`;
+    if (!asides) return summary;
+    return `${summary} ${asides === 1 ? 'The question set aside starts' : `The ${asides} questions set aside start`
+        } unticked.`;
 }
 
 /** How many of the questions go into the note, said again as they are picked. */
@@ -3685,7 +3693,8 @@ function keepToolsHtml(anyStarred) {
 
 /**
  * The questions of a conversation to pick from (its outline's items), numbered as in Read on one page, each ticked to
- * begin with, the starred ones marked, and a chapter's name over the question it starts at.
+ * begin with but the ones set aside (detours), the starred ones marked, and a chapter's name over the question it
+ * starts at.
  */
 function keepListHtml(items) {
     return items.map(item => {
@@ -3693,10 +3702,12 @@ function keepListHtml(items) {
         const starred = Boolean(item.starredAt);
         const chapter = item.chapter
             ? `<li class="keep-chapter"><span class="sr-only">Chapter: </span>${escapeHtml(item.chapter)}</li>` : '';
-        return `${chapter}<li><label class="keep-item"><input type="checkbox" name="keep" value="${Number(item.id)
-            }" data-pos="${n}"${starred ? ' data-starred' : ''} checked><span class="thread-n">${n
-            }</span><span class="related-star">${starred ? ICONS.star : ''}</span><span class="thread-q">${
-            escapeHtml(item.prompt)}</span>${starred ? '<span class="sr-only">, starred</span>' : ''}</label></li>`;
+        const aside = Boolean(item.setAsideAt);
+        return `${chapter}<li><label class="keep-item${aside ? ' keep-aside' : ''}"><input type="checkbox" name="keep"
+            value="${Number(item.id)}" data-pos="${n}"${starred ? ' data-starred' : ''}${aside ? ' data-aside' : ' checked'
+            }><span class="thread-n">${n}</span><span class="related-star">${starred ? ICONS.star : ''}</span><span
+            class="thread-q">${escapeHtml(item.prompt)}</span>${starred ? '<span class="sr-only">, starred</span>' : ''}${
+            aside ? '<span class="sr-only">, set aside</span>' : ''}</label></li>`;
     }).join('');
 }
 
@@ -3741,7 +3752,7 @@ function openKeepForm({ outline, part, back }) {
     grid.append(formRow('Workspace', ws), formRow('Notebook', notebook), formRow('Title', title), formRow('Tags', tags));
     const what = document.createElement('p');
     what.className = 'save-search-what'; // the same band as the other "Save as note" dialogs: what goes in, in words
-    what.textContent = keepSummary(part.kind);
+    what.textContent = keepSummary(part.kind, outline.items.filter(item => item.setAsideAt).length);
     const pick = fragment(`<fieldset class="keep-pick">
             <legend>Questions to keep</legend>
             <div class="keep-tools">${keepToolsHtml(outline.items.some(item => item.starredAt))}</div>
@@ -6095,32 +6106,37 @@ function readerChapterHtml(n, name) {
     </div>`;
 }
 
+/** What a question set aside shows of itself, folded away: its first line of words (all code: its first line of code). */
+function readerAsideLine(prompt) {
+    return answerPeek(prompt).line || 'A question without words';
+}
+
+/** What Set aside, or Bring back on a question set aside, does when pressed. */
+function asideTitle(aside) {
+    return aside ? 'Bring it back into the conversation, shown in full again (A)'
+        : 'Fold this question and its answer away, also next time: for a detour, or a question you needed only once (A)';
+}
+
+/** What is said once a question is set aside, or brought back. */
+function asideMessage(n, aside) {
+    return aside ? `Question ${n} set aside: it stays folded away, also next time` : `Question ${n} brought back`;
+}
+
 /**
  * One question of a conversation read on one page, with its answer: its number (a heading, to jump between them),
- * time, model and star, New chapter, and Open chat for everything else; over it the day, shown when a new day starts,
- * and the chapter that starts here. The answer folds away under its question ({@code folded}: folded to start with),
- * showing its first line and length; folded, it is still in the page, so the browser's find opens it where the words
- * are.
+ * time, model and star, New chapter, Set aside, and Open chat for everything else; over it the day, shown when a new
+ * day starts, and the chapter that starts here. The answer folds away under its question ({@code folded}: folded to
+ * start with), showing its first line and length; folded, it is still in the page, so the browser's find opens it
+ * where the words are. A question its user set aside (a detour) says so beside its number and folds away with its
+ * answer under its first line, every time, with Bring back in place of Set aside.
  */
 function readerTurnHtml(turn, timeZone = undefined, { folded = false } = {}) {
     const n = Number(turn.position);
     const id = Number(turn.id);
+    const aside = Boolean(turn.setAsideAt);
     const cut = readerCutLine(turn); // a code block the cut leaves open ends with the box: it takes nothing after it
     const day = readerDayKey(turn.createdAt, timeZone);
-    return `<article class="read-turn" data-pos="${n}" data-id="${id}" data-day="${day}" aria-labelledby="read-q-${n}">
-        <h3 class="read-day">${escapeHtml(readerDayLabel(turn.createdAt, timeZone))}</h3>
-        ${turn.chapter ? readerChapterHtml(n, turn.chapter) : ''}
-        <div class="read-head">
-            <h4 class="read-n" id="read-q-${n}" tabindex="-1">Question ${n}</h4>
-            <span class="card-meta">${meta(clockTime(turn.createdAt, timeZone), turn.model)}</span>${turn.starredAt
-                ? `<span class="read-star">${ICONS.star}<span class="sr-only">Starred</span></span>` : ''}
-            <button type="button" class="text-btn read-chapter-new" data-chapter-new="${n}" aria-describedby="read-q-${n
-                }" title="Start a chapter here: name the topic that begins with this question"${turn.chapter ? ' hidden'
-                : ''}>New chapter</button>
-            <button type="button" class="text-btn read-open" data-read-open="${id}"
-                aria-describedby="read-q-${n}">Open chat</button>
-        </div>
-        <div class="read-prompt md">${markdown(turn.prompt ?? '')}</div>
+    const body = `<div class="read-prompt md">${markdown(turn.prompt ?? '')}</div>
         ${turn.response ? `<details class="read-fold"${folded ? '' : ' open'}>
             <summary>${ICONS.fold}<span class="read-fold-name">Answer<span class="sr-only"> to question ${n
                 }</span></span><span class="read-peek">${escapeHtml(readerPeekText(turn.response, turn.responseCut))
@@ -6128,7 +6144,29 @@ function readerTurnHtml(turn, timeZone = undefined, { folded = false } = {}) {
             <div class="read-answer md">${markdown(turn.response)}</div>
         </details>` : '<p class="read-answer muted">No answer stored</p>'}
         ${cut ? `<p class="read-cut">${escapeHtml(cut)} <button type="button" class="text-btn" data-read-open="${id
-            }" aria-describedby="read-q-${n}">Open chat</button></p>` : ''}
+            }" aria-describedby="read-q-${n}">Open chat</button></p>` : ''}`;
+    return `<article class="read-turn${aside ? ' read-aside' : ''}" data-pos="${n}" data-id="${id}" data-day="${day
+        }" aria-labelledby="read-q-${n}">
+        <h3 class="read-day">${escapeHtml(readerDayLabel(turn.createdAt, timeZone))}</h3>
+        ${turn.chapter ? readerChapterHtml(n, turn.chapter) : ''}
+        <div class="read-head">
+            <h4 class="read-n" id="read-q-${n}" tabindex="-1">Question ${n}</h4>${aside
+                ? '<span class="read-aside-tag">Set aside</span>' : ''}
+            <span class="card-meta">${meta(clockTime(turn.createdAt, timeZone), turn.model)}</span>${turn.starredAt
+                ? `<span class="read-star">${ICONS.star}<span class="sr-only">Starred</span></span>` : ''}
+            <button type="button" class="text-btn read-chapter-new" data-chapter-new="${n}" aria-describedby="read-q-${n
+                }" title="Start a chapter here: name the topic that begins with this question"${turn.chapter ? ' hidden'
+                : ''}>New chapter</button>
+            <button type="button" class="text-btn read-aside-btn" data-read-aside="${n}" aria-describedby="read-q-${n
+                }" title="${asideTitle(aside)}">${aside ? 'Bring back' : 'Set aside'}</button>
+            <button type="button" class="text-btn read-open" data-read-open="${id}"
+                aria-describedby="read-q-${n}">Open chat</button>
+        </div>
+        ${aside ? `<details class="read-aside-fold">
+            <summary>${ICONS.fold}<span class="sr-only">Question ${n}, set aside: </span><span class="read-aside-q">${
+                escapeHtml(readerAsideLine(turn.prompt))}</span></summary>
+            ${body}
+        </details>` : body}
     </article>`;
 }
 
@@ -6212,10 +6250,11 @@ function readerOutlineHtml(items, current, timeZone = undefined, { starts = [], 
         const dayLine = days[i]
             ? `<li class="read-toc-day">${escapeHtml(day.format(new Date(item.createdAt)))}</li>` : '';
         const starred = item.starredAt ? '<span class="sr-only">, starred</span>' : '';
-        return `${dayLine}${chapterLine}<li><button type="button" class="thread-item read-toc-item" data-read-go="${n}"${
-            item.position === current ? ' aria-current="true"' : ''}><span class="thread-n">${n}</span><span
-            class="related-star">${item.starredAt ? ICONS.star : ''}</span><span class="thread-q">${
-            escapeHtml(item.prompt)}</span>${starred}</button></li>`;
+        const aside = item.setAsideAt ? '<span class="sr-only">, set aside</span>' : '';
+        return `${dayLine}${chapterLine}<li><button type="button" class="thread-item read-toc-item${item.setAsideAt
+            ? ' read-toc-aside' : ''}" data-read-go="${n}"${item.position === current ? ' aria-current="true"' : ''
+            }><span class="thread-n">${n}</span><span class="related-star">${item.starredAt ? ICONS.star : ''
+            }</span><span class="thread-q">${escapeHtml(item.prompt)}</span>${starred}${aside}</button></li>`;
     }).join('');
 }
 
@@ -6339,7 +6378,7 @@ async function openReader(id, { last = false, travel = false } = {}) {
     const root = fragment(readerShellHtml(part, { questionsOnly })).firstElementChild;
     const reader = { from: part.from, to: part.to, next: part.next, total: part.questions, current: 0, busy: false,
         shownAt: -1, questionsOnly, flipped: new Set(), starts: readerChapterStarts(outline.items),
-        chaptersOnly: false };
+        chaptersOnly: false, turns: new Map(), asideBusy: false };
     const find = selector => root.querySelector(selector);
     const [main, turnsBox, list, filter, note, earlier, later, end, status, toggle, foldAll, chaptersOnly] = [
         '.read-main', '.read-turns', '.read-toc-list', '.read-filter', '.read-toc-note', '.read-earlier', '.read-later',
@@ -6358,12 +6397,18 @@ async function openReader(id, { last = false, travel = false } = {}) {
         clearTimeout(rememberTimer);
         rememberTimer = setTimeout(rememberNow, 400);
     };
-    const insert = (loaded, atStart) => {
-        const holder = fragment(loaded.items.map(turn => readerTurnHtml(turn, undefined,
+    /** Questions drawn as the page shows them (their answers folded or not), each code block with its bar. */
+    const drawTurns = items => {
+        const holder = fragment(items.map(turn => readerTurnHtml(turn, undefined,
             { folded: readerFolded(reader.questionsOnly, reader.flipped, Number(turn.position)) })).join(''));
         const nodes = [...holder.children];
         nodes.forEach(node => node.querySelectorAll('.md')
             .forEach(box => addCodeBars(box)));
+        return nodes;
+    };
+    const insert = (loaded, atStart) => {
+        loaded.items.forEach(item => reader.turns.set(Number(item.position), item));
+        const nodes = drawTurns(loaded.items);
         if (atStart) turnsBox.prepend(...nodes);
         else turnsBox.append(...nodes);
         const turns = [...turnsBox.querySelectorAll('.read-turn')];
@@ -6525,6 +6570,8 @@ async function openReader(id, { last = false, travel = false } = {}) {
         }
         const item = outline.items.find(entry => Number(entry.position) === pos);
         if (item) item.chapter = name;
+        const data = reader.turns.get(pos);
+        if (data) data.chapter = name;
         reader.starts = readerChapterStarts(outline.items);
         if (!reader.starts.length && reader.chaptersOnly) setChaptersOnly(false);
         else renderOutline();
@@ -6605,6 +6652,46 @@ async function openReader(id, { last = false, travel = false } = {}) {
             }
         });
     };
+    /** The question at {@code pos} drawn again from what it holds, its day shown as before; null when not on the page. */
+    const redraw = pos => {
+        const old = turnAt(pos);
+        const data = reader.turns.get(pos);
+        if (!old || !data) return null;
+        const [node] = drawTurns([data]);
+        node.querySelector('.read-day').hidden = old.querySelector('.read-day').hidden;
+        old.replaceWith(node);
+        return node;
+    };
+    /**
+     * Sets the question at {@code pos} aside (a detour: it folds away with its answer, also next time) or brings it
+     * back: on the page, in the outline and for Save as note; the keys stay on its button.
+     */
+    const toggleAside = async pos => {
+        const data = reader.turns.get(pos);
+        if (!data || !turnAt(pos) || reader.asideBusy) return;
+        reader.asideBusy = true;
+        const aside = !data.setAsideAt;
+        const wasCurrent = pos === reader.current;
+        let at = null;
+        try {
+            if (aside) at = (await api.setAside(Number(data.id))).setAsideAt;
+            else await api.bringBack(Number(data.id));
+        } catch (e) {
+            return toast(e.message, 'error');
+        } finally {
+            reader.asideBusy = false;
+        }
+        data.setAsideAt = at;
+        const item = outline.items.find(entry => Number(entry.position) === pos);
+        if (item) item.setAsideAt = at;
+        if (chapterForm?.closest('.read-turn') === turnAt(pos)) closeChapterForm();
+        const turn = redraw(pos);
+        renderOutline();
+        if (wasCurrent) show(pos, false); // folded near the end, a shorter page would make the one before current
+        turn?.querySelector('[data-read-aside]').focus({ preventScroll: true });
+        toast(asideMessage(pos, aside));
+        trackSoon(); // a shorter page may need the next part
+    };
     turnsBox.addEventListener('click', e => {
         const open = e.target.closest('[data-read-open]');
         if (open) {
@@ -6614,7 +6701,9 @@ async function openReader(id, { last = false, travel = false } = {}) {
         const name = e.target.closest('[data-chapter-new], [data-chapter-rename]');
         if (name) return openChapterForm(Number(name.dataset.chapterNew ?? name.dataset.chapterRename), name);
         const remove = e.target.closest('[data-chapter-remove]');
-        if (remove) removeChapter(Number(remove.dataset.chapterRemove));
+        if (remove) return removeChapter(Number(remove.dataset.chapterRemove));
+        const aside = e.target.closest('[data-read-aside]');
+        if (aside) return toggleAside(Number(aside.dataset.readAside));
     });
     filter.addEventListener('input', renderOutline);
     filter.addEventListener('keydown', e => {
@@ -6644,6 +6733,7 @@ async function openReader(id, { last = false, travel = false } = {}) {
     // an answer opened or folded by hand, or opened by the browser's find, stays so when its part loads again
     turnsBox.addEventListener('toggle', e => {
         const fold = e.target;
+        if (fold.matches?.('details.read-aside-fold')) return trackSoon(); // opened only for now: set aside it stays
         if (!fold.matches?.('details.read-fold')) return;
         const pos = Number(fold.closest('.read-turn').dataset.pos);
         if (fold.open === !reader.questionsOnly) reader.flipped.delete(pos);
@@ -6652,6 +6742,12 @@ async function openReader(id, { last = false, travel = false } = {}) {
     }, true); // 'toggle' doesn't bubble
     root.addEventListener('reader-step', e => go((reader.current || reader.from) + e.detail));
     root.addEventListener('reader-chapter', () => openChapterForm(reader.current || reader.from));
+    // A: the question that has the keys, else the one being read
+    root.addEventListener('reader-aside', () => {
+        const focused = turnsBox.contains(document.activeElement)
+            ? document.activeElement.closest('.read-turn') : null;
+        toggleAside(focused ? Number(focused.dataset.pos) : reader.current || reader.from);
+    });
     if (small()) setOutline(false); // a small window: the outline waits behind its button
     insert(part, false);
     showEnds();
@@ -10143,8 +10239,18 @@ function bind() {
                 addHighlight(hlUi.chat, found, { focus: true });
             }
         }
+        // A while a conversation is read on one page: set aside the question being read, or bring it back
+        if (e.key.toLowerCase() === 'a' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
+            && !document.querySelector('dialog[open][role="alertdialog"]')) {
+            const reading = document.querySelector('dialog[open] .reader');
+            if (reading) {
+                e.preventDefault();
+                reading.dispatchEvent(new CustomEvent('reader-aside'));
+            }
+        }
         // A: ask about the text selected in the open chat, in a new chat in any AI tool
-        if (e.key.toLowerCase() === 'a' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && el.modal.open) {
+        if (e.key.toLowerCase() === 'a' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && el.modal.open
+            && !e.defaultPrevented) {
             const found = selectedPassage(hlUi.chat);
             if (found) {
                 e.preventDefault();
@@ -10435,6 +10541,7 @@ const SHORTCUTS = [
         { keys: ['N', 'P'], what: 'The next or the previous question' },
         { keys: ['Q'], what: 'Questions only: every answer folded away; again to show the answers' },
         { keys: ['C'], what: 'Start a chapter at the question you are reading, or rename its chapter' },
+        { keys: ['A'], what: 'Set aside the question you are reading, folded away also next time, or bring it back' },
         { keys: ['/'], what: 'Filter the questions of the outline' },
     ] },
     { where: 'Comparing two answers', keys: [
@@ -11699,6 +11806,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     deleteTagConfirmText, filterTagUses, mergeConfirmText, tagDeletedText, tagRenamedText, tagRowHtml, tagUseText,
     tagUseWords,
     conversationNoteText, KEEP_MOST, keepChoice, keepCountText, keepListHtml, keepProblem, keepSummary, keepToolsHtml,
+    readerAsideLine, asideTitle, asideMessage,
     keptMessage,
     claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,

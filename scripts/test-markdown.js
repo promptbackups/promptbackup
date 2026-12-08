@@ -831,8 +831,8 @@ test('Ask about this part: wired up: over the selected words and with A, back to
     assert.match(app, /'<button type="button" class="hl-bar-btn" data-ask aria-keyshortcuts="A">Ask about this/);
     assert.match(app, /if \(e\.target\.closest\('\[data-ask\]'\)\) return askAbout\(chat, found\);/);
     assert.match(app, /\/\/ A: ask about the text selected[^\n]*\n\s*if \(e\.key\.toLowerCase\(\) === 'a'/);
-    assert.match(app, /=== 'a' && !typing && !e\.ctrlKey && !e\.metaKey && !e\.altKey && el\.modal\.open\) \{/,
-        'A, not while typing or with Ctrl, Alt or Cmd');
+    assert.match(app, /=== 'a' && !typing && !e\.ctrlKey && !e\.metaKey && !e\.altKey && el\.modal\.open\s*&& !e\.defaultPrevented\) \{/,
+        'A, not while typing or with Ctrl, Alt or Cmd, nor when reading on one page took it (Set aside)');
     assert.match(app, /if \(found\) \{\s*e\.preventDefault\(\);\s*askAbout\(hlUi\.chat, found\);/);
     const keys = render.SHORTCUTS.find(group => group.where === 'In an open chat').keys;
     assert.ok(keys.some(k => k.keys[0] === 'A' && /^Ask about the words you selected/.test(k.what)));
@@ -4593,6 +4593,112 @@ test('A note opened from a form keeps the keys in the dialog, on its title (FOUN
     assert.match(app, /async function openNote\(id, \{ travel = false, focusTitle = false \} = \{\}\) \{[\s\S]*?if \(focusTitle\) \{\s*el\.modalTitle\.tabIndex = -1;[^\n]*\n\s*el\.modalTitle\.focus\(\);/);
     assert.equal((app.match(/openNote\(note\.id, \{ focusTitle: true \}\);/g) ?? []).length, 3,
         'after saving highlights or a conversation as a note, and after saving an edited note');
+});
+
+// ---------------------------------------------------------------- Set aside: a detour of a conversation, folded away
+
+const ASIDE_TURN = { ...READ_TURN, setAsideAt: '2026-12-08T15:00:00Z',
+    prompt: 'By the way, **what** does <it> cost?\nAnd in euros?' };
+
+test('Set aside: a question set aside folds away with its answer, under its first line, and says so', () => {
+    const { readerTurnHtml, readerAsideLine, asideTitle } = render;
+    const html = readerTurnHtml(ASIDE_TURN, 'UTC').replace(/\s+/g, ' ');
+    assert.ok(html.startsWith('<article class="read-turn read-aside" data-pos="3"'), html);
+    assert.match(html, /Question 3<\/h4>\s*<span class="read-aside-tag">Set aside<\/span>/, 'said beside its number');
+    const fold = html.slice(html.indexOf('<details class="read-aside-fold">'));
+    assert.ok(fold.startsWith('<details class="read-aside-fold"> <summary>'), 'folded to begin with: no open');
+    const summary = fold.slice(0, fold.indexOf('</summary>'));
+    assert.ok(/<svg class="icon fold-icon"[^>]*aria-hidden="true"/.test(summary), summary);
+    assert.ok(summary.includes('<span class="sr-only">Question 3, set aside: </span>'), summary);
+    assert.ok(summary.includes('<span class="read-aside-q">By the way, what does &lt;it&gt; cost?</span>'), summary);
+    assert.ok(fold.indexOf('</summary>') < fold.indexOf('<div class="read-prompt md">')
+        && fold.indexOf('<div class="read-prompt md">') < fold.indexOf('<details class="read-fold"')
+        && fold.indexOf('<code>retry topic</code>') > 0,
+        'the question and its answer are inside it, kept in the page so finding words in them opens it');
+    assert.ok(html.includes(`data-read-aside="3" aria-describedby="read-q-3" title="${asideTitle(true)}">Bring back</button>`),
+        html);
+    assert.ok(!html.includes('>Set aside</button>'), html);
+    const plain = readerTurnHtml(READ_TURN, 'UTC').replace(/\s+/g, ' ');
+    assert.ok(plain.startsWith('<article class="read-turn" data-pos="3"') && !plain.includes('read-aside-fold'), plain);
+    assert.ok(plain.includes(`data-read-aside="3" aria-describedby="read-q-3" title="${asideTitle(false)}">Set aside</button>`),
+        plain);
+    assert.ok(!plain.includes('read-aside-tag'), plain);
+    assert.ok(plain.indexOf('data-read-aside') < plain.indexOf('data-read-open'), 'before Open chat');
+    assert.equal(readerAsideLine('```\nnpm test\n```'), 'npm test', 'all code: its first line of code');
+    assert.equal(readerAsideLine('  \n '), 'A question without words');
+    assert.ok(readerAsideLine('word '.repeat(60)).length <= 141);
+});
+
+test('Set aside: the button says what it does, the message what it did, and A while reading', () => {
+    const { asideTitle, asideMessage, SHORTCUTS } = render;
+    assert.equal(asideTitle(false),
+        'Fold this question and its answer away, also next time: for a detour, or a question you needed only once (A)');
+    assert.equal(asideTitle(true), 'Bring it back into the conversation, shown in full again (A)');
+    assert.equal(asideMessage(3, true), 'Question 3 set aside: it stays folded away, also next time');
+    assert.equal(asideMessage(3, false), 'Question 3 brought back');
+    const reading = SHORTCUTS.find(group => group.where === 'Reading a conversation');
+    assert.ok(reading.keys.some(k => k.keys.join() === 'A' && /^Set aside the question you are reading/.test(k.what)),
+        JSON.stringify(reading));
+});
+
+test('Set aside: the outline shows a question set aside in slanted words, and says so to a screen reader', () => {
+    const { readerOutlineHtml } = render;
+    const items = [{ position: 1, id: 10, createdAt: '2026-12-01T10:00:00Z', prompt: 'Main', starredAt: null },
+        { position: 2, id: 11, createdAt: '2026-12-01T10:10:00Z', prompt: 'Detour', starredAt: '2026-12-03T00:00:00Z',
+            setAsideAt: '2026-12-08T15:00:00Z' }];
+    const html = readerOutlineHtml(items, 1, 'UTC').replace(/\s+/g, ' ');
+    assert.match(html, /class="thread-item read-toc-item read-toc-aside" data-read-go="2"/);
+    assert.ok(!html.includes('read-toc-aside" data-read-go="1"'), html);
+    assert.match(html, /Detour<\/span><span class="sr-only">, starred<\/span><span class="sr-only">, set aside<\/span>/);
+    assert.ok(!/Main<\/span><span class="sr-only">/.test(html), html);
+});
+
+test('Set aside: Save as note starts with the questions set aside unticked, and says so', () => {
+    const { keepListHtml, keepSummary } = render;
+    const html = keepListHtml([
+        { position: 1, id: 41, prompt: 'Main question', starredAt: null, chapter: null },
+        { position: 2, id: 42, prompt: 'Detour', starredAt: null, chapter: null, setAsideAt: '2026-12-08T15:00:00Z' },
+        { position: 3, id: 43, prompt: 'Starred detour', starredAt: '2026-12-08T04:00:00Z', chapter: null,
+            setAsideAt: '2026-12-08T15:00:00Z' }]).replace(/\s+/g, ' ');
+    assert.match(html, /value="41" data-pos="1" checked>/);
+    assert.match(html, /value="42" data-pos="2" data-aside>/, 'set aside: listed, not ticked');
+    assert.match(html, /value="43" data-pos="3" data-starred data-aside>/, 'Starred only still finds it');
+    assert.equal((html.match(/<label class="keep-item keep-aside">/g) ?? []).length, 2, html);
+    assert.match(html, /Detour<\/span><span class="sr-only">, set aside<\/span>/);
+    assert.equal(keepSummary('conversation', 1), `${keepSummary('conversation')} The question set aside starts unticked.`);
+    assert.equal(keepSummary('session', 3), `${keepSummary('session')} The 3 questions set aside start unticked.`);
+    assert.equal(keepSummary('conversation', 0), keepSummary('conversation'));
+});
+
+test('Set aside: a question set aside looks quieter, with a tag and slanted words in the outline and the list', () => {
+    assert.match(STYLES, /\.read-aside-tag\s*\{[^}]*border-radius/);
+    assert.match(STYLES, /\.read-aside-fold > summary\s*\{[^}]*cursor:\s*pointer/);
+    assert.match(STYLES, /\.read-aside-fold:not\(\[open\]\) > summary \.fold-icon\s*\{[^}]*rotate\(-90deg\)/);
+    assert.match(STYLES, /\.read-aside-btn\s*\{[^}]*margin-left:\s*auto/, 'with the buttons at the end of the line');
+    assert.match(STYLES, /\.read-toc-aside \.thread-q\s*\{[^}]*font-style:\s*italic/);
+    assert.match(STYLES, /\.keep-aside \.thread-q\s*\{[^}]*font-style:\s*italic/);
+});
+
+test('Set aside: wired up while reading: the button, A, the page and the outline drawn again, Save as note', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /setAside: id => request\('PUT', `\/api\/prompts\/\$\{id\}\/aside`\)/);
+    assert.match(app, /bringBack: id => request\('DELETE', `\/api\/prompts\/\$\{id\}\/aside`\)/);
+    assert.match(app, /const aside = e\.target\.closest\('\[data-read-aside\]'\);\s*if \(aside\) return toggleAside\(Number\(aside\.dataset\.readAside\)\);/);
+    // FOUND in the browser: A acted on the question marked in the outline even with the keys on another one's button
+    assert.match(app, /root\.addEventListener\('reader-aside', \(\) => \{\s*const focused = turnsBox\.contains\(document\.activeElement\)\s*\? document\.activeElement\.closest\('\.read-turn'\) : null;\s*toggleAside\(focused \? Number\(focused\.dataset\.pos\) : reader\.current \|\| reader\.from\);/,
+        'A: the question that has the keys, else the one being read');
+    // FOUND: folded near the end, the shorter page scrolled up and the question before became the one read, so A
+    // pressed again acted on that one instead of bringing this one back
+    assert.match(app, /const wasCurrent = pos === reader\.current;[\s\S]*?const turn = redraw\(pos\);\s*renderOutline\(\);\s*if \(wasCurrent\) show\(pos, false\);/,
+        'the question being read stays the one read');
+    assert.match(app, /reading\.dispatchEvent\(new CustomEvent\('reader-aside'\)\)/, 'A while reading');
+    assert.match(app, /if \(e\.key\.toLowerCase\(\) === 'a' && !typing && !e\.ctrlKey && !e\.metaKey && !e\.altKey && el\.modal\.open\s*&& !e\.defaultPrevented\)/,
+        'in an open chat A still asks about the words selected, never both');
+    assert.match(app, /loaded\.items\.forEach\(item => reader\.turns\.set\(Number\(item\.position\), item\)\);/,
+        'what each question holds, to draw it again');
+    assert.match(app, /const data = reader\.turns\.get\(pos\);\s*if \(data\) data\.chapter = name;/,
+        'a chapter named stays when its question is drawn again');
+    assert.match(app, /keepSummary\(part\.kind, outline\.items\.filter\(item => item\.setAsideAt\)\.length\)/);
 });
 
 console.log(`\n${passed} passed`);

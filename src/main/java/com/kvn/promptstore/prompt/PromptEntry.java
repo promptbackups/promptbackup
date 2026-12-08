@@ -8,9 +8,10 @@ import java.util.List;
  * A stored exchange with full, verbatim text; {@code starredAt} is when it was starred (null = not starred);
  * {@code conversationTitle} is the name of its conversation (null when it has none); {@code chapter} the name of the
  * chapter its user started at this question (null for most); {@code remindOn} the day its user wants to come back to
- * it (null for most).
+ * it (null for most); {@code setAsideAt} when its user set the question aside, a detour of its conversation (null for
+ * most).
  */
 public record PromptEntry(long id, long workspaceId, String workspace, String prompt, String response, String model,
         String source, String conversationId, List<String> tags, Instant createdAt, Instant updatedAt,
-        Instant starredAt, String conversationTitle, String chapter, LocalDate remindOn) {
+        Instant starredAt, String conversationTitle, String chapter, LocalDate remindOn, Instant setAsideAt) {
 }

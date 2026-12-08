@@ -110,10 +110,14 @@ privately ([SECURITY.md](SECURITY.md)).
   questions with how many it has, **Chapters only** lists the chapters alone (the one being read marked), the box
   over the outline finds a chapter's questions by its name, and **Rename** and **Remove** (with Undo) are by the
   heading; chapters are kept with the chats (backups, Recently deleted) and AI tools see them in `get_conversation`;
-  **Save as note** keeps the best of it: every question listed, ticked to begin with (**All**, **None** or
-  **Starred only** in one go, chapters named over their questions), and the ones left ticked go into one note in its
-  workspace (at most 500), each under its first line with its place, day, AI tool and a link back to its chat, in full
-  when it says more, and its answer word for word; the conversation stays as it is and the new note opens,
+  **Set aside** on a question (or `A` on the one being read) is for a detour, a side question or one needed only
+  once: it folds away with its answer under its first line, "Set aside" beside its number and slanted in the outline,
+  every time the conversation is read, until **Bring back**; nothing is deleted, search still finds it, it is kept
+  with the chat (backups, Recently deleted), and AI tools see it marked in `get_conversation`;
+  **Save as note** keeps the best of it: every question listed, ticked to begin with but the ones set aside (**All**,
+  **None** or **Starred only** in one go, chapters named over their questions), and the ones ticked go into one note
+  in its workspace (at most 500), each under its first line with its place, day, AI tool and a link back to its chat,
+  in full when it says more, and its answer word for word; the conversation stays as it is and the new note opens,
   **Dark theme** (follows the computer's light or dark setting; the moon at the right of the top bar, or Quick
   actions, switches to the other one, kept on this PC until switched back; the same teal, with words, lines and focus
   rings as clear as WCAG AA asks; printing stays light),

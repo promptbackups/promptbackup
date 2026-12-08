@@ -207,6 +207,26 @@ class PromptController {
     }
 
     /**
+     * Sets the question aside, a detour of its conversation: read on one page, it folds away with its answer (setting
+     * it aside again keeps the first time); returns when it was set aside. Not an edit.
+     */
+    @PutMapping("/{id}/aside")
+    AsideState setAside(@PathVariable long id) {
+        return new AsideState(id, service.setAside(id));
+    }
+
+    /** Brings the question back into its conversation's main line; bringing it back again is fine. */
+    @DeleteMapping("/{id}/aside")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void bringBack(@PathVariable long id) {
+        service.bringBack(id);
+    }
+
+    /** A question set aside: when. */
+    record AsideState(long id, java.time.Instant setAsideAt) {
+    }
+
+    /**
      * Moves a starred chat in the Starred list: {@code to} up, down, top or bottom, among the starred chats of
      * {@code workspaceId} (the list on screen) or, without it, of every workspace. Returns its place there.
      */

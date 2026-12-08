@@ -273,6 +273,22 @@ class McpServerTest extends ApiTestSupport {
     }
 
     @Test
+    void getConversationSaysWhichQuestionsItsUserSetAside() {
+        long mri = chat("alpha", "How does MRI work?", "Magnets.", "chatgpt-export", "c1", null, "2026-12-01T10:00:00Z");
+        long cost = chat("alpha", "By the way, what does it cost?", "It depends.", "chatgpt-export", "c1", null,
+                "2026-12-01T10:05:00Z");
+        assertThat(mvc.put().uri("/api/prompts/{id}/aside", cost).exchange()).hasStatusOk();
+
+        String read = call("get_conversation", Map.of("id", mri));
+        assertThat(JsonPath.<List<Boolean>>read(read, "$.items[*].setAside")).containsExactly(true);
+        assertThat(JsonPath.<Boolean>read(read, "$.items[1].setAside")).isTrue();
+        assertThat(JsonPath.<String>read(read, "$.items[1].response")).as("still read word for word")
+                .isEqualTo("It depends.");
+        assertThat(client.listTools().tools().stream().filter(t -> t.name().equals("get_conversation")).findFirst()
+                .orElseThrow().description()).contains("setAside");
+    }
+
+    @Test
     void aLongConversationComesInPartsAndANegativeFromCountsFromTheEnd() {
         List<Long> ids = new ArrayList<>();
         for (int i = 1; i <= 5; i++) { // 10 + 1,500 characters a question: two fit in 4,000
