@@ -101,7 +101,7 @@ function highlight(root, pattern, className = '') {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
         // a highlight the user made is no search hit: the words it holds are still marked inside it; a formula's
         // letters are no words (a mark inside MathML would break the drawing)
-        acceptNode: node => node.parentElement && node.parentElement.closest('mark:not(.hl), .math')
+        acceptNode: node => node.parentElement && node.parentElement.closest('mark:not(.hl), .math, .code-bar')
             ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
     });
     const nodes = [];
@@ -131,18 +131,70 @@ function highlight(root, pattern, className = '') {
     }
 }
 
-/** Adds a "Copy" button to every code block inside root. */
-function addCopyButtons(root, onCopied) {
-    root.querySelectorAll('pre').forEach(pre => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'copy-code';
+/** Where an answer names the file a code block holds, in the line right above it. */
+const CODE_HEADS = /^(?:PRE|P|H[1-6]|UL|OL|TABLE|BLOCKQUOTE|DIV|HR|DETAILS)$/;
+
+/**
+ * The words just above a code block, where an answer names the file it holds: the paragraph or heading right before
+ * it, or in a list item the words before it (after any block before it). {@code named}: the parts in `code` or bold.
+ */
+function codeContext(pre) {
+    let holder = pre.previousElementSibling;
+    if (!holder || !/^(?:P|H[1-6])$/.test(holder.tagName)) {
+        const range = document.createRange();
+        let node = pre.previousSibling;
+        while (node && !(node.nodeType === Node.ELEMENT_NODE && CODE_HEADS.test(node.tagName))) {
+            node = node.previousSibling;
+        }
+        if (node) range.setStartAfter(node);
+        else range.setStart(pre.parentNode, 0);
+        range.setEndBefore(pre);
+        holder = document.createElement('div');
+        holder.append(range.cloneContents());
+    }
+    const named = [...holder.querySelectorAll('code, strong, b')].map(e => e.textContent);
+    return { before: holder.textContent, named };
+}
+
+/** Copies a code block (without its last line break: pasted into a terminal, it would run at once) and says so. */
+async function copyBlock(button, code, said) {
+    try {
+        await navigator.clipboard.writeText(code.textContent.replace(/\n$/, ''));
+    } catch {
+        return toast('The browser didn’t allow copying: select the code and copy it instead', 'error');
+    }
+    toast(said);
+    button.textContent = 'Copied';
+    button.classList.add('copied');
+    clearTimeout(button.copiedTimer);
+    button.copiedTimer = setTimeout(() => {
         button.textContent = 'Copy';
-        button.addEventListener('click', () => {
-            const code = pre.querySelector('code') ?? pre;
-            navigator.clipboard.writeText(code.innerText).then(() => onCopied?.());
+        button.classList.remove('copied');
+    }, 1500);
+}
+
+/**
+ * Heads every code block inside root with its bar: the language, Copy, and Save, which hands the browser the block as a
+ * file named as the answer names it (nothing is sent anywhere). The bar stays at the top of the view while its block
+ * scrolls by (styles.css), so Copy is at hand at the end of a long block too.
+ */
+function addCodeBars(root) {
+    root.querySelectorAll('pre').forEach(pre => {
+        if (pre.querySelector(':scope > .code-bar')) return;
+        const code = pre.querySelector('code') ?? pre;
+        const tex = pre.classList.contains('tex');
+        const label = code.className.match(/language-(\S+)/)?.[1] ?? '';
+        const language = codeLanguage(label);
+        const lines = code.textContent.replace(/\n$/, '').split('\n').length;
+        const file = tex ? '' : codeFileName({ label, code: code.textContent, ...codeContext(pre) });
+        pre.prepend(fragment(codeBarHtml({ language, lines, file, tex })).firstElementChild);
+        const bar = pre.firstElementChild;
+        bar.querySelector('[data-code-copy]').addEventListener('click', e => copyBlock(e.currentTarget, code,
+            tex ? 'Formula copied' : copiedCode(language, lines)));
+        bar.querySelector('[data-code-save]')?.addEventListener('click', () => {
+            downloadFile(file, codeFileText(code.textContent, language), 'text/plain;charset=utf-8');
+            toast(`Saving ${file} to your downloads`);
         });
-        pre.append(button);
     });
 }
 
@@ -278,7 +330,132 @@ const LANGUAGE_NAMES = {
 
 function languageName(id) {
     if (!id) return LANGUAGE_NAMES.text;
-    return LANGUAGE_NAMES[id] ?? id.charAt(0).toUpperCase() + id.slice(1);
+    return Object.hasOwn(LANGUAGE_NAMES, id) ? LANGUAGE_NAMES[id] : id.charAt(0).toUpperCase() + id.slice(1);
+}
+
+/** Fence labels that name the same language as a more common one: CodeBlocks.ALIASES on the server, kept the same. */
+const CODE_ALIASES = Object.freeze({
+    py: 'python', py3: 'python', python3: 'python',
+    sh: 'shell', bash: 'shell', zsh: 'shell', console: 'shell', shellscript: 'shell', 'shell-session': 'shell',
+    shellsession: 'shell', terminal: 'shell',
+    ps1: 'powershell', pwsh: 'powershell',
+    js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript', node: 'javascript', nodejs: 'javascript',
+    ts: 'typescript', tsx: 'typescript',
+    yml: 'yaml',
+    'c++': 'cpp', cxx: 'cpp', cc: 'cpp', hpp: 'cpp',
+    'c#': 'csharp', cs: 'csharp',
+    golang: 'go', rs: 'rust', kt: 'kotlin', kts: 'kotlin',
+    rb: 'ruby', md: 'markdown', patch: 'diff', docker: 'dockerfile',
+    psql: 'sql', postgresql: 'sql', postgres: 'sql', pgsql: 'sql', plpgsql: 'sql', mysql: 'sql', sqlite: 'sql',
+    tsql: 'sql', plsql: 'sql',
+    jsonc: 'json', json5: 'json', htm: 'html', xhtml: 'html',
+    bat: 'batch', cmd: 'batch', make: 'makefile', mk: 'makefile',
+    tf: 'terraform',
+    txt: 'text', plaintext: 'text', plain: 'text', none: 'text', nohighlight: 'text', output: 'text', log: 'text',
+});
+
+/** The first word of a fence label as the code library reads it: no other signs, no leading dots, lower case. */
+function codeLabelWord(label) {
+    return String(label ?? '').trim().split(/\s+/)[0].replace(/[^\w+#.-]/g, '').replace(/^\.+/, '').toLowerCase()
+        .slice(0, 40);
+}
+
+/** A code block's language from its fence label, as the code library names it (CodeBlocks.language on the server). */
+function codeLanguage(label) {
+    const word = codeLabelWord(label);
+    if (!word) return 'text';
+    return Object.hasOwn(CODE_ALIASES, word) ? CODE_ALIASES[word] : word;
+}
+
+/** The extensions of a language's files; the first names a file the answer gives no name. */
+const CODE_FILES = Object.freeze({
+    python: ['py', 'pyw', 'pyi'], shell: ['sh'], powershell: ['ps1', 'psm1', 'psd1'], batch: ['bat', 'cmd'],
+    javascript: ['js', 'mjs', 'cjs', 'jsx'], typescript: ['ts', 'tsx', 'mts', 'cts'], java: ['java'],
+    kotlin: ['kt', 'kts'], scala: ['scala', 'sc'], groovy: ['groovy', 'gradle'], csharp: ['cs', 'csx'],
+    cpp: ['cpp', 'cc', 'cxx', 'hpp', 'h'], c: ['c', 'h'], go: ['go'], rust: ['rs'], ruby: ['rb'], php: ['php'],
+    swift: ['swift'], dart: ['dart'], sql: ['sql'], json: ['json', 'jsonc', 'json5'], yaml: ['yaml', 'yml'],
+    toml: ['toml'], ini: ['ini', 'cfg', 'conf'], xml: ['xml', 'xsd', 'xsl', 'svg', 'csproj'], html: ['html', 'htm'],
+    css: ['css'], scss: ['scss'], sass: ['sass'], less: ['less'], markdown: ['md', 'markdown'], diff: ['diff', 'patch'],
+    terraform: ['tf', 'tfvars'], hcl: ['hcl'], graphql: ['graphql', 'gql'], properties: ['properties'], lua: ['lua'],
+    r: ['r'], perl: ['pl', 'pm'], haskell: ['hs'], elixir: ['ex', 'exs'], erlang: ['erl'], clojure: ['clj', 'cljs'],
+    julia: ['jl'], zig: ['zig'], vue: ['vue'], svelte: ['svelte'], solidity: ['sol'], proto: ['proto'],
+    protobuf: ['proto'], csv: ['csv'], latex: ['tex'], tex: ['tex'], vim: ['vim'], nginx: ['conf'], makefile: ['mk'],
+    text: ['txt', 'log'],
+});
+
+/** Files known by a name, without an extension. */
+const CODE_FILE_NAMES = new RegExp('^(?:Dockerfile|Containerfile|Makefile|Jenkinsfile|Procfile|Gemfile|Rakefile|'
+    + 'Vagrantfile|Caddyfile|Justfile)$');
+
+/** A file named on a code block's first line in a comment: "// src/app.js", "# file: deploy.sh", "<!-- a.html -->". */
+const CODE_COMMENT_NAME = /^(?:\/\/|#|--|;|%|\/\*|<!--)\s*(?:file(?:\s*name)?\s*:\s*)?(\S+?)\s*(?:\*\/|-->)?$/i;
+
+/** The file name in a word of an answer ("src/app/main.py" gives "main.py"), or null when it is none. */
+function codeFileToken(text) {
+    const token = String(text ?? '').trim().replace(/:$/, '');
+    if (!token || token.length > 120 || /[\s"'<>|?*@]|:\/\//.test(token)) return null;
+    const name = token.split(/[/\\]/).pop();
+    if (!/^\.?[\w-]+(?:\.[\w-]+)*$/.test(name)) return null;
+    const ext = /\.([A-Za-z0-9]{1,10})$/.exec(name)?.[1];
+    if (ext) return /^\d+$/.test(ext) ? null : name; // "v1.2.3" is a version
+    return CODE_FILE_NAMES.test(name) ? name : null;
+}
+
+/** Whether a file of that name can hold code in that language; a block without a known language takes any name. */
+function codeFileFits(name, language) {
+    if (language === 'dockerfile') return /^(?:Dockerfile|Containerfile)/i.test(name);
+    if (language === 'makefile') return /^Makefile/i.test(name) || /\.mk$/i.test(name);
+    const list = Object.hasOwn(CODE_FILES, language) ? CODE_FILES[language] : null;
+    if (!list || language === 'text') return true;
+    const ext = /\.([A-Za-z0-9]+)$/.exec(name)?.[1].toLowerCase();
+    return Boolean(ext) && list.includes(ext);
+}
+
+/**
+ * The name a code block is saved under: the file the code names on its first line, else the first one the answer
+ * names in `code` or bold just above it ({@code named}), else the line above when it is a name alone ({@code before}),
+ * of the block's language; else "code" and the extension of its language (the fence label's own when it is one).
+ */
+function codeFileName({ label = '', code = '', before = '', named = [] } = {}) {
+    const language = codeLanguage(label);
+    const comment = CODE_COMMENT_NAME.exec(String(code ?? '').split('\n', 1)[0].trim())?.[1];
+    for (const candidate of [comment, ...named, before]) {
+        const name = codeFileToken(candidate);
+        if (name && codeFileFits(name, language)) return name;
+    }
+    if (language === 'dockerfile') return 'Dockerfile';
+    if (language === 'makefile') return 'Makefile';
+    const list = Object.hasOwn(CODE_FILES, language) ? CODE_FILES[language] : [];
+    const word = codeLabelWord(label);
+    return `code.${list.includes(word) ? word : list[0] ?? 'txt'}`;
+}
+
+/** The text of a saved code block: it ends with a line break; a batch file gets Windows line breaks, as cmd wants. */
+function codeFileText(text, language) {
+    const code = String(text ?? '');
+    if (!code) return '';
+    const ended = code.endsWith('\n') ? code : `${code}\n`;
+    return language === 'batch' ? ended.replace(/\r?\n/g, '\r\n') : ended;
+}
+
+/**
+ * A code block's bar: its language, then Copy and Save, named for a screen reader with what they take. A formula shown
+ * as written (pre.tex) is copied, not saved.
+ */
+function codeBarHtml({ language, lines, file = '', tex = false }) {
+    const name = tex ? 'TeX' : language === 'text' ? 'Code' : languageName(language);
+    const what = tex ? 'the formula as TeX' : language === 'text' ? 'the code' : `the ${languageName(language)} code`;
+    const copy = tex ? `Copy ${what}` : `Copy ${what}, ${plural(lines, 'line')}`;
+    const save = tex ? '' : `<button type="button" class="code-btn" data-code-save aria-label="${
+        escapeHtml(`Save ${what} as ${file}`)}" title="${escapeHtml(`Save as ${file}`)}">Save</button>`;
+    return `<div class="code-bar"><span class="code-lang" aria-hidden="true">${escapeHtml(name)
+        }</span><button type="button" class="code-btn" data-code-copy aria-label="${escapeHtml(copy)
+        }">Copy</button>${save}</div>`;
+}
+
+/** What Copy says it did: "Copied 12 lines of Python". */
+function copiedCode(language, lines) {
+    return `Copied ${plural(lines, 'line')} of ${language === 'text' ? 'code' : languageName(language)}`;
 }
 
 /** What a chat can hold besides its words: the "Contains" filter and the line on each card, in this order. */
@@ -3041,7 +3218,7 @@ async function fullCode(item) {
 async function copyCode(item) {
     try {
         await navigator.clipboard.writeText(await fullCode(item));
-        toast(`Copied ${plural(item.lines, 'line')} of ${languageName(item.language)}`);
+        toast(copiedCode(item.language, item.lines));
     } catch (e) {
         toast(e instanceof ApiError ? e.message : 'The browser didn’t allow copying: select the code and copy it instead',
             'error');
@@ -3371,7 +3548,8 @@ function shownTextNodes(box) {
     const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
         acceptNode: node => (node.nodeType === Node.ELEMENT_NODE
             ? (node.classList.contains('math') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP)
-            : node.parentElement?.closest('button, .math') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+            : node.parentElement?.closest('button, .math, .code-bar') ? NodeFilter.FILTER_REJECT
+                : NodeFilter.FILTER_ACCEPT),
     });
     const nodes = [];
     while (walker.nextNode()) nodes.push(walker.currentNode);
@@ -3479,9 +3657,12 @@ function copyWithTex(event) {
     if (last) range.setEndAfter(last);
     const fragment = range.cloneContents();
     const formulas = fragment.querySelectorAll('.math');
-    if (!formulas.length) return;
+    const bars = fragment.querySelectorAll('.code-bar');
+    if (!formulas.length && !bars.length) return;
     const html = document.createElement('div');
     html.append(range.cloneContents());
+    // a code block's bar (its language, Copy and Save) is not part of the words selected
+    for (const bar of [...bars, ...html.querySelectorAll('.code-bar')]) bar.remove();
     for (const f of formulas) {
         const display = f.classList.contains('math-block');
         const text = texForCopy(f.dataset.tex ?? '', display);
@@ -4029,7 +4210,7 @@ function listenPlan(box, locale = LOCALE) {
             const code = node.querySelector('code') ?? node;
             const lines = code.textContent.replace(/\n$/, '').split('\n').length;
             whole(node, node.classList.contains('tex') ? spokenTex(code.textContent)
-                : codeCue(code.className.match(/language-(\S+)/)?.[1] ?? '', lines));
+                : codeCue(codeLanguage(code.className.match(/language-(\S+)/)?.[1]), lines));
             continue;
         }
         if (isElement && node.classList.contains('math-block')) {
@@ -5888,7 +6069,7 @@ async function openReader(id, { last = false, travel = false } = {}) {
             { folded: readerFolded(reader.questionsOnly, reader.flipped, Number(turn.position)) })).join(''));
         const nodes = [...holder.children];
         nodes.forEach(node => node.querySelectorAll('.md')
-            .forEach(box => addCopyButtons(box, () => toast('Code copied'))));
+            .forEach(box => addCodeBars(box)));
         if (atStart) turnsBox.prepend(...nodes);
         else turnsBox.append(...nodes);
         const turns = [...turnsBox.querySelectorAll('.read-turn')];
@@ -6419,7 +6600,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
         }
         const top = box.scrollTop;
         box.innerHTML = text ? markdown(text) : `<span class="muted">${field === 'prompt' ? '' : 'No response stored'}</span>`;
-        addCopyButtons(box, () => toast('Code copied'));
+        addCodeBars(box);
         if (text) paintHighlights(box, chat.highlights.filter(h => h.field === field));
         const words = findTermsPattern(chat.find?.result.terms); // found in the conversation, else the list's search
         highlight(box, words ?? highlightPattern(state.q, state.mode), words ? 'find-hit' : '');
@@ -7555,7 +7736,7 @@ async function openCompare({ ids, anchor = null, choices = [], back = null }) {
     const fields = oneQuestion ? ['response'] : ['prompt', 'response'];
     const show = (box, text) => {
         box.innerHTML = text ? markdown(text) : '<span class="muted">No answer stored</span>';
-        addCopyButtons(box, () => toast('Code copied'));
+        addCodeBars(box);
     };
     if (oneQuestion) show(body.querySelector('.compare-question'), entries[0].prompt);
     const results = {};
@@ -7829,7 +8010,7 @@ async function openNote(id, { travel = false } = {}) {
         </details>`);
     const content = body.querySelector('.response-full');
     content.innerHTML = markdown(note.content);
-    addCopyButtons(content, () => toast('Code copied'));
+    addCodeBars(content);
     highlight(content, highlightPattern(state.q, state.mode));
     if (note.sourcePrompt != null || note.sourcePromptId != null) {
         const section = body.querySelector('.source-prompt');
@@ -10850,6 +11031,7 @@ if (typeof document !== 'undefined') {
 
 // Pure helpers for scripts/test-markdown.js (the browser ignores these exports).
 export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, calendarDayLabel, chatImportSummary, claudeCodeFolder,
+    CODE_ALIASES, codeBarHtml, codeFileName, codeFileText, codeLanguage, copiedCode,
     claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate,

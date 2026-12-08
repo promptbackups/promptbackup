@@ -450,14 +450,15 @@ mark { background: var(--teal-200); color: inherit; padding: 0 1px; border-radiu
 .md pre {
     position: relative;
     margin: 8px 0;
-    padding: 10px 12px;
+    padding: 0;
     background: var(--teal-50);
     border: 1px solid var(--teal-200);
     border-left: 3px solid var(--teal-500);
     border-radius: 6px;
-    overflow-x: auto;
 }
 .md pre code { background: none; padding: 0; font-size: 12.5px; }
+/* the code scrolls sideways on its own, under its bar: the block itself must not scroll, or the bar could not stay */
+.md pre > code { display: block; padding: 10px 12px; overflow-x: auto; }
 .md blockquote { margin: 8px 0; padding: 2px 12px; border-left: 3px solid var(--teal-200); color: var(--muted); }
 .md table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 8px 0; font-size: 13px; }
 .md th, .md td { border: 1px solid var(--teal-200); padding: 4px 8px; text-align: left; vertical-align: top; }
@@ -467,19 +468,42 @@ mark { background: var(--teal-200); color: inherit; padding: 0 1px; border-radiu
 .md img { max-width: 100%; height: auto; vertical-align: middle; border-radius: 4px; }
 .md video { display: block; max-width: 100%; max-height: 70vh; margin: 8px 0; border-radius: 6px; background: #000; }
 .md audio { display: block; width: min(100%, 480px); margin: 8px 0; }
-.copy-code {
-    position: absolute;
-    top: 6px; right: 6px;
-    padding: 2px 8px;
+/* a code block's bar: its language, Copy and Save; it stays at the top of the view while the block scrolls by */
+.md pre > .code-bar {
+    position: sticky;
+    top: var(--code-bar-top, 0px);
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 6px 3px 12px;
+    border-bottom: 1px solid var(--teal-200);
+    border-radius: 3px 5px 0 0;
+    background: var(--teal-100);
+    color: var(--teal-800);
+    font: 12px/1.4 var(--font);
+    white-space: normal;
+    user-select: none;
+}
+.code-lang { margin-right: auto; font-weight: 600; }
+.code-btn {
+    padding: 1px 9px;
     border: 1px solid var(--teal-200);
     border-radius: 6px;
     background: var(--white);
     color: var(--teal-800);
-    font-size: 12px;
+    font: inherit;
     cursor: pointer;
-    opacity: 0;
 }
-.md pre:hover .copy-code, .copy-code:focus-visible { opacity: 1; }
+.code-btn:hover { border-color: var(--teal-500); }
+.code-btn:focus-visible { box-shadow: none; outline: 2px solid var(--teal-700); outline-offset: 1px; } /* seen on the bar */
+.code-btn.copied { border-color: var(--teal-600); font-weight: 600; } /* its own colours: readable in both themes */
+/* stuck flush with the top edge of the box that scrolls (minus its padding) */
+.modal-body { --code-bar-top: -14px; }
+.prompt-full, .response-full { --code-bar-top: -12px; }
+.read-main { --code-bar-top: 0px; }
+/* side by side, the bar of Compare stays on top */
+.compare .md pre > .code-bar { position: static; }
 
 /* ---------- native dialogs: radius 12px; header/footer/body padding 14px 18px; body gap 8px ---------- */
 dialog.modal {
@@ -509,7 +533,7 @@ dialog.modal::backdrop { background: var(--backdrop); }
 /* full screen: the popup fills the window and the answer gets the room (the body scrolls as one) */
 dialog.modal.full { width: 100%; height: 100%; max-width: 100%; max-height: 100%; margin: 0; border-radius: 0; }
 dialog.modal.full .modal-body { flex: 1; }
-dialog.modal.full .response-full { max-height: none; }
+dialog.modal.full .response-full { max-height: none; overflow: visible; --code-bar-top: -14px; } /* the body scrolls */
 dialog.modal.full .prompt-full { max-height: 40vh; }
 .modal-body { display: flex; flex-direction: column; gap: 8px; padding: 14px 18px; overflow-y: auto; }
 .modal-foot {

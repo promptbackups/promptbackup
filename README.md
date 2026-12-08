@@ -26,6 +26,10 @@ privately ([SECURITY.md](SECURITY.md)).
   so the words never leave it; sentence by sentence, the one being read marked; `K` pauses, a sentence back or on, a
   slider to any place, the speed (0.75× to 2×) and the voice; select words and choose **Listen from here**; code blocks
   are named, not read out; it carries on where you stopped, even after a restart),
+  **Code blocks** (each one in an answer, a question or a note has a bar with its language, **Copy** and **Save**, which
+  stays in view while you scroll through a long block; **Save** keeps the block as a file named as the answer names it,
+  such as `docker-compose.yml`, else `code.py`, made on this PC; a copied block leaves out its last line break, so a
+  command pasted into a terminal waits for Enter),
   open/edit/delete, bulk delete, **Select all** the results of a search, not only the page on screen (tick **Select
   page**, then **Select all 3,412 results**; up to 10,000 at a time; untick the ones to keep): **Delete**, **Move** or
   **Export** them in one go (a delete asks first and keeps the starred chats unless you untick that),

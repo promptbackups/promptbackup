@@ -3499,7 +3499,7 @@ test('math: a copied selection holds each formula as TeX between $ signs, not a 
 
 test('math: marks never split a formula: search words pass it by, highlights and differences take it whole', () => {
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
-    assert.match(app, /closest\('mark:not\(\.hl\), \.math'\)/); // search words
+    assert.match(app, /closest\('mark:not\(\.hl\), \.math(?:, [^']+)?'\)/); // search words
     assert.match(app, /function shownTextNodes[\s\S]{0,900}?\.math/); // a formula is one piece of the shown text
     assert.match(app, /function shownParts[\s\S]{0,900}?dataset\.tex/); // its TeX source, as highlights keep it
     assert.match(app, /function markText[\s\S]{0,1400}?whole/);
@@ -4070,6 +4070,146 @@ test('Listen: only this PC\'s voices are offered; a sentence cut off (Pause, a s
         'a sentence cut off on purpose is no error');
     assert.match(app, /const followed = listen\.shown \? inView\(listen\.shown\.range\) : true;[\s\S]{0,200}?if \(\(bring \|\| followed\) && !inView\(sentence\.range\)\)/,
         'the reading scrolls only while it is followed: scrolled away to read something else, it leaves the page be');
+});
+
+test('Code bar: a code block\'s language is named as the code library names it (the server\'s own aliases)', () => {
+    const { codeLanguage, CODE_ALIASES } = render;
+    const java = readFileSync(resolve(here, '../src/main/java/com/kvn/promptstore/code/CodeBlocks.java'), 'utf8');
+    const from = java.indexOf('ALIASES = Map.ofEntries(');
+    const server = Object.fromEntries([...java.slice(from, java.indexOf(');', from))
+        .matchAll(/entry\("([^"]+)", (?:"([^"]+)"|PLAIN)\)/g)].map(m => [m[1], m[2] ?? 'text']));
+    assert.ok(Object.keys(server).length > 60, 'the server\'s aliases were read');
+    assert.deepEqual({ ...CODE_ALIASES }, server, 'app.js and CodeBlocks.java merge the same labels');
+    assert.equal(codeLanguage('py'), 'python');
+    assert.equal(codeLanguage('Python'), 'python');
+    assert.equal(codeLanguage('bash'), 'shell');
+    assert.equal(codeLanguage('c++'), 'cpp');
+    assert.equal(codeLanguage('C#'), 'csharp');
+    assert.equal(codeLanguage('.python'), 'python', '{.python} labels');
+    assert.equal(codeLanguage('python title="app.py"'), 'python', 'the first word');
+    assert.equal(codeLanguage('output'), 'text');
+    assert.equal(codeLanguage(''), 'text');
+    assert.equal(codeLanguage(undefined), 'text');
+    assert.equal(codeLanguage('lua'), 'lua', 'a language the list does not merge keeps its name');
+    assert.equal(codeLanguage('x'.repeat(50)), 'x'.repeat(40), 'as long as the server keeps it');
+    assert.equal(codeLanguage('constructor'), 'constructor', 'a label that is also a name of every object');
+    assert.equal(render.languageName('constructor'), 'Constructor');
+    assert.equal(render.languageName('toString'), 'ToString');
+});
+
+test('Code bar: Save names the file as the answer does, else code and the extension of its language', () => {
+    const { codeFileName } = render;
+    // the name the answer gives it, in `code` or in bold just above the block
+    assert.equal(codeFileName({ label: 'yaml', code: 'services:\n', named: ['docker-compose.yml'] }), 'docker-compose.yml');
+    assert.equal(codeFileName({ label: 'python', named: ['src/app/main.py'] }), 'main.py', 'the name, not the folders');
+    assert.equal(codeFileName({ label: 'python', named: ['src\\app\\main.py'] }), 'main.py');
+    assert.equal(codeFileName({ label: 'html', named: ['style.css', 'index.html'] }), 'index.html', 'one of its language');
+    assert.equal(codeFileName({ label: 'python', named: ['requirements.txt'] }), 'code.py',
+        'a name of another language is passed over');
+    assert.equal(codeFileName({ label: 'python', named: ['Main.PY'] }), 'Main.PY');
+    assert.equal(codeFileName({ label: 'python', named: ['main.py', 'utils.py'] }), 'main.py', 'the first one named');
+    // a line above that is the name alone
+    assert.equal(codeFileName({ label: 'python', before: 'main.py:' }), 'main.py');
+    assert.equal(codeFileName({ label: 'python', before: ' src/main.py \n' }), 'main.py');
+    assert.equal(codeFileName({ label: 'python', before: 'Save it as main.py and run it' }), 'code.py',
+        'a name among other words is no sure sign');
+    // the code's own first line
+    assert.equal(codeFileName({ label: 'js', code: '// src/utils/format.js\nexport const x = 1;\n' }), 'format.js');
+    assert.equal(codeFileName({ label: 'sh', code: '# file: scripts/deploy.sh\nset -e\n' }), 'deploy.sh');
+    assert.equal(codeFileName({ label: 'html', code: '<!-- index.html -->\n<p>hi</p>\n' }), 'index.html');
+    assert.equal(codeFileName({ label: 'sql', code: '-- schema.sql\ncreate table t (id int);\n' }), 'schema.sql');
+    assert.equal(codeFileName({ label: 'css', code: '/* styles.css */\nbody {}\n' }), 'styles.css');
+    assert.equal(codeFileName({ label: 'python', code: '# app.py\nprint(1)\n', named: ['other.py'] }), 'app.py',
+        'the code\'s own line first');
+    assert.equal(codeFileName({ label: 'sh', code: '#!/usr/bin/env bash\necho hi\n' }), 'code.sh', 'a shebang is no name');
+    assert.equal(codeFileName({ label: 'python', code: '# Install the packages first\n' }), 'code.py');
+    // a block without a language takes the name it is given
+    assert.equal(codeFileName({ label: '', named: ['.env'] }), '.env');
+    assert.equal(codeFileName({ label: '', named: ['nginx.conf'] }), 'nginx.conf');
+    assert.equal(codeFileName({ label: 'dockerfile', named: ['Dockerfile.dev'] }), 'Dockerfile.dev');
+    assert.equal(codeFileName({ label: 'docker', named: ['docker-compose.yml', 'Containerfile'] }), 'Containerfile',
+        'a Dockerfile is not named after the compose file');
+    assert.equal(codeFileName({ label: 'dockerfile' }), 'Dockerfile');
+    assert.equal(codeFileName({ label: 'makefile' }), 'Makefile');
+    // what is no file name
+    assert.equal(codeFileName({ label: 'python', named: ['https://example.com/app.py'] }), 'code.py', 'a web address');
+    assert.equal(codeFileName({ label: '', named: ['v1.2.3', 'me@example.com', 'npm install'] }), 'code.txt');
+    assert.equal(codeFileName({ label: '', named: ['README'], before: 'Output:' }), 'code.txt',
+        'a word alone is no file name, unless it is one like Dockerfile');
+    assert.equal(codeFileName({ label: 'python', named: [`${'a'.repeat(130)}.py`] }), 'code.py', 'too long to be one');
+    // no name given: code and the extension
+    assert.equal(codeFileName({ label: 'python' }), 'code.py');
+    assert.equal(codeFileName({ label: 'bash' }), 'code.sh');
+    assert.equal(codeFileName({ label: 'ps1' }), 'code.ps1');
+    assert.equal(codeFileName({ label: 'tsx' }), 'code.tsx', 'a label that is an extension stays one');
+    assert.equal(codeFileName({ label: 'yml' }), 'code.yml');
+    assert.equal(codeFileName({ label: 'yaml' }), 'code.yaml');
+    assert.equal(codeFileName({ label: '' }), 'code.txt');
+    assert.equal(codeFileName({ label: 'cobol' }), 'code.txt', 'a language without a known extension');
+});
+
+test('Code bar: the file saved holds the code, ends with a line break, and a batch file has Windows line breaks', () => {
+    const { codeFileText } = render;
+    assert.equal(codeFileText('a\nb', 'python'), 'a\nb\n');
+    assert.equal(codeFileText('a\nb\n', 'python'), 'a\nb\n');
+    assert.equal(codeFileText('@echo off\necho hi\n', 'batch'), '@echo off\r\necho hi\r\n');
+    assert.equal(codeFileText('', 'python'), '');
+});
+
+test('Code bar: the language, then Copy and Save, named for a screen reader with the lines and the file name', () => {
+    const { codeBarHtml, copiedCode } = render;
+    const bar = codeBarHtml({ language: 'python', lines: 42, file: 'main.py' });
+    assert.match(bar, /^<div class="code-bar">/);
+    assert.match(bar, /<span class="code-lang" aria-hidden="true">Python<\/span>/);
+    assert.match(bar, /<button type="button" class="code-btn" data-code-copy aria-label="Copy the Python code, 42 lines">Copy<\/button>/);
+    assert.match(bar, /<button type="button" class="code-btn" data-code-save aria-label="Save the Python code as main\.py" title="Save as main\.py">Save<\/button>/);
+    const plain = codeBarHtml({ language: 'text', lines: 1, file: 'code.txt' });
+    assert.match(plain, />Code<\/span>/, 'a block without a language is code');
+    assert.match(plain, /aria-label="Copy the code, 1 line"/);
+    assert.match(plain, /aria-label="Save the code as code\.txt"/);
+    const tex = codeBarHtml({ language: 'text', lines: 3, tex: true });
+    assert.match(tex, />TeX<\/span>/);
+    assert.match(tex, /aria-label="Copy the formula as TeX"/);
+    assert.doesNotMatch(tex, /data-code-save/, 'a formula is copied, not saved');
+    assert.doesNotMatch(codeBarHtml({ language: '"><img src=x>', lines: 2, file: 'a"b.txt' }), /<img|"b\.txt/, 'escaped');
+    assert.equal(copiedCode('python', 42), 'Copied 42 lines of Python');
+    assert.equal(copiedCode('shell', 1), 'Copied 1 line of Shell');
+    assert.equal(copiedCode('text', 3), 'Copied 3 lines of code');
+});
+
+test('Code bar: on every code block (answers, questions, notes, Compare, Read on one page), out of highlights and search marks', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.doesNotMatch(app, /addCopyButtons/, 'the Copy shown only on hover is gone');
+    assert.equal((app.match(/addCodeBars\(/g) ?? []).length, 5, 'drawn where Copy was: four places and the function');
+    assert.match(app, /pre\.prepend\(fragment\(codeBarHtml\(\{[^)]*\}\)\)\.firstElementChild\);/,
+        'the bar heads the block, inside it (fragment() hands back a wrapper)');
+    assert.match(app, /node\.parentElement\?\.closest\('button, \.math, \.code-bar'\)/,
+        'highlights count the words of the answer, never the bar\'s');
+    assert.match(app, /node\.parentElement\.closest\('mark:not\(\.hl\), \.math, \.code-bar'\)/,
+        'a search word is not marked on the bar');
+    assert.match(app, /codeCue\(codeLanguage\(code\.className\.match\(\/language-\(\\S\+\)\/\)\?\.\[1\]\)/,
+        'Listen names the language as the bar does: "Code in Python", not "Code in Py"');
+    assert.match(app, /toast\(copiedCode\(item\.language, item\.lines\)\)/, 'the code library says it the same way');
+    assert.match(app, /navigator\.clipboard\.writeText\(code\.textContent\.replace\(\/\\n\$\/, ''\)\)/,
+        'copied without its last line break: pasted into a terminal, a command would run at once');
+    assert.match(app, /downloadFile\(file, codeFileText\(code\.textContent, language\), 'text\/plain;charset=utf-8'\);/,
+        'Save hands the browser the code as a text file, made here: nothing is sent anywhere');
+    assert.match(app, /holder\.querySelectorAll\('code, strong, b'\)/, 'file names are read from `code` and bold');
+    assert.match(css, /\.md pre > \.code-bar \{[^}]*position: sticky;[^}]*top: var\(--code-bar-top, 0px\)/,
+        'the bar stays in view while its block scrolls by');
+    assert.match(css, /\.md pre > code \{[^}]*overflow-x: auto/, 'long lines scroll inside the code, under the bar');
+    assert.doesNotMatch(css, /\.md pre \{[^}]*overflow-x/, 'the block itself does not scroll, or its bar could not stay');
+    assert.match(css, /\.compare \.md pre > \.code-bar \{ position: static; \}/, 'side by side, the bar of Compare stays on top');
+    assert.match(app, /const bars = fragment\.querySelectorAll\('\.code-bar'\);\s+if \(!formulas\.length && !bars\.length\) return;/,
+        'words selected across a code block are copied without its bar');
+    assert.match(app, /for \(const bar of \[\.\.\.bars, \.\.\.html\.querySelectorAll\('\.code-bar'\)\]\) bar\.remove\(\);/);
+    assert.doesNotMatch(css, /copy-code/);
+    assert.match(css, /\.code-btn:focus-visible \{[^}]*box-shadow: none;[^}]*outline: 2px solid var\(--teal-700\)/,
+        'a ring the keyboard can see: the page-wide one is the colour of the bar');
+    assert.match(css, /\.code-btn\.copied \{[^}]*border-color: var\(--teal-600\);[^}]*font-weight: 600/);
+    assert.doesNotMatch(css, /\.code-btn\.copied \{[^}]*on-fill/,
+        '"Copied" keeps the button\'s own words colour: white on teal is 4.3:1 in the light theme, 2.2:1 in the dark');
 });
 
 console.log(`\n${passed} passed`);
