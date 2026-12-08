@@ -1039,6 +1039,23 @@ mark.hl.hl-target { outline: 3px solid var(--teal-300); outline-offset: 1px; }
 .hl-bar-btn:hover { background: rgba(255, 255, 255, .16); }
 .hl-bar-btn:focus-visible { outline: 2px solid var(--on-fill); outline-offset: -2px; }
 .hl-bar-btn .icon { color: var(--hl-pen); }
+
+/* Listen: the answer read aloud; the sentence being read is marked, the player sits over the popup's buttons */
+::highlight(listen) { background-color: var(--teal-200); color: var(--teal-900); }
+.text-btn[data-listen][aria-pressed="true"] { background: var(--teal-100); color: var(--teal-800); font-weight: 600; }
+.listen-bar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 18px;
+    border-top: 1px solid var(--teal-200); background: var(--teal-50);
+}
+.listen-controls { display: flex; align-items: center; gap: 4px; }
+.listen-bar .icon-btn { width: 30px; height: 30px; color: var(--teal-800); }
+.listen-go[aria-disabled="true"] { opacity: .4; cursor: default; }
+.listen-go[aria-disabled="true"]:hover { background: transparent; }
+.listen-play { min-width: 92px; }
+.listen-seek { flex: 1 1 140px; min-width: 110px; margin: 0; accent-color: var(--teal-600); }
+.listen-status { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.listen-bar select { padding-top: 3px; padding-bottom: 3px; font-size: 13px; max-width: 190px; }
+.listen-stop { font-size: 20px; }
 .hl-pop {
     position: fixed; z-index: 5; display: flex; flex-direction: column; gap: 6px; width: min(360px, 86vw);
     padding: 10px 12px; border: 1px solid var(--teal-200); border-radius: 8px; background: var(--white);

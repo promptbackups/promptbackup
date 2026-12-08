@@ -22,6 +22,10 @@ privately ([SECURITY.md](SECURITY.md)).
   in the sidebar lists them all, newest first, searchable, each one click from its chat; **Save as note** over the list
   gathers every highlight it finds into one note, chat by chat in the order they were asked, each passage word for word
   with its note and a link that opens its chat at that passage; the chat itself never changes),
+  **Listen** (**Listen** by an open answer, or `K`: the answer read aloud with a voice on this PC, never an online one,
+  so the words never leave it; sentence by sentence, the one being read marked; `K` pauses, a sentence back or on, a
+  slider to any place, the speed (0.75× to 2×) and the voice; select words and choose **Listen from here**; code blocks
+  are named, not read out; it carries on where you stopped, even after a restart),
   open/edit/delete, bulk delete, **Select all** the results of a search, not only the page on screen (tick **Select
   page**, then **Select all 3,412 results**; up to 10,000 at a time; untick the ones to keep): **Delete**, **Move** or
   **Export** them in one go (a delete asks first and keeps the starred chats unless you untick that),

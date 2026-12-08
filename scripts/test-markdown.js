@@ -3866,4 +3866,210 @@ test('Starred in your own order: wired up: the sort, the cards, the keys, the re
     assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s+\.card\.moved \{ animation: none; \}/);
 });
 
+test('Listen: an answer is read sentence by sentence; "Dr." and "e.g." end none, and marks alone are not read', () => {
+    const { sentenceSpans } = render;
+    const said = (text, locale = 'en-US', segmenter) => sentenceSpans(text, locale, segmenter)
+        .map(({ start, end }) => text.slice(start, end));
+    assert.deepEqual(said('Hello there. This is Dr. Smith, e.g. a test! Is it? Yes... 3.14 is pi.'),
+        ['Hello there.', 'This is Dr. Smith, e.g. a test!', 'Is it?', 'Yes...', '3.14 is pi.']);
+    assert.deepEqual(sentenceSpans('  One.  Two.  ', 'en-US'), [{ start: 2, end: 6 }, { start: 8, end: 12 }],
+        'the spaces around a sentence are not part of it');
+    assert.deepEqual(said('Mr. and Mrs. Brown met Prof. Lee vs. the rest. Done.'),
+        ['Mr. and Mrs. Brown met Prof. Lee vs. the rest.', 'Done.']);
+    assert.deepEqual(said('Done.\n— …\n'), ['Done.'], 'a line of a dash or dots alone says nothing');
+    assert.deepEqual(said(''), []);
+    assert.deepEqual(said('... ---'), []);
+    assert.deepEqual(said('これはペンです。あれは本です。', 'ja'), ['これはペンです。', 'あれは本です。']);
+    assert.deepEqual(said('No Segmenter here. Still split! Right?', 'en-US', null),
+        ['No Segmenter here.', 'Still split!', 'Right?'], 'a browser without Intl.Segmenter still gets sentences');
+    assert.deepEqual(said('A last one without a stop', 'en-US', null), ['A last one without a stop']);
+});
+
+test('Listen: a stop inside code words (`.DLT`, `app.js`) ends no sentence; the words are read as written', () => {
+    const { runSentences } = render;
+    const said = pieces => runSentences(pieces, 'en-US').map(s => s.text);
+    assert.deepEqual(said([{ text: 'It goes to a topic with ' }, { text: '.DLT', code: true },
+        { text: ' at the end. Then\n  stop.' }]), ['It goes to a topic with .DLT at the end.', 'Then stop.'],
+        'one sentence through the code, and the spaces of the page read as one');
+    assert.deepEqual(said([{ text: 'Run ' }, { text: 'npm test', code: true }, { text: '. Then ' },
+        { text: 'app.js', code: true }, { text: ' loads.' }]), ['Run npm test.', 'Then app.js loads.'],
+        'a stop after the code still ends one');
+    assert.deepEqual(said([{ text: 'Roses are red' }, { text: '\n', hard: true }, { text: 'Violets are blue' }]),
+        ['Roses are red', 'Violets are blue'], 'a line break of its own (<br>) ends one');
+    assert.deepEqual(said([{ text: 'The wait is ' }, { text: ' a formula ', whole: true }, { text: ', so wait.' }]),
+        ['The wait is a formula, so wait.'], 'no space before the comma after a formula');
+    assert.deepEqual(runSentences([{ text: '  Hi there. ' }, { text: 'Bye!' }], 'en-US'),
+        [{ start: 2, end: 11, text: 'Hi there.' }, { start: 12, end: 16, text: 'Bye!' }], 'where each is in the run');
+    assert.deepEqual(said([]), []);
+});
+
+test('Listen: a formula is read as written when it is plain, else as "a formula"; code is named, not read', () => {
+    const { spokenTex, codeCue } = render;
+    assert.equal(spokenTex('x = 5'), 'x = 5');
+    assert.equal(spokenTex('n'), 'n');
+    assert.equal(spokenTex(' O(n) '), 'O(n)');
+    assert.equal(spokenTex('a + b > c'), 'a + b > c');
+    assert.equal(spokenTex('\\frac{a}{b}'), 'a formula');
+    assert.equal(spokenTex('x^2'), 'a formula');
+    assert.equal(spokenTex('E = mc^{2}'), 'a formula');
+    assert.equal(spokenTex('  '), '');
+    assert.equal(spokenTex(undefined), '');
+    assert.equal(codeCue('python', 12), 'Code in Python, 12 lines.');
+    assert.equal(codeCue('sql', 1), 'Code in SQL, 1 line.');
+    assert.equal(codeCue('', 3), 'Code, 3 lines.', 'no language: no "Text"');
+    assert.equal(codeCue('text', 2), 'Code, 2 lines.');
+});
+
+test('Listen: only a voice on this PC reads (an online one would send the words away), in the language around', () => {
+    const { pickVoice, voiceLabel, localVoices, noVoiceText } = render;
+    const v = (name, lang, local = true, isDefault = false) => ({ name, lang, localService: local, default: isDefault,
+        voiceURI: name });
+    const online = v('Google US English', 'en-US', false, true);
+    const david = v('Microsoft David - English (United States)', 'en-US', true, true);
+    const zira = v('Microsoft Zira - English (United States)', 'en-US');
+    const hazel = v('Microsoft Hazel - English (United Kingdom)', 'en-GB');
+    const hedda = v('Microsoft Hedda - German (Germany)', 'de-DE');
+    const aria = v('Microsoft Aria Online (Natural) - English (United States)', 'en-US', false);
+    assert.deepEqual(localVoices([online, david, aria, hedda]), [david, hedda]);
+    assert.equal(pickVoice([online, hazel], '', 'en-US'), hazel, 'never the online voice, default or not');
+    assert.equal(pickVoice([online, david, zira], 'Microsoft Zira - English (United States)', 'en-US'), zira,
+        'the voice chosen before');
+    assert.equal(pickVoice([aria, david], aria.voiceURI, 'en-US'), david, 'an online voice chosen elsewhere: not used');
+    assert.equal(pickVoice([david, hedda], '', 'de-DE'), hedda, 'the language of the browser');
+    assert.equal(pickVoice([david, hazel], '', 'en-GB'), hazel, 'its region first');
+    assert.equal(pickVoice([zira, david], '', 'en-IN'), david, 'same language, no region: the PC\'s own choice');
+    assert.equal(pickVoice([hedda, zira], '', 'fr-FR'), hedda, 'no voice in the language: the first one there is');
+    assert.equal(pickVoice([v('Samantha', 'en_US')], '', 'en-US').name, 'Samantha', 'en_US is en-US');
+    assert.equal(pickVoice([online, aria], '', 'en-US'), null);
+    assert.equal(pickVoice([], '', 'en-US'), null);
+    assert.equal(voiceLabel(david), 'David (en-US)');
+    assert.equal(voiceLabel(v('Samantha', 'en-US')), 'Samantha (en-US)');
+    assert.equal(voiceLabel(v('Microsoft Hedda Desktop - German', 'de-DE')), 'Hedda Desktop (de-DE)');
+    assert.equal(noVoiceText([]),
+        'There is no voice on this PC to read with. On Windows, add one in Settings › Time & language › Speech.');
+    assert.equal(noVoiceText([online, aria]), 'This browser has only online voices, and they would send the words away. '
+        + 'On Windows, add one in Settings › Time & language › Speech.');
+});
+
+test('Listen: how long is left, said plainly, at the speed chosen', () => {
+    const { listenLeft } = render;
+    assert.equal(listenLeft(850), 'about 5 min left');
+    assert.equal(listenLeft(850, 2), 'about 3 min left');
+    assert.equal(listenLeft(100), 'less than a minute left');
+    assert.equal(listenLeft(170 * 90), 'about 1 h 30 min left');
+    assert.equal(listenLeft(170 * 120), 'about 2 h left');
+    assert.equal(listenLeft(0), '');
+});
+
+test('Listen: the player says where it is and what its button does next', () => {
+    const { listenView } = render;
+    assert.deepEqual(listenView({ playing: true, at: 11, total: 140, wordsLeft: 850, rate: 1 }),
+        { play: 'Pause', status: '12 of 140 · about 5 min left', valuetext: 'Sentence 12 of 140', first: false,
+            last: false });
+    assert.equal(listenView({ playing: false, at: 11, total: 140, wordsLeft: 850, rate: 1 }).play, 'Resume');
+    assert.deepEqual(listenView({ playing: false, done: true, at: 139, total: 140, wordsLeft: 0, rate: 1 }),
+        { play: 'Play again', status: 'Finished', valuetext: 'Sentence 140 of 140', first: false, last: true });
+    const one = listenView({ playing: true, at: 0, total: 1, wordsLeft: 4, rate: 1.5 });
+    assert.equal(one.first && one.last, true);
+    assert.equal(one.status, '1 of 1 · less than a minute left');
+});
+
+test('Listen: where you stopped is kept per answer, the newest 50, and dropped once heard to the end', () => {
+    const { keepSpot, spotAt } = render;
+    const spots = keepSpot({}, 7, 12, 140, 1000);
+    assert.deepEqual(spots, { 7: { at: 12, total: 140, t: 1000 } });
+    assert.deepEqual(keepSpot(spots, 7, 0, 140, 2000), {}, 'back at the start: nothing to carry on from');
+    assert.deepEqual(keepSpot(spots, 7, 140, 140, 2000), {}, 'heard to the end');
+    assert.deepEqual(spots, { 7: { at: 12, total: 140, t: 1000 } }, 'the spots given are not changed');
+    let many = {};
+    for (let id = 1; id <= 51; id++) many = keepSpot(many, id, 3, 10, id);
+    assert.equal(Object.keys(many).length, 50);
+    assert.equal(many[1], undefined, 'the oldest goes');
+    assert.equal(spotAt(many, 51, 10), 3);
+    assert.equal(spotAt(spots, 7, 140), 12);
+    assert.equal(spotAt(spots, 8, 140), 0);
+    assert.equal(spotAt(spots, 7, 12), 0, 'the answer is shorter now (edited): from the start');
+    assert.equal(spotAt(null, 7, 140), 0);
+});
+
+test('Listen: the speed, the voice and the spots are kept in the browser, and bad values are ignored', () => {
+    const { storedListen, storeListen, LISTEN_RATES } = render;
+    const storage = new Map();
+    storage.getItem = key => (Map.prototype.has.call(storage, key) ? Map.prototype.get.call(storage, key) : null);
+    storage.setItem = (key, value) => Map.prototype.set.call(storage, key, String(value));
+    assert.deepEqual(storedListen(storage), { rate: 1, voice: '', spots: {} });
+    storeListen({ rate: 1.5, voice: 'Microsoft Zira - English (United States)', spots: { 7: { at: 2, total: 9, t: 1 } } },
+        storage);
+    assert.deepEqual(storedListen(storage),
+        { rate: 1.5, voice: 'Microsoft Zira - English (United States)', spots: { 7: { at: 2, total: 9, t: 1 } } });
+    storage.setItem('pb.listen', '{"rate": 9, "voice": 5, "spots": []}');
+    assert.deepEqual(storedListen(storage), { rate: 1, voice: '', spots: {} });
+    storage.setItem('pb.listen', 'not json');
+    assert.deepEqual(storedListen(storage), { rate: 1, voice: '', spots: {} });
+    assert.deepEqual(storedListen(null), { rate: 1, voice: '', spots: {} }, 'no storage (Node, a locked-down browser)');
+    assert.deepEqual(LISTEN_RATES, [0.75, 1, 1.25, 1.5, 1.75, 2]);
+});
+
+test('Listen: the player: back, play or pause (K), next, where to read from, speed, voice and stop, all named', () => {
+    const { listenBarHtml } = render;
+    const voices = [{ name: 'Microsoft David - English (United States)', lang: 'en-US', voiceURI: 'david' },
+        { name: 'Microsoft Hazel - English (United Kingdom)', lang: 'en-GB', voiceURI: 'hazel <x>' }];
+    const html = listenBarHtml({ playing: true, at: 0, total: 140, wordsLeft: 850, rate: 1.25, voices, voice: 'hazel <x>' });
+    assert.match(html, /<button type="button" class="icon-btn listen-go" data-listen-go="-1"\s+aria-label="Previous sentence"[^>]*\saria-disabled="true">/,
+        'nothing before the first sentence (aria-disabled: a disabled button would drop the keyboard\'s focus)');
+    assert.match(html, /<button type="button" class="btn btn-primary btn-sm listen-play" data-listen-play aria-keyshortcuts="K">[\s\S]*?<span class="listen-play-label">Pause<\/span><\/button>/);
+    assert.match(html, /<button type="button" class="icon-btn listen-go" data-listen-go="1"\s+aria-label="Next sentence"[^>]*\saria-disabled="false">/);
+    assert.match(html, /<input type="range" class="listen-seek" name="listen-seek" min="0" max="139" value="0" step="1"\s+aria-label="Where to read from" aria-valuetext="Sentence 1 of 140">/,
+        'named: Chrome flags a form field with no id or name');
+    assert.match(html, /<span class="listen-status">1 of 140 · about 4 min left<\/span>/);
+    assert.match(html, /<select data-listen-rate name="listen-rate" aria-label="Speed">[\s\S]*<option value="1.25" selected>1.25×<\/option>[\s\S]*<\/select>/);
+    assert.match(html, /<select data-listen-voice name="listen-voice" aria-label="Voice" title="[^"]*this PC[^"]*">/);
+    assert.match(html, /<option value="david">David \(en-US\)<\/option>/);
+    assert.match(html, /<option value="hazel &lt;x&gt;" selected>Hazel \(en-GB\)<\/option>/, 'escaped, and the one chosen');
+    assert.match(html, /<button type="button" class="icon-btn listen-stop" data-listen-stop aria-label="Stop listening"/);
+    const last = listenBarHtml({ playing: false, at: 139, total: 140, wordsLeft: 9, rate: 1, voices, voice: 'david' });
+    assert.match(last, /data-listen-go="1"[^>]*\saria-disabled="true">/, 'nothing after the last sentence');
+    assert.match(last, /<span class="listen-play-label">Resume<\/span>/);
+});
+
+test('Listen: wired up: the button by the answer, K, Listen from here, the player in the popup, stopped with it', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const html = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.match(html, /<div class="modal-body" id="modal-body"><\/div>\s+<section class="listen-bar" id="listen-bar" aria-label="Reading aloud" hidden><\/section>\s+<footer class="modal-foot"/,
+        'the player sits between the chat and its buttons: in view while the chat scrolls');
+    assert.match(app, /<div class="section-label">Response <span><button class="text-btn" data-listen aria-pressed="false"\s+aria-keyshortcuts="K"[^>]*>Listen<\/button>/);
+    assert.match(app, /if \(e\.key\.toLowerCase\(\) === 'k' && !typing && !e\.ctrlKey && !e\.metaKey && !e\.altKey && el\.modal\.open\s+&& hlUi\.chat && !hlUi\.chat\.raw\) \{\s+e\.preventDefault\(\);\s+toggleListening\(hlUi\.chat\);/);
+    assert.match(app, /\{ keys: \['K'\],\s+what: 'Read the answer aloud, from the words you selected or where you stopped; again to pause' \},/);
+    assert.match(app, /\+ \(found\.field === 'response'\s+\? '<button type="button" class="hl-bar-btn" data-listen-here>Listen from here<\/button>' : ''\)/,
+        'Listen from here: over words of the answer');
+    assert.match(app, /if \(e\.target\.closest\('\[data-listen-here\]'\)\) \{(?: \/\/[^\n]*)?\s+return startListening\(chat, \{ from: found, focus: e\.detail === 0 \}\);/,
+        'by the keyboard (Enter: no clicks counted), the bar it was on goes away: the keyboard goes to Pause');
+    assert.match(app, /async function startListening\(chat, \{ from = null, focus = false \} = \{\}\)[\s\S]*?if \(focus\) el\.listenBar\.querySelector\('\[data-listen-play\]'\)\?\.focus\(\);[\s\S]*?speakFrom\(at, true\);\s+\}/);
+    assert.match(app, /function openModal\([^)]*\{[^}]*\}\) \{\s+stopListening\(\);/, 'anything else in the popup stops the reading');
+    assert.match(app, /el\.modal\.addEventListener\('close', \(\) => \{\s+stopListening\(\);/);
+    assert.match(app, /listen\.utter = utter; \/\/ held/, 'Chrome forgets an utterance nobody holds, and its end never comes');
+    assert.match(app, /if \(field === 'response' && listen\.chat === chat\) relisten\(\);/,
+        'the answer drawn again (a highlight added): the reading carries on in the new text');
+    assert.match(app, /const render = raw => \{\s+if \(listen\.chat === chat\) stopListening\(\);/, 'Raw: nothing to read along');
+    assert.match(css, /::highlight\(listen\) \{[^}]*background-color: var\(--teal-200\)/);
+    assert.match(css, /\.listen-bar \{[^}]*border-top/);
+    assert.match(css, /\.text-btn\[data-listen\]\[aria-pressed="true"\] \{[^}]*background: var\(--teal-100\)/,
+        'Listen looks pressed while the player is out, as it says to a screen reader');
+});
+
+test('Listen: only this PC\'s voices are offered; a sentence cut off (Pause, a skip) neither moves on nor errs', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /const voices = localVoices\(all\);\s+if \(!voices\.length\) return toast\(noVoiceText\(all\), 'error'\);/,
+        'the Voice list holds this PC\'s voices only: an online one would send the words away');
+    assert.match(app, /listen\.voice = listen\.voices\.find\(v => v\.voiceURI === e\.target\.value\) \?\? listen\.voice;/,
+        'a voice picked in the list is one of those');
+    assert.match(app, /utter\.onend = \(\) => \{\s+if \(listen\.utter !== utter\) return;/,
+        'the end of a sentence cut off by Pause or a skip does not read the next one');
+    assert.match(app, /utter\.onerror = e => \{\s+if \(listen\.utter !== utter \|\| e\.error === 'interrupted' \|\| e\.error === 'canceled'\) return;/,
+        'a sentence cut off on purpose is no error');
+    assert.match(app, /const followed = listen\.shown \? inView\(listen\.shown\.range\) : true;[\s\S]{0,200}?if \(\(bring \|\| followed\) && !inView\(sentence\.range\)\)/,
+        'the reading scrolls only while it is followed: scrolled away to read something else, it leaves the page be');
+});
+
 console.log(`\n${passed} passed`);

@@ -228,6 +228,17 @@ const ICONS = {
     down: '<svg class="icon order-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">'
         + '<path d="M5.5 9 12 15.5 18.5 9" fill="none" stroke="currentColor" stroke-width="2.4" '
         + 'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    // reading an answer aloud: play, pause, and a sentence back or on
+    play: '<svg class="icon play-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">'
+        + '<path d="M7.5 5v14l11-7z" fill="currentColor"/></svg>',
+    pause: '<svg class="icon pause-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">'
+        + '<path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor"/></svg>',
+    previous: '<svg class="icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">'
+        + '<path d="M6.5 6v12M18 6.5 10 12l8 5.5z" fill="currentColor" stroke="currentColor" stroke-width="2" '
+        + 'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    next: '<svg class="icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">'
+        + '<path d="M17.5 6v12M6 6.5l8 5.5-8 5.5z" fill="currentColor" stroke="currentColor" stroke-width="2" '
+        + 'stroke-linecap="round" stroke-linejoin="round"/></svg>',
     // the dark theme's switch: a crescent moon (filled while the dark theme is on)
     moon: '<svg class="icon moon-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">'
         + '<path d="M20 14.5A8 8 0 1 1 9.5 4a7.5 7.5 0 0 0 10.5 10.5Z" fill="none" stroke="currentColor" '
@@ -887,7 +898,7 @@ const el = typeof document === 'undefined' ? {} : {
     pager: $('#pager'),
     modal: $('#modal'), modalBox: $('#modal'), modalTitle: $('#modal-title'), modalBody: $('#modal-body'),
     modalFoot: $('#modal-foot'), modalClose: $('#modal-close'), modalBack: $('#modal-back'),
-    modalFull: $('#modal-full'), toasts: $('#toasts'),
+    modalFull: $('#modal-full'), toasts: $('#toasts'), listenBar: $('#listen-bar'),
     datalist: $('#workspace-names'),
     banner: $('#db-banner'),
     sideFooter: $('#side-footer'),
@@ -3569,7 +3580,10 @@ function unionRect(nodes) {
     return { top, bottom, left, right, width: right - left, height: bottom - top };
 }
 
-/** Offers "Highlight", "Add note" and "Ask about this" over text selected in the open chat. */
+/**
+ * Offers "Highlight", "Add note" and "Ask about this" over text selected in the open chat, and over words of the
+ * answer "Listen from here".
+ */
 function offerHighlight(chat) {
     closeHighlightBar();
     const found = hlUi.pop?.node.isConnected ? null : selectedPassage(chat);
@@ -3581,10 +3595,15 @@ function offerHighlight(chat) {
     bar.innerHTML = `<button type="button" class="hl-bar-btn" data-hl-add="mark" aria-keyshortcuts="H">${
         ICONS.highlight}<span>Highlight</span></button>`
         + '<button type="button" class="hl-bar-btn" data-hl-add="note">Add note</button>'
-        + '<button type="button" class="hl-bar-btn" data-ask aria-keyshortcuts="A">Ask about this</button>';
+        + '<button type="button" class="hl-bar-btn" data-ask aria-keyshortcuts="A">Ask about this</button>'
+        + (found.field === 'response'
+            ? '<button type="button" class="hl-bar-btn" data-listen-here>Listen from here</button>' : '');
     bar.addEventListener('mousedown', e => e.preventDefault()); // keeps the selection
     bar.addEventListener('click', e => {
         if (e.target.closest('[data-ask]')) return askAbout(chat, found);
+        if (e.target.closest('[data-listen-here]')) { // by the keyboard (no clicks counted): to the player
+            return startListening(chat, { from: found, focus: e.detail === 0 });
+        }
         const choice = e.target.closest('[data-hl-add]')?.dataset.hlAdd;
         if (choice) addHighlight(chat, found, { note: choice === 'note' });
     });
@@ -3755,6 +3774,545 @@ function revealPassage(chat, { field, anchor }) {
     const start = range.startContainer;
     (start.nodeType === Node.ELEMENT_NODE ? start : start.parentElement).scrollIntoView({ block: 'center' });
     requestAnimationFrame(() => requestAnimationFrame(() => offerHighlight(chat)));
+}
+
+/** The speeds an answer can be read aloud at. */
+const LISTEN_RATES = [0.75, 1, 1.25, 1.5, 1.75, 2];
+/** About how many words a voice says in a minute at speed 1: what the time left is counted with. */
+const LISTEN_WPM = 170;
+const LISTEN_KEY = 'pb.listen';
+const LISTEN_TITLE = 'Read the answer aloud with a voice on this PC: the words never leave it (K)';
+const LISTEN_VOICE_TITLE = 'The voices on this PC. Online voices are left out: they would send the words away.';
+/** A sentence never ends at a title or at "e.g.": "Dr. Smith" is read as one. */
+const NOT_AN_END = /(?:^|[\s(])(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|e\.g|i\.e|cf)\.$/i;
+/** The parts of an answer read as one run of sentences; a table row is one, its cells read with commas between. */
+const READ_BLOCKS = 'p, li, h1, h2, h3, h4, h5, h6, tr, dt, dd, blockquote, figcaption, summary, caption';
+
+/**
+ * The sentences of text, as {start, end} without the spaces around them, to read aloud one at a time. A piece with
+ * no letter or digit (a dash, dots) is no sentence. Without Intl.Segmenter, a stop, ! or ? ends one.
+ */
+function sentenceSpans(text, locale = LOCALE, segmenter = globalThis.Intl?.Segmenter) {
+    const source = String(text ?? '');
+    const pieces = segmenter
+        ? [...new segmenter(locale, { granularity: 'sentence' }).segment(source)]
+            .map(s => ({ start: s.index, end: s.index + s.segment.length }))
+        : [...source.matchAll(/[^.!?。！？]*(?:[.!?。！？]+|$)/gu)].filter(m => m[0])
+            .map(m => ({ start: m.index, end: m.index + m[0].length }));
+    const spans = [];
+    for (const piece of pieces) {
+        const words = source.slice(piece.start, piece.end);
+        const lead = words.search(/\S/);
+        if (lead < 0) continue;
+        const span = { start: piece.start + lead, end: piece.start + words.trimEnd().length };
+        const last = spans.at(-1);
+        if (last && NOT_AN_END.test(source.slice(last.start, last.end))) last.end = span.end;
+        else spans.push(span);
+    }
+    return spans.filter(s => /[\p{L}\p{N}]/u.test(source.slice(s.start, s.end)));
+}
+
+/**
+ * The sentences of a run of pieces of text ({text, code, hard}), each {start, end, text} with the page's spaces read
+ * as one: a stop inside code words (`.DLT`, `app.js`) ends none, nor does a line break of the text (the page shows a
+ * space there); a break of its own ({@code hard}: a <br>) does.
+ */
+function runSentences(pieces, locale = LOCALE) {
+    const text = pieces.map(p => p.text).join('');
+    const cut = pieces.map(p => (p.hard ? p.text
+        : (p.code ? p.text.replace(/[.!?。！？]/g, '_') : p.text).replace(/\s/g, ' '))).join('');
+    return sentenceSpans(cut, locale)
+        .map(({ start, end }) => ({ start, end,
+            text: text.slice(start, end).replace(/\s+/g, ' ').replace(/ ([,.;:!?])(?=\s|$)/g, '$1').trim() }));
+}
+
+/** A formula as it is read aloud: a plain one (x = 5, n, O(n)) as written, any other as "a formula". */
+function spokenTex(tex) {
+    const plain = String(tex ?? '').trim();
+    if (!plain) return '';
+    return /^[\p{L}\p{N}\s+\-=<>(),./*'!|:]+$/u.test(plain) ? plain : 'a formula';
+}
+
+/** What is said for a code block, instead of reading it out: "Code in Python, 12 lines." */
+function codeCue(language, lines) {
+    const named = language && language !== 'text' ? ` in ${languageName(language)}` : '';
+    return `Code${named}, ${plural(lines, 'line')}.`;
+}
+
+/** The voices on this PC: an online voice would send the words it reads away, so it is never used. */
+function localVoices(voices) {
+    return voices.filter(v => v.localService);
+}
+
+/**
+ * The voice to read with, from this PC's only: the one chosen before; else one in the browser's language (its region
+ * first), the PC's own choice among them first; else the PC's own choice; else any; null when this PC has none.
+ */
+function pickVoice(voices, saved = '', lang = LOCALE) {
+    const local = localVoices(voices);
+    const norm = l => String(l ?? '').replace('_', '-').toLowerCase();
+    const want = norm(lang);
+    const best = list => list.find(v => v.default) ?? list[0];
+    return local.find(v => saved && v.voiceURI === saved)
+        ?? best(local.filter(v => norm(v.lang) === want))
+        ?? best(local.filter(v => norm(v.lang).split('-')[0] === want.split('-')[0]))
+        ?? best(local) ?? null;
+}
+
+/** A voice as the Voice list shows it: "David (en-US)" for "Microsoft David - English (United States)". */
+function voiceLabel(voice) {
+    const name = String(voice?.name ?? '').replace(/^Microsoft\s+/, '').split(' - ')[0].trim();
+    return `${name || 'Voice'} (${String(voice?.lang ?? '').replace('_', '-')})`;
+}
+
+/** Why nothing can be read aloud here (no voice at all, or online ones only), and what to do. */
+function noVoiceText(voices) {
+    const why = voices.length ? 'This browser has only online voices, and they would send the words away.'
+        : 'There is no voice on this PC to read with.';
+    return `${why} On Windows, add one in Settings › Time & language › Speech.`;
+}
+
+/** How long the rest takes to hear at this speed: "about 5 min left", "less than a minute left"; '' if nothing is. */
+function listenLeft(words, rate = 1) {
+    if (!(words > 0)) return '';
+    const exact = words / (LISTEN_WPM * rate);
+    if (exact < 1) return 'less than a minute left';
+    const minutes = Math.round(exact);
+    if (minutes < 60) return `about ${minutes} min left`;
+    const rest = minutes % 60;
+    return `about ${Math.floor(minutes / 60)} h${rest ? ` ${rest} min` : ''} left`;
+}
+
+/** What the player shows: its main button's word, where it is ("12 of 140 · about 5 min left") and its two ends. */
+function listenView({ playing = false, done = false, at = 0, total = 0, wordsLeft = 0, rate = 1 }) {
+    const place = `${at + 1} of ${total}`;
+    const left = listenLeft(wordsLeft, rate);
+    return {
+        play: done ? 'Play again' : playing ? 'Pause' : 'Resume',
+        status: done ? 'Finished' : left ? `${place} · ${left}` : place,
+        valuetext: `Sentence ${place}`,
+        first: at <= 0,
+        last: at >= total - 1,
+    };
+}
+
+/**
+ * Where listening to each answer stopped, {id: {at, total, t}}, with this answer's place now: back at the start or
+ * heard to the end leaves nothing to carry on from. Only the newest {@code cap} are kept; the spots given stay as they
+ * are.
+ */
+function keepSpot(spots, id, at, total, now = Date.now(), cap = 50) {
+    const kept = { ...(spots ?? {}) };
+    delete kept[id];
+    if (at > 0 && at < total) kept[id] = { at, total, t: now };
+    Object.keys(kept).sort((a, b) => kept[b].t - kept[a].t).slice(cap).forEach(key => delete kept[key]);
+    return kept;
+}
+
+/** The sentence to carry on from in an answer of {@code total} sentences: 0 when there is none, or it is shorter. */
+function spotAt(spots, id, total) {
+    const spot = spots?.[id];
+    return spot && spot.at > 0 && spot.at < total ? spot.at : 0;
+}
+
+/** The speed, the voice and the places kept in this browser; anything odd there reads as not set. */
+function storedListen(storage = globalThis.localStorage) {
+    const plain = { rate: 1, voice: '', spots: {} };
+    try {
+        const saved = JSON.parse(storage?.getItem(LISTEN_KEY) ?? 'null');
+        if (!saved || typeof saved !== 'object') return plain;
+        return {
+            rate: LISTEN_RATES.includes(saved.rate) ? saved.rate : 1,
+            voice: typeof saved.voice === 'string' ? saved.voice : '',
+            spots: saved.spots && typeof saved.spots === 'object' && !Array.isArray(saved.spots) ? saved.spots : {},
+        };
+    } catch {
+        return plain; // storage switched off, or not JSON
+    }
+}
+
+function storeListen(prefs, storage = globalThis.localStorage) {
+    try {
+        storage?.setItem(LISTEN_KEY, JSON.stringify(prefs));
+    } catch {
+        // storage switched off: the speed and the place hold for this visit only
+    }
+}
+
+/**
+ * The player under the open chat: a sentence back, play or pause (K), a sentence on, where to read from, where it is,
+ * the speed, the voice (this PC's only) and Stop. The ends are aria-disabled: a disabled button drops the focus.
+ */
+function listenBarHtml({ playing = true, done = false, at = 0, total = 0, wordsLeft = 0, rate = 1, voices = [],
+    voice = '' }) {
+    const view = listenView({ playing, done, at, total, wordsLeft, rate });
+    const go = (delta, label, end) => `<button type="button" class="icon-btn listen-go" data-listen-go="${delta}"
+        aria-label="${label}" title="${label}" aria-disabled="${end}">${
+        delta < 0 ? ICONS.previous : ICONS.next}</button>`;
+    return `<div class="listen-controls">${go(-1, 'Previous sentence', view.first)}
+        <button type="button" class="btn btn-primary btn-sm listen-play" data-listen-play aria-keyshortcuts="K">
+            <span class="listen-play-icon">${playing && !done ? ICONS.pause : ICONS.play}</span>
+            <span class="listen-play-label">${view.play}</span></button>
+        ${go(1, 'Next sentence', view.last)}</div>
+        <input type="range" class="listen-seek" name="listen-seek" min="0" max="${Math.max(0, total - 1)}" value="${at}" step="1"
+            aria-label="Where to read from" aria-valuetext="${view.valuetext}">
+        <span class="listen-status">${escapeHtml(view.status)}</span>
+        <select data-listen-rate name="listen-rate" aria-label="Speed">${LISTEN_RATES.map(r => `<option value="${r}"${
+            r === rate ? ' selected' : ''}>${r}×</option>`).join('')}</select>
+        <select data-listen-voice name="listen-voice" aria-label="Voice" title="${LISTEN_VOICE_TITLE}">${voices.map(v => `<option value="${
+            escapeHtml(v.voiceURI)}"${v.voiceURI === voice ? ' selected' : ''}>${escapeHtml(voiceLabel(v))}</option>`)
+            .join('')}</select>
+        <button type="button" class="icon-btn listen-stop" data-listen-stop aria-label="Stop listening"
+            title="Stop listening">×</button>`;
+}
+
+/** The DOM range of [start, end) of a run's text; a piece read for something else (a formula) is taken whole. */
+function piecesRange(pieces, start, end) {
+    const range = document.createRange();
+    let started = false;
+    let last = null;
+    for (const piece of pieces) {
+        if (!piece.node) continue; // the comma between two cells: not on the page
+        const stop = piece.start + piece.text.length;
+        if (!started && start < stop) {
+            if (piece.whole) range.setStartBefore(piece.node);
+            else range.setStart(piece.node, Math.max(0, start - piece.start));
+            started = true;
+        }
+        if (started && end <= stop) {
+            if (piece.whole) range.setEndAfter(piece.node);
+            else range.setEnd(piece.node, Math.min(piece.text.length, Math.max(0, end - piece.start)));
+            return range;
+        }
+        last = piece;
+    }
+    if (!started) return null;
+    if (last.whole) range.setEndAfter(last.node);
+    else range.setEnd(last.node, last.text.length);
+    return range;
+}
+
+/**
+ * What is read aloud of a shown answer, in order: its sentences, each {text, range, words}, the range marked while
+ * it is read. A code block is named, not read out (codeCue); a formula is read when it is plain (spokenTex); the
+ * cells of a table row are read as one run, with commas between them.
+ */
+function listenPlan(box, locale = LOCALE) {
+    const plan = [];
+    let run = null;
+    const say = (text, range) => {
+        const spoken = text.replace(/\s+/g, ' ').trim();
+        if (spoken && range) plan.push({ text: spoken, range, words: spoken.split(' ').length });
+    };
+    const close = () => {
+        if (!run) return;
+        for (const { start, end, text } of runSentences(run.pieces, locale)) {
+            say(text, piecesRange(run.pieces, start, end));
+        }
+        run = null;
+    };
+    const whole = (node, text) => {
+        close();
+        const range = document.createRange();
+        range.selectNode(node);
+        say(text, range);
+    };
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+        acceptNode: node => (node.nodeType === Node.ELEMENT_NODE
+            ? (node.matches('pre, .math, br') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP)
+            : node.parentElement?.closest('pre, .math, button') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    });
+    while (walker.nextNode()) {
+        const node = walker.currentNode;
+        const isElement = node.nodeType === Node.ELEMENT_NODE;
+        if (isElement && node.matches('pre')) {
+            const code = node.querySelector('code') ?? node;
+            const lines = code.textContent.replace(/\n$/, '').split('\n').length;
+            whole(node, node.classList.contains('tex') ? spokenTex(code.textContent)
+                : codeCue(code.className.match(/language-(\S+)/)?.[1] ?? '', lines));
+            continue;
+        }
+        if (isElement && node.classList.contains('math-block')) {
+            whole(node, spokenTex(node.dataset.tex));
+            continue;
+        }
+        if (isElement && node.matches('br')) { // a line of its own: the sentence ends there
+            if (run) {
+                run.pieces.push({ node: null, start: run.text.length, text: '\n', hard: true });
+                run.text += '\n';
+            }
+            continue;
+        }
+        const element = isElement ? node : node.parentElement;
+        const block = element.closest(READ_BLOCKS);
+        const owner = block && box.contains(block) ? block : box;
+        if (run?.owner !== owner) {
+            close();
+            run = { owner, pieces: [], text: '', cell: null };
+        }
+        const cell = element.closest('td, th');
+        if (cell && run.cell && cell !== run.cell && run.text.trim()) {
+            run.pieces.push({ node: null, start: run.text.length, text: ', ' });
+            run.text += ', ';
+        }
+        run.cell = cell;
+        const text = isElement ? ` ${spokenTex(node.dataset.tex)} ` : node.nodeValue;
+        run.pieces.push({ node, start: run.text.length, text, whole: isElement,
+            code: !isElement && Boolean(element.closest('code')) });
+        run.text += text;
+    }
+    close();
+    return plan;
+}
+
+/** Words from each sentence to the end: the time left is counted from them. */
+function wordsLeftOf(plan) {
+    const left = new Array(plan.length + 1).fill(0);
+    for (let i = plan.length - 1; i >= 0; i--) left[i] = left[i + 1] + plan[i].words;
+    return left;
+}
+
+/** The sentence holding the point (node, offset): the first one that does not end before it. */
+function planIndexAt(plan, node, offset) {
+    const at = plan.findIndex(s => s.range.comparePoint(node, offset) <= 0);
+    return at < 0 ? 0 : at;
+}
+
+/** Where words selected in the answer start, as a point on the page, from their anchor; null when not found. */
+function passageStart(chat, { field, anchor }) {
+    const box = chat.boxes[field];
+    const at = findHighlight(shownText(box), anchor);
+    const range = at && shownRange(box, at.start, at.end);
+    return range ? { node: range.startContainer, offset: range.startOffset } : null;
+}
+
+/** The answer being read aloud: its chat, its sentences, the one at, how (voice, speed) and the utterance speaking. */
+const listen = { chat: null, plan: [], left: [], at: 0, playing: false, done: false, utter: null, voices: [],
+    voice: null, rate: 1, shown: null };
+
+/** The browser's voices; Chrome lists them a moment after the page loads (voiceschanged): a second at most. */
+function voicesReady(synth) {
+    const now = synth.getVoices();
+    if (now.length) return Promise.resolve(now);
+    return new Promise(resolve => {
+        const done = () => {
+            clearTimeout(timer);
+            synth.removeEventListener('voiceschanged', done);
+            resolve(synth.getVoices());
+        };
+        const timer = setTimeout(done, 1000);
+        synth.addEventListener('voiceschanged', done);
+    });
+}
+
+/**
+ * Reads the open chat's answer aloud: from the words selected in it ({@code from}), else where listening to it
+ * stopped last time, else from the top. Already reading it: from those words. {@code focus}: the keyboard goes to
+ * Pause (it was on the bar over the words, gone now).
+ */
+async function startListening(chat, { from = null, focus = false } = {}) {
+    closeHighlightBar();
+    const synth = globalThis.speechSynthesis;
+    const box = chat?.boxes.response;
+    if (!synth || !box?.isConnected || chat.raw || !chat.entry.response) return;
+    const start = from ? passageStart(chat, from) : null;
+    if (from) window.getSelection()?.removeAllRanges(); // the sentence being read is marked instead
+    if (listen.chat === chat) {
+        if (start) speakFrom(planIndexAt(listen.plan, start.node, start.offset), true);
+        if (focus) el.listenBar.querySelector('[data-listen-play]')?.focus();
+        return;
+    }
+    const all = await voicesReady(synth);
+    const voices = localVoices(all);
+    if (!voices.length) return toast(noVoiceText(all), 'error');
+    if (!box.isConnected || chat.raw) return; // closed, or shown Raw, meanwhile
+    const plan = listenPlan(box);
+    if (!plan.length) return toast('There are no words to read in this answer', 'error');
+    stopListening();
+    const prefs = storedListen();
+    const at = start?.node.isConnected ? planIndexAt(plan, start.node, start.offset)
+        : spotAt(prefs.spots, chat.entry.id, plan.length);
+    Object.assign(listen, { chat, plan, left: wordsLeftOf(plan), at, voices, rate: prefs.rate, done: false,
+        shown: null, voice: pickVoice(voices, prefs.voice) });
+    el.listenBar.innerHTML = listenBarHtml({ at, total: plan.length, wordsLeft: listen.left[at], rate: listen.rate,
+        voices, voice: listen.voice.voiceURI });
+    el.listenBar.hidden = false;
+    box.closest('.modal-body')?.querySelector('[data-listen]')?.setAttribute('aria-pressed', 'true');
+    if (!start && at > 0) toast(`Carrying on where you stopped: sentence ${at + 1} of ${plan.length}`);
+    if (focus) el.listenBar.querySelector('[data-listen-play]')?.focus();
+    speakFrom(at, true);
+}
+
+/** K: the answer read aloud, from the words selected in it, else where it stopped; paused, and on again. */
+function toggleListening(chat) {
+    if (listen.chat === chat) return playOrPause();
+    const found = selectedPassage(chat);
+    return startListening(chat, { from: found?.field === 'response' ? found : null });
+}
+
+/** Reads from sentence i on; {@code bring} scrolls it into view (else the reading is followed while it shows). */
+function speakFrom(i, bring = false) {
+    const synth = globalThis.speechSynthesis;
+    listen.utter = null; // the sentence cut off ends now: that end must not move the reading on
+    synth.cancel();
+    listen.at = Math.max(0, Math.min(i, listen.plan.length - 1));
+    listen.playing = true;
+    listen.done = false;
+    keepListenSpot();
+    const utter = new SpeechSynthesisUtterance(listen.plan[listen.at].text);
+    utter.voice = listen.voice;
+    utter.lang = listen.voice.lang;
+    utter.rate = listen.rate;
+    utter.onend = () => {
+        if (listen.utter !== utter) return;
+        if (listen.at + 1 < listen.plan.length) speakFrom(listen.at + 1);
+        else finishListening();
+    };
+    utter.onerror = e => {
+        if (listen.utter !== utter || e.error === 'interrupted' || e.error === 'canceled') return;
+        pauseListening();
+        toast(`Reading aloud stopped (${e.error}). Press K to try again.`, 'error');
+    };
+    listen.utter = utter; // held: Chrome forgets an utterance nobody holds, and its end never comes
+    markListening(bring);
+    synth.speak(utter);
+}
+
+/** The player's main button and K: pause, carry on, or once finished play it again from the top. */
+function playOrPause() {
+    if (listen.playing) pauseListening();
+    else speakFrom(listen.done ? 0 : listen.at, true);
+}
+
+function pauseListening() {
+    listen.playing = false;
+    listen.utter = null;
+    globalThis.speechSynthesis?.cancel();
+    keepListenSpot();
+    syncListenBar();
+}
+
+function finishListening() {
+    listen.playing = false;
+    listen.done = true;
+    listen.utter = null;
+    keepListenSpot();
+    globalThis.CSS?.highlights?.delete('listen');
+    listen.shown = null;
+    syncListenBar();
+}
+
+/** To sentence i: read from there while reading, else marked there to carry on from. */
+function listenGo(i) {
+    const at = Math.max(0, Math.min(i, listen.plan.length - 1));
+    if (listen.playing) return speakFrom(at, true);
+    listen.at = at;
+    listen.done = false;
+    keepListenSpot();
+    markListening(true);
+}
+
+/** Stops reading aloud and puts the player away; where it was is kept for next time. */
+function stopListening() {
+    if (!listen.chat) return;
+    keepListenSpot();
+    listen.utter = null;
+    listen.playing = false;
+    globalThis.speechSynthesis?.cancel();
+    globalThis.CSS?.highlights?.delete('listen');
+    listen.chat.boxes.response.closest('.modal-body')?.querySelector('[data-listen]')
+        ?.setAttribute('aria-pressed', 'false');
+    el.listenBar.hidden = true;
+    el.listenBar.replaceChildren();
+    Object.assign(listen, { chat: null, plan: [], left: [], shown: null, done: false });
+}
+
+function keepListenSpot() {
+    if (!listen.chat) return;
+    const prefs = storedListen();
+    prefs.spots = keepSpot(prefs.spots, listen.chat.entry.id, listen.done ? listen.plan.length : listen.at,
+        listen.plan.length);
+    storeListen(prefs);
+}
+
+/** Whether a range shows in the open chat: inside the answer's own scrolling box and the popup's. */
+function inView(range) {
+    const rect = range.getBoundingClientRect();
+    if (!rect.width && !rect.height) return false;
+    return [listen.chat?.boxes.response, el.modalBody].every(box => {
+        if (!box) return true;
+        const area = box.getBoundingClientRect();
+        return rect.bottom > area.top && rect.top < area.bottom;
+    });
+}
+
+/** Marks the sentence being read; brings it into view when asked, or while the one before showed (followed). */
+function markListening(bring = false) {
+    const sentence = listen.plan[listen.at];
+    const followed = listen.shown ? inView(listen.shown.range) : true;
+    if (globalThis.CSS?.highlights && globalThis.Highlight) CSS.highlights.set('listen', new Highlight(sentence.range));
+    if ((bring || followed) && !inView(sentence.range)) {
+        const { startContainer: node, startOffset: offset } = sentence.range;
+        const target = node.nodeType === Node.TEXT_NODE ? node.parentElement : node.childNodes[offset] ?? node;
+        const still = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        target.scrollIntoView({ block: 'center', behavior: still ? 'auto' : 'smooth' });
+    }
+    listen.shown = sentence;
+    syncListenBar();
+}
+
+function syncListenBar() {
+    const bar = el.listenBar;
+    if (bar.hidden || !listen.chat) return;
+    const view = listenView({ playing: listen.playing, done: listen.done, at: listen.at, total: listen.plan.length,
+        wordsLeft: listen.left[listen.at] ?? 0, rate: listen.rate });
+    bar.querySelector('.listen-play-icon').innerHTML = listen.playing ? ICONS.pause : ICONS.play;
+    bar.querySelector('.listen-play-label').textContent = view.play;
+    bar.querySelector('.listen-status').textContent = view.status;
+    const seek = bar.querySelector('.listen-seek');
+    seek.max = String(Math.max(0, listen.plan.length - 1));
+    seek.value = String(listen.at);
+    seek.setAttribute('aria-valuetext', view.valuetext);
+    bar.querySelector('[data-listen-go="-1"]').setAttribute('aria-disabled', String(view.first));
+    bar.querySelector('[data-listen-go="1"]').setAttribute('aria-disabled', String(view.last));
+}
+
+/** The answer was drawn again (a highlight added or taken off): the reading goes on over the new text. */
+function relisten() {
+    const box = listen.chat?.boxes.response;
+    const plan = box?.isConnected ? listenPlan(box) : [];
+    if (!plan.length) return stopListening();
+    const at = Math.min(listen.at, plan.length - 1);
+    Object.assign(listen, { plan, left: wordsLeftOf(plan), at, shown: plan[at] });
+    if (listen.done) return syncListenBar();
+    markListening(false);
+}
+
+/** The player's buttons, its slider and its two lists. */
+function wireListenBar() {
+    el.listenBar.addEventListener('click', e => {
+        if (e.target.closest('[data-listen-play]')) return playOrPause();
+        const go = e.target.closest('[data-listen-go]');
+        if (go && go.getAttribute('aria-disabled') !== 'true') return listenGo(listen.at + Number(go.dataset.listenGo));
+        if (e.target.closest('[data-listen-stop]')) {
+            const opener = listen.chat?.boxes.response.closest('.modal-body')?.querySelector('[data-listen]');
+            stopListening();
+            opener?.focus(); // the keyboard goes back to Listen
+        }
+    });
+    el.listenBar.addEventListener('change', e => {
+        const prefs = storedListen();
+        if (e.target.matches('.listen-seek')) return listenGo(Number(e.target.value));
+        if (e.target.matches('[data-listen-rate]')) {
+            listen.rate = Number(e.target.value);
+            storeListen({ ...prefs, rate: listen.rate });
+        } else if (e.target.matches('[data-listen-voice]')) {
+            listen.voice = listen.voices.find(v => v.voiceURI === e.target.value) ?? listen.voice;
+            storeListen({ ...prefs, voice: listen.voice.voiceURI });
+        }
+        if (listen.playing) speakFrom(listen.at); // heard at once in the new speed or voice
+        else syncListenBar();
+    });
 }
 
 function renderHighlights() {
@@ -5686,6 +6244,7 @@ function cardButtonSelector(cardData, act) {
 
 function openModal({ title, body, foot = [], narrow = false, form = false, reader = false, place = null, step = false,
     travel = false }) {
+    stopListening();
     el.modalTitle.textContent = title;
     el.modalBody.replaceChildren(...(Array.isArray(body) ? body : [body]));
     el.modalFoot.replaceChildren(...foot);
@@ -5831,7 +6390,10 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
             <button class="text-btn" data-copy="prompt">Copy</button>
             <button class="text-btn" data-template title="Keep this prompt to reuse, with {{fields}} for the parts that change">Save as template</button></span></div>
         <div class="prompt-full md"></div>
-        <div class="section-label">Response <span><button class="text-btn" data-copy="response">Copy</button></span></div>
+        <div class="section-label">Response <span><button class="text-btn" data-listen aria-pressed="false"
+            aria-keyshortcuts="K" title="${LISTEN_TITLE}"${globalThis.speechSynthesis && entry.response ? '' : ' hidden'
+            }>Listen</button>
+            <button class="text-btn" data-copy="response">Copy</button></span></div>
         <div class="response-full md"></div>
         <section class="related" aria-label="Related answers" hidden>
             <div class="section-label">Related answers</div>
@@ -5862,8 +6424,10 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
         const words = findTermsPattern(chat.find?.result.terms); // found in the conversation, else the list's search
         highlight(box, words ?? highlightPattern(state.q, state.mode), words ? 'find-hit' : '');
         box.scrollTop = top;
+        if (field === 'response' && listen.chat === chat) relisten();
     };
     const render = raw => {
+        if (listen.chat === chat) stopListening();
         chat.raw = raw;
         closeHighlightBar();
         closeHighlightNote();
@@ -5894,7 +6458,11 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
         const raw = e.target.textContent === 'Raw';
         e.target.textContent = raw ? 'Formatted' : 'Raw';
         render(raw);
+        body.querySelector('[data-listen]').hidden = raw || !globalThis.speechSynthesis || !entry.response;
     });
+    // Listen: pressed while the player is out; pressed again, the player goes away
+    body.querySelector('[data-listen]').addEventListener('click', () => (listen.chat === chat ? stopListening()
+        : toggleListening(chat)));
     body.querySelector('[data-template]').addEventListener('click', () => openTemplateForm(null,
         { body: entry.prompt, back: () => openPrompt(entry.id) }));
     body.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', () => {
@@ -8532,6 +9100,7 @@ function bind() {
         openPrompt(place.id, { highlightId: place.hl, focusTitle: true });
     });
     el.modalFull.addEventListener('click', toggleFullScreen);
+    wireListenBar();
     // a double-click on the title bar does the same, as on a desktop window
     el.modal.querySelector('.modal-head').addEventListener('dblclick', e => {
         if (!e.target.closest('button')) toggleFullScreen();
@@ -8556,6 +9125,7 @@ function bind() {
         }
     });
     el.modal.addEventListener('close', () => {
+        stopListening();
         modal.snapshot = null;
         if (!el.modal.open) { // closed with Escape: the history goes back to the list, as with Close
             modal.place = null;
@@ -8749,6 +9319,12 @@ function bind() {
                 e.preventDefault();
                 askAbout(hlUi.chat, found);
             }
+        }
+        // K: the open answer read aloud, from the words selected in it or where it stopped; again to pause
+        if (e.key.toLowerCase() === 'k' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && el.modal.open
+            && hlUi.chat && !hlUi.chat.raw) {
+            e.preventDefault();
+            toggleListening(hlUi.chat);
         }
         // F: the popup full screen and back (not while a confirmation is on top of it)
         if (e.key.toLowerCase() === 'f' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && el.modal.open
@@ -9011,6 +9587,8 @@ const SHORTCUTS = [
         { keys: ['C'], what: 'Compare the answer with the other answers to its question' },
         { keys: ['H'], what: 'Highlight the words you selected' },
         { keys: ['A'], what: 'Ask about the words you selected, in a new chat in any AI tool' },
+        { keys: ['K'],
+            what: 'Read the answer aloud, from the words you selected or where you stopped; again to pause' },
         { keys: ['F'], what: 'Full screen, and back' },
         { keys: ['ArrowLeft', 'ArrowRight'], what: 'The question before or after it in its conversation' },
         { keys: ['/'], what: 'Find in this conversation: every question and answer of it' },
@@ -10306,4 +10884,6 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     trailClosed, trailPush, trailReplace, trailHeard, trailStay, trailMoved, trailGuard,
     nextThemeChoice, themeFor, THEME_KEY,
     cardFocusSelector, orderButtonsHtml, starMovedText, starOrderShown, starPage,
-    handoffChosen, handoffListHtml, handoffState };
+    handoffChosen, handoffListHtml, handoffState,
+    codeCue, keepSpot, listenBarHtml, listenLeft, listenView, LISTEN_RATES, localVoices, noVoiceText, pickVoice,
+    runSentences, sentenceSpans, spokenTex, spotAt, storedListen, storeListen, voiceLabel };
