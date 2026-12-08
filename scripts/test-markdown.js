@@ -1053,6 +1053,139 @@ test('Markdown export: notes keep their title, notebook, text and source prompt;
     assert.ok(two.text.includes('\n### Source prompt\n\nWhere did it come from?\n'), two.text);
 });
 
+// ---------------------------------------------------------------- web page export (one .html file, pictures inside)
+const PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]); // base64 iVBORw0KGgo=
+const pageChat = (over = {}) => ({ kind: 'prompt', id: 7, workspace: 'work', model: 'claude-opus-5-5', source: 'claude-code',
+    tags: ['kafka'], createdAt: localAt(2026, 12, 4, 10, 0), prompt: 'Why <did> the refund fail?\nTwice.',
+    response: 'Because of **retries**.', ...over });
+
+await testAsync('Web page export: drawn as the PDF, as one file that loads nothing and runs nothing', async () => {
+    const { webPageDocument } = render;
+    const { name, html, left } = await webPageDocument([pageChat()], { renderMarkdown, origin: 'http://localhost:18080',
+        loadPicture: () => assert.fail('no pictures here') });
+    assert.equal(name, 'Why did the refund fail (2026-12-04).html');
+    assert.equal(left, 0);
+    assert.ok(html.startsWith('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        + '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: http://localhost:18080; '
+        + 'style-src \'unsafe-inline\'"><meta name="viewport" content="width=device-width, initial-scale=1">'
+        + '<title>Why &lt;did&gt; the refund fail?</title><style>'), html.slice(0, 400));
+    assert.ok(html.includes('Why &lt;did&gt; the refund fail?\nTwice.'), 'the question word for word');
+    assert.ok(html.includes('<strong>retries</strong>'), 'the answer drawn');
+    assert.ok(html.includes('@media screen {') && html.includes('.item + .item .brand { display: none; }'),
+        'laid out for a screen: one column, the name once');
+    assert.ok(!/<script|<link|<iframe|<object|<embed/i.test(html), 'nothing to run or fetch');
+    const two = await webPageDocument([pageChat(), pageChat({ id: 8, prompt: 'And then?' })],
+        { renderMarkdown, conversation: true, loadPicture: () => assert.fail('no pictures here') });
+    assert.equal(two.name, 'Why did the refund fail (2026-12-04).html', 'a conversation is named by its first question');
+    assert.equal((two.html.match(/<article class="item/g) || []).length, 2);
+    assert.ok(two.html.includes('content="default-src \'none\'; img-src data:; style-src'), 'no address: only pictures inside');
+    const note = (id, title) => ({ kind: 'note', id, workspace: 'w', notebook: 'General', title, content: title,
+        createdAt: localAt(2026, 12, 1, 8, 0), updatedAt: localAt(2026, 12, 1, 8, 0) });
+    const notes = await webPageDocument([note(1, 'A'), note(2, 'B')], { renderMarkdown, now: new Date(2026, 11, 5),
+        loadPicture: () => assert.fail('no pictures here') });
+    assert.equal(notes.name, '2 notes from PromptBackup (2026-12-05).html');
+    await assert.rejects(webPageDocument([], { renderMarkdown, loadPicture: () => null }));
+});
+
+await testAsync('Web page export: stored pictures go inside the file, each read once; video and links point at the app',
+    async () => {
+        const { webPageDocument } = render;
+        const lost = 'f'.repeat(64);
+        const read = [];
+        const steps = [];
+        const loadPicture = async address => {
+            read.push(address);
+            if (address.includes(lost)) throw new Error('gone');
+            return new Blob([PNG], { type: 'image/png' });
+        };
+        const response = `![chart](/api/attachments/${SHA}/c.png) again ![chart](/api/attachments/${SHA}/c.png)\n\n`
+            + `![lost](/api/attachments/${lost}/l.png)\n\n![clip](/api/attachments/${SHA}/clip.webm)\n\nSee [it](/?chat=3).`
+            + `\n\n[![thumb](/api/attachments/${SHA}/c.png)](https://example.com/page)`
+            + `\n\n[![small](/api/attachments/${lost}/l.png)](/api/attachments/${SHA}/c.png)`;
+        const { html, left } = await webPageDocument([pageChat({ response })], { renderMarkdown,
+            origin: 'http://localhost:18080', loadPicture, progress: (done, total) => steps.push(`${done}/${total}`) });
+        assert.deepEqual(read, [`/api/attachments/${SHA}/c.png`, `/api/attachments/${lost}/l.png`], 'each read once');
+        assert.deepEqual(steps, ['0/2', '1/2', '2/2']);
+        assert.equal(html.split('<img src="data:image/png;base64,iVBORw0KGgo=" alt="chart">').length - 1, 2, html);
+        assert.ok(!html.includes('rel="noopener noreferrer"><img src="data:image/png;base64,iVBORw0KGgo=" alt="chart">'),
+            'a picture inside needs no link to itself');
+        assert.ok(html.includes(`<a href="http://localhost:18080/api/attachments/${lost}/l.png" target="_blank" `
+            + `rel="noopener noreferrer"><img src="http://localhost:18080/api/attachments/${lost}/l.png" alt="lost"></a>`),
+        'one that could not be read shows from the app');
+        assert.equal(left, 1);
+        assert.ok(html.includes(`<a href="http://localhost:18080/api/attachments/${SHA}/clip.webm">Video: clip</a>`), html);
+        assert.ok(html.includes('<a href="http://localhost:18080/?chat=3"'), 'a link into the app works on this computer');
+        assert.ok(html.includes('<a href="https://example.com/page" target="_blank" rel="noopener noreferrer">'
+            + '<img src="data:image/png;base64,iVBORw0KGgo=" alt="thumb"></a>'), 'a picture linking elsewhere keeps its link');
+        assert.ok(html.includes(`<a href="http://localhost:18080/api/attachments/${SHA}/c.png" target="_blank" `
+            + `rel="noopener noreferrer"><img src="http://localhost:18080/api/attachments/${lost}/l.png" alt="small"></a>`),
+        'and one linking to another stored picture');
+    });
+
+await testAsync('Web page export: pictures stop going inside past the limit, and an odd file type is not trusted',
+    async () => {
+        const { webPageDocument } = render;
+        const second = 'e'.repeat(64);
+        const loadPicture = async address => new Blob([PNG],
+            { type: address.includes(second) ? 'image/png" onload="x' : 'image/png' });
+        const response = `![a](/api/attachments/${SHA}/a.png)\n\n![b](/api/attachments/${second}/b.png)`;
+        const small = await webPageDocument([pageChat({ response })], { renderMarkdown, loadPicture, most: 12 });
+        assert.equal(small.left, 1, 'the second would pass 12 bytes');
+        assert.ok(small.html.includes('<img src="data:image/png;base64,iVBORw0KGgo=" alt="a">'), small.html);
+        assert.ok(small.html.includes(`<img src="/api/attachments/${second}/b.png" alt="b">`), 'no address: as stored');
+        const odd = await webPageDocument([pageChat({ response })], { renderMarkdown, loadPicture });
+        assert.equal(odd.left, 0);
+        assert.ok(odd.html.includes('<img src="data:application/octet-stream;base64,iVBORw0KGgo=" alt="b">'), odd.html);
+        assert.ok(!odd.html.includes('onload'), 'the type cannot add to the tag');
+    });
+
+await testAsync('Web page export: pictures in a question are drawn where they were, the rest of it word for word',
+    async () => {
+        const { webPageDocument } = render;
+        const prompt = `Look at this:\n![screen <1>](/api/attachments/${SHA}/s.png)\n  and <this>\n`
+            + `![talk](/api/attachments/${SHA}/t.mp3) ![](</api/attachments/${SHA}/clip.webm>)`;
+        const { html } = await webPageDocument([pageChat({ prompt })], { renderMarkdown, origin: 'http://localhost:18080',
+            loadPicture: async () => new Blob([PNG], { type: 'image/png' }) });
+        assert.ok(html.includes('<pre class="prompt">Look at this:\n<img src="data:image/png;base64,iVBORw0KGgo=" '
+            + 'alt="screen &lt;1&gt;">\n  and &lt;this&gt;\n'
+            + `<a href="http://localhost:18080/api/attachments/${SHA}/t.mp3">Audio: talk</a> `
+            + `<a href="http://localhost:18080/api/attachments/${SHA}/clip.webm">Video: clip.webm</a></pre>`), html);
+        const { buildPrintDocument } = render;
+        const printed = buildPrintDocument([pageChat({ prompt: `![s](/api/attachments/${SHA}/s.png) why?` })],
+            { renderMarkdown });
+        assert.ok(printed.includes(`<pre class="prompt"><img src="/api/attachments/${SHA}/s.png" alt="s"> why?</pre>`),
+            'on paper too');
+    });
+
+test('Web page export: the message says what was saved and what was not', () => {
+    const { savedFileText } = render;
+    assert.equal(savedFileText('a.html', 0), 'Saved a.html');
+    assert.equal(savedFileText('a.md', 2), 'Saved a.md without 2 items that could not be loaded');
+    assert.equal(savedFileText('a.html', 0, 1),
+        'Saved a.html. 1 picture is not inside: it shows only on this computer, from PromptBackup');
+    assert.equal(savedFileText('a.html', 1, 3), 'Saved a.html without 1 item that could not be loaded. 3 pictures are '
+        + 'not inside: they show only on this computer, from PromptBackup');
+});
+
+test('Web page export: the Export dialog offers it, remembers it and saves it as a file', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /const EXPORT_FORMATS = \['md', 'pdf', 'html'\];/);
+    assert.match(app, /const chosen = EXPORT_FORMATS\.includes\(remembered\) \? remembered : 'md';/);
+    assert.match(app, /<input type="radio" name="as" value="html"\$\{chosen === 'html' \? ' checked' : ''\}>/);
+    assert.match(app, /<b>Web page \(\.html\)<\/b><small>One file with the pictures inside:/);
+    assert.match(app, /if \(as !== 'md' && count > EXPORT_PAGE_MOST\) \{/);
+    assert.match(app, /await webPageDocument\(items, \{ renderMarkdown: markdown, origin: location\.origin,\s+conversation: whole, loadPicture: storedFile,/);
+    assert.match(app, /downloadFile\(name, html, 'text\/html;charset=utf-8'\);\s+toast\(savedFileText\(name, missing, left\)\);/);
+    assert.match(app, /downloadFile\(name, text\);\s+toast\(savedFileText\(name, missing\)\);/);
+    // found in the browser: after Save (or Back) the keys fell to the page, not to the chat or note exported
+    assert.match(app, /what: thread \? \{ total: thread\.items\.length \} : null,\s+back: \(\) => openPrompt\(entry\.id, \{ focusTitle: true \}\),/);
+    assert.match(app, /openExport\(\{ back: \(\) => openNote\(note\.id, \{ focusTitle: true \}\),/);
+    assert.match(app, /title: 'Save this answer or its whole conversation as a Markdown file, a PDF or a web page' \}/);
+    assert.match(app, /title: 'Save this note as a Markdown file, a PDF or a web page' \}/);
+    const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    assert.match(page, /title="Save the selected items as a Markdown file, a PDF or a web page"/);
+});
+
 // ---------------------------------------------------------------- highlights
 test('Highlights: a selection keeps the passage without the spaces around it, and 32 characters on each side', () => {
     const { highlightAnchor } = render;

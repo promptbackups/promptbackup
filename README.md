@@ -144,8 +144,11 @@ privately ([SECURITY.md](SECURITY.md)).
   notebooks, save-to-notes,
   **Export** from any prompt/note dialog (an answer's whole conversation, or the answer alone) or **Export selected**
   for several items: a **Markdown file** (.md) for Obsidian, Notion or any editor — YAML properties (title, dates,
-  workspace, models, tags), every text word for word, links to stored pictures pointing at the app — or a **PDF**
-  through the browser's "Save as PDF", so formatting, emoji and any language come out exactly as in the app)
+  workspace, models, tags), every text word for word, links to stored pictures pointing at the app; a **PDF**
+  through the browser's "Save as PDF", so formatting, emoji and any language come out exactly as in the app; or a
+  **web page** (.html): one file laid out as the PDF with the stored pictures inside (up to 100 MB of them), so it
+  opens in any browser, offline and without PromptBackup; it loads nothing and runs no script, and videos and sound
+  link to the app)
 - **MCP server** `prompt-backup` — streamable HTTP (stateless) at `http://localhost:18080/mcp`, and SSE at
   `http://localhost:18080/sse` (+ `/mcp/message`)
 - **REST API** — `http://localhost:18080/api/...`; **Actuator** — `/actuator/health`, `/actuator/info`

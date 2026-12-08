@@ -782,6 +782,7 @@ h1 .id { color: #6a7a75; font-weight: 400; font-size: 11pt; }
 h2 { font-size: 9pt; letter-spacing: .8px; text-transform: uppercase; color: #4d5d58; margin: 16px 0 6px; }
 pre.prompt { margin: 0; padding: 8px 10px; border: 1px solid #dde5e2; border-radius: 4px; white-space: pre-wrap;
              overflow-wrap: anywhere; font: inherit; }
+pre.prompt img { max-width: 100%; height: auto; vertical-align: top; }
 .md { overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; }
 .md h1, .md h2, .md h3, .md h4 { text-transform: none; letter-spacing: 0; color: #22332e; margin: 12px 0 6px; }
@@ -827,6 +828,22 @@ function itemTitle(item) {
     return item.kind === 'note' ? item.title : `Prompt #${item.id}`;
 }
 
+/** A question as typed, with the pictures stored here drawn where they are (a video or audio clip: a link to it). */
+function printedQuestion(text) {
+    const source = String(text ?? '');
+    let html = '';
+    let last = 0;
+    for (const m of source.matchAll(PROMPT_MEDIA)) {
+        const address = m[2] ?? m[3];
+        const kind = mediaKind(address);
+        const words = escapeHtml(m[1].trim());
+        html += escapeHtml(source.slice(last, m.index)) + (kind === 'image' ? `<img src="${address}" alt="${words}">`
+            : `<a href="${address}">${kind === 'video' ? 'Video' : 'Audio'}: ${words || address.split('/').pop()}</a>`);
+        last = m.index + m[0].length;
+    }
+    return html + escapeHtml(source.slice(last));
+}
+
 function promptItem(item, renderMarkdown) {
     return `
         <header class="item-head">
@@ -835,7 +852,7 @@ function promptItem(item, renderMarkdown) {
             <div class="meta">${printMeta(formatDate(item.createdAt), item.model, toolName(item.source))}</div>
             ${item.tags?.length ? `<div class="tags">${printChips(item.tags)}</div>` : ''}
         </header>
-        <section><h2>Prompt</h2><pre class="prompt">${escapeHtml(item.prompt)}</pre></section>
+        <section><h2>Prompt</h2><pre class="prompt">${printedQuestion(item.prompt)}</pre></section>
         <section><h2>Response</h2><div class="md">${item.response ? renderMarkdown(item.response) : '<p><em>No response stored</em></p>'}</div></section>`;
 }
 
@@ -861,6 +878,13 @@ function printableMedia(html) {
         (m, kind, src, label) => `<a href="${src}">${kind === 'video' ? 'Video' : 'Audio'}: ${label || src.split('/').pop()}</a>`);
 }
 
+/** The items of a print document or web page, each an article (every one after the first starts a printed page). */
+function printItems(items, renderMarkdown) {
+    return items.map((item, i) => `<article class="item${i > 0 ? ' page-break' : ''}">`
+        + (item.kind === 'note' ? noteItem(item, renderMarkdown) : promptItem(item, renderMarkdown))
+        + '</article>').join('\n');
+}
+
 /**
  * Self-contained HTML for printing. items: full prompt entries ({kind:'prompt', id, workspace, prompt, response, ...})
  * or notes ({kind:'note', id, workspace, notebook, title, content, sourcePrompt, ...}). renderMarkdown must return
@@ -874,9 +898,7 @@ function buildPrintDocument(items, { renderMarkdown: render, now = new Date() })
     const title = items.length === 1
         ? `PromptBackup – ${items[0].workspace} – ${itemTitle(items[0])}`
         : `PromptBackup export – ${items.length} items – ${localDate(now)}`;
-    const body = items.map((item, i) => `<article class="item${i > 0 ? ' page-break' : ''}">`
-        + (item.kind === 'note' ? noteItem(item, renderMarkdown) : promptItem(item, renderMarkdown))
-        + '</article>').join('\n');
+    const body = printItems(items, renderMarkdown);
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>`
         + `<style>${PRINT_CSS}</style></head><body>${body}</body></html>`;
 }
@@ -933,11 +955,11 @@ function itemHeadline(item) {
     return cutAtWord(line, 80) || `Prompt #${item.id}`;
 }
 
-/** A file name Windows, macOS and Linux all accept: the title (at most 80 characters) and a date. */
-function exportFileName(title, date) {
+/** A file name Windows, macOS and Linux all accept: the title (at most 80 characters), a date and the extension. */
+function exportFileName(title, date, extension = 'md') {
     const base = cutAtWord(String(title ?? '').replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim(), 80)
         .replace(/…$/, '').replace(/[. ]+$/, '');
-    return `${base || 'PromptBackup export'} (${date}).md`;
+    return `${base || 'PromptBackup export'} (${date}).${extension}`;
 }
 
 /** A code block still open at the end of a text is closed, so it doesn't swallow the headings after it. */
@@ -985,6 +1007,18 @@ function markdownItem(item, heading, origin) {
         `${heading} Response`, item.response ? closeOpenFence(linkMedia(item.response, origin)) : '*No response stored*'];
 }
 
+/** An exported file's title: one item, or a conversation, by its first question; several items by how many. */
+function exportTitle(items, conversation) {
+    const notes = items.every(item => item.kind === 'note');
+    return items.length === 1 || conversation ? itemHeadline(items[0])
+        : `${plural(items.length, notes ? 'note' : 'chat')} from PromptBackup`;
+}
+
+/** The day in an exported file's name: when the item or conversation began, or today for several items. */
+function exportDay(items, conversation, now) {
+    return (items.length === 1 || conversation) && items[0].createdAt ? new Date(items[0].createdAt) : now;
+}
+
 /**
  * Chats or notes (full entries, in the order wanted) as one Markdown document: { name, text }. One item, or a
  * conversation, is titled by its first question; several items by how many there are. origin: this app's address,
@@ -996,15 +1030,13 @@ function markdownDocument(items, { origin = '', now = new Date(), conversation =
     }
     const notes = items.every(item => item.kind === 'note');
     const single = items.length === 1;
-    const title = single || conversation ? itemHeadline(items[0])
-        : `${plural(items.length, notes ? 'note' : 'chat')} from PromptBackup`;
+    const title = exportTitle(items, conversation);
     const blocks = [markdownProperties(items, title, now, notes), `# ${mdText(title)}`];
     items.forEach((item, i) => {
         if (!single) blocks.push(`## ${i + 1}. ${mdText(itemHeadline(item))}`);
         blocks.push(...markdownItem(item, single ? '##' : '###', origin));
     });
-    const dated = (single || conversation) && items[0].createdAt ? new Date(items[0].createdAt) : now;
-    return { name: exportFileName(title, localDate(dated)), text: `${blocks.join('\n\n')}\n` };
+    return { name: exportFileName(title, localDate(exportDay(items, conversation, now))), text: `${blocks.join('\n\n')}\n` };
 }
 
 /** Hands the browser a file to save, made here: nothing is sent anywhere. */
@@ -1018,6 +1050,93 @@ function downloadFile(name, text, type = 'text/markdown;charset=utf-8') {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+/** What an export saved: the file, less the items that could not be loaded and the pictures a web page links to. */
+function savedFileText(name, missing, left = 0) {
+    return `Saved ${name}` + (missing ? ` without ${plural(missing, 'item')} that could not be loaded` : '')
+        + (left ? `. ${plural(left, 'picture')} ${left === 1 ? 'is not inside: it shows' : 'are not inside: they show'}`
+            + ' only on this computer, from PromptBackup' : '');
+}
+
+// ================================================================================== web page export
+
+// One .html file that needs nothing else: drawn as the PDF is, with the pictures stored here put inside it, so it opens
+// in any browser, offline and without PromptBackup. Its own Content-Security-Policy lets it load nothing from anywhere
+// and run no script. webPageDocument is pure but for loadPicture, so it can be tested in Node.
+
+/** The most bytes of pictures a web page takes inside it; the ones past that show from PromptBackup, on this computer. */
+const WEB_PAGE_PICTURES_MOST = 100 * 1024 * 1024;
+
+const WEB_PAGE_CSS = `
+@media screen {
+  body { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
+  .item + .item { margin-top: 48px; }
+  .item + .item .brand { display: none; }
+}
+.md img { height: auto; }
+`;
+
+/** A stored picture as the renderer draws it, and the link to itself around it (the full picture, in the app). */
+const STORED_PICTURE = /<img src="(\/api\/attachments\/[^"]+)"/g;
+const PICTURE_SELF_LINK = /<a href="(\/api\/attachments\/[^"]+)"[^>]*>(<img src="\1"[^>]*>)<\/a>/g;
+
+/** A file as a data: URL, made here. A type that isn't a plain media type is not trusted. */
+async function dataUrl(blob) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    const type = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(blob.type) ? blob.type : 'application/octet-stream';
+    return `data:${type};base64,${btoa(binary)}`;
+}
+
+/**
+ * Chats or notes (full entries, in the order wanted) as one web page: { name, html, left }, named as the Markdown file
+ * is. Each stored picture is read once (loadPicture(address) → Blob) and goes inside the page, up to `most` bytes in
+ * all; one past that, or that can't be read, shows from this app (origin) on this computer only, and `left` counts
+ * them. Videos, sound and links into the app point at it. progress(done, total) follows the pictures.
+ */
+async function webPageDocument(items, { renderMarkdown: render, loadPicture, origin = '', now = new Date(),
+                                        conversation = false, most = WEB_PAGE_PICTURES_MOST, progress = () => {} }) {
+    if (!items || items.length === 0) {
+        throw new Error('Nothing to export');
+    }
+    const body = printItems(items, md => printableMedia(render(md)));
+    const addresses = [...new Set([...body.matchAll(STORED_PICTURE)].map(match => match[1]))];
+    const inside = new Map();
+    let bytes = 0;
+    for (const [done, address] of addresses.entries()) {
+        progress(done, addresses.length);
+        try {
+            const picture = await loadPicture(address);
+            if (bytes + picture.size > most) continue;
+            inside.set(address, await dataUrl(picture));
+            bytes += picture.size;
+        } catch {
+            // it can't be read: it shows from PromptBackup instead
+        }
+    }
+    progress(addresses.length, addresses.length);
+    let html = body.replace(PICTURE_SELF_LINK, (link, address, picture) => inside.has(address) ? picture : link)
+        .replace(STORED_PICTURE, (picture, address) => `<img src="${inside.get(address) ?? origin + address}"`);
+    if (origin) html = html.replaceAll('href="/', `href="${origin}/`);
+    const title = exportTitle(items, conversation);
+    const policy = `default-src 'none'; img-src data:${origin ? ` ${origin}` : ''}; style-src 'unsafe-inline'`;
+    return {
+        name: exportFileName(title, localDate(exportDay(items, conversation, now)), 'html'),
+        html: '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            + `<meta http-equiv="Content-Security-Policy" content="${policy}">`
+            + '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            + `<title>${escapeHtml(title)}</title><style>${PRINT_CSS}${WEB_PAGE_CSS}</style></head><body>${html}</body></html>`,
+        left: addresses.length - inside.size,
+    };
+}
+
+/** A file stored in PromptBackup, read from this app on this computer. */
+async function storedFile(address) {
+    const res = await fetch(address);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.blob();
 }
 
 // ============================================================================================= app
@@ -7066,7 +7185,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
             button('Continue in new chat', 'btn btn-outline', () => continueConversation(entry), {
                 title: 'Copy this conversation as one message, to carry on in a new chat in any AI tool' }),
             button('Export', 'btn btn-outline', () => exportPrompt(entry), {
-                title: 'Save this answer or its whole conversation as a Markdown file or a PDF' }),
+                title: 'Save this answer or its whole conversation as a Markdown file, a PDF or a web page' }),
             button('📝 Save as note', 'btn btn-outline', () => openPromoteForm(entry)),
             button('Move', 'btn btn-outline move-btn', () => movePrompt(entry), { 'aria-keyshortcuts': 'M',
                 title: 'Move this chat or its whole conversation to another workspace (M)' }),
@@ -8770,9 +8889,9 @@ async function openNote(id, { travel = false, focusTitle = false } = {}) {
         foot: [
             button('Delete', 'btn btn-danger', () => deleteNotes([note.id], true)),
             spacer,
-            button('Export', 'btn btn-outline', () => openExport({ back: () => openNote(note.id),
+            button('Export', 'btn btn-outline', () => openExport({ back: () => openNote(note.id, { focusTitle: true }),
                 load: async () => ({ items: [{ kind: 'note', ...note }], missing: 0 }) }), {
-                title: 'Save this note as a Markdown file or a PDF' }),
+                title: 'Save this note as a Markdown file, a PDF or a web page' }),
             button('Copy', 'btn btn-outline', () => navigator.clipboard.writeText(note.content).then(() => toast('Note copied'))),
             button('Edit', 'btn btn-outline', () => openNoteForm(note)),
             button('Close', 'btn btn-primary', closeModal),
@@ -9791,17 +9910,19 @@ function openHandoff(items, { conversation = false, currentId = null, missing = 
     next.focus();
 }
 
-// ---------------------------------------------------------------- export: a Markdown file or a PDF
+// ---------------------------------------------------------------- export: a Markdown file, a PDF or a web page
 
 const EXPORT_FORMAT = 'promptbackup.exportAs';
+const EXPORT_FORMATS = ['md', 'pdf', 'html'];
 
 /**
  * The Export dialog. what: { total } when an open answer has a conversation (the whole conversation, the default, or
- * this answer only); count/noun: the selected items. The format (a Markdown file, the default, or a PDF through the
- * browser) is remembered. load(whole) fetches the items in full on Save → { items, missing }.
+ * this answer only); count/noun: the selected items. The format (a Markdown file, the default, a PDF through the
+ * browser or a web page) is remembered. load(whole) fetches the items in full on Save → { items, missing }.
  */
 function openExport({ what = null, count = 1, noun = 'chat', load, back = null }) {
-    const pdf = localStorage.getItem(EXPORT_FORMAT) === 'pdf';
+    const remembered = localStorage.getItem(EXPORT_FORMAT);
+    const chosen = EXPORT_FORMATS.includes(remembered) ? remembered : 'md';
     const body = fragment(`
         <form class="export-form">
             ${what ? `<fieldset class="export-what"><legend>What</legend>
@@ -9810,11 +9931,14 @@ function openExport({ what = null, count = 1, noun = 'chat', load, back = null }
                 <label class="check-label"><input type="radio" name="what" value="one"> This answer only</label>
             </fieldset>` : count > 1 ? `<p class="export-count">${plural(count, `selected ${noun}`)}, in the order shown</p>` : ''}
             <fieldset class="export-as"><legend>As</legend>
-                <label class="export-choice"><input type="radio" name="as" value="md"${pdf ? '' : ' checked'}>
+                <label class="export-choice"><input type="radio" name="as" value="md"${chosen === 'md' ? ' checked' : ''}>
                     <span><b>Markdown file (.md)</b><small>For Obsidian, Notion, VS Code or any text editor: word for
                     word, with the date, model and tags. Pictures stay in PromptBackup, linked.</small></span></label>
-                <label class="export-choice"><input type="radio" name="as" value="pdf"${pdf ? ' checked' : ''}>
+                <label class="export-choice"><input type="radio" name="as" value="pdf"${chosen === 'pdf' ? ' checked' : ''}>
                     <span><b>PDF</b><small>Through your browser's "Save as PDF", formatted as in the app.</small></span></label>
+                <label class="export-choice"><input type="radio" name="as" value="html"${chosen === 'html' ? ' checked' : ''}>
+                    <span><b>Web page (.html)</b><small>One file with the pictures inside: it opens in any browser, also
+                    offline and without PromptBackup.</small></span></label>
             </fieldset>
             <p class="form-error" role="alert" hidden></p>
         </form>`);
@@ -9832,9 +9956,9 @@ function openExport({ what = null, count = 1, noun = 'chat', load, back = null }
         const whole = form.elements.what ? form.elements.what.value === 'all' : false;
         localStorage.setItem(EXPORT_FORMAT, as);
         error.hidden = true;
-        if (as === 'pdf' && count > EXPORT_PDF_MOST) {
-            error.textContent = `A PDF takes up to ${plural(EXPORT_PDF_MOST, noun)} at a time: choose Markdown, or `
-                + 'select fewer';
+        if (as !== 'md' && count > EXPORT_PAGE_MOST) {
+            error.textContent = `${as === 'pdf' ? 'A PDF' : 'A web page'} takes up to ${plural(EXPORT_PAGE_MOST, noun)}`
+                + ' at a time: choose Markdown, or select fewer';
             error.hidden = false;
             return;
         }
@@ -9847,10 +9971,16 @@ function openExport({ what = null, count = 1, noun = 'chat', load, back = null }
             if (!items.length) throw new Error('Nothing could be loaded: it may have been deleted');
             if (as === 'pdf') {
                 printHtml(buildPrintDocument(items, { renderMarkdown: markdown }));
+            } else if (as === 'html') {
+                const { name, html, left } = await webPageDocument(items, { renderMarkdown: markdown, origin: location.origin,
+                    conversation: whole, loadPicture: storedFile,
+                    progress: (done, total) => { if (total) saveButton.textContent = `Adding pictures… ${done} of ${total}`; } });
+                downloadFile(name, html, 'text/html;charset=utf-8');
+                toast(savedFileText(name, missing, left));
             } else {
                 const { name, text } = markdownDocument(items, { origin: location.origin, conversation: whole });
                 downloadFile(name, text);
-                toast(`Saved ${name}` + (missing ? ` without ${plural(missing, 'item')} that could not be loaded` : ''));
+                toast(savedFileText(name, missing));
             }
             (back ?? closeModal)();
         } catch (err) {
@@ -9876,7 +10006,7 @@ async function exportPrompt(entry) {
     }
     openExport({
         what: thread ? { total: thread.items.length } : null,
-        back: () => openPrompt(entry.id),
+        back: () => openPrompt(entry.id, { focusTitle: true }),
         load: async whole => whole && thread
             ? fetchInFull(thread.items.map(item => item.id),
                 async id => ({ kind: 'prompt', ...(id === entry.id ? entry : await api.getPrompt(id)) }))
@@ -9884,8 +10014,8 @@ async function exportPrompt(entry) {
     });
 }
 
-/** A PDF of more than this many chats is more than a browser prints well: Markdown takes any number. */
-const EXPORT_PDF_MOST = 1000;
+/** A PDF or web page of more than this many chats is more than a browser draws well: Markdown takes any number. */
+const EXPORT_PAGE_MOST = 1000;
 
 /** Export of the selected results (the whole search after "Select all"), fetched in full, in the order shown. */
 function exportSelected() {
@@ -11810,7 +11940,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     keptMessage,
     claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
-    exportFileName, fillTemplate,
+    exportFileName, fillTemplate, savedFileText, webPageDocument,
     findHighlight, firstDayOfWeek, formatBytes, handoffSize, handoffText, heatLevel, highlightAnchor, highlightPattern,
     highlightRanges, highlightStats, importSummary, insideItems, languageName, parseContains, readableQuote,
     markdown, markdownDocument, monthTitle, movedBackMessage, movedMessage, moveSuggestions, moveThreadChoice,
