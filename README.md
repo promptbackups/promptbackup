@@ -50,6 +50,9 @@ privately ([SECURITY.md](SECURITY.md)).
   **Move** chats to another workspace (**Move selected**, or **Move** in an open chat or `M`, for the chat alone or with
   its whole conversation; the workspaces where similar chats are come first; a chat whose same question and answer are
   already there stays where it is; **Undo**, or `Ctrl+Z`, right after),
+  **Archive** a workspace you're done with (the box beside its name in the sidebar, or Quick actions: it moves under
+  **Archived** at the end of the list, with **Undo**; nothing in it changes, its chats still turn up in searches, and a
+  new chat or note saved to it brings it back; **Restore** puts it back by hand),
   **Compare** answers side by side (an open chat says "Asked 3 times" when its question has other answers: a retry,
   the same question in another AI tool, or asked again later; **Compare answers**, or `C`, puts two of them next to
   each other with the words only one of them has marked, and `N` and `P` go through the differences; **Compare** in the
@@ -276,8 +279,9 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 
 | Method | Path | Notes |
 |--------|------|-------|
-| GET | `/api/workspaces`, `/api/workspaces/{id}` | alphabetical, with `promptCount`, `noteCount`, `starredCount`, `path` (the list also `codeCount` and `highlightCount`) |
+| GET | `/api/workspaces`, `/api/workspaces/{id}` | alphabetical, with `promptCount`, `noteCount`, `starredCount`, `path`, `archivedAt` (null while in the sidebar's list; the list also `codeCount` and `highlightCount`) |
 | POST / PUT / DELETE | `/api/workspaces[/{id}]` | `{name, description, path}` (name ≤255, unique ignoring case); delete cascades |
+| PUT / DELETE | `/api/workspaces/{id}/archive` | archive (out of the sidebar's list, nothing in it changes; again keeps the first time) / restore; a new chat or note saved to an archived workspace restores it |
 | POST | `/api/prompts` | `{workspace or workspaceId, workspacePath, prompt, response, model, source, tags, conversationId, conversationTitle, capturedAt}` → 201 `Backed up` / 200 `Already backed up` (`conversationTitle`: the conversation's name, ≤200 characters, kept only with a `conversationId`; it also names the conversation's chats that have none, and an exchange sent without one takes the conversation's name) |
 | GET | `/api/conversations` | `q` (words or "phrases" that must all be in the name or the first question, ignoring case), `workspaceId`, `sort` (`recent` the last used first, `started` the newest first, `questions` the most first, `name`), `page, size` (≤100) → `{items, total, page, size}`: every conversation once, each `{kind (conversation, session or single), workspaceId, workspace, conversationId, title, question, firstId, lastId, questions, starred, source, startedAt, lastAt}`; chats without a conversation id go in sessions as the thread bar groups them |
 | PUT | `/api/prompts/{id}/conversation-title` | `{title}` → `{title, chats}`: names every chat of that chat's conversation in its workspace (blank: no name; at most 200 characters); 400 for a chat saved without a conversation; not an edit (the chats' times stay) |

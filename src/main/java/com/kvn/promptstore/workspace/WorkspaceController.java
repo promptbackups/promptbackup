@@ -44,6 +44,18 @@ class WorkspaceController {
         return service.update(id, request.name(), request.description(), request.path());
     }
 
+    /** Out of the sidebar's list: nothing in it changes, its chats are still found. */
+    @PutMapping("/{id}/archive")
+    Workspace archive(@PathVariable long id) {
+        return service.archive(id);
+    }
+
+    /** Back in the sidebar's list. */
+    @DeleteMapping("/{id}/archive")
+    Workspace restore(@PathVariable long id) {
+        return service.restore(id);
+    }
+
     /** Cascades to the workspace's prompts, notebooks and notes. */
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

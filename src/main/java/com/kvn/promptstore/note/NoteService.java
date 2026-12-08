@@ -67,6 +67,7 @@ public class NoteService {
         long id = repository.insert(notebook.workspaceId(), notebook.id(), title, content,
                 tagging.forNew(in.tags(), title, content), source, Text.meta(in.model(), PromptService.MAX_MODEL),
                 in.sourcePromptId(), in.sourcePrompt());
+        workspaces.bringBack(notebook.workspaceId()); // new work there: an archived workspace comes back to the list
         return get(id);
     }
 

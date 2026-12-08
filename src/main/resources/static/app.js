@@ -312,6 +312,14 @@ const ICONS = {
         + '<path d="M9.5 18h5M10.5 21.5h3M12 2.5a6.5 6.5 0 0 0-3.8 11.8c.5.4.8 1 .8 1.6v.6h6v-.6c0-.6.3-1.2.8-1.6A6.5 '
         + '6.5 0 0 0 12 2.5z" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" '
         + 'stroke-linejoin="round"/></svg>',
+    // a workspace archived (a box with its lid) and put back (an arrow turning back)
+    archive: '<svg class="icon archive-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<rect x="3.5" y="4.5" width="17" height="4.5" rx="1.2" fill="none" stroke="currentColor" stroke-width="2"/>'
+        + '<path d="M5.5 9v9.5a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4" fill="none" '
+        + 'stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+    restore: '<svg class="icon restore-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4.5v4h4" fill="none" stroke="currentColor" stroke-width="2.2" '
+        + 'stroke-linecap="round" stroke-linejoin="round"/></svg>',
     // the sidebar's button: a window with its side panel
     sidebar: '<svg class="icon sidebar-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">'
         + '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/>'
@@ -633,6 +641,8 @@ const api = {
     workspaces: () => request('GET', '/api/workspaces'),
     createWorkspace: body => request('POST', '/api/workspaces', body),
     updateWorkspace: (id, body) => request('PUT', `/api/workspaces/${id}`, body),
+    archiveWorkspace: id => request('PUT', `/api/workspaces/${id}/archive`),
+    restoreWorkspace: id => request('DELETE', `/api/workspaces/${id}/archive`),
     deleteWorkspace: id => request('DELETE', `/api/workspaces/${id}`),
 
     searchPrompts: params => request('GET', `/api/prompts/search?${query(params)}`),
@@ -1075,7 +1085,7 @@ const el = typeof document === 'undefined' ? {} : {
     pager: $('#pager'),
     modal: $('#modal'), modalBox: $('#modal'), modalTitle: $('#modal-title'), modalBody: $('#modal-body'),
     modalFoot: $('#modal-foot'), modalClose: $('#modal-close'), modalBack: $('#modal-back'),
-    modalFull: $('#modal-full'), toasts: $('#toasts'), listenBar: $('#listen-bar'),
+    modalFull: $('#modal-full'), toasts: $('#toasts'), listenBar: $('#listen-bar'), archivedNote: $('#archived-note'),
     datalist: $('#workspace-names'),
     banner: $('#db-banner'),
     sideFooter: $('#side-footer'),
@@ -1714,9 +1724,10 @@ function search({ resetPage = true } = {}) {
 // ---------------------------------------------------------------- sidebar
 
 function sideItem({ name, count, active, data, folder = false, actions = false, kind = 'workspace', title = name,
-    sub = false, addNotebook = false, icon = null, editLabel = 'Rename' }) {
+    sub = false, addNotebook = false, icon = null, editLabel = 'Rename', archive = null }) {
     const li = document.createElement('li');
     li.className = `side-item${active ? ' active' : ''}${sub ? ' sub' : ''}${icon === 'star' ? ' starred-entry' : ''}`
+        + (archive === 'restore' ? ' archived' : '')
         + (icon === 'code' ? ' code-entry' : '') + (icon === 'key' ? ' secret-entry' : '')
         + (icon === 'trash' ? ' trash-entry' : '') + (icon === 'bell' ? ' remind-entry' : '');
     li.tabIndex = 0;
@@ -1724,13 +1735,93 @@ function sideItem({ name, count, active, data, folder = false, actions = false, 
     Object.entries(data).forEach(([k, v]) => { li.dataset[k] = v; });
     li.innerHTML = `${icon ? ICONS[icon] : folder ? ICONS.folder : ''}<span class="name" title="${escapeHtml(title)}">${escapeHtml(name)}</span>`
         + (actions || addNotebook ? `<span class="side-actions">${addNotebook
-            ? `<button class="icon-btn" data-action="add-notebook" title="New notebook" aria-label="New notebook in ${escapeHtml(name)}">+</button>` : ''}${actions ? `
+            ? `<button class="icon-btn" data-action="add-notebook" title="New notebook" aria-label="New notebook in ${escapeHtml(name)}">+</button>` : ''}${archive === 'archive' ? `
+              <button class="icon-btn" data-action="archive" title="Archive: out of this list, nothing deleted" aria-label="Archive ${escapeHtml(name)}">${ICONS.archive}</button>` : ''}${archive === 'restore' ? `
+              <button class="icon-btn" data-action="restore" title="Restore: back in the list" aria-label="Restore ${escapeHtml(name)} to the list">${ICONS.restore}</button>` : ''}${actions ? `
               <button class="icon-btn" data-action="edit" title="${editLabel} ${kind}" aria-label="${editLabel} ${escapeHtml(name)}">✎</button>
               <button class="icon-btn" data-action="delete" title="Delete ${kind}" aria-label="Delete ${escapeHtml(name)}">×</button>` : ''}
            </span>` : '')
         + (count === null ? '' : `<span class="count">${count}</span>`);
     return li;
 }
+
+/** The workspaces the sidebar lists, and the archived ones it folds away under Archived; each in its order. */
+function workspaceGroups(workspaces) {
+    return { listed: workspaces.filter(w => !w.archivedAt), archived: workspaces.filter(w => w.archivedAt) };
+}
+
+/** Over the list of an archived workspace: what that means, and Restore. */
+function archivedNoteHtml(ws) {
+    return `<span>${ICONS.archive}<b>${escapeHtml(ws.name)}</b> is archived: it's out of the sidebar's list, and `
+        + 'nothing in it has changed. Its chats still turn up in searches, and a new chat or note saved to it '
+        + 'brings it back.</span>'
+        + `<button type="button" class="btn btn-outline btn-sm" data-restore-workspace="${ws.id}">Restore</button>`;
+}
+
+function archiveToastText(name) {
+    return `Archived "${name}": it's under Archived at the end of the list`;
+}
+
+function restoreToastText(name) {
+    return `"${name}" is back in the list`;
+}
+
+/** Whether the Archived fold is open: as last chosen, else open while an archived workspace is on screen. */
+const archiveUi = { open: null };
+
+/** The fold at the end of the workspaces that holds the archived ones: a button that opens and closes it. */
+function archivedToggle(count, open) {
+    const li = document.createElement('li');
+    li.className = 'side-item archived-toggle';
+    li.dataset.archivedToggle = '1';
+    li.innerHTML = `<button type="button" class="archived-btn" aria-expanded="${open}"
+        title="Workspaces you archived: out of the list, nothing in them deleted"><span class="chevron"
+        aria-hidden="true">›</span><span class="name">Archived</span><span class="count">${count}</span></button>`;
+    return li;
+}
+
+function toggleArchived() {
+    archiveUi.open = el.workspaceList.querySelector('.archived-btn')?.getAttribute('aria-expanded') !== 'true';
+    renderSidebar();
+    el.workspaceList.querySelector('.archived-btn')?.focus();
+}
+
+/**
+ * Archives a workspace (out of the sidebar's list, nothing in it touched; Undo) or puts it back, and gives the keys to
+ * where it went.
+ */
+async function setArchived(ws, on) {
+    if (!ws) return;
+    try {
+        await (on ? api.archiveWorkspace(ws.id) : api.restoreWorkspace(ws.id));
+        await refreshWorkspaces();
+    } catch (e) {
+        toast(e.message, 'error');
+        return;
+    }
+    const item = el.workspaceList.querySelector(`.side-item[data-ws="${ws.id}"]`);
+    if (on) {
+        undoToast(archiveToastText(ws.name), () => setArchived(ws, false));
+        (item ?? el.workspaceList.querySelector('.archived-btn'))?.focus();
+    } else {
+        toast(restoreToastText(ws.name));
+        item?.focus();
+    }
+}
+
+/** Over the list of an archived workspace on screen: that it is archived, and Restore (said once, when it changes). */
+function renderArchivedNote() {
+    const ws = state.workspaceId ? state.workspaces.find(w => w.id === state.workspaceId && w.archivedAt) : null;
+    const shown = Boolean(ws) && WORKSPACE_VIEWS.includes(state.view);
+    const key = shown ? `${ws.id}|${ws.name}` : '';
+    el.archivedNote.hidden = !shown;
+    if (el.archivedNote.dataset.key === key) return;
+    el.archivedNote.dataset.key = key;
+    el.archivedNote.innerHTML = shown ? archivedNoteHtml(ws) : '';
+}
+
+/** The lists that show one workspace's things when one is picked. */
+const WORKSPACE_VIEWS = ['prompts', 'code', 'highlights', 'conversations', 'notes'];
 
 /** Which sidebar entry has the keyboard focus (its data-* values), so a re-render can give it back. */
 function focusedSideItem() {
@@ -1751,6 +1842,14 @@ function renderSidebar() {
     const code = state.view === 'code';
     const marked = state.view === 'highlights';
     const conversations = state.view === 'conversations';
+    // the workspaces in use, then the archived ones folded under Archived (open while one of them is on screen)
+    const { listed, archived } = workspaceGroups(state.workspaces);
+    const archivedOpen = archiveUi.open ?? archived.some(w => w.id === state.workspaceId);
+    const workspaceItem = (w, isArchived = false) => sideItem({ name: w.name, count: w.promptCount, actions: true,
+        archive: isArchived ? 'restore' : 'archive', sub: isArchived,
+        title: `${w.path ? `${w.name} — ${w.path}` : w.name}${isArchived ? ' (archived)' : ''}`,
+        active: (prompts || code || marked || conversations) && state.workspaceId === w.id,
+        data: { view: 'prompts', ws: w.id } });
 
     el.workspaceList.replaceChildren(
         sideItem({ name: 'All workspaces', count: totalPrompts, active: prompts && !state.workspaceId && !state.starred,
@@ -1790,10 +1889,9 @@ function renderSidebar() {
             count: state.trash?.count ?? 0, icon: 'trash',
             title: `Chats you deleted: they stay ${state.trash?.keepDays ?? 30} days, so you can bring them back`,
             active: state.view === 'trash', data: { view: 'trash', ws: '' } })] : []),
-        ...state.workspaces.map(w => sideItem({ name: w.name, count: w.promptCount, actions: true,
-            title: w.path ? `${w.name} — ${w.path}` : w.name,
-            active: (prompts || code || marked || conversations) && state.workspaceId === w.id,
-            data: { view: 'prompts', ws: w.id } })));
+        ...listed.map(w => workspaceItem(w)),
+        ...(archived.length ? [archivedToggle(archived.length, archivedOpen)] : []),
+        ...(archivedOpen ? archived.map(w => workspaceItem(w, true)) : []));
 
     el.savedSection.hidden = state.savedSearches.length === 0;
     el.savedList.replaceChildren(...state.savedSearches.map(s => sideItem({ name: s.name, count: null, icon: 'search',
@@ -1808,7 +1906,7 @@ function renderSidebar() {
     el.notesList.replaceChildren(
         sideItem({ name: 'All notes', count: totalNotes, active: notes && !state.workspaceId,
             data: { view: 'notes', ws: '' } }),
-        ...state.workspaces.flatMap(w => {
+        ...state.workspaces.filter(w => !w.archivedAt || w.id === state.workspaceId).flatMap(w => {
             const folder = sideItem({ name: w.name, count: w.noteCount, folder: true, addNotebook: true,
                 active: notes && state.workspaceId === w.id && !state.notebookId, data: { view: 'notes', ws: w.id } });
             if (state.view !== 'notes' || state.workspaceId !== w.id) return [folder];
@@ -1817,9 +1915,12 @@ function renderSidebar() {
                 data: { view: 'notes', ws: w.id, notebook: nb.id } }))];
         }));
     updateSaveButton();
+    renderArchivedNote();
     showPlace();
     if (focused) {
-        [...document.querySelectorAll('.side-list .side-item')].find(li => JSON.stringify(li.dataset) === focused)?.focus();
+        const li = [...document.querySelectorAll('.side-list .side-item')]
+            .find(i => JSON.stringify(i.dataset) === focused);
+        (li?.querySelector('.archived-btn') ?? li)?.focus(); // the fold's own button holds the keys
     }
 
     el.datalist.replaceChildren(...state.workspaces.map(w => {
@@ -1854,6 +1955,7 @@ function sidebarTarget(current, data) {
 function onSidebarClick(event) {
     const item = event.target.closest('.side-item');
     if (!item) return;
+    if (item.dataset.archivedToggle) return toggleArchived();
     if (item.dataset.secrets) return openSecrets();
     if (item.dataset.recap) return openRecap();
     const action = event.target.closest('[data-action]')?.dataset.action;
@@ -1862,6 +1964,8 @@ function onSidebarClick(event) {
     if (notebookId && action === 'edit') return openNotebookForm(state.notebooks.find(n => n.id === notebookId));
     if (notebookId && action === 'delete') return deleteNotebook(state.notebooks.find(n => n.id === notebookId));
     if (action === 'add-notebook') return openNewNotebookForm(state.workspaces.find(w => w.id === wsId));
+    if (action === 'archive' || action === 'restore') return setArchived(state.workspaces.find(w => w.id === wsId),
+        action === 'archive');
     if (action === 'edit') return openWorkspaceForm(state.workspaces.find(w => w.id === wsId));
     if (action === 'delete') return deleteWorkspace(state.workspaces.find(w => w.id === wsId));
     goTo(item.dataset);
@@ -9215,6 +9319,10 @@ function bind() {
     el.addTemplate.addEventListener('click', () => openTemplateForm());
     el.saveSearch.addEventListener('click', () => openSaveSearchForm());
     el.gather.addEventListener('click', () => openGatherForm());
+    el.archivedNote.addEventListener('click', e => {
+        const id = Number(e.target.closest('[data-restore-workspace]')?.dataset.restoreWorkspace);
+        if (id) setArchived(state.workspaces.find(w => w.id === id), false);
+    });
     for (const list of [el.workspaceList, el.savedList, el.templatesList, el.notesList]) {
         list.addEventListener('keydown', e => {
             if (e.key !== 'Enter' || !e.target.classList.contains('side-item')) return;
@@ -9983,8 +10091,17 @@ function finderEntries(s) {
         hint: s.trash ? plural(s.trash, 'chat') : '', icon: 'trash' });
     add('Go to', 'All notes', { go: { view: 'notes', ws: '' } }, { words: 'my notes notebooks' });
     for (const w of s.workspaces) {
-        add('Workspaces', w.name, { go: { view: 'prompts', ws: String(w.id) } }, { words: 'workspace project',
-            hint: plural(w.promptCount, 'chat') });
+        add('Workspaces', w.name, { go: { view: 'prompts', ws: String(w.id) } }, {
+            words: `workspace project${w.archivedAt ? ' archived' : ''}`,
+            hint: w.archivedAt ? `archived · ${plural(w.promptCount, 'chat')}` : plural(w.promptCount, 'chat') });
+    }
+    // the workspace on screen: out of the sidebar's list, or back in it
+    const here = WORKSPACE_VIEWS.includes(s.view) ? s.workspaces.find(w => w.id === s.workspaceId) : null;
+    if (here) {
+        add('Workspaces', here.archivedAt ? `Restore "${here.name}" to the list` : `Archive "${here.name}"`,
+            { archive: here.id, on: !here.archivedAt }, here.archivedAt
+                ? { words: 'unarchive bring back sidebar list', icon: 'restore' }
+                : { words: 'hide tidy sidebar list out of the way old finished done', icon: 'archive' });
     }
     for (const w of s.workspaces.filter(w => w.noteCount > 0)) {
         add('Notes', `Notes in ${w.name}`, { go: { view: 'notes', ws: String(w.id) } }, { words: 'my notes notebooks',
@@ -10090,7 +10207,7 @@ function finderSnapshot() {
             || state.contains.length || state.language),
         chats: state.workspaces.reduce((n, w) => n + w.promptCount, 0),
         secrets: state.secrets?.count ?? 0, trash: state.trash?.count ?? 0, remindersDue: state.reminders?.due ?? 0,
-        suggestions: state.suggestions?.count ?? 0,
+        suggestions: state.suggestions?.count ?? 0, workspaceId: state.workspaceId,
         workspaces: state.workspaces, savedSearches: state.savedSearches, templates: state.templates,
         sources: state.facets.sources ?? [], models: state.facets.models ?? [], tags: state.facets.tags ?? [],
         windowTitle: el.modal.open ? el.modalTitle.textContent : '',
@@ -10211,6 +10328,7 @@ function runFinder(index) {
 
 function finderAction(a) {
     if (a.go) return goTo(a.go);
+    if (a.archive !== undefined) return setArchived(state.workspaces.find(w => w.id === a.archive), a.on);
     if (a.saved !== undefined) {
         const saved = state.savedSearches.find(s => s.id === a.saved);
         return saved && applySavedSearch(saved);
@@ -11032,6 +11150,7 @@ if (typeof document !== 'undefined') {
 // Pure helpers for scripts/test-markdown.js (the browser ignores these exports).
 export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, calendarDayLabel, chatImportSummary, claudeCodeFolder,
     CODE_ALIASES, codeBarHtml, codeFileName, codeFileText, codeLanguage, copiedCode,
+    archivedNoteHtml, archiveToastText, restoreToastText, workspaceGroups,
     claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate,

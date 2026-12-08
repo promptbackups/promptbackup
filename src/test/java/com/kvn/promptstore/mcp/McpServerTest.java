@@ -462,6 +462,7 @@ class McpServerTest extends ApiTestSupport {
 
         String workspaces = call("list_workspaces", Map.of());
         assertThat(JsonPath.<List<String>>read(workspaces, "$[*].name")).containsExactly("prompt-store");
+        assertThat(JsonPath.<List<Boolean>>read(workspaces, "$[*].archived")).containsExactly(false);
     }
 
     @Test

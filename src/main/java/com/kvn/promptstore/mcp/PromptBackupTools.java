@@ -375,14 +375,16 @@ public class PromptBackupTools {
     }
 
     @McpTool(name = "list_workspaces", title = "List workspaces",
-            description = "List workspaces (projects) with their number of backed-up prompts and notes.",
+            description = "List workspaces (projects) with their number of backed-up prompts and notes, and whether "
+                    + "the user archived them (taken out of the sidebar's list; saving to one brings it back).",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
                     openWorldHint = false))
     public String listWorkspaces() {
         return ToolErrors.plain("listWorkspaces", () -> {
             List<Workspace> all = workspaces.list();
             return json.writeValueAsString(all.stream().map(w -> Map.of("id", w.id(), "name", w.name(),
-                    "promptCount", w.promptCount(), "noteCount", w.noteCount())).toList());
+                    "promptCount", w.promptCount(), "noteCount", w.noteCount(), "archived", w.archivedAt() != null))
+                    .toList());
         });
     }
 

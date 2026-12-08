@@ -4212,4 +4212,85 @@ test('Code bar: on every code block (answers, questions, notes, Compare, Read on
         '"Copied" keeps the button\'s own words colour: white on teal is 4.3:1 in the light theme, 2.2:1 in the dark');
 });
 
+test('Archive: the sidebar lists the workspaces in use; the archived ones fold away under Archived', () => {
+    const { workspaceGroups } = render;
+    const ws = [{ id: 1, name: 'alpha', archivedAt: null }, { id: 2, name: 'beta', archivedAt: '2026-12-08T05:00:00Z' },
+        { id: 3, name: 'gamma' }];
+    const { listed, archived } = workspaceGroups(ws);
+    assert.deepEqual(listed.map(w => w.name), ['alpha', 'gamma'], 'in their order; one without the field is in use');
+    assert.deepEqual(archived.map(w => w.name), ['beta']);
+    assert.deepEqual(workspaceGroups([]), { listed: [], archived: [] });
+});
+
+test('Archive: the note over an archived workspace and the messages, in plain words, escaped', () => {
+    const { archivedNoteHtml, archiveToastText, restoreToastText } = render;
+    const note = archivedNoteHtml({ id: 4, name: 'semester <1>' });
+    assert.match(note, /<b>semester &lt;1&gt;<\/b> is archived: it's out of the sidebar's list, and nothing in it has changed\./);
+    assert.match(note, /Its chats still turn up in searches, and a new chat or note saved to it brings it back\./);
+    assert.match(note, /<button type="button" class="btn btn-outline btn-sm" data-restore-workspace="4">Restore<\/button>/);
+    assert.doesNotMatch(note, /<1>/);
+    assert.equal(archiveToastText('old'), 'Archived "old": it\'s under Archived at the end of the list');
+    assert.equal(restoreToastText('old'), '"old" is back in the list');
+});
+
+test('Archive: Quick actions find an archived workspace too, and archive or restore the one on screen', () => {
+    const { finderEntries } = render;
+    const screen = { view: 'prompts', starred: false, filtersOn: false, year: 2026, today: '2026-12-08', chats: 3,
+        secrets: 0, trash: 0, remindersDue: 0, savedSearches: [], templates: [], sources: [], models: [], tags: [],
+        windowTitle: '', windowActions: [], workspaceId: 2,
+        workspaces: [{ id: 1, name: 'alpha', promptCount: 2, noteCount: 0, archivedAt: null },
+            { id: 2, name: 'old', promptCount: 1, noteCount: 0, archivedAt: '2026-12-08T05:00:00Z' }] };
+    const all = finderEntries(screen);
+    const old = all.find(e => e.group === 'Workspaces' && e.label === 'old');
+    assert.equal(old.hint, 'archived · 1 chat');
+    assert.match(old.words, /\barchived\b/);
+    assert.equal(all.find(e => e.group === 'Workspaces' && e.label === 'alpha').hint, '2 chats');
+    assert.deepEqual(all.find(e => e.label === 'Restore "old" to the list').action, { archive: 2, on: false });
+    const inUse = finderEntries({ ...screen, workspaceId: 1 });
+    const archive = inUse.find(e => e.label === 'Archive "alpha"');
+    assert.deepEqual(archive.action, { archive: 1, on: true });
+    assert.match(archive.words, /\bhide\b/);
+    assert.equal(finderEntries({ ...screen, workspaceId: null }).filter(e => e.action.archive !== undefined).length, 0,
+        'every workspace on screen: none to archive');
+    assert.equal(finderEntries({ ...screen, view: 'trash' }).filter(e => e.action.archive !== undefined).length, 0,
+        'only where a workspace is on screen');
+});
+
+test('Archive: wired up: the sidebar\'s actions and its Archived fold, the note, the notes list, Quick actions', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    const html = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    assert.match(app, /archiveWorkspace: id => request\('PUT', `\/api\/workspaces\/\$\{id\}\/archive`\)/);
+    assert.match(app, /restoreWorkspace: id => request\('DELETE', `\/api\/workspaces\/\$\{id\}\/archive`\)/);
+    assert.match(app, /data-action="archive" title="[^"]+" aria-label="Archive \$\{escapeHtml\(name\)\}"/,
+        'Archive beside Rename and Delete, named for a screen reader');
+    assert.match(app, /data-action="restore" title="[^"]+" aria-label="Restore \$\{escapeHtml\(name\)\} to the list"/);
+    assert.match(app, /const \{ listed, archived \} = workspaceGroups\(state\.workspaces\);/);
+    assert.match(app, /class="archived-btn" aria-expanded="\$\{open\}"/, 'the fold says whether it is open');
+    assert.match(app, /if \(item\.dataset\.archivedToggle\) return toggleArchived\(\);/);
+    assert.match(app, /if \(action === 'archive' \|\| action === 'restore'\) return setArchived\(/);
+    assert.match(app, /state\.workspaces\.filter\(w => !w\.archivedAt \|\| w\.id === state\.workspaceId\)\.flatMap\(/,
+        'My notes leaves out archived workspaces too, unless one is on screen');
+    assert.match(app, /if \(a\.archive !== undefined\) return setArchived\(/, 'Quick actions archive and restore');
+    assert.match(app, /suggestions: state\.suggestions\?\.count \?\? 0, workspaceId: state\.workspaceId,/,
+        'Quick actions know the workspace on screen');
+    assert.match(html, /<div class="archived-note" id="archived-note" role="status" hidden><\/div>/);
+    assert.match(app, /renderArchivedNote\(\);/);
+    assert.match(app, /archivedNote: \$\('#archived-note'\)/, 'the page knows the note');
+    assert.match(app, /el\.archivedNote\.addEventListener\('click', e => \{\s+const id = Number\(e\.target\.closest\('\[data-restore-workspace\]'\)\?\.dataset\.restoreWorkspace\);\s+if \(id\) setArchived\(state\.workspaces\.find\(w => w\.id === id\), false\);/,
+        'its Restore puts the workspace back');
+    assert.match(css, /\.side-item\.archived:not\(\.active\) \{[^}]*color: var\(--muted\)/,
+        'muted, except when it is the one on screen: then the words on the teal fill');
+    assert.match(css, /\.archived-btn \{[^}]*width: 100%/);
+    assert.match(css, /\.archived-note\[hidden\] \{ display: none; \}/, 'an empty note takes no room');
+    assert.match(app, /archiveUi\.open = el\.workspaceList\.querySelector\('\.archived-btn'\)\?\.getAttribute\('aria-expanded'\) !== 'true';/,
+        'the fold opens and closes');
+    assert.match(app, /const archivedOpen = archiveUi\.open \?\? archived\.some\(w => w\.id === state\.workspaceId\);/,
+        'open by itself while an archived workspace is on screen, so it is marked in the list');
+    assert.match(app, /undoToast\(archiveToastText\(ws\.name\), \(\) => setArchived\(ws, false\)\);/, 'Undo puts it back');
+    assert.match(app, /const shown = Boolean\(ws\) && WORKSPACE_VIEWS\.includes\(state\.view\);/,
+        'the note only over that workspace\'s own lists');
+    assert.match(css, /\.archived-note \{[^}]*border: 1px solid var\(--teal-200\)/);
+});
+
 console.log(`\n${passed} passed`);

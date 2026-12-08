@@ -33,7 +33,11 @@ public class WorkspaceService {
     }
 
     public Workspace get(long id) {
-        return repository.findById(id).orElseThrow(() -> new NotFoundException("Workspace #" + id + " doesn't exist; it may have been deleted"));
+        return repository.findById(id).orElseThrow(() -> notFound(id));
+    }
+
+    private static NotFoundException notFound(long id) {
+        return new NotFoundException("Workspace #" + id + " doesn't exist; it may have been deleted");
     }
 
     public Optional<Workspace> findById(long id) {
@@ -97,6 +101,28 @@ public class WorkspaceService {
         } catch (DuplicateKeyException e) {
             throw alreadyExists(clean);
         }
+    }
+
+    /**
+     * Takes it out of the sidebar's list: nothing in it changes and its chats are still found. Archiving again keeps
+     * the first time.
+     */
+    @Transactional
+    public Workspace archive(long id) {
+        repository.archive(id);
+        return get(id); // none with this id: 404
+    }
+
+    /** Puts it back in the sidebar's list. */
+    @Transactional
+    public Workspace restore(long id) {
+        repository.restore(id);
+        return get(id); // none with this id: 404
+    }
+
+    /** New work saved to it (a new chat or note): an archived workspace comes back to the list by itself. */
+    public void bringBack(long id) {
+        repository.bringBack(id);
     }
 
     @Transactional

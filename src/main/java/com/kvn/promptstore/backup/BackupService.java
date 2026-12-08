@@ -183,6 +183,10 @@ public class BackupService {
             boolean existed = workspaces.findByName(w.name()).isPresent();
             Workspace ws = workspaces.resolve(null, w.name(), w.path());
             repository.fillWorkspaceDetailsIfMissing(ws.id(), blankToNull(w.description()), blankToNull(w.path()));
+            if (!existed && w.archivedAt() != null) {
+                // archived as it was, when this restore made it; one in use here is never taken out of the list
+                repository.archiveWorkspace(ws.id(), w.archivedAt());
+            }
             workspacesCreated += existed ? 0 : 1;
             wsById.put(w.id(), ws);
         }

@@ -143,6 +143,9 @@ public class PromptService {
             repository.fillConversationTitles(ws.id(), conversation, title);
         }
         if (inserted.isPresent()) {
+            if (ws.archivedAt() != null) {
+                workspaces.bringBack(ws.id()); // the work goes on there: back in the sidebar's list
+            }
             code.index(inserted.get(), response); // the code library, in the same transaction
             secrets.index(inserted.get(), in.prompt(), response); // keys and passwords pasted into it
             return BackupResult.created(inserted.get(), ws.id(), ws.name());

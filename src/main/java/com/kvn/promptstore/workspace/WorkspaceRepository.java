@@ -2,6 +2,7 @@ package com.kvn.promptstore.workspace;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -12,7 +13,7 @@ import org.springframework.stereotype.Repository;
 class WorkspaceRepository {
 
     private static final String COUNTS = """
-            select w.id, w.name, w.description, w.path, w.created_at,
+            select w.id, w.name, w.description, w.path, w.created_at, w.archived_at,
                    (select count(*) from prompt_entry p where p.workspace_id = w.id) as prompt_count,
                    (select count(*) from note n where n.workspace_id = w.id) as note_count,
                    (select count(*) from prompt_entry p where p.workspace_id = w.id and p.starred_at is not null)
@@ -80,10 +81,30 @@ class WorkspaceRepository {
         return jdbc.sql("delete from workspace where id = ?").param(id).update();
     }
 
+    /** Archives it, keeping the first time when it already is. */
+    void archive(long id) {
+        jdbc.sql("update workspace set archived_at = coalesce(archived_at, now()) where id = ?").param(id).update();
+    }
+
+    /** Puts it back in the list. */
+    void restore(long id) {
+        jdbc.sql("update workspace set archived_at = null where id = ?").param(id).update();
+    }
+
+    /** Back in the list if it was archived; a workspace in the list isn't written to. */
+    void bringBack(long id) {
+        jdbc.sql("update workspace set archived_at = null where id = ? and archived_at is not null").param(id).update();
+    }
+
     private static Workspace map(ResultSet rs, int row) throws SQLException {
         return new Workspace(rs.getLong("id"), rs.getString("name"), rs.getString("description"), rs.getString("path"),
                 rs.getObject("created_at", OffsetDateTime.class).toInstant(),
                 rs.getLong("prompt_count"), rs.getLong("note_count"), rs.getLong("starred_count"),
-                rs.getObject("code_count", Long.class), rs.getObject("highlight_count", Long.class));
+                rs.getObject("code_count", Long.class), rs.getObject("highlight_count", Long.class),
+                instant(rs.getObject("archived_at", OffsetDateTime.class)));
+    }
+
+    private static Instant instant(OffsetDateTime at) {
+        return at == null ? null : at.toInstant();
     }
 }

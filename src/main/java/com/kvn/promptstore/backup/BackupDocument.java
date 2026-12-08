@@ -21,7 +21,9 @@ public record BackupDocument(String format, Integer version, Instant exportedAt,
     public static final String FORMAT = "promptbackup-export";
     public static final int VERSION = 2;
 
-    public record WorkspaceRow(long id, String name, String description, String path, Instant createdAt) {
+    /** {@code archivedAt}: when it was taken out of the sidebar's list, null while in it (absent in older files). */
+    public record WorkspaceRow(long id, String name, String description, String path, Instant createdAt,
+            Instant archivedAt) {
     }
 
     public record NotebookRow(long id, long workspaceId, String name, Instant createdAt) {
