@@ -643,7 +643,7 @@ const api = {
     updateWorkspace: (id, body) => request('PUT', `/api/workspaces/${id}`, body),
     archiveWorkspace: id => request('PUT', `/api/workspaces/${id}/archive`),
     tagChats: body => request('POST', '/api/prompts/tags', body),
-    tagSummary: ids => request('POST', '/api/prompts/tags/summary', { ids }),
+    tagSummary: (ids, wholeThread = false) => request('POST', '/api/prompts/tags/summary', { ids, wholeThread }),
     tagList: () => request('GET', '/api/tags'),
     renameTag: (from, to) => request('POST', '/api/tags/rename', { from, to }),
     deleteTag: tag => request('POST', '/api/tags/delete', { tag }),
@@ -5680,9 +5680,11 @@ function conversationCardHtml(c, timeZone = undefined) {
             <span class="card-ws">${escapeHtml(c.workspace)}</span>
             <span class="card-meta">${meta(c.kind === 'session' ? 'Session' : '', plural(c.questions, 'question'),
                 toolName(c.source), conversationSpan(c.startedAt, c.lastAt, timeZone), starred)}</span>
+            ${c.tags?.length ? `<span class="card-tags">${chips(c.tags)}</span>` : ''}
             <span class="card-actions">
                 <button type="button" class="text-btn" data-act="open-first" aria-describedby="${nameId}">Open</button>
                 ${c.questions > 1 ? `<button type="button" class="btn btn-outline btn-sm" data-act="open-last" aria-describedby="${nameId}">Last question</button>` : ''}
+                <button type="button" class="text-btn" data-act="tag-conv" aria-describedby="${nameId}">Tag</button>
             </span>
         </div>
         <div class="card-title conv-name" id="${nameId}" data-act="open-first">${conversation
@@ -5740,6 +5742,7 @@ function renderConversations() {
 /** A conversation of several questions opens on one page, at its first question or its last; a question alone opens. */
 function onConversationCardClick(event, card) {
     const act = event.target.closest('[data-act]')?.dataset.act;
+    if (act === 'tag-conv') return tagConversation(card);
     if (act !== 'open-first' && act !== 'open-last') return;
     // a click on the name opens the conversation, but selecting some of its text doesn't
     if (!event.target.closest('button') && String(window.getSelection() ?? '')) return;
@@ -7504,6 +7507,29 @@ function mergeTagResults(results) {
     return merged;
 }
 
+/** What the Tag dialog is called: for a whole conversation, or for the chats selected. */
+function tagDialogTitle(total, wholeThread) {
+    return wholeThread ? 'Tag this conversation' : `Tag ${plural(total, 'chat')}`;
+}
+
+function tagDialogCount(total, wholeThread) {
+    return wholeThread ? `${plural(total, 'question')} in this conversation` : plural(total, 'selected chat');
+}
+
+/** Tag on a conversation's card: the tags of every chat of it, to add to all of them or take off them all. */
+async function tagConversation(card) {
+    const first = Number(card.dataset.first);
+    let present;
+    try {
+        present = await api.tagSummary([first], true);
+    } catch (e) {
+        toast(e.message, 'error');
+        return;
+    }
+    openTagDialog([first], present, null, { wholeThread: true, count: Number(card.dataset.questions),
+        refocus: () => el.results.querySelector(`.conv-card[data-first="${first}"] [data-act="tag-conv"]`)?.focus() });
+}
+
 /** Tag selected: the chats of the page that are ticked, or a whole search after "Select all". */
 async function tagSelected() {
     const many = state.everything !== null;
@@ -7522,13 +7548,13 @@ async function tagSelected() {
 }
 
 /** Tags to add to the chats (with commas, the ones in use offered) and theirs to take off; Undo afterwards. */
-function openTagDialog(ids, present, focusAt = null) {
-    const total = ids.length;
+function openTagDialog(ids, present, focusAt = null, { wholeThread = false, count = ids.length, refocus = null } = {}) {
+    const total = count;
     const field = input('', { list: 'tag-choices', placeholder: 'e.g. sherlock, case-12', autocomplete: 'off',
         spellcheck: 'false', 'aria-describedby': 'tag-add-hint' });
     const body = fragment(`
         <form class="export-form tag-form">
-            <p class="export-count">${plural(total, 'selected chat')}</p>
+            <p class="export-count">${tagDialogCount(total, wholeThread)}</p>
             <p class="muted tag-hint" id="tag-add-hint">Several at once with commas. Tags you add or take off here stay
                 as you set them: PromptBackup doesn't redo them.</p>
             <fieldset class="tag-off-set"${present.length ? '' : ' hidden'}><legend>Take off</legend>
@@ -7566,7 +7592,7 @@ function openTagDialog(ids, present, focusAt = null) {
         try {
             await afterTags(await tagInRounds(ids, add, remove, (done, all) => {
                 apply.textContent = `Tagging… ${done.toLocaleString('en-US')} of ${all.toLocaleString('en-US')}`;
-            }), focusAt);
+            }, wholeThread), focusAt, refocus);
         } catch (err) {
             error.textContent = err.message;
             error.hidden = false;
@@ -7574,13 +7600,14 @@ function openTagDialog(ids, present, focusAt = null) {
             apply.textContent = 'Apply';
         }
     });
-    openModal({ title: `Tag ${plural(total, 'chat')}`, body, narrow: true,
+    openModal({ title: tagDialogTitle(total, wholeThread), body, narrow: true,
         foot: [button('Cancel', 'btn btn-outline', () => closeModal()), apply] });
     field.focus();
 }
 
 /** Tag selected over many chats: rounds of what the server takes, the results as one. */
-async function tagInRounds(ids, add, remove, progress) {
+async function tagInRounds(ids, add, remove, progress, wholeThread = false) {
+    if (wholeThread) return api.tagChats({ ids, add, remove, wholeThread: true });
     if (ids.length <= TAG_ROUND) return api.tagChats({ ids, add, remove });
     const { results, error, done } = await inChunks(ids, TAG_ROUND, chunk => api.tagChats({ ids: chunk, add, remove }),
         progress);
@@ -7590,20 +7617,21 @@ async function tagInRounds(ids, add, remove, progress) {
 }
 
 /** After Tag selected: what changed (with Undo when something did), and the list and its tags again. */
-async function afterTags(result, focusAt = null) {
+async function afterTags(result, focusAt = null, refocus = null) {
     if (result.changed) {
-        undoToast(tagChangeText(result), () => undoTags(result));
+        undoToast(tagChangeText(result), () => undoTags(result, refocus));
     } else {
         toast(tagChangeText(result));
     }
     closeModal();
     await refreshAll();
-    // Tag selected went off with the selection: the keys go to the card of the first chat tagged
-    if (focusAt !== null && !el.modal.open) focusCard(focusAt, 'button[data-act="open"]');
+    // Tag selected went off with the selection: the keys go to the card of the first chat tagged (or back to Tag)
+    if (refocus) refocus();
+    else if (focusAt !== null && !el.modal.open) focusCard(focusAt, 'button[data-act="open"]');
 }
 
 /** Undo of Tag selected: the same calls the other way round. */
-async function undoTags(result) {
+async function undoTags(result, refocus = null) {
     try {
         for (const call of tagUndoRequests(result)) await api.tagChats(call);
         toast('The tags are as they were');
@@ -7611,8 +7639,9 @@ async function undoTags(result) {
         toast(e.message, 'error');
     }
     await refreshAll();
+    if (refocus) refocus(); // back to Tag on the conversation's card
     // the Undo button went with its toast: the keys go on to the list, unless they are somewhere already
-    if (!el.modal.open && (!document.activeElement || document.activeElement === document.body)) {
+    else if (!el.modal.open && (!document.activeElement || document.activeElement === document.body)) {
         el.results.querySelector('.card button[data-act="open"]')?.focus();
     }
 }
@@ -11480,7 +11509,7 @@ if (typeof document !== 'undefined') {
 export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, calendarDayLabel, chatImportSummary, claudeCodeFolder,
     CODE_ALIASES, codeBarHtml, codeFileName, codeFileText, codeLanguage, copiedCode,
     archivedNoteHtml, archiveToastText, restoreToastText, workspaceGroups,
-    mergeTagResults, selectionTags, tagChangeText, tagOffChipHtml, tagUndoRequests,
+    mergeTagResults, selectionTags, tagChangeText, tagDialogCount, tagDialogTitle, tagOffChipHtml, tagUndoRequests,
     deleteTagConfirmText, filterTagUses, mergeConfirmText, tagDeletedText, tagRenamedText, tagRowHtml, tagUseText,
     tagUseWords,
     claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,

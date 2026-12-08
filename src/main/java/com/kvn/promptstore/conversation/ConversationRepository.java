@@ -18,6 +18,9 @@ class ConversationRepository {
     record Row(ConversationPage.Item item, long total) {
     }
 
+    /** The most tags a conversation shows in the list. */
+    static final int TAGS = 5;
+
     /**
      * Every chat in its conversation: chats with a conversation id by that id; the others in sessions, the way the
      * thread bar finds a session (the same AI tool in the same workspace, each chat less than an hour after the one
@@ -46,7 +49,8 @@ class ConversationRepository {
                        (array_agg(k.id order by k.created_at desc, k.id desc))[1] as last_id,
                        (array_agg(k.conversation_title order by k.created_at desc, k.id desc)
                             filter (where k.conversation_title is not null))[1] as title,
-                       (array_agg(k.source order by k.created_at, k.id))[1] as source
+                       (array_agg(k.source order by k.created_at, k.id))[1] as source,
+                       array_agg(k.id) as ids
                 from keyed k
                 group by k.workspace_id, k.conversation_id,
                          case when k.conversation_id is null then coalesce(k.source, '') end,
@@ -78,13 +82,18 @@ class ConversationRepository {
         }
         String sql = GROUPED.formatted(workspaceId == null ? "" : " and p.workspace_id = :ws") + """
 
-                select g.*, w.name as workspace, left(f.prompt, %d) as question, count(*) over () as total
+                select g.*, w.name as workspace, left(f.prompt, %d) as question, count(*) over () as total,
+                       -- its chats' tags, counted for the page shown only
+                       (select coalesce(array_agg(x.tag order by x.n desc, x.tag), '{}')
+                        from (select t.tag, count(*) as n from prompt_entry pe, unnest(pe.tags) as t(tag)
+                              where pe.id = any(g.ids) group by t.tag order by n desc, t.tag limit %d) x) as tags
                 from grouped g
                 join prompt_entry f on f.id = g.first_id
                 join workspace w on w.id = g.workspace_id
                 where %s
                 order by %s
-                limit :limit offset :offset""".formatted(ConversationService.QUESTION_PREVIEW + 1, where, order.sql);
+                limit :limit offset :offset""".formatted(ConversationService.QUESTION_PREVIEW + 1, TAGS, where,
+                order.sql);
         return jdbc.sql(sql).params(params).query(ConversationRepository::row).list();
     }
 
@@ -96,7 +105,12 @@ class ConversationRepository {
                 conversationId, rs.getString("title"),
                 Text.preview(rs.getString("question"), ConversationService.QUESTION_PREVIEW), rs.getLong("first_id"),
                 rs.getLong("last_id"), questions, rs.getInt("starred"), rs.getString("source"),
-                instant(rs, "started_at"), instant(rs, "last_at")), rs.getLong("total"));
+                instant(rs, "started_at"), instant(rs, "last_at"), tags(rs)), rs.getLong("total"));
+    }
+
+    private static List<String> tags(ResultSet rs) throws SQLException {
+        java.sql.Array tags = rs.getArray("tags");
+        return tags == null ? List.of() : List.of((String[]) tags.getArray());
     }
 
     private static Instant instant(ResultSet rs, String column) throws SQLException {

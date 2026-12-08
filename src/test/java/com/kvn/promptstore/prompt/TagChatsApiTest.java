@@ -23,6 +23,14 @@ class TagChatsApiTest extends ApiTestSupport {
         return readLong(saved, "$.id");
     }
 
+    private long chatIn(String conversationId, String prompt) {
+        Map<String, Object> body = new HashMap<>(Map.of("workspace", "alpha", "prompt", prompt, "response", "a",
+                "conversationId", conversationId));
+        MvcTestResult saved = postJson("/api/prompts", body);
+        assertThat(saved).hasStatus(201);
+        return readLong(saved, "$.id");
+    }
+
     private MvcTestResult tag(List<Long> ids, List<String> add, List<String> remove) {
         return postJson("/api/prompts/tags", Map.of("ids", ids, "add", add, "remove", remove));
     }
@@ -119,6 +127,23 @@ class TagChatsApiTest extends ApiTestSupport {
         assertThat(postJson("/api/prompts/tags/summary", Map.of("ids", List.of()))).hasStatus(400);
         List<Long> many = new ArrayList<>(LongStream.rangeClosed(1, PromptService.MAX_MATCHING + 1).boxed().toList());
         assertThat(postJson("/api/prompts/tags/summary", Map.of("ids", many))).hasStatus(400);
+    }
+
+    @Test
+    void aWholeConversationIsTaggedFromAnyOfItsChats() {
+        long a = chatIn("conv-9", "first question");
+        long b = chatIn("conv-9", "second question");
+        long other = chat("alpha", "a chat of its own", List.of());
+
+        var result = postJson("/api/prompts/tags", Map.of("ids", List.of(a), "wholeThread", true,
+                "add", List.of("case-9"), "remove", List.of()));
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.changed")).isEqualTo(2);
+        assertThat(longs(list(result, "$.added.case-9"))).containsExactlyInAnyOrder(a, b);
+        assertThat(tags(other)).doesNotContain("case-9");
+
+        var summary = postJson("/api/prompts/tags/summary", Map.of("ids", List.of(b), "wholeThread", true));
+        assertThat(list(summary, "$[?(@.tag == 'case-9')].count")).containsExactly(2);
     }
 
     @Test

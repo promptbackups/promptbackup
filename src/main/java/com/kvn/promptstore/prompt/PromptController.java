@@ -233,13 +233,13 @@ class PromptController {
      */
     @PostMapping("/tags")
     PromptTagger.TagResult tag(@RequestBody TagRequest request) {
-        return tagger.tag(request.ids(), request.add(), request.remove());
+        return tagger.tag(request.ids(), request.add(), request.remove(), Boolean.TRUE.equals(request.wholeThread()));
     }
 
     /** The tags of exactly these chats, the most used first: what Tag selected offers to take off. */
     @PostMapping("/tags/summary")
     List<PromptTagger.TagCount> tagSummary(@RequestBody TagSummaryRequest request) {
-        return tagger.summary(request.ids());
+        return tagger.summary(request.ids(), Boolean.TRUE.equals(request.wholeThread()));
     }
 
     @PostMapping("/bulk-delete")
@@ -345,10 +345,10 @@ class PromptController {
     record MoveRequest(List<Long> ids, Long workspaceId, String workspace, Boolean wholeThread) {
     }
 
-    record TagRequest(List<Long> ids, List<String> add, List<String> remove) {
+    record TagRequest(List<Long> ids, List<String> add, List<String> remove, Boolean wholeThread) {
     }
 
-    record TagSummaryRequest(List<Long> ids) {
+    record TagSummaryRequest(List<Long> ids, Boolean wholeThread) {
     }
 
     record BulkDeleteRequest(List<Long> ids) {

@@ -4342,17 +4342,16 @@ test('Tag selected: wired up: the button by Move (chats only), the dialog, round
     assert.match(app, /el\.tagSelected\.hidden = notes;/, 'chats only, like Move');
     assert.match(app, /el\.tagSelected\.querySelector\('\.label'\)\.textContent = count \? `Tag selected \(\$\{n\}\)` : 'Tag selected';/);
     assert.match(app, /el\.tagSelected\.addEventListener\('click', tagSelected\);/);
-    assert.match(app, /undoToast\(tagChangeText\(result\), \(\) => undoTags\(result\)\);/, 'Undo, or Ctrl+Z');
+    assert.match(app, /undoToast\(tagChangeText\(result\), \(\) => undoTags\(result, refocus\)\);/, 'Undo, or Ctrl+Z');
     assert.match(app, /inChunks\(ids, TAG_ROUND,/, 'a whole search goes in rounds of what the server takes');
     assert.match(app, /const TAG_ROUND = 1000;/);
     assert.match(app, /if \(chip\) chip\.setAttribute\('aria-pressed', String\(chip\.getAttribute\('aria-pressed'\) !== 'true'\)\);/,
         'a tag to take off is pressed and unpressed by a click (or Enter, Space)');
-    assert.match(app, /tagSummary: ids => request\('POST', '\/api\/prompts\/tags\/summary', \{ ids \}\)/);
     assert.match(app, /present = many \? await api\.tagSummary\(ids\) : selectionTags\(picked\);/,
         'after Select all, the tags of exactly those chats: the filters\' counts leave the search words out');
-    assert.match(app, /async function afterTags\(result, focusAt = null\) \{[\s\S]{0,320}?if \(focusAt !== null && !el\.modal\.open\) focusCard\(focusAt, 'button\[data-act="open"\]'\);/,
+    assert.match(app, /async function afterTags\(result, focusAt = null, refocus = null\) \{[\s\S]{0,360}?else if \(focusAt !== null && !el\.modal\.open\) focusCard\(focusAt, 'button\[data-act="open"\]'\);/,
         'after Apply the keys go to the first chat tagged, as after a move');
-    assert.match(app, /async function undoTags\(result\) \{[\s\S]{0,800}?el\.results\.querySelector\('\.card button\[data-act="open"\]'\)\?\.focus\(\);/,
+    assert.match(app, /async function undoTags\(result, refocus = null\) \{[\s\S]{0,900}?el\.results\.querySelector\('\.card button\[data-act="open"\]'\)\?\.focus\(\);/,
         'after Undo too, when nothing else has them');
     const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
     assert.match(css, /\.tag-off-n \{[^}]*margin-left: 6px/, 'a chip lays out its words as boxes: the space before the count is dropped');
@@ -4430,6 +4429,45 @@ test('Manage tags: wired up: by the tag filter and in Quick actions; rename, mer
     assert.match(app, /await refreshAll\(\);\s+await openTags\(after\?\.tag \?\? null\);/, 'after a delete, to the next row');
     assert.match(app, /el\.tagFilter\.hidden = el\.tagsLabel\.hidden = el\.manageTags\.hidden = code;/,
         'shown with the tag filter, not over the code library');
+});
+
+test('Tags on conversations: a conversation card shows its tags and offers Tag for the whole conversation', () => {
+    const { conversationCardHtml } = render;
+    const c = { kind: 'conversation', workspace: 'shop', title: 'Kafka <retry>', question: 'How do I retry?',
+        firstId: 12, lastId: 14, questions: 3, starred: 0, source: 'claude-code-mcp',
+        startedAt: '2026-12-01T10:00:00Z', lastAt: '2026-12-01T10:09:00Z', tags: ['kafka', 're<try>'] };
+    const html = conversationCardHtml(c, 'UTC').replace(/\s+/g, ' ');
+    assert.ok(html.includes('<span class="card-tags"><span class="chip">kafka</span><span class="chip">re&lt;try&gt;</span></span>'),
+        html);
+    assert.ok(html.includes('data-act="tag-conv" aria-describedby="conv-12">Tag</button>'), html);
+    const bare = conversationCardHtml({ ...c, tags: [] }, 'UTC');
+    assert.ok(!bare.includes('card-tags'), 'no empty row of tags');
+    assert.ok(conversationCardHtml({ ...c, tags: undefined }, 'UTC').includes('data-act="tag-conv"'),
+        'a list from an older server has no tags: still Tag');
+});
+
+test('Tags on conversations: the dialog names what it tags: a whole conversation, or the chats selected', () => {
+    const { tagDialogTitle, tagDialogCount } = render;
+    assert.equal(tagDialogTitle(12, true), 'Tag this conversation');
+    assert.equal(tagDialogTitle(5, false), 'Tag 5 chats');
+    assert.equal(tagDialogTitle(1, false), 'Tag 1 chat');
+    assert.equal(tagDialogCount(12, true), '12 questions in this conversation');
+    assert.equal(tagDialogCount(1, true), '1 question in this conversation');
+    assert.equal(tagDialogCount(5, false), '5 selected chats');
+});
+
+test('Tags on conversations: wired up: Tag on the card, the whole conversation counted and tagged in one call', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /if \(act === 'tag-conv'\) return tagConversation\(card\);/);
+    assert.match(app, /tagSummary: \(ids, wholeThread = false\) => request\('POST', '\/api\/prompts\/tags\/summary', \{ ids, wholeThread \}\)/);
+    assert.match(app, /present = await api\.tagSummary\(\[first\], true\);/, 'the tags of every chat of the conversation');
+    assert.match(app, /if \(wholeThread\) return api\.tagChats\(\{ ids, add, remove, wholeThread: true \}\);/,
+        'the server takes the whole conversation in one call, however long');
+    assert.match(app, /el\.results\.querySelector\(`\.conv-card\[data-first="\$\{first\}"\] \[data-act="tag-conv"\]`\)\?\.focus\(\)/,
+        'after Apply the keys go back to its Tag button');
+    assert.match(app, /undoToast\(tagChangeText\(result\), \(\) => undoTags\(result, refocus\)\);/);
+    assert.match(app, /async function undoTags\(result, refocus = null\) \{[\s\S]{0,500}?if \(refocus\) refocus\(\);/,
+        'and after Undo too (a conversation card has no Open of a chat)');
 });
 
 console.log(`\n${passed} passed`);

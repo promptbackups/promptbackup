@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
@@ -28,6 +29,13 @@ class ConversationListApiTest extends ApiTestSupport {
         body.put("conversationId", conversationId);
         body.put("conversationTitle", title);
         body.put("capturedAt", at);
+        return readLong(postJson("/api/prompts", body), "$.id");
+    }
+
+    private long backupTagged(String prompt, String conversationId, List<String> tags) {
+        Map<String, Object> body = new HashMap<>(Map.of("workspace", "w", "prompt", prompt, "response", "a"));
+        body.put("conversationId", conversationId);
+        body.put("tags", tags);
         return readLong(postJson("/api/prompts", body), "$.id");
     }
 
@@ -178,6 +186,23 @@ class ConversationListApiTest extends ApiTestSupport {
         var found = conversations("");
         assertThat((Integer) read(found, "$.items[0].questions")).isEqualTo(1);
         assertThat(readLong(found, "$.items[0].lastId")).isEqualTo(first);
+    }
+
+    @Test
+    void eachConversationCarriesTheTagsOfItsChatsTheMostUsedFirstAtMostFive() {
+        backupTagged("q1", "conv-1", List.of("zookeeper", "retry"));
+        backupTagged("q2", "conv-1", List.of("zookeeper"));
+        backupTagged("q3", "conv-1", List.of("a1", "a2", "a3", "a4"));
+
+        var list = conversations("");
+        // the five most used, then A to Z: the most used is in even though it comes last in A to Z
+        assertThat(list(list, "$.items[0].tags")).containsExactly("zookeeper", "a1", "a2", "a3", "a4");
+    }
+
+    @Test
+    void aConversationWithoutTagsHasAnEmptyList() {
+        backupTagged("q1", "conv-2", List.of());
+        assertThat(list(conversations(""), "$.items[0].tags")).isEmpty();
     }
 
     @Test

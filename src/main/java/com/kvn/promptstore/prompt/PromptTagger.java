@@ -38,12 +38,18 @@ public class PromptTagger {
     public record TagCount(String tag, long count) {
     }
 
-    /** The tags of exactly these chats (at most {@value PromptService#MAX_MATCHING}), the most used first. */
+    /**
+     * The tags of exactly these chats (at most {@value PromptService#MAX_MATCHING}), the most used first; with
+     * {@code wholeThread}, of each one's whole conversation (or session).
+     */
     @Transactional(readOnly = true)
-    public List<TagCount> summary(List<Long> ids) {
+    public List<TagCount> summary(List<Long> ids, boolean wholeThread) {
         List<Long> wanted = ids == null ? List.of() : ids.stream().filter(Objects::nonNull).distinct().toList();
         if (wanted.isEmpty()) {
             throw new BadRequestException("Pick at least one chat");
+        }
+        if (wholeThread) {
+            wanted = withThreads(wanted);
         }
         if (wanted.size() > PromptService.MAX_MATCHING) {
             throw new BadRequestException(String.format(Locale.ROOT, "At most %,d chats at a time",
@@ -52,14 +58,20 @@ public class PromptTagger {
         return repository.tagCounts(wanted);
     }
 
-    /** Adds {@code add} to the chats that lack them and takes {@code remove} off; chats that are gone are left out. */
+    /**
+     * Adds {@code add} to the chats that lack them and takes {@code remove} off; chats that are gone are left out. With
+     * {@code wholeThread}, each chat with the rest of its conversation (or session), however long (at most
+     * {@value PromptMover#MAX_WITH_THREADS} in all).
+     */
     @Transactional
-    public TagResult tag(List<Long> ids, List<String> add, List<String> remove) {
+    public TagResult tag(List<Long> ids, List<String> add, List<String> remove, boolean wholeThread) {
         List<Long> wanted = ids == null ? List.of() : ids.stream().filter(Objects::nonNull).distinct().toList();
         if (wanted.isEmpty()) {
             throw new BadRequestException("Pick at least one chat to tag");
         }
-        if (wanted.size() > MAX_CHATS) {
+        if (wholeThread) {
+            wanted = withThreads(wanted);
+        } else if (wanted.size() > MAX_CHATS) {
             throw new BadRequestException(String.format(Locale.ROOT,
                     "Tags change on at most %,d chats at a time; do the rest in a second go", MAX_CHATS));
         }
@@ -93,5 +105,20 @@ public class PromptTagger {
             removing.stream().filter(tag -> row.tags().contains(tag)).forEach(tag -> removed.get(tag).add(row.id()));
         }
         return new TagResult(changed, added, removed);
+    }
+
+    /** Each chat with the rest of its conversation (or session); a chat on its own stays itself. */
+    private List<Long> withThreads(List<Long> ids) {
+        java.util.Set<Long> all = new java.util.LinkedHashSet<>();
+        for (long id : ids) {
+            List<Long> thread = repository.threadIds(id);
+            all.addAll(thread.isEmpty() ? List.of(id) : thread);
+            if (all.size() > PromptMover.MAX_WITH_THREADS) {
+                throw new BadRequestException(String.format(Locale.ROOT,
+                        "That is more than %,d chats with their conversations: pick fewer",
+                        PromptMover.MAX_WITH_THREADS));
+            }
+        }
+        return List.copyOf(all);
     }
 }

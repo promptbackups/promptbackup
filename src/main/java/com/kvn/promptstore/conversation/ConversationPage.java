@@ -12,10 +12,11 @@ public record ConversationPage(List<Item> items, long total, int page, int size)
      * "single" (a question on its own). {@code title} is its newest name (only a conversation has one);
      * {@code question} the start of its first question; {@code firstId} and {@code lastId} its first and last chats;
      * {@code questions} how many chats it has and {@code starred} how many of them are starred; {@code source} the AI
-     * tool of its first chat.
+     * tool of its first chat; {@code tags} the tags of its chats, the most used first, at most
+     * {@value ConversationRepository#TAGS}.
      */
     public record Item(String kind, long workspaceId, String workspace, String conversationId, String title,
             String question, long firstId, long lastId, int questions, int starred, String source, Instant startedAt,
-            Instant lastAt) {
+            Instant lastAt, List<String> tags) {
     }
 }
