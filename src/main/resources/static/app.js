@@ -702,6 +702,7 @@ const api = {
     removeHighlight: id => request('DELETE', `/api/highlights/${id}`),
     searchHighlights: params => request('GET', `/api/highlights?${query(params)}`),
     gatherHighlights: params => request('GET', `/api/highlights/gather?${query(params)}`),
+    conversationHighlights: (id, kind) => request('GET', `/api/prompts/${id}/thread/highlights?${query({ kind })}`),
 
     conversations: params => request('GET', `/api/conversations?${query(params)}`),
 
@@ -1196,6 +1197,7 @@ const el = typeof document === 'undefined' ? {} : {
     order: $('#order'), hlKind: $('#hl-kind'), sortCustom: $('#sort-custom'), listStatus: $('#list-status'),
     savedSection: $('#saved-section'), savedList: $('#saved-list'), saveSearch: $('#save-search'),
     gather: $('#gather-highlights'),
+    continueHighlights: $('#continue-highlights'),
     addWorkspace: $('#add-workspace'), addNote: $('#add-note'),
     templatesList: $('#templates-list'), templatesHint: $('#templates-hint'), addTemplate: $('#add-template'),
     model: $('#model-filter'), modelLabel: $('#model-label'), source: $('#source-filter'),
@@ -2432,6 +2434,8 @@ function updateSaveButton() {
         || activeSavedSearch() !== null;
     // the Highlights list's own button: every highlight it finds, gathered into a note
     el.gather.hidden = state.view !== 'highlights' || !state.result?.total;
+    // and beside it: all of them as one message, to carry on in a new chat in any AI tool
+    el.continueHighlights.hidden = el.gather.hidden;
 }
 
 function onSavedClick(event) {
@@ -3816,6 +3820,22 @@ async function openGatherForm() {
     });
     title.focus();
     title.select();
+}
+
+/**
+ * "Continue in new chat" over the Highlights list: every highlight it finds (not only this page), each passage word
+ * for word with the question it came from, as one message to carry on in a new chat in any AI tool. Kept to a
+ * workspace's decisions and open questions, that is the project's record, for an AI that cannot read it itself.
+ */
+async function continueHighlights() {
+    let gathered;
+    try {
+        gathered = await api.gatherHighlights({ q: state.q, workspaceId: state.workspaceId ?? '', kind: state.kind });
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    if (!gathered.items.length) return toast(`There are no ${kindWords(state.kind).none} here to copy`);
+    openHandoff([], { marks: gathered.items });
 }
 
 // ---------------------------------------------------------------- a conversation's best parts, kept as a note
@@ -9723,16 +9743,111 @@ function handoffIntro(items, conversation) {
             + 'Read them so you have the context.';
 }
 
+/** What marked passages are, as the Highlights list says it: decisions, open questions, both, or '' (highlights). */
+function marksKind(marks) {
+    const kinds = new Set((marks ?? []).map(m => m.kind ?? ''));
+    if (kinds.size === 1) return [...kinds][0];
+    return kinds.size && !kinds.has('') ? 'decision,question' : '';
+}
+
+/** The tag a marked passage goes in, by what it is to its project; plain highlights after the others. */
+const MARK_TAGS = { decision: 'decision', question: 'open-question' };
+const MARK_ORDER = { decision: 0, question: 1 };
+
+/**
+ * Passages marked in chats as plain tags for a message: the decisions first, then the open questions, then plain
+ * highlights, each in the order given (the conversation's); every passage word for word, with the day of its chat, the
+ * start of its question, "in" when it is part of the question rather than the answer, and its note. What all of them
+ * share (workspace, AI tool, conversation) is said once, on {@code <marked>}; what differs, on each.
+ */
+function marksBlock(marks) {
+    const shared = {};
+    const fields = [['workspace', 'workspace'], ['tool', 'source'], ['conversation', 'conversationTitle']];
+    for (const [key, field] of fields) {
+        const values = new Set(marks.map(m => m[field] ?? ''));
+        shared[key] = values.size === 1 ? [...values][0] : null; // null: it differs, so each passage says it
+    }
+    const own = m => [['workspace', shared.workspace === null ? m.workspace : null],
+        ['tool', shared.tool === null ? m.source : null],
+        ['conversation', shared.conversation === null ? m.conversationTitle : null]];
+    const ordered = [...marks].sort((a, b) => (MARK_ORDER[a.kind] ?? 2) - (MARK_ORDER[b.kind] ?? 2));
+    const parts = ordered.map(m => {
+        const tag = MARK_TAGS[m.kind] ?? 'highlight';
+        const date = m.promptCreatedAt ? handoffDate(m.promptCreatedAt) : null;
+        const note = String(m.note ?? '').trim();
+        return `<${tag}${handoffAttrs([['date', date], ['asked', String(m.promptPreview ?? '').trim()], ...own(m),
+            ['in', m.field === 'prompt' ? 'question' : null]])}>\n${readableQuote(String(m.quote ?? '').trim())}\n`
+            + `${note ? `<note>\n${note}\n</note>\n` : ''}</${tag}>`;
+    });
+    return `<marked${handoffAttrs([['workspace', shared.workspace], ['tool', shared.tool],
+        ['conversation', shared.conversation]])}>\n${parts.join('\n')}\n</marked>`;
+}
+
+/** The line before the passages marked in the chats a message carries. */
+function marksLead(kind) {
+    if (kind === 'decision') return 'I marked what was decided, word for word:';
+    if (kind === 'question') return 'I marked what is still open, word for word:';
+    if (kind === 'decision,question') return 'I marked what was decided and what is still open, word for word:';
+    return 'I highlighted these passages, word for word:';
+}
+
+/** The first line of a message of marked passages only: what they are and where they come from. */
+function marksIntro(marks) {
+    const kind = marksKind(marks);
+    const one = marks.length === 1;
+    const what = { decision: one ? 'a decision' : 'the decisions',
+        question: one ? 'an open question' : 'the open questions',
+        'decision,question': 'the decisions and open questions' }[kind] ?? (one ? 'a passage' : 'passages');
+    const settled = { decision: one ? ': it is settled' : ': they are settled',
+        question: one ? ': it is still to settle' : ': they are still to settle',
+        'decision,question': ': the decisions are settled, the open questions are still to settle' }[kind] ?? '';
+    const chats = new Set(marks.map(m => m.promptId)).size;
+    const where = chats === 1 ? 'an earlier chat with an AI assistant' : 'earlier chats with AI assistants';
+    return `Here ${one ? 'is' : 'are'} ${what} I marked in ${where}, word for word${settled}. Read ${one ? 'it' : 'them'} `
+        + 'so you have the context.';
+}
+
+/** How a message of marked passages only ends when the person adds no next message of their own. */
+const MARKS_SUM_UP = {
+    decision: 'First, sum up in a few lines what was decided. Then wait for my next message.',
+    question: 'First, sum up in a few lines what is still open. Then wait for my next message.',
+    'decision,question': 'First, sum up in a few lines what was decided and what is still open. Then wait for my next '
+        + 'message.',
+    '': 'First, sum up in a few lines what these passages say. Then wait for my next message.',
+};
+
+/** The choice in "Continue in a new chat" to bring along what was marked in the conversation. */
+function marksChoiceText(marks, conversation) {
+    const kind = marksKind(marks);
+    const what = marks.length === 1 ? kindWords(kind).one : kindCount(marks.length, kind);
+    return `Add the ${what} you marked in this ${conversation ? 'conversation, also from questions left out' : 'chat'}`;
+}
+
+/** The message once "Continue in a new chat" copied: how many questions (or notes), and the passages marked too. */
+function handoffCopiedText(count, noun = 'question', carried = null) {
+    const marks = carried?.count ? kindCount(carried.count, carried.kind) : '';
+    const what = count && marks ? `${plural(count, noun)}, with ${marks},` : count ? plural(count, noun) : marks;
+    return `Copied ${what} as one message: paste it into a new chat`;
+}
+
 /**
  * Earlier questions and answers (or notes) as one message to paste into a new chat in any AI tool: a sentence on what
  * it is, every text verbatim inside plain tags (what all of them share on the outer tag, what differs on each
  * question), then the person's next message or a request to sum up first. {@code items}: prompt entries
  * ({@code kind: 'prompt'}) or notes ({@code kind: 'note'}), oldest first. With {@code quote} ({id, field, text}: a
  * passage selected in one of the chats), it ends with the passage, word for word, and the question about it (or a
- * request to explain it); with no items, the passage goes on its own.
+ * request to explain it); with no items, the passage goes on its own. With {@code marks} (passages marked in the chats:
+ * decisions, open questions, highlights; not with a passage asked about), they follow the questions, word for word,
+ * whichever of their questions went in; with no items, they make the message on their own.
  */
-function handoffText(items, { conversation = false, shorten = false, next = '', quote = null } = {}) {
+function handoffText(items, { conversation = false, shorten = false, next = '', quote = null, marks = [] } = {}) {
     const list = items ?? [];
+    const carried = quote ? [] : marks ?? [];
+    const ask = String(next ?? '').trim();
+    const then = sumUp => (ask ? `With that as context, here is my next message:\n\n${ask}` : sumUp);
+    if (!list.length && carried.length) {
+        return `${marksIntro(carried)}\n\n${marksBlock(carried)}\n\n${then(MARKS_SUM_UP[marksKind(carried)])}`;
+    }
     const shared = {};
     for (const [key, field] of [['workspace', 'workspace'], ['tool', 'source']]) {
         const values = new Set(list.map(item => item[field] ?? ''));
@@ -9758,7 +9873,6 @@ function handoffText(items, { conversation = false, shorten = false, next = '', 
     });
     const context = `<context${handoffAttrs([['workspace', shared.workspace], ['tool', shared.tool]])}>\n`
         + `${parts.join('\n')}\n</context>`;
-    const ask = String(next ?? '').trim();
     if (quote) {
         const word = quote.field === 'prompt' ? 'question' : 'answer';
         const passage = `<quote>\n${readableQuote(String(quote.text ?? '').trim())}\n</quote>\n\n`
@@ -9768,8 +9882,8 @@ function handoffText(items, { conversation = false, shorten = false, next = '', 
         return `${handoffIntro(list, conversation)}\n\n${context}\n\nWith that as context, my next message is `
             + `about this part of ${at < 0 ? `an earlier ${word}` : `${word} ${at + 1}`}:\n\n${passage}`;
     }
-    return `${handoffIntro(list, conversation)}\n\n${context}\n\n${ask
-        ? `With that as context, here is my next message:\n\n${ask}` : HANDOFF_SUM_UP}`;
+    const withMarks = carried.length ? `\n\n${marksLead(marksKind(carried))}\n\n${marksBlock(carried)}` : '';
+    return `${handoffIntro(list, conversation)}\n\n${context}${withMarks}\n\n${then(HANDOFF_SUM_UP)}`;
 }
 
 /** A rough token count: about 4 characters a token in English and code, 2 in other scripts, 1 in Chinese/Japanese/Korean. */
@@ -9789,13 +9903,16 @@ function tokenEstimate(text) {
 
 /**
  * "5 questions · 12,340 characters · about 3,100 tokens", and whether that is long for some AI chats. With no
- * questions, a selected passage goes on its own.
+ * questions, a selected passage goes on its own. {@code carried} ({count, kind}): the passages marked that go too,
+ * "5 questions, with 3 decisions and open questions", or on their own.
  */
-function handoffSize(text, count, noun = 'question') {
+function handoffSize(text, count, noun = 'question', carried = null) {
     const tokens = tokenEstimate(text);
     const step = tokens < 100 ? 1 : tokens < 1000 ? 10 : 100;
     const about = Math.round(tokens / step) * step;
-    const what = count ? plural(count, noun) : 'Only the part you selected';
+    const marks = carried?.count ? kindCount(carried.count, carried.kind) : '';
+    const what = count ? `${plural(count, noun)}${marks ? `, with ${marks}` : ''}`
+        : marks || 'Only the part you selected';
     return { line: `${what} · ${plural(text.length, 'character')} · about ${plural(about, 'token')}`,
         long: tokens > HANDOFF_LONG_TOKENS };
 }
@@ -9811,13 +9928,17 @@ function handoffChosen(items, quote = null) {
 
 /**
  * What the dialog shows for the questions picked: the message, its size line (or what to do when there is nothing to
- * copy) and whether it is long for some AI chats. A passage asked about can go on its own.
+ * copy) and whether it is long for some AI chats. A passage asked about can go on its own, and so can the passages
+ * marked ({@code marks}) that go with the questions.
  */
 function handoffState(picked, { conversation = false, shorten = false, next = '', quote = null, noun = 'question',
-    missing = 0 } = {}) {
-    const text = picked.length || quote ? handoffText(picked, { conversation, shorten, next, quote }) : '';
+    missing = 0, marks = [] } = {}) {
+    const carried = quote ? [] : marks ?? [];
+    const text = picked.length || quote || carried.length
+        ? handoffText(picked, { conversation, shorten, next, quote, marks: carried }) : '';
     if (!text) return { text, line: `Choose at least one ${noun} to copy`, long: false };
-    const { line, long } = handoffSize(text, picked.length, noun);
+    const { line, long } = handoffSize(text, picked.length, noun,
+        carried.length ? { count: carried.length, kind: marksKind(carried) } : null);
     const lost = missing ? ` (${plural(missing, noun)} could not be loaded)` : '';
     const advice = shorten ? 'Leave some out.' : 'Shorten the answers or leave some out.';
     return { text, line: `${line}${long ? `: long for some AI chats. ${advice}` : ''}${lost}`, long };
@@ -9880,10 +10001,26 @@ async function conversationInFull(entry) {
     return { items, missing };
 }
 
-/** "Continue in new chat" on an open answer: its whole conversation (or the answer alone), to carry on elsewhere. */
+/**
+ * The decisions and open questions marked anywhere in a chat's conversation, in its order; none when they can't be
+ * loaded (the conversation still carries on without them).
+ */
+async function conversationMarks(id) {
+    try {
+        return (await api.conversationHighlights(id, 'decision,question')).items;
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * "Continue in new chat" on an open answer: its whole conversation (or the answer alone), to carry on elsewhere, with
+ * the decisions and open questions marked in it.
+ */
 async function continueConversation(entry) {
-    const { items, missing } = await conversationInFull(entry);
-    openHandoff(items, { conversation: true, currentId: entry.id, missing, back: () => openPrompt(entry.id) });
+    const [{ items, missing }, marks] = await Promise.all([conversationInFull(entry), conversationMarks(entry.id)]);
+    openHandoff(items, { conversation: true, currentId: entry.id, missing, marks,
+        back: () => openPrompt(entry.id) });
 }
 
 /**
@@ -9918,29 +10055,39 @@ async function continueSelected() {
  * The "Continue in a new chat" dialog: which questions go in (all to start with), shorter answers, the person's next
  * message, the size, a preview, and Copy (Ctrl+Enter). Back returns to the answer it came from. With {@code quote} (a
  * passage selected in the open chat), "Ask about this part": the passage shown, the questions up to it ticked, and
- * the person's question about it; Back and Copy go back to the passage.
+ * the person's question about it; Back and Copy go back to the passage. With {@code marks} (the decisions and open
+ * questions marked in the conversation), a tick adds them, all of them, whichever questions go in; with marks and no
+ * items (the Highlights list), the marked passages are the message.
  */
-function openHandoff(items, { conversation = false, currentId = null, missing = 0, back = null, quote = null } = {}) {
+function openHandoff(items, { conversation = false, currentId = null, missing = 0, back = null, quote = null,
+    marks = [] } = {}) {
     const notes = items.every(item => item.kind === 'note');
     const noun = notes ? 'note' : 'question';
     const chosen = new Set(handoffChosen(items, quote));
+    const onlyMarks = !items.length && marks.length > 0;
+    const marksWhat = marks.length === 1 ? `this ${kindWords(marksKind(marks)).one}`
+        : `these ${kindCount(marks.length, marksKind(marks))}`;
     let text = '';
     const body = fragment(`
         <p class="muted small handoff-intro">${quote ? `Copies your question about the part you selected, with the
             questions ticked below as context, as one message. Paste it into a new chat in any AI tool.`
+            : onlyMarks ? `Copies ${marksWhat} as one message, each passage word for word with the question it came
+            from. Paste it into a new chat in any AI tool, and the AI starts from what you marked in your chats.`
             : `Copies ${notes ? 'these notes' : 'these questions and their answers'} as one message. Paste it into a new
             chat in any AI tool, and the AI picks up where you left off.`}</p>
         ${quote ? `<figure class="handoff-quote"><figcaption>The part you selected, from the ${quote.field === 'prompt'
             ? 'question' : 'answer'}</figcaption><blockquote tabindex="0">${escapeHtml(readableQuote(
             String(quote.text ?? '').trim()))}</blockquote></figure>` : ''}
-        <fieldset class="handoff-pick">
+        <fieldset class="handoff-pick"${onlyMarks ? ' hidden' : ''}>
             <legend>${notes ? 'Notes' : 'Questions'} to include${items.length > 10
                 ? '<span class="muted small handoff-hint">Shift+click ticks or clears a whole range</span>' : ''}
                 <button type="button" class="text-btn" data-all>Clear all</button></legend>
             <ol class="handoff-list"></ol>
         </fieldset>
-        <label class="check-label"><input type="checkbox" data-shorten> Shorten long answers (keep the first
-            ${HANDOFF_SHORT.toLocaleString('en-US')} characters of each)</label>
+        <label class="check-label"${onlyMarks ? ' hidden' : ''}><input type="checkbox" data-shorten> Shorten long
+            answers (keep the first ${HANDOFF_SHORT.toLocaleString('en-US')} characters of each)</label>
+        ${marks.length && items.length ? `<label class="check-label"><input type="checkbox" data-marks checked>
+            ${marksChoiceText(marks, items.length > 1)}</label>` : ''}
         <p class="handoff-size" aria-live="polite"></p>
         <details class="handoff-details"><summary>Preview</summary>
             <pre class="template-preview handoff-preview" tabindex="0" aria-label="The message as it will be copied"></pre>
@@ -9949,6 +10096,8 @@ function openHandoff(items, { conversation = false, currentId = null, missing = 
     list.innerHTML = handoffListHtml(items, chosen, currentId);
     const all = body.querySelector('[data-all]');
     const shorten = body.querySelector('[data-shorten]');
+    const marksBox = body.querySelector('[data-marks]');
+    const useMarks = () => onlyMarks || Boolean(marksBox?.checked);
     const size = body.querySelector('.handoff-size');
     const details = body.querySelector('.handoff-details');
     const preview = body.querySelector('.handoff-preview');
@@ -9970,7 +10119,7 @@ function openHandoff(items, { conversation = false, currentId = null, missing = 
         size.setAttribute('aria-live', quiet ? 'off' : 'polite');
         const picked = items.filter((_, i) => chosen.has(i));
         const shown = handoffState(picked, { conversation, shorten: shorten.checked, next: next.value, quote, noun,
-            missing });
+            missing, marks: useMarks() ? marks : [] });
         text = shown.text;
         size.textContent = shown.line;
         size.classList.toggle('warn', shown.long);
@@ -9986,9 +10135,11 @@ function openHandoff(items, { conversation = false, currentId = null, missing = 
             return toast("Couldn't copy: open the preview, select the message and press Ctrl+C", 'error');
         }
         const count = chosen.size;
+        const used = useMarks() ? marks : [];
         quote ? back() : closeModal(); // asked about a passage: back to reading where you were
         toast(quote ? `Copied the part you selected${count ? `, with ${plural(count, noun)} as context` : ''}: paste `
-            + 'it into a new chat' : `Copied ${plural(count, noun)} as one message: paste it into a new chat`);
+            + 'it into a new chat'
+            : handoffCopiedText(count, noun, used.length ? { count: used.length, kind: marksKind(used) } : null));
     };
     list.addEventListener('change', e => {
         const i = Number(e.target.dataset.i);
@@ -10017,6 +10168,7 @@ function openHandoff(items, { conversation = false, currentId = null, missing = 
         update();
     });
     shorten.addEventListener('change', () => update());
+    marksBox?.addEventListener('change', () => update());
     next.addEventListener('input', debounce(() => update({ quiet: true }), 150));
     details.addEventListener('toggle', showPreview);
     body.addEventListener('keydown', e => {
@@ -10213,6 +10365,7 @@ function bind() {
     el.addTemplate.addEventListener('click', () => openTemplateForm());
     el.saveSearch.addEventListener('click', () => openSaveSearchForm());
     el.gather.addEventListener('click', () => openGatherForm());
+    el.continueHighlights.addEventListener('click', () => continueHighlights());
     el.archivedNote.addEventListener('click', e => {
         const id = Number(e.target.closest('[data-restore-workspace]')?.dataset.restoreWorkspace);
         if (id) setArchived(state.workspaces.find(w => w.id === id), false);
@@ -12112,5 +12265,6 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     nextThemeChoice, themeFor, THEME_KEY,
     cardFocusSelector, orderButtonsHtml, starMovedText, starOrderShown, starPage,
     handoffChosen, handoffListHtml, handoffState,
+    handoffCopiedText, marksChoiceText, marksKind,
     codeCue, keepSpot, listenBarHtml, listenLeft, listenView, LISTEN_RATES, localVoices, noVoiceText, pickVoice,
     runSentences, sentenceSpans, spokenTex, spotAt, storedListen, storeListen, voiceLabel };

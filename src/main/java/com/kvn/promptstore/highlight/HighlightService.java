@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Map;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import com.kvn.promptstore.prompt.PromptThreads;
 import com.kvn.promptstore.search.SearchCriteria;
 import com.kvn.promptstore.support.AdvisoryLocks;
 import com.kvn.promptstore.support.SearchTerms;
@@ -41,10 +42,12 @@ public class HighlightService {
 
     private final HighlightRepository repository;
     private final AdvisoryLocks locks;
+    private final PromptThreads threads;
 
-    HighlightService(HighlightRepository repository, AdvisoryLocks locks) {
+    HighlightService(HighlightRepository repository, AdvisoryLocks locks, PromptThreads threads) {
         this.repository = repository;
         this.locks = locks;
+        this.threads = threads;
     }
 
     public List<Highlight> ofChat(long promptId) {
@@ -119,11 +122,27 @@ public class HighlightService {
         List<String> only = kindsOf(kinds);
         long total = repository.count(workspaceId, only, terms);
         if (total > MOST_GATHERED) {
-            throw new BadRequestException(String.format(Locale.ENGLISH, "These are %,d highlights, more than one note "
-                    + "holds (%,d). Add words or pick a workspace to gather fewer.", total, MOST_GATHERED));
+            throw new BadRequestException(String.format(Locale.ENGLISH, "These are %,d highlights, more than can be "
+                    + "gathered at once (%,d). Add words or pick a workspace to gather fewer.", total, MOST_GATHERED));
         }
         List<HighlightPage.Item> items = total == 0 ? List.of()
                 : repository.inReadingOrder(workspaceId, only, terms, MOST_GATHERED);
+        return new HighlightGather(items, items.stream().map(HighlightPage.Item::promptId).distinct().count());
+    }
+
+    /**
+     * The highlights of these kinds (none: every kind) in this chat's whole conversation (or session), wherever in it
+     * they were marked: the chat asked first first, and in a chat the question's before the answer's; at most
+     * {@value #MOST_GATHERED}. For "Continue in a new chat", which carries them over also from the questions left out.
+     */
+    @Transactional(readOnly = true)
+    public HighlightGather ofConversation(long promptId, List<String> kinds) {
+        List<String> only = kindsOf(kinds);
+        List<Long> chats = threads.ids(promptId);
+        if (chats.isEmpty()) {
+            throw new NotFoundException("Prompt #" + promptId + " doesn't exist; it may have been deleted");
+        }
+        List<HighlightPage.Item> items = repository.inChats(chats, only, MOST_GATHERED);
         return new HighlightGather(items, items.stream().map(HighlightPage.Item::promptId).distinct().count());
     }
 

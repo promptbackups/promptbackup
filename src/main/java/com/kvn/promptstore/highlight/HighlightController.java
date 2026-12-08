@@ -33,6 +33,15 @@ class HighlightController {
         return service.add(id, request);
     }
 
+    /**
+     * The highlights of this chat's whole conversation (or session), in its order, for "Continue in a new chat";
+     * {@code kind} as the list's ("decision,question": its decisions and open questions).
+     */
+    @GetMapping("/api/prompts/{id}/thread/highlights")
+    HighlightGather ofConversation(@PathVariable long id, @RequestParam(required = false) List<String> kind) {
+        return service.ofConversation(id, kind);
+    }
+
     /** {@code kind}: only decisions, only open questions, or both ("decision,question"); none: every highlight. */
     @GetMapping("/api/highlights")
     HighlightPage search(@RequestParam(required = false) String q, @RequestParam(required = false) Long workspaceId,

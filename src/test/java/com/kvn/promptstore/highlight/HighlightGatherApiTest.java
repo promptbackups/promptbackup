@@ -134,7 +134,9 @@ class HighlightGatherApiTest extends ApiTestSupport {
         var tooMany = gather();
         assertThat(tooMany).hasStatus(400);
         assertThat((String) read(tooMany, "$.detail")).contains("1,001 highlights").contains("1,000")
-                .contains("Add words or pick a workspace");
+                .contains("Add words or pick a workspace")
+                // the same words for a note of them and for "Continue in new chat" over the list
+                .contains("more than can be gathered at once").doesNotContain("note");
 
         jdbc.sql("delete from highlight where id = (select max(id) from highlight)").update();
         assertThat(ids(gather())).hasSize(HighlightService.MOST_GATHERED);

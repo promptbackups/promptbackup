@@ -124,6 +124,17 @@ class HighlightRepository {
     }
 
     /**
+     * The highlights of these chats, of the kinds given (none: every kind), in the order of the chats (the one asked
+     * first first) and of their text (the question's before the answer's).
+     */
+    List<HighlightPage.Item> inChats(List<Long> promptIds, List<String> kinds, int limit) {
+        String sql = ITEM_COLUMNS + FROM + " and h.prompt_id in (:chats)" + where(null, kinds, List.of())
+                + " order by p.created_at, p.id, h.field = 'response', h.position, h.id limit :limit";
+        return bind(jdbc.sql(sql), null, kinds, List.of()).param("chats", promptIds).param("limit", limit)
+                .query(HighlightRepository::item).list();
+    }
+
+    /**
      * Only highlights of the kinds given (none: every one); each term must be in the passage or the note, ignoring case;
      * nothing in a term is special ("%" is a percent).
      */

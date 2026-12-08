@@ -4998,4 +4998,142 @@ test('Decisions and open questions: an empty list says how to mark them, and off
     assert.match(highlightsEmptyHtml({ q: 'x', inWorkspace: true }), /<h3>No highlights match “x”<\/h3>[\s\S]*data-suggest="all">Search everywhere</);
 });
 
+// Continue in a new chat with what was marked: the decisions and open questions travel too, word for word
+const MARKS = [
+    { id: 1, promptId: 4, kind: 'decision', field: 'response', quote: 'Use a DefaultErrorHandler.', note: null,
+        promptPreview: 'How do I retry in Kafka?', promptCreatedAt: localIso(3, 14, 2), workspace: 'shop',
+        source: 'claude-code-mcp', conversationTitle: 'Kafka retries' },
+    { id: 2, promptId: 9, kind: 'question', field: 'prompt', quote: 'dead letters', note: 'Ask the "ops" team\nby Friday',
+        promptPreview: '  And dead letters?\n', promptCreatedAt: localIso(3, 14, 10), workspace: 'shop',
+        source: 'claude-code-mcp', conversationTitle: 'Kafka retries' },
+    { id: 3, promptId: 12, kind: 'decision', field: 'response', quote: '\n  Per partition.\n\n\n\nAlways.  \n', note: ' ',
+        promptPreview: 'And the order of retries?', promptCreatedAt: localIso(3, 14, 20), workspace: 'shop',
+        source: 'claude-code-mcp', conversationTitle: 'Kafka retries' },
+];
+const MARKED_BLOCK = '<marked workspace="shop" tool="claude-code-mcp" conversation="Kafka retries">\n'
+    + '<decision date="2026-12-03 14:02" asked="How do I retry in Kafka?">\nUse a DefaultErrorHandler.\n</decision>\n'
+    + '<decision date="2026-12-03 14:20" asked="And the order of retries?">\nPer partition.\n\nAlways.\n</decision>\n'
+    + '<open-question date="2026-12-03 14:10" asked="And dead letters?" in="question">\ndead letters\n'
+    + '<note>\nAsk the "ops" team\nby Friday\n</note>\n</open-question>\n</marked>';
+
+test('Continue with what was marked: after the conversation, decisions then open questions, also from questions left out', () => {
+    const { handoffText } = render;
+    assert.equal(handoffText(ASK_CHATS.slice(0, 2), { conversation: true, marks: MARKS }),
+        'Here is an earlier conversation of mine with an AI assistant: my questions and its answers, oldest first. '
+        + 'Read it so you have the context.\n\n'
+        + '<context workspace="shop" tool="claude-code-mcp">\n'
+        + '<question n="1" date="2026-12-03 14:02">\nHow do I retry in Kafka?\n</question>\n'
+        + '<answer n="1" model="claude-opus-5-5">\nUse a DefaultErrorHandler.\n</answer>\n'
+        + '<question n="2" date="2026-12-03 14:10">\nAnd dead letters?\n</question>\n'
+        + '<answer n="2" model="claude-opus-5-5">\nAdd a DeadLetterPublishingRecoverer.\n\nIt sends the record on.\n'
+        + '</answer>\n</context>\n\n'
+        + 'I marked what was decided and what is still open, word for word:\n\n'
+        + `${MARKED_BLOCK}\n\n${SUM_UP}`);
+    assert.ok(handoffText(ASK_CHATS.slice(0, 1), { marks: [MARKS[0]], next: ' Now the tests ' })
+        .endsWith('</context>\n\nI marked what was decided, word for word:\n\n'
+            + '<marked workspace="shop" tool="claude-code-mcp" conversation="Kafka retries">\n'
+            + '<decision date="2026-12-03 14:02" asked="How do I retry in Kafka?">\nUse a DefaultErrorHandler.\n'
+            + '</decision>\n</marked>\n\nWith that as context, here is my next message:\n\nNow the tests'));
+    assert.ok(handoffText(ASK_CHATS.slice(0, 1), { marks: [MARKS[1]] })
+        .includes('</context>\n\nI marked what is still open, word for word:\n\n<marked '));
+    assert.ok(!handoffText(ASK_CHATS.slice(0, 2), { marks: [] }).includes('<marked'), 'none marked: as before');
+    // a passage asked about goes without them
+    const quote = { id: 9, field: 'response', text: 'DeadLetterPublishingRecoverer' };
+    assert.equal(handoffText(ASK_CHATS.slice(0, 2), { conversation: true, quote, marks: MARKS }),
+        handoffText(ASK_CHATS.slice(0, 2), { conversation: true, quote }));
+    assert.equal(handoffText([], { quote, marks: MARKS }), handoffText([], { quote }), 'the passage alone stays alone');
+});
+
+test('Continue with what was marked: the passages alone make a message, from the Highlights list or every question left out', () => {
+    const { handoffText } = render;
+    assert.equal(handoffText([], { marks: MARKS }),
+        'Here are the decisions and open questions I marked in earlier chats with AI assistants, word for word: the '
+        + 'decisions are settled, the open questions are still to settle. Read them so you have the context.\n\n'
+        + `${MARKED_BLOCK}\n\nFirst, sum up in a few lines what was decided and what is still open. Then wait for my `
+        + 'next message.');
+    assert.ok(handoffText([], { marks: MARKS, next: '\n What now? \n' })
+        .endsWith('</marked>\n\nWith that as context, here is my next message:\n\nWhat now?'));
+    assert.ok(handoffText([], { marks: [MARKS[0]] }).startsWith('Here is a decision I marked in an earlier chat with '
+        + 'an AI assistant, word for word: it is settled. Read it so you have the context.\n\n'));
+    assert.ok(handoffText([], { marks: [MARKS[0]] })
+        .endsWith('\n\nFirst, sum up in a few lines what was decided. Then wait for my next message.'));
+    const open = [MARKS[1], { ...MARKS[1], id: 5, quote: 'retries' }];
+    assert.ok(handoffText([], { marks: open }).startsWith('Here are the open questions I marked in an earlier chat with '
+        + 'an AI assistant, word for word: they are still to settle. Read them so you have the context.\n\n'));
+    assert.ok(handoffText([], { marks: open })
+        .endsWith('\n\nFirst, sum up in a few lines what is still open. Then wait for my next message.'));
+    // plain highlights from two places: what differs goes on each, the plain ones after the decisions
+    const plain = { id: 7, promptId: 20, kind: null, field: 'response', quote: 'Tabs, not spaces.', note: null,
+        promptPreview: 'Tabs or spaces?', promptCreatedAt: localIso(5, 8), workspace: 'blog <x>', source: 'chatgpt-export',
+        conversationTitle: null };
+    const mixed = handoffText([], { marks: [plain, MARKS[0]] });
+    assert.ok(mixed.startsWith('Here are passages I marked in earlier chats with AI assistants, word for word. Read them '
+        + 'so you have the context.\n\n<marked>\n'
+        + '<decision date="2026-12-03 14:02" asked="How do I retry in Kafka?" workspace="shop" tool="claude-code-mcp" '
+        + 'conversation="Kafka retries">\nUse a DefaultErrorHandler.\n</decision>\n'
+        + '<highlight date="2026-12-05 08:00" asked="Tabs or spaces?" workspace="blog &lt;x&gt;" tool="chatgpt-export">\n'
+        + 'Tabs, not spaces.\n</highlight>\n</marked>\n\n'), mixed);
+    assert.ok(mixed.endsWith('First, sum up in a few lines what these passages say. Then wait for my next message.'));
+});
+
+test('Continue with what was marked: what the dialog offers, its size line and what a copy says', () => {
+    const { handoffState, handoffSize, handoffCopiedText, marksChoiceText, marksKind } = render;
+    assert.equal(marksKind([]), '');
+    assert.equal(marksKind([MARKS[0], MARKS[2]]), 'decision');
+    assert.equal(marksKind([MARKS[1]]), 'question');
+    assert.equal(marksKind(MARKS), 'decision,question');
+    assert.equal(marksKind([...MARKS, { kind: null }]), '', 'with plain ones: highlights');
+    assert.equal(marksChoiceText(MARKS, true),
+        'Add the 3 decisions and open questions you marked in this conversation, also from questions left out');
+    assert.equal(marksChoiceText([MARKS[0]], false), 'Add the decision you marked in this chat');
+    assert.equal(marksChoiceText([MARKS[1]], true),
+        'Add the open question you marked in this conversation, also from questions left out');
+    const both = handoffState(ASK_CHATS.slice(0, 2), { conversation: true, marks: MARKS });
+    assert.ok(both.text.includes(`</context>\n\nI marked what was decided and what is still open, word for word:\n\n${MARKED_BLOCK}`));
+    assert.match(both.line, /^2 questions, with 3 decisions and open questions · [\d,]+ characters · about [\d,]+ tokens$/);
+    const alone = handoffState([], { conversation: true, marks: MARKS });
+    assert.ok(alone.text.startsWith('Here are the decisions and open questions I marked'), 'every question left out');
+    assert.match(alone.line, /^3 decisions and open questions · [\d,]+ characters · about [\d,]+ tokens$/);
+    assert.deepEqual(handoffState([], { marks: [] }), { text: '', line: 'Choose at least one question to copy', long: false });
+    assert.match(handoffState([], { quote: { id: 9, field: 'response', text: 'Per partition.' }, marks: MARKS }).line,
+        /^Only the part you selected · /, 'a passage asked about: without them');
+    assert.deepEqual(handoffSize('x'.repeat(400), 0, 'question', { count: 1, kind: 'decision' }),
+        { line: '1 decision · 400 characters · about 100 tokens', long: false });
+    assert.equal(handoffCopiedText(2, 'question', { count: 3, kind: 'decision,question' }),
+        'Copied 2 questions, with 3 decisions and open questions, as one message: paste it into a new chat');
+    assert.equal(handoffCopiedText(0, 'question', { count: 1, kind: 'question' }),
+        'Copied 1 open question as one message: paste it into a new chat');
+    assert.equal(handoffCopiedText(4), 'Copied 4 questions as one message: paste it into a new chat');
+    assert.equal(handoffCopiedText(2, 'note'), 'Copied 2 notes as one message: paste it into a new chat');
+});
+
+test('Continue with what was marked: wired up in an open chat and in the Highlights list', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    assert.match(app, /conversationHighlights: \(id, kind\) => request\('GET', `\/api\/prompts\/\$\{id\}\/thread\/highlights\?\$\{query\(\{ kind \}\)\}`\),/);
+    assert.match(app, /return \(await api\.conversationHighlights\(id, 'decision,question'\)\)\.items;/);
+    assert.match(app, /const \[\{ items, missing \}, marks\] = await Promise\.all\(\[conversationInFull\(entry\), conversationMarks\(entry\.id\)\]\);\s*openHandoff\(items, \{ conversation: true, currentId: entry\.id, missing, marks,/);
+    const from = app.indexOf('function openHandoff(');
+    const handoff = app.slice(from, app.indexOf('\n}\n', from));
+    assert.match(handoff, /const onlyMarks = !items\.length && marks\.length > 0;/);
+    assert.match(handoff, /\$\{marks\.length && items\.length \? `<label class="check-label"><input type="checkbox" data-marks checked>\s*\$\{marksChoiceText\(marks, items\.length > 1\)\}<\/label>` : ''\}/);
+    assert.match(handoff, /<fieldset class="handoff-pick"\$\{onlyMarks \? ' hidden' : ''\}>/);
+    assert.match(handoff, /<label class="check-label"\$\{onlyMarks \? ' hidden' : ''\}><input type="checkbox" data-shorten>/);
+    // every mark goes in, whatever questions are ticked
+    assert.match(handoff, /const useMarks = \(\) => onlyMarks \|\| Boolean\(marksBox\?\.checked\);/);
+    assert.match(handoff, /handoffState\(picked, \{ conversation, shorten: shorten\.checked, next: next\.value, quote, noun,\s*missing, marks: useMarks\(\) \? marks : \[\] \}\)/);
+    assert.match(handoff, /marksBox\?\.addEventListener\('change', \(\) => update\(\)\);/);
+    assert.match(handoff, /toast\(quote \? [\s\S]*: handoffCopiedText\(count, noun, used\.length \? \{ count: used\.length, kind: marksKind\(used\) \} : null\)\);/);
+    // the Highlights list: next to Save as note, whenever that is there
+    assert.match(page, /<button type="button" class="btn btn-outline btn-sm" id="continue-highlights" hidden\s+title="Copy every highlight listed here as one message[^"]*">Continue in new chat<\/button>/);
+    assert.match(app, /continueHighlights: \$\('#continue-highlights'\),/);
+    assert.match(app, /el\.continueHighlights\.hidden = el\.gather\.hidden;/);
+    assert.match(app, /el\.continueHighlights\.addEventListener\('click', \(\) => continueHighlights\(\)\);/);
+    const start = app.indexOf('async function continueHighlights(');
+    assert.ok(start > 0);
+    const list = app.slice(start, app.indexOf('\n}\n', start));
+    assert.match(list, /api\.gatherHighlights\(\{ q: state\.q, workspaceId: state\.workspaceId \?\? '', kind: state\.kind \}\)/);
+    assert.match(list, /openHandoff\(\[\], \{ marks: gathered\.items \}\);/);
+});
+
 console.log(`\n${passed} passed`);
