@@ -54,11 +54,12 @@ class McpServerTest extends ApiTestSupport {
     }
 
     @Test
-    void listsAllFifteenTools() {
+    void listsAllSixteenTools() {
         List<String> names = client.listTools().tools().stream().map(McpSchema.Tool::name).toList();
         assertThat(names).containsExactlyInAnyOrder("backup_prompt", "search_prompts", "get_prompt", "list_workspaces",
                 "list_notebooks", "save_note", "search_notes", "get_note", "promote_prompt_to_note", "star_prompt",
-                "set_reminder", "search_code", "list_conversations", "get_conversation", "suggest_change");
+                "set_reminder", "search_code", "list_conversations", "get_conversation", "suggest_change",
+                "search_highlights");
     }
 
     @Test
@@ -114,7 +115,7 @@ class McpServerTest extends ApiTestSupport {
     void instructionsCoverBackupNotesAndRecall() {
         assertThat(init.instructions()).contains("every", "verbatim", "only when the user explicitly asks", "search_prompts",
                 "list_workspaces", "list_notebooks", "search_code", "list_conversations", "get_conversation",
-                "suggest_change");
+                "suggest_change", "search_highlights", "decision");
     }
 
     private String toolError(String tool, Map<String, Object> args) {
@@ -137,6 +138,92 @@ class McpServerTest extends ApiTestSupport {
         body.put("conversationTitle", title);
         body.put("capturedAt", at);
         return readLong(postJson("/api/prompts", body), "$.id");
+    }
+
+    /** A passage of a chat's answer the user marked in the app, as a decision, an open question or plain (null). */
+    private long highlight(long chatId, String quote, int position, String note, String kind) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("field", "response");
+        body.put("quote", quote);
+        body.put("prefix", "");
+        body.put("suffix", "");
+        body.put("position", position);
+        body.put("note", note);
+        body.put("kind", kind);
+        return readLong(postJson("/api/prompts/" + chatId + "/highlights", body), "$.id");
+    }
+
+    @Test
+    void searchHighlightsGivesAProjectsDecisionsAndOpenQuestionsWithTheChatsTheyCameFrom() {
+        long shop = chat("shop", "Which database should the shop use?",
+                "Go with Postgres 17. Is a read replica needed yet?", "claude-code-mcp", "s1", "Database choice",
+                "2026-12-01T10:00:00Z");
+        long blog = chat("blog", "Which theme?", "Use the light theme.", "chatgpt-export", null, null,
+                "2026-12-02T10:00:00Z");
+        long decided = highlight(shop, "Go with Postgres 17.", 0, "Signed off by ops", "decision");
+        long open = highlight(shop, "Is a read replica needed yet?", 21, null, "question");
+        highlight(shop, "Postgres", 9, null, null);
+        highlight(blog, "Use the light theme.", 0, null, "decision");
+
+        String record = call("search_highlights", Map.of("workspace", "shop", "kind", "decision,question"));
+        assertThat(JsonPath.<Integer>read(record, "$.total")).isEqualTo(2);
+        assertThat(JsonPath.<List<Integer>>read(record, "$.items[*].id")).containsExactly((int) open, (int) decided);
+        String item = "$.items[?(@.id == " + decided + ")]";
+        assertThat(JsonPath.<List<String>>read(record, item + ".kind")).containsExactly("decision");
+        assertThat(JsonPath.<List<String>>read(record, item + ".quote")).containsExactly("Go with Postgres 17.");
+        assertThat(JsonPath.<List<String>>read(record, item + ".note")).containsExactly("Signed off by ops");
+        assertThat(JsonPath.<List<Integer>>read(record, item + ".promptId")).containsExactly((int) shop);
+        assertThat(JsonPath.<List<String>>read(record, item + ".in")).containsExactly("answer");
+        assertThat(JsonPath.<List<String>>read(record, item + ".question"))
+                .containsExactly("Which database should the shop use?");
+        assertThat(JsonPath.<List<String>>read(record, item + ".conversation")).containsExactly("Database choice");
+        assertThat(JsonPath.<List<String>>read(record, item + ".workspace")).containsExactly("shop");
+        assertThat(JsonPath.<List<String>>read(record, item + ".source")).containsExactly("claude-code-mcp");
+        assertThat(JsonPath.<List<String>>read(record, item + ".markedAt")).hasSize(1);
+        assertThat(JsonPath.<List<Object>>read(record, "$.items[?(@.id == " + open + ")].note")).isEmpty();
+
+        assertThat(JsonPath.<Integer>read(call("search_highlights", Map.of("kind", "decision")), "$.total"))
+                .isEqualTo(2);
+        String replica = call("search_highlights", Map.of("query", "REPLICA"));
+        assertThat(JsonPath.<List<String>>read(replica, "$.items[*].kind")).containsExactly("question");
+        String all = call("search_highlights", Map.of());
+        assertThat(JsonPath.<Integer>read(all, "$.total")).isEqualTo(4);
+        assertThat(JsonPath.<List<Object>>read(all, "$.items[?(@.quote == 'Postgres')].kind")).isEmpty();
+        assertThat(JsonPath.<Integer>read(call("search_highlights", Map.of("workspace", "nowhere")), "$.total"))
+                .isZero();
+        assertThat(toolError("search_highlights", Map.of("kind", "idea"))).contains("decision", "question");
+    }
+
+    @Test
+    void searchHighlightsSaysWhetherAPassageIsInTheQuestionOrTheAnswer() {
+        long chat = chat("asked", "Which database should we use?", "Postgres.", "claude-code-mcp", null, null,
+                "2026-12-03T10:00:00Z");
+        Map<String, Object> body = new HashMap<>();
+        body.put("field", "prompt");
+        body.put("quote", "Which database");
+        body.put("prefix", "");
+        body.put("suffix", " should we use?");
+        body.put("position", 0);
+        body.put("kind", "question");
+        assertThat(postJson("/api/prompts/" + chat + "/highlights", body)).hasStatus(201);
+        highlight(chat, "Postgres.", 0, null, "decision");
+
+        String found = call("search_highlights", Map.of("workspace", "asked"));
+
+        assertThat(JsonPath.<List<String>>read(found, "$.items[?(@.kind == 'question')].in")).containsExactly("question");
+        assertThat(JsonPath.<List<String>>read(found, "$.items[?(@.kind == 'decision')].in")).containsExactly("answer");
+    }
+
+    @Test
+    void aLongPassageIsCutAndSaysHowMuchIsLeftOut() {
+        long chat = chat("long", "Explain it all", "x".repeat(2_500), "claude-code-mcp", null, null,
+                "2026-12-03T10:00:00Z");
+        highlight(chat, "x".repeat(2_500), 0, null, "decision");
+
+        String found = call("search_highlights", Map.of("workspace", "long"));
+
+        assertThat(JsonPath.<String>read(found, "$.items[0].quote")).hasSize(2_000);
+        assertThat(JsonPath.<Integer>read(found, "$.items[0].quoteCut")).isEqualTo(500);
     }
 
     @Test

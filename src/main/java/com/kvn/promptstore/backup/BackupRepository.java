@@ -174,11 +174,12 @@ class BackupRepository {
     }
 
     List<HighlightRow> highlights() {
-        return jdbc.sql("select id, prompt_id, field, quote, prefix, suffix, position, note, created_at, updated_at "
-                + "from highlight order by id")
+        return jdbc.sql("select id, prompt_id, field, quote, prefix, suffix, position, note, created_at, updated_at, "
+                + "kind from highlight order by id")
                 .query((rs, n) -> new HighlightRow(rs.getLong("id"), rs.getLong("prompt_id"), rs.getString("field"),
                         rs.getString("quote"), rs.getString("prefix"), rs.getString("suffix"), rs.getInt("position"),
-                        rs.getString("note"), instant(rs, "created_at"), instant(rs, "updated_at")))
+                        rs.getString("note"), instant(rs, "created_at"), instant(rs, "updated_at"),
+                        rs.getString("kind")))
                 .list();
     }
 

@@ -18,7 +18,8 @@
       "mcp__prompt-backup__search_code",
       "mcp__prompt-backup__list_conversations",
       "mcp__prompt-backup__get_conversation",
-      "mcp__prompt-backup__suggest_change"
+      "mcp__prompt-backup__suggest_change",
+      "mcp__prompt-backup__search_highlights"
     ]
   }
 }

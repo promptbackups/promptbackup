@@ -59,9 +59,12 @@ public record BackupDocument(String format, Integer version, Instant exportedAt,
     public record TemplateRow(long id, String name, String body, Instant createdAt, Instant updatedAt) {
     }
 
-    /** A highlighted passage of a prompt of the file ({@code promptId}), verbatim, with its note. */
+    /**
+     * A highlighted passage of a prompt of the file ({@code promptId}), verbatim, with its note and its kind ("decision",
+     * "question", or null for a plain one; files from before kinds have none).
+     */
     public record HighlightRow(long id, long promptId, String field, String quote, String prefix, String suffix,
-            Integer position, String note, Instant createdAt, Instant updatedAt) {
+            Integer position, String note, Instant createdAt, Instant updatedAt, String kind) {
     }
 
     /**

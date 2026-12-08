@@ -15,8 +15,8 @@ import com.kvn.promptstore.support.Text;
 @Repository
 class HighlightRepository {
 
-    private static final String COLUMNS = "id, prompt_id, field, quote, prefix, suffix, position, note, created_at, "
-            + "updated_at";
+    private static final String COLUMNS = "id, prompt_id, field, quote, prefix, suffix, position, note, kind, "
+            + "created_at, updated_at";
 
     /** Every highlight with its chat; the search adds its conditions after {@code where true}. */
     private static final String FROM = """
@@ -27,7 +27,7 @@ class HighlightRepository {
 
     /** A highlight and its chat, for the list and for a note of them. */
     private static final String ITEM_COLUMNS = """
-            select h.id, h.prompt_id, h.field, h.quote, h.note, h.created_at, h.updated_at, p.workspace_id,
+            select h.id, h.prompt_id, h.field, h.quote, h.note, h.kind, h.created_at, h.updated_at, p.workspace_id,
                    w.name as workspace, left(p.prompt, %d) as prompt_head, p.created_at as prompt_created_at,
                    p.model, p.source, p.conversation_title""".formatted(PromptService.PROMPT_PREVIEW + 1);
 
@@ -58,19 +58,20 @@ class HighlightRepository {
     }
 
     Highlight insert(long promptId, String field, String quote, String prefix, String suffix, int position,
-            String note) {
-        return jdbc.sql("insert into highlight(prompt_id, field, quote, prefix, suffix, position, note) "
-                + "values (?, ?, ?, ?, ?, ?, ?) returning " + COLUMNS)
-                .params(promptId, field, quote, prefix, suffix, position, note).query(HighlightRepository::map).single();
+            String note, String kind) {
+        return jdbc.sql("insert into highlight(prompt_id, field, quote, prefix, suffix, position, note, kind) "
+                + "values (?, ?, ?, ?, ?, ?, ?, ?) returning " + COLUMNS)
+                .params(promptId, field, quote, prefix, suffix, position, note, kind).query(HighlightRepository::map)
+                .single();
     }
 
     /** A highlight from a backup, with its own times. */
     void insert(long promptId, String field, String quote, String prefix, String suffix, int position, String note,
-            Instant createdAt, Instant updatedAt) {
-        jdbc.sql("insert into highlight(prompt_id, field, quote, prefix, suffix, position, note, created_at, updated_at) "
-                + "values (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-                .params(promptId, field, quote, prefix, suffix, position, note, createdAt.atOffset(ZoneOffset.UTC),
-                        updatedAt.atOffset(ZoneOffset.UTC))
+            String kind, Instant createdAt, Instant updatedAt) {
+        jdbc.sql("insert into highlight(prompt_id, field, quote, prefix, suffix, position, note, kind, created_at, "
+                + "updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                .params(promptId, field, quote, prefix, suffix, position, note, kind,
+                        createdAt.atOffset(ZoneOffset.UTC), updatedAt.atOffset(ZoneOffset.UTC))
                 .update();
     }
 
@@ -84,6 +85,10 @@ class HighlightRepository {
         return jdbc.sql("update highlight set note = ?, updated_at = now() where id = ?").params(note, id).update();
     }
 
+    int updateKind(long id, String kind) {
+        return jdbc.sql("update highlight set kind = ?, updated_at = now() where id = ?").params(kind, id).update();
+    }
+
     /** New text for a highlight whose passage changed in its chat; its note and times stay. */
     void updateText(long id, String quote, String prefix, String suffix, String note) {
         jdbc.sql("update highlight set quote = ?, prefix = ?, suffix = ?, note = ? where id = ?")
@@ -94,16 +99,16 @@ class HighlightRepository {
         return jdbc.sql("delete from highlight where id = ?").param(id).update();
     }
 
-    long count(Long workspaceId, List<String> terms) {
-        return bind(jdbc.sql("select count(*)" + FROM + where(workspaceId, terms)), workspaceId, terms)
+    long count(Long workspaceId, List<String> kinds, List<String> terms) {
+        return bind(jdbc.sql("select count(*)" + FROM + where(workspaceId, kinds, terms)), workspaceId, kinds, terms)
                 .query(Long.class).single();
     }
 
-    /** One page of every highlight that has all the terms in its passage or its note, newest first. */
-    List<HighlightPage.Item> page(Long workspaceId, List<String> terms, int limit, long offset) {
-        String sql = ITEM_COLUMNS + FROM + where(workspaceId, terms)
+    /** One page of every highlight of these kinds that has all the terms in its passage or its note, newest first. */
+    List<HighlightPage.Item> page(Long workspaceId, List<String> kinds, List<String> terms, int limit, long offset) {
+        String sql = ITEM_COLUMNS + FROM + where(workspaceId, kinds, terms)
                 + " order by h.created_at desc, h.id desc limit :limit offset :offset";
-        return bind(jdbc.sql(sql), workspaceId, terms).param("limit", limit).param("offset", offset)
+        return bind(jdbc.sql(sql), workspaceId, kinds, terms).param("limit", limit).param("offset", offset)
                 .query(HighlightRepository::item).list();
     }
 
@@ -111,17 +116,24 @@ class HighlightRepository {
      * Every highlight that has all the terms, the way a note reads them: the chat asked first first, then in a chat the
      * question's before the answer's, each by where it starts.
      */
-    List<HighlightPage.Item> inReadingOrder(Long workspaceId, List<String> terms, int limit) {
-        String sql = ITEM_COLUMNS + FROM + where(workspaceId, terms)
+    List<HighlightPage.Item> inReadingOrder(Long workspaceId, List<String> kinds, List<String> terms, int limit) {
+        String sql = ITEM_COLUMNS + FROM + where(workspaceId, kinds, terms)
                 + " order by p.created_at, p.id, h.field = 'response', h.position, h.id limit :limit";
-        return bind(jdbc.sql(sql), workspaceId, terms).param("limit", limit).query(HighlightRepository::item).list();
+        return bind(jdbc.sql(sql), workspaceId, kinds, terms).param("limit", limit).query(HighlightRepository::item)
+                .list();
     }
 
-    /** Each term must be in the passage or the note, ignoring case; nothing in a term is special ("%" is a percent). */
-    private static String where(Long workspaceId, List<String> terms) {
+    /**
+     * Only highlights of the kinds given (none: every one); each term must be in the passage or the note, ignoring case;
+     * nothing in a term is special ("%" is a percent).
+     */
+    private static String where(Long workspaceId, List<String> kinds, List<String> terms) {
         StringBuilder sql = new StringBuilder();
         if (workspaceId != null) {
             sql.append(" and p.workspace_id = :ws");
+        }
+        if (!kinds.isEmpty()) {
+            sql.append(" and h.kind in (:kinds)");
         }
         for (int i = 0; i < terms.size(); i++) {
             sql.append(" and (strpos(lower(h.quote), lower(:t").append(i).append(")) > 0")
@@ -130,8 +142,12 @@ class HighlightRepository {
         return sql.toString();
     }
 
-    private static JdbcClient.StatementSpec bind(JdbcClient.StatementSpec spec, Long workspaceId, List<String> terms) {
+    private static JdbcClient.StatementSpec bind(JdbcClient.StatementSpec spec, Long workspaceId, List<String> kinds,
+            List<String> terms) {
         JdbcClient.StatementSpec bound = workspaceId == null ? spec : spec.param("ws", workspaceId);
+        if (!kinds.isEmpty()) {
+            bound = bound.param("kinds", kinds);
+        }
         for (int i = 0; i < terms.size(); i++) {
             bound = bound.param("t" + i, terms.get(i));
         }
@@ -145,12 +161,13 @@ class HighlightRepository {
     private static Highlight map(ResultSet rs, int row) throws SQLException {
         return new Highlight(rs.getLong("id"), rs.getLong("prompt_id"), rs.getString("field"), rs.getString("quote"),
                 rs.getString("prefix"), rs.getString("suffix"), rs.getInt("position"), rs.getString("note"),
-                instant(rs, "created_at"), instant(rs, "updated_at"));
+                rs.getString("kind"), instant(rs, "created_at"), instant(rs, "updated_at"));
     }
 
     private static HighlightPage.Item item(ResultSet rs, int row) throws SQLException {
         return new HighlightPage.Item(rs.getLong("id"), rs.getLong("prompt_id"), rs.getString("field"),
-                rs.getString("quote"), rs.getString("note"), instant(rs, "created_at"), instant(rs, "updated_at"),
+                rs.getString("quote"), rs.getString("note"), rs.getString("kind"), instant(rs, "created_at"),
+                instant(rs, "updated_at"),
                 rs.getLong("workspace_id"), rs.getString("workspace"),
                 Text.preview(rs.getString("prompt_head"), PromptService.PROMPT_PREVIEW),
                 instant(rs, "prompt_created_at"), rs.getString("model"), rs.getString("source"),

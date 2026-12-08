@@ -1,6 +1,7 @@
 package com.kvn.promptstore.highlight;
 
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -30,6 +31,8 @@ public class HighlightService {
     public static final int MAX_SIZE = 100;
     /** The most highlights gathered for one note; more are refused, with what to do instead. */
     public static final int MOST_GATHERED = 1_000;
+    /** What a passage can be to its project besides a plain highlight: a decision, or an open question. */
+    public static final List<String> KINDS = List.of("decision", "question");
     /**
      * Blanking out a key also blanks out the pieces of it a highlight holds at its edges (its passage, or the text kept
      * around it, may start or end inside the key), down to this many characters; shorter pieces give nothing away.
@@ -53,19 +56,30 @@ public class HighlightService {
     public Highlight add(long promptId, HighlightRequest request) {
         Checked h = check(request.field(), request.quote(), request.prefix(), request.suffix(), request.position(),
                 request.note());
+        String kind = checkKind(request.kind());
         locks.lock("highlights:" + promptId); // one at a time per chat, so the limit holds
         requireChat(promptId);
         if (repository.countOfChat(promptId) >= MAX_PER_CHAT) {
             throw new BadRequestException("This chat already has " + MAX_PER_CHAT
                     + " highlights, the most one chat can have. Remove some to add new ones.");
         }
-        return repository.insert(promptId, h.field(), h.quote(), h.prefix(), h.suffix(), h.position(), h.note());
+        return repository.insert(promptId, h.field(), h.quote(), h.prefix(), h.suffix(), h.position(), h.note(),
+                kind);
     }
 
     /** Changes the note; an empty one takes it away. */
     @Transactional
     public Highlight changeNote(long id, String note) {
         if (repository.updateNote(id, checkNote(note)) == 0) {
+            throw notFound(id);
+        }
+        return repository.find(id).orElseThrow(() -> notFound(id));
+    }
+
+    /** Makes it a decision or an open question, or a plain highlight again (null or empty); its note stays. */
+    @Transactional
+    public Highlight changeKind(long id, String kind) {
+        if (repository.updateKind(id, checkKind(kind)) == 0) {
             throw notFound(id);
         }
         return repository.find(id).orElseThrow(() -> notFound(id));
@@ -79,34 +93,37 @@ public class HighlightService {
     }
 
     /**
-     * Every highlight, newest first: those of one workspace when {@code workspaceId} is set, and only those with every
-     * word or "quoted phrase" of {@code q} in their passage or their note.
+     * Every highlight, newest first: those of one workspace when {@code workspaceId} is set, only those of the
+     * {@code kinds} given (none: every kind, plain ones too), and only those with every word or "quoted phrase" of
+     * {@code q} in their passage or their note.
      */
     @Transactional(readOnly = true)
-    public HighlightPage search(String q, Long workspaceId, Integer page, Integer size) {
+    public HighlightPage search(String q, Long workspaceId, List<String> kinds, Integer page, Integer size) {
         List<String> terms = wordsOf(q);
+        List<String> only = kindsOf(kinds);
         int pageNumber = page == null ? 0 : Math.max(0, page);
         int pageSize = size == null || size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
-        long total = repository.count(workspaceId, terms);
+        long total = repository.count(workspaceId, only, terms);
         List<HighlightPage.Item> items = total == 0 ? List.of()
-                : repository.page(workspaceId, terms, pageSize, (long) pageNumber * pageSize);
+                : repository.page(workspaceId, only, terms, pageSize, (long) pageNumber * pageSize);
         return new HighlightPage(items, total, pageNumber, pageSize);
     }
 
     /**
-     * Every highlight the list finds with these words in this workspace (null: every workspace), for one note of them:
-     * the chat asked first first, and in a chat the question's before the answer's, each by its place. More than
-     * {@value #MOST_GATHERED} are refused.
+     * Every highlight the list finds with these words and of these kinds (none: every kind) in this workspace (null:
+     * every workspace), for one note of them: the chat asked first first, and in a chat the question's before the
+     * answer's, each by its place. More than {@value #MOST_GATHERED} are refused.
      */
-    public HighlightGather gather(String q, Long workspaceId) {
+    public HighlightGather gather(String q, Long workspaceId, List<String> kinds) {
         List<String> terms = wordsOf(q);
-        long total = repository.count(workspaceId, terms);
+        List<String> only = kindsOf(kinds);
+        long total = repository.count(workspaceId, only, terms);
         if (total > MOST_GATHERED) {
             throw new BadRequestException(String.format(Locale.ENGLISH, "These are %,d highlights, more than one note "
                     + "holds (%,d). Add words or pick a workspace to gather fewer.", total, MOST_GATHERED));
         }
         List<HighlightPage.Item> items = total == 0 ? List.of()
-                : repository.inReadingOrder(workspaceId, terms, MOST_GATHERED);
+                : repository.inReadingOrder(workspaceId, only, terms, MOST_GATHERED);
         return new HighlightGather(items, items.stream().map(HighlightPage.Item::promptId).distinct().count());
     }
 
@@ -126,7 +143,7 @@ public class HighlightService {
      */
     @Transactional
     public boolean restore(long promptId, String field, String quote, String prefix, String suffix, Integer position,
-            String note, Instant createdAt, Instant updatedAt) {
+            String note, String kind, Instant createdAt, Instant updatedAt) {
         Checked h = check(field, quote, prefix, suffix, position, note);
         locks.lock("highlights:" + promptId);
         if (repository.exists(promptId, h.field(), h.position(), h.quote())
@@ -134,7 +151,9 @@ public class HighlightService {
             return false;
         }
         Instant created = createdAt == null ? Instant.now() : createdAt;
-        repository.insert(promptId, h.field(), h.quote(), h.prefix(), h.suffix(), h.position(), h.note(), created,
+        // a kind this version doesn't know (a backup from a newer one) keeps the highlight, as a plain one
+        repository.insert(promptId, h.field(), h.quote(), h.prefix(), h.suffix(), h.position(), h.note(),
+                kind != null && KINDS.contains(kind) ? kind : null, created,
                 updatedAt == null || updatedAt.isBefore(created) ? created : updatedAt);
         return true;
     }
@@ -216,6 +235,37 @@ public class HighlightService {
         Text.requireNoNul(before, "The text before the passage");
         Text.requireNoNul(after, "The text after the passage");
         return new Checked(field, quote, before, after, position, checkNote(note));
+    }
+
+    /** "decision" or "question", or null for a plain highlight (null or empty); anything else is refused. */
+    static String checkKind(String kind) {
+        if (kind == null || kind.isEmpty()) {
+            return null;
+        }
+        if (!KINDS.contains(kind)) {
+            throw new BadRequestException("A highlight is a \"decision\", an open \"question\" or plain (no kind), not \""
+                    + Text.truncate(kind, 40) + "\"");
+        }
+        return kind;
+    }
+
+    /**
+     * The kinds a list keeps to, each given once or comma-separated ("decision,question"); none: every highlight. An
+     * unknown one is refused.
+     */
+    static List<String> kindsOf(List<String> kinds) {
+        if (kinds == null) {
+            return List.of();
+        }
+        List<String> named = kinds.stream().filter(k -> k != null).flatMap(k -> Arrays.stream(k.split(",")))
+                .map(String::strip).filter(k -> !k.isEmpty()).distinct().toList();
+        for (String kind : named) {
+            if (!KINDS.contains(kind)) {
+                throw new BadRequestException("Show the highlights that are a \"decision\", an open \"question\" or both "
+                        + "(\"decision,question\"), not \"" + Text.truncate(kind, 40) + "\"");
+            }
+        }
+        return named;
     }
 
     /** The note as written, or null for none (empty or only spaces); too long or with NUL is refused. */

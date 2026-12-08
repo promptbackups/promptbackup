@@ -8,9 +8,9 @@ public record HighlightPage(List<Item> items, long total, int page, int size) {
 
     /**
      * A highlight with its chat: the chat's workspace, its question (cut to a preview), when it was asked and by which
-     * model and tool, and the name of its conversation (null without one).
+     * model and tool, and the name of its conversation (null without one). {@code kind}: see {@link Highlight}.
      */
-    public record Item(long id, long promptId, String field, String quote, String note, Instant createdAt,
+    public record Item(long id, long promptId, String field, String quote, String note, String kind, Instant createdAt,
             Instant updatedAt, long workspaceId, String workspace, String promptPreview, Instant promptCreatedAt,
             String model, String source, String conversationTitle) {
     }

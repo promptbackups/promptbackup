@@ -320,7 +320,7 @@ public class BackupService {
                         + ", which is not in the file");
             }
             if (highlights.restore(promptId, h.field(), h.quote(), h.prefix(), h.suffix(), h.position(), h.note(),
-                    h.createdAt(), h.updatedAt())) {
+                    h.kind(), h.createdAt(), h.updatedAt())) {
                 highlightsImported++;
             } else {
                 highlightsSkipped++;

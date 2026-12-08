@@ -27,6 +27,8 @@ The `prompt-backup` MCP server keeps every chat turn verbatim, per workspace, pl
 - To recall earlier work use `search_prompts` / `get_prompt` and `search_notes` / `get_note` / `list_notebooks`; pass
   `workspace` to stay within the current project. When the user refers to an earlier conversation ("continue our
   Kafka conversation", "what did we decide yesterday?"), from any AI tool, find it with `list_conversations` and read
-  it with `get_conversation` (`from: -5` for its last five questions).
+  it with `get_conversation` (`from: -5` for its last five questions). When you start work on a project, or the user
+  asks what was decided or what is still open, read the decisions and open questions they marked with
+  `search_highlights` (`kind: "decision,question"`, `workspace` = the project) and build on them.
 - If the tools are unavailable, say once that PromptBackup is offline (the Windows service `PromptBackup`, or
   `mvn spring-boot:run` in prompt-store), then carry on normally. Never mention the backup otherwise.

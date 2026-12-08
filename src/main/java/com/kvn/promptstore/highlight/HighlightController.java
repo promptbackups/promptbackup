@@ -33,22 +33,31 @@ class HighlightController {
         return service.add(id, request);
     }
 
+    /** {@code kind}: only decisions, only open questions, or both ("decision,question"); none: every highlight. */
     @GetMapping("/api/highlights")
     HighlightPage search(@RequestParam(required = false) String q, @RequestParam(required = false) Long workspaceId,
-            @RequestParam(required = false) Integer page, @RequestParam(required = false) Integer size) {
-        return service.search(q, workspaceId, page, size);
+            @RequestParam(required = false) List<String> kind, @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        return service.search(q, workspaceId, kind, page, size);
     }
 
     /** Every highlight the list finds, in the order of their chats and their text, for one note of them. */
     @GetMapping("/api/highlights/gather")
-    HighlightGather gather(@RequestParam(required = false) String q, @RequestParam(required = false) Long workspaceId) {
-        return service.gather(q, workspaceId);
+    HighlightGather gather(@RequestParam(required = false) String q, @RequestParam(required = false) Long workspaceId,
+            @RequestParam(required = false) List<String> kind) {
+        return service.gather(q, workspaceId, kind);
     }
 
     /** Changes the note; the passage stays as it was marked. */
     @PutMapping("/api/highlights/{id}")
     Highlight changeNote(@PathVariable long id, @RequestBody NoteRequest request) {
         return service.changeNote(id, request.note());
+    }
+
+    /** Makes it a decision or an open question, or a plain highlight again (none); its note stays. */
+    @PutMapping("/api/highlights/{id}/kind")
+    Highlight changeKind(@PathVariable long id, @RequestBody KindRequest request) {
+        return service.changeKind(id, request.kind());
     }
 
     @DeleteMapping("/api/highlights/{id}")
@@ -58,5 +67,8 @@ class HighlightController {
     }
 
     record NoteRequest(String note) {
+    }
+
+    record KindRequest(String kind) {
     }
 }

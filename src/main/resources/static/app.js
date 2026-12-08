@@ -698,6 +698,7 @@ const api = {
     promptHighlights: id => request('GET', `/api/prompts/${id}/highlights`),
     addHighlight: (id, body) => request('POST', `/api/prompts/${id}/highlights`, body),
     updateHighlight: (id, body) => request('PUT', `/api/highlights/${id}`, body),
+    changeHighlightKind: (id, kind) => request('PUT', `/api/highlights/${id}/kind`, { kind }),
     removeHighlight: id => request('DELETE', `/api/highlights/${id}`),
     searchHighlights: params => request('GET', `/api/highlights?${query(params)}`),
     gatherHighlights: params => request('GET', `/api/highlights/gather?${query(params)}`),
@@ -1164,6 +1165,7 @@ const state = {
                             // come back to) | 'suggestions' (changes AI tools suggested, to apply or dismiss)
     order: 'recent',        // conversations view: one of CONVERSATION_ORDERS
     language: '',           // code view: one language, '' for any
+    kind: '',               // highlights view: '' every highlight, or decisions and/or open questions (HL_KIND_FILTERS)
     workspaceId: null,      // selected workspace id or null for all
     notebookId: null,       // notes view: selected notebook
     notebooks: [],          // notes view: notebooks of the selected workspace
@@ -1191,7 +1193,7 @@ const state = {
 const el = typeof document === 'undefined' ? {} : {
     form: $('#search-form'), q: $('#q'), mode: $('#mode'), scope: $('#scope'), sort: $('#sort'),
     addBtn: $('#add-btn'), workspaceList: $('#workspace-list'), notesList: $('#notes-list'),
-    order: $('#order'), sortCustom: $('#sort-custom'), listStatus: $('#list-status'),
+    order: $('#order'), hlKind: $('#hl-kind'), sortCustom: $('#sort-custom'), listStatus: $('#list-status'),
     savedSection: $('#saved-section'), savedList: $('#saved-list'), saveSearch: $('#save-search'),
     gather: $('#gather-highlights'),
     addWorkspace: $('#add-workspace'), addNote: $('#add-note'),
@@ -1316,6 +1318,7 @@ function readUrl() {
     state.order = state.view === 'conversations' && CONVERSATION_ORDERS.includes(p.get('order')) ? p.get('order')
         : CONVERSATION_ORDERS[0];
     state.language = state.view === 'code' ? p.get('lang') ?? '' : '';
+    state.kind = state.view === 'highlights' && HL_KIND_FILTERS.includes(p.get('kind')) ? p.get('kind') : '';
     state.workspaceId = p.get('ws') && state.view !== 'trash' ? Number(p.get('ws')) : null; // the bin has every workspace
     state.notebookId = p.get('nb') ? Number(p.get('nb')) : null;
     state.q = p.get('q') ?? '';
@@ -1345,6 +1348,7 @@ function listParams() {
     if (state.view === 'notes' && state.notebookId) p.set('nb', state.notebookId);
     if (state.q) p.set('q', state.q);
     if (code && state.language) p.set('lang', state.language);
+    if (state.view === 'highlights' && state.kind) p.set('kind', state.kind);
     if (!plain && state.mode !== 'fulltext') p.set('mode', state.mode);
     if (!plain && state.scope !== 'all') p.set('scope', state.scope);
     if (!plain && state.sort !== 'auto') p.set('sort', state.sort);
@@ -1707,6 +1711,8 @@ function syncControls() {
     el.q.placeholder = PLACEHOLDER[state.view];
     el.order.value = state.order;
     el.order.hidden = state.view !== 'conversations';
+    el.hlKind.value = state.kind;
+    el.hlKind.hidden = state.view !== 'highlights';
     const notes = state.view === 'notes';
     const code = state.view === 'code';
     // the conversations list, like the highlights and the bin: words only, no filters, nothing to select
@@ -1770,7 +1776,7 @@ async function runSearch({ keepSelection = false } = {}) {
         params = { q: state.q, language: state.language, workspaceId: state.workspaceId,
             starred: state.starred || undefined, from: state.from, to: state.to, page: state.page, size: PAGE_SIZE };
     } else if (state.view === 'highlights') {
-        params = { q: state.q, workspaceId: state.workspaceId, page: state.page, size: PAGE_SIZE };
+        params = { q: state.q, workspaceId: state.workspaceId, kind: state.kind, page: state.page, size: PAGE_SIZE };
     } else if (state.view === 'trash') {
         params = { q: state.q, page: state.page, size: PAGE_SIZE };
     } else if (state.view === 'conversations') {
@@ -2106,7 +2112,10 @@ function goTo(data) {
     if (next.view === state.view && next.workspaceId === state.workspaceId && next.notebookId === state.notebookId
         && next.starred === state.starred) return;
     const workspaceChanged = next.view !== state.view || next.workspaceId !== state.workspaceId;
-    if (next.view !== state.view) state.language = '';
+    if (next.view !== state.view) {
+        state.language = '';
+        state.kind = '';
+    }
     Object.assign(state, next);
     if (workspaceChanged) {
         state.tags = [];
@@ -3214,6 +3223,7 @@ function onSuggestion(action) {
     if (action === 'fuzzy') state.mode = 'fuzzy';
     if (action === 'scope') state.scope = 'all';
     if (action === 'any-language') state.language = '';
+    if (action === 'any-kind') state.kind = '';
     if (action === 'clear') {
         Object.assign(state, { model: '', source: '', tags: [], from: '', to: '', starred: false, contains: [],
             language: '' });
@@ -3603,7 +3613,8 @@ function findHighlight(text, { quote, prefix = '', suffix = '', position = 0 }) 
 /** The highlights of one text as ranges to mark, in the order of the text; those no longer in it are left out. */
 function highlightRanges(text, highlights) {
     return highlights.map(h => ({ h, range: findHighlight(text, h) })).filter(x => x.range)
-        .map(({ h, range }) => ({ id: h.id, start: range.start, end: range.end, note: h.note ?? null }))
+        .map(({ h, range }) => ({ id: h.id, start: range.start, end: range.end, note: h.note ?? null,
+            kind: h.kind ?? null }))
         .sort((a, b) => a.start - b.start || b.end - a.end);
 }
 
@@ -3612,9 +3623,49 @@ function readableQuote(quote) {
     return quote.replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n');
 }
 
-/** "12 highlights for “retry” in alpha" */
-function highlightStats({ total, q = '', workspace = '' }) {
-    return plural(total, 'highlight') + (q ? ` for “${q}”` : '') + (workspace ? ` in ${workspace}` : '');
+// ---------------------------------------------------------------- decisions and open questions: what a passage is
+
+/**
+ * What a highlight can be to its project besides a plain one (the server's HighlightService.KINDS): a decision (what
+ * was settled) or an open question (what is still to settle).
+ */
+const HIGHLIGHT_KINDS = ['decision', 'question'];
+/** What the Highlights list can keep to: every highlight, decisions and open questions, decisions, open questions. */
+const HL_KIND_FILTERS = ['', 'decision,question', 'decision', 'question'];
+/** The words for a kind of highlight, or for the list's choice of them. */
+const KIND_WORDS = {
+    '': { one: 'highlight', many: 'highlights', none: 'highlights', title: 'Highlights' },
+    decision: { one: 'decision', many: 'decisions', none: 'decisions', title: 'Decisions', name: 'Decision',
+        marked: 'Marked as a decision' },
+    question: { one: 'open question', many: 'open questions', none: 'open questions', title: 'Open questions',
+        name: 'Open question', marked: 'Marked as an open question' },
+    'decision,question': { one: 'decision or open question', many: 'decisions and open questions',
+        none: 'decisions or open questions', title: 'Decisions and open questions' },
+};
+
+function kindWords(kind) {
+    return KIND_WORDS[kind ?? ''] ?? KIND_WORDS[''];
+}
+
+/** "Decision", "Open question", or "Highlight" for a plain one. */
+function kindName(kind) {
+    return kindWords(kind).name ?? 'Highlight';
+}
+
+/** "3 decisions", "1 open question", "5 decisions and open questions", "12 highlights". */
+function kindCount(n, kind = '') {
+    const words = kindWords(kind);
+    return plural(n, words.one, words.many);
+}
+
+/** The message once a highlight was marked as a kind, or made plain again. */
+function kindChangedText(kind) {
+    return kindWords(kind).marked ?? 'Now a plain highlight';
+}
+
+/** "12 highlights for “retry” in alpha", "3 decisions in shop" */
+function highlightStats({ total, q = '', workspace = '', kind = '' }) {
+    return kindCount(total, kind) + (q ? ` for “${q}”` : '') + (workspace ? ` in ${workspace}` : '');
 }
 
 // ---------------------------------------------------------------- highlights gathered into a note
@@ -3655,10 +3706,10 @@ function quoteLines(text) {
  * its AI tool, day and conversation with a link that opens it at its first highlight, and each passage quoted, word
  * for word, with its note.
  */
-function highlightsNoteText(items, { q = '', workspace = '', on = new Date(), timeZone } = {}) {
+function highlightsNoteText(items, { q = '', workspace = '', kind = '', on = new Date(), timeZone } = {}) {
     const words = String(q ?? '').trim();
     const chats = new Set(items.map(h => h.promptId)).size;
-    const blocks = [`${plural(items.length, 'highlight')} from ${plural(chats, 'chat')}${workspace ? ` in ${workspace}` : ''}`
+    const blocks = [`${kindCount(items.length, kind)} from ${plural(chats, 'chat')}${workspace ? ` in ${workspace}` : ''}`
         + `${words ? ` with the words “${words}”` : ''}, gathered on ${noteDay(on, timeZone)}.`];
     let chat = null;
     for (const h of items) {
@@ -3669,7 +3720,10 @@ function highlightsNoteText(items, { q = '', workspace = '', on = new Date(), ti
                 h.conversationTitle ? `in “${h.conversationTitle}”` : '', `[Open the chat](${chatLink(h.promptId, h.id)})`];
             blocks.push(`## ${question}`, where.filter(Boolean).join(' · '));
         }
-        if (h.field === 'prompt') blocks.push('From the question:');
+        // what each passage is, unless the note holds one kind only
+        const label = h.kind && h.kind !== kind ? kindName(h.kind) : '';
+        if (label) blocks.push(h.field === 'prompt' ? `**${label}**, from the question:` : `**${label}:**`);
+        else if (h.field === 'prompt') blocks.push('From the question:');
         blocks.push(quoteLines(h.quote));
         // the note's own line breaks stay: two spaces end a line in Markdown
         if (h.note?.trim()) blocks.push(`**Note:** ${h.note.trim().split(/\r?\n/).join('  \n')}`);
@@ -3677,11 +3731,15 @@ function highlightsNoteText(items, { q = '', workspace = '', on = new Date(), ti
     return `${blocks.join('\n\n')}\n`;
 }
 
-/** The title a note of highlights starts with: the words they were found by, else their workspace. */
-function highlightsNoteTitle(q, workspace) {
+/**
+ * The title a note of highlights starts with: what they are (highlights, decisions, open questions), then the words
+ * they were found by, else their workspace.
+ */
+function highlightsNoteTitle(q, workspace, kind = '') {
     const words = String(q ?? '').trim();
-    if (words) return `Highlights: ${words}`;
-    return workspace ? `Highlights from ${workspace}` : 'Highlights';
+    const title = kindWords(kind).title;
+    if (words) return `${title}: ${words}`;
+    return workspace ? `${title} from ${workspace}` : title;
 }
 
 /** Where a note of these highlights goes: the list's own workspace, else the one most of them are in. */
@@ -3697,46 +3755,47 @@ function gatherWorkspace(items, current) {
 }
 
 /** What "Save as note" puts in the note, in words, over its fields. */
-function gatherSummary(count, chats) {
+function gatherSummary(count, chats, kind = '') {
     const order = chats > 1 ? ', chat by chat in the order they were asked' : '';
     const each = count > 1 ? 'each passage' : 'the passage';
     const stay = chats > 1 ? 'The chats stay as they are' : 'The chat stays as it is';
-    return `${plural(count, 'highlight')} from ${plural(chats, 'chat')}${order}: ${each} word for word, with its note `
+    return `${kindCount(count, kind)} from ${plural(chats, 'chat')}${order}: ${each} word for word, with its note `
         + `and a link to its chat. ${stay}, and you can edit the note afterwards.`;
 }
 
-function gatheredMessage(count, notebook) {
-    return `Saved ${plural(count, 'highlight')} as a note in My Notes › ${notebook}`;
+function gatheredMessage(count, notebook, kind = '') {
+    return `Saved ${kindCount(count, kind)} as a note in My Notes › ${notebook}`;
 }
 
 /** "Save as note" over the Highlights list: every highlight it finds (not only this page), gathered into a new note. */
 async function openGatherForm() {
     let gathered;
     try {
-        gathered = await api.gatherHighlights({ q: state.q, workspaceId: state.workspaceId ?? '' });
+        gathered = await api.gatherHighlights({ q: state.q, workspaceId: state.workspaceId ?? '', kind: state.kind });
     } catch (e) {
         return toast(e.message, 'error');
     }
     const { items, chats } = gathered;
-    if (!items.length) return toast('There are no highlights here to gather');
+    if (!items.length) return toast(`There are no ${kindWords(state.kind).none} here to gather`);
     const listed = state.workspaceId ? workspaceName(state.workspaceId) : '';
     const ws = input(workspaceName(gatherWorkspace(items, state.workspaceId)), { list: 'workspace-names',
         placeholder: 'default' });
     const { field: notebook, datalist } = notebookField('General', ws);
-    const title = input(highlightsNoteTitle(state.q, listed), { maxlength: 500 });
+    const title = input(highlightsNoteTitle(state.q, listed, state.kind), { maxlength: 500 });
     const grid = document.createElement('div');
     grid.className = 'form-grid four';
     grid.append(formRow('Workspace', ws), formRow('Notebook', notebook), formRow('Title', title));
     const what = document.createElement('p');
     what.className = 'save-search-what'; // the same band as the "Save search" dialog's: what goes in, in words
-    what.textContent = gatherSummary(items.length, chats);
+    what.textContent = gatherSummary(items.length, chats, state.kind);
     const error = errorSpan();
     const save = async () => {
         error.textContent = '';
         try {
             const note = await api.createNote({ workspace: ws.value, notebook: notebook.value, title: title.value,
-                content: highlightsNoteText(items, { q: state.q, workspace: listed }), source: 'from-highlights' });
-            toast(gatheredMessage(items.length, note.notebook));
+                content: highlightsNoteText(items, { q: state.q, workspace: listed, kind: state.kind }),
+                source: 'from-highlights' });
+            toast(gatheredMessage(items.length, note.notebook, state.kind));
             await refreshAll();
             openNote(note.id, { focusTitle: true });
         } catch (e) {
@@ -3750,7 +3809,7 @@ async function openGatherForm() {
         }
     });
     openModal({
-        title: `Save ${plural(items.length, 'highlight')} as a note`,
+        title: `Save ${kindCount(items.length, state.kind)} as a note`,
         body: [what, grid, datalist],
         foot: [error, button('Cancel', 'btn btn-outline', closeModal), button('Save as note', 'btn btn-primary', save)],
         form: true,
@@ -4105,10 +4164,12 @@ function copyWithTex(event) {
     event.preventDefault();
 }
 
-/** What a screen reader says about a highlight besides its words. */
-function describeMark(mark, note) {
-    mark.setAttribute('aria-description', note ? `Highlight with a note: ${cutAtWord(note, 160)}`
-        : 'Highlight. Press Enter to add a note or remove it.');
+/** What a screen reader says about a highlight besides its words: what it is, its note, what Enter does. */
+function describeMark(mark, note, kind = null) {
+    const name = kindName(kind);
+    const others = { decision: 'an open question or a plain highlight', question: 'a decision or a plain highlight' };
+    mark.setAttribute('aria-description', note ? `${name} with a note: ${cutAtWord(note, 160)}`
+        : `${name}. Press Enter to add a note, mark it as ${others[kind] ?? 'a decision or an open question'}, or remove it.`);
 }
 
 /**
@@ -4120,14 +4181,14 @@ function paintHighlights(box, highlights) {
     for (const r of [...ranges].sort((a, b) => (b.end - b.start) - (a.end - a.start))) {
         markText(box, r.start, r.end, first => {
             const mark = document.createElement('mark');
-            mark.className = `hl${r.note ? ' has-note' : ''}`;
+            mark.className = `hl${r.kind ? ` kind-${r.kind}` : ''}${r.note ? ' has-note' : ''}`;
             mark.dataset.hl = r.id;
             if (first) {
                 mark.tabIndex = 0;
                 mark.setAttribute('role', 'button');
                 mark.setAttribute('aria-haspopup', 'dialog');
                 mark.setAttribute('aria-expanded', 'false');
-                describeMark(mark, r.note);
+                describeMark(mark, r.note, r.kind);
             }
             return mark;
         });
@@ -4194,6 +4255,10 @@ function offerHighlight(chat) {
     bar.setAttribute('aria-label', 'Selected text');
     bar.innerHTML = `<button type="button" class="hl-bar-btn" data-hl-add="mark" aria-keyshortcuts="H">${
         ICONS.highlight}<span>Highlight</span></button>`
+        + '<button type="button" class="hl-bar-btn" data-hl-add="decision" aria-keyshortcuts="D">'
+        + '<span class="hl-swatch kind-decision" aria-hidden="true"></span>Decision</button>'
+        + '<button type="button" class="hl-bar-btn" data-hl-add="question" aria-keyshortcuts="O">'
+        + '<span class="hl-swatch kind-question" aria-hidden="true"></span>Open question</button>'
         + '<button type="button" class="hl-bar-btn" data-hl-add="note">Add note</button>'
         + '<button type="button" class="hl-bar-btn" data-ask aria-keyshortcuts="A">Ask about this</button>'
         + (found.field === 'response'
@@ -4205,7 +4270,7 @@ function offerHighlight(chat) {
             return startListening(chat, { from: found, focus: e.detail === 0 });
         }
         const choice = e.target.closest('[data-hl-add]')?.dataset.hlAdd;
-        if (choice) addHighlight(chat, found, { note: choice === 'note' });
+        if (choice) addHighlight(chat, found, { note: choice === 'note', kind: HIGHLIGHT_KINDS.includes(choice) ? choice : null });
     });
     el.modalBody.append(bar);
     placeNear(bar, found.rect);
@@ -4217,12 +4282,15 @@ function closeHighlightBar() {
     hlUi.bar = null;
 }
 
-/** Highlights the selected passage; with {@code note}, its note opens to write in. */
-async function addHighlight(chat, found, { note = false, focus = false } = {}) {
+/**
+ * Highlights the selected passage, as a decision or an open question when {@code kind} says so; with {@code note}, its
+ * note opens to write in.
+ */
+async function addHighlight(chat, found, { note = false, focus = false, kind = null } = {}) {
     closeHighlightBar();
     let made;
     try {
-        made = await api.addHighlight(chat.entry.id, { field: found.field, ...found.anchor });
+        made = await api.addHighlight(chat.entry.id, { field: found.field, ...found.anchor, kind });
     } catch (e) {
         return toast(e.message, 'error');
     }
@@ -4234,7 +4302,7 @@ async function addHighlight(chat, found, { note = false, focus = false } = {}) {
     chat.repaint(found.field);
     el.modalBody.querySelector('.hl-tip')?.setAttribute('hidden', '');
     if (note) return openHighlightNote(chat, made.id);
-    toast('Highlighted');
+    toast(kind ? kindChangedText(kind) : 'Highlighted');
     if (focus) firstMark(made.id)?.focus();
 }
 
@@ -4248,8 +4316,13 @@ function openHighlightNote(chat, id) {
     const pop = document.createElement('div');
     pop.className = 'hl-pop';
     pop.setAttribute('role', 'dialog');
-    pop.setAttribute('aria-label', 'Highlight');
-    pop.innerHTML = `<label class="hl-pop-label" for="hl-note">Note</label>
+    pop.setAttribute('aria-label', kindName(h.kind));
+    pop.innerHTML = `<fieldset class="hl-kinds"><legend class="hl-pop-label">Mark as</legend>${
+        [['', 'Highlight'], ['decision', 'Decision'], ['question', 'Open question']].map(([value, label]) =>
+            `<label class="hl-kind-choice"><input type="radio" name="hl-kind" value="${value}"${
+                (h.kind ?? '') === value ? ' checked' : ''}><span class="hl-swatch${value ? ` kind-${value}` : ''}"
+                aria-hidden="true"></span>${label}</label>`).join('')}</fieldset>
+        <label class="hl-pop-label" for="hl-note">Note</label>
         <textarea id="hl-note" rows="3" placeholder="Why it matters, when to use it…"></textarea>
         <div class="hl-pop-actions">
             <button type="button" class="btn btn-primary btn-sm" data-hl-do="save"
@@ -4264,6 +4337,9 @@ function openHighlightNote(chat, id) {
         if (act === 'save') saveHighlightNote(chat, h, area.value);
         if (act === 'remove') removeHighlight(chat, h);
         if (act === 'close') closeHighlightNote({ focusMark: true });
+    });
+    pop.addEventListener('change', e => {
+        if (e.target.name === 'hl-kind') setHighlightKind(chat, h, e.target.value || null);
     });
     area.addEventListener('keydown', e => {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -4300,9 +4376,32 @@ async function saveHighlightNote(chat, h, value) {
     hlUi.changed = true;
     marksOf(h.id).forEach(m => m.classList.toggle('has-note', Boolean(saved.note)));
     const mark = firstMark(h.id);
-    if (mark) describeMark(mark, saved.note);
+    if (mark) describeMark(mark, saved.note, saved.kind);
     closeHighlightNote({ focusMark: true });
     toast(saved.note ? 'Note saved' : 'Note removed');
+}
+
+/**
+ * Marks an open chat's highlight as a decision or an open question, or makes it plain again (null): saved at once,
+ * painted at once; its note, and a note being written, stay.
+ */
+async function setHighlightKind(chat, h, kind) {
+    let saved;
+    try {
+        saved = await api.changeHighlightKind(h.id, kind);
+    } catch (e) {
+        const still = hlUi.pop?.node.querySelector(`input[name="hl-kind"][value="${h.kind ?? ''}"]`);
+        if (still) still.checked = true; // as it still is
+        return toast(e.message, 'error');
+    }
+    h.kind = saved.kind;
+    h.updatedAt = saved.updatedAt;
+    hlUi.changed = true;
+    marksOf(h.id).forEach(m => HIGHLIGHT_KINDS.forEach(k => m.classList.toggle(`kind-${k}`, saved.kind === k)));
+    const mark = firstMark(h.id);
+    if (mark) describeMark(mark, saved.note, saved.kind);
+    hlUi.pop?.node.setAttribute('aria-label', kindName(saved.kind));
+    toast(kindChangedText(saved.kind));
 }
 
 /** Removes a highlight from the open chat; one with a note asks first. */
@@ -4917,7 +5016,7 @@ function wireListenBar() {
 
 function renderHighlights() {
     const { items, total } = state.result;
-    el.stats.textContent = highlightStats({ total, q: state.q,
+    el.stats.textContent = highlightStats({ total, q: state.q, kind: state.kind,
         workspace: state.workspaceId ? workspaceName(state.workspaceId) : '' });
     renderSidebar();
     if (!items.length) {
@@ -4932,25 +5031,52 @@ function renderHighlights() {
 }
 
 function highlightsEmptyState() {
-    if (!state.q) {
-        const anywhere = state.workspaceId && totalHighlights() > 0;
-        return `<div class="empty-state"><h3>No highlights ${state.workspaceId ? 'in this workspace ' : ''}yet</h3>
-            <p>Open a chat, select the words worth keeping and choose <b>Highlight</b>, or press <kbd>H</kbd>. Add a note
-            to say why. Every highlight comes together here, with the chat it is in.</p>
-            ${anywhere ? `<div class="suggestions">${suggestion('Highlights from every workspace', 'all')}</div>` : ''}</div>`;
+    return highlightsEmptyHtml({ q: state.q, kind: state.kind, inWorkspace: Boolean(state.workspaceId),
+        anywhere: Boolean(state.workspaceId) && totalHighlights() > 0 });
+}
+
+/** How to mark each kind, for an empty list. */
+const KIND_HOW = {
+    decision: 'Open a chat, select the words that settle something and choose <b>Decision</b>, or press <kbd>D</kbd>. '
+        + 'Every decision comes together here, newest first, with the chat it came from',
+    question: 'Open a chat, select what is still to settle and choose <b>Open question</b>, or press <kbd>O</kbd>. '
+        + 'Every open question comes together here, newest first, with the chat it came from',
+    'decision,question': 'Open a chat, select the words that settle something and choose <b>Decision</b> '
+        + '(<kbd>D</kbd>), or what is still to settle and choose <b>Open question</b> (<kbd>O</kbd>). They come together '
+        + 'here, newest first, each with the chat it came from: the project\'s record',
+};
+
+/**
+ * The Highlights list with nothing to show: how to make some (of the kind it keeps to), or why nothing matches the
+ * words, with the ways out (every highlight, every workspace).
+ */
+function highlightsEmptyHtml({ q = '', kind = '', inWorkspace = false, anywhere = false } = {}) {
+    const words = kindWords(kind);
+    const tips = [];
+    if (kind) tips.push(suggestion('All highlights', 'any-kind'));
+    if (!q) {
+        if (!kind && anywhere) tips.push(suggestion('Highlights from every workspace', 'all'));
+        const how = kind ? `${KIND_HOW[kind]}, and your AI tools can read them too.`
+            : 'Open a chat, select the words worth keeping and choose <b>Highlight</b>, or press <kbd>H</kbd>. Add a note '
+                + 'to say why. Every highlight comes together here, with the chat it is in.';
+        return `<div class="empty-state"><h3>No ${words.none} ${inWorkspace ? 'in this workspace ' : ''}yet</h3>
+            <p>${how}</p>
+            ${tips.length ? `<div class="suggestions">${tips.join('')}</div>` : ''}</div>`;
     }
-    return `<div class="empty-state"><h3>No highlights match “${escapeHtml(state.q)}”</h3>
+    if (inWorkspace) tips.push(suggestion('Search everywhere', 'all'));
+    return `<div class="empty-state"><h3>No ${words.none} match “${escapeHtml(q)}”</h3>
         <p>Every word must be in the highlighted passage or its note, in any case; put <code>"a few words"</code> in
         quotes to find them side by side.</p>
-        ${state.workspaceId ? `<div class="suggestions">${suggestion('Search everywhere', 'all')}</div>` : ''}</div>`;
+        ${tips.length ? `<div class="suggestions">${tips.join('')}</div>` : ''}</div>`;
 }
 
 function highlightCard(h) {
     const card = document.createElement('article');
-    card.className = 'card hl-card';
+    card.className = `card hl-card${h.kind ? ` kind-${h.kind}` : ''}`;
     card.dataset.hl = h.id; // not data-id: that names an answer
     card.innerHTML = `
         <div class="card-head">
+            ${h.kind ? `<span class="hl-kind-tag">${kindName(h.kind)}</span>` : ''}
             <span class="card-ws">${escapeHtml(h.workspace)}</span>
             <span class="card-meta">${meta(`highlighted ${formatDate(h.createdAt)}`,
                 h.field === 'prompt' ? 'in the question' : 'in the answer', h.model)}</span>
@@ -10043,8 +10169,9 @@ function bind() {
         state.q = el.q.value;
         search();
     }, 300));
-    for (const [control, key] of [[el.mode, 'mode'], [el.scope, 'scope'], [el.sort, 'sort'], [el.order, 'order'],
-        [el.model, 'model'], [el.source, 'source'], [el.from, 'from'], [el.to, 'to']]) {
+    for (const [control, key] of [[el.mode, 'mode'], [el.scope, 'scope'], [el.sort, 'sort'],
+        [el.order, 'order'], [el.hlKind, 'kind'], [el.model, 'model'], [el.source, 'source'], [el.from, 'from'],
+        [el.to, 'to']]) {
         control.addEventListener('change', () => {
             state[key] = control.value;
             if ((key === 'from' || key === 'to') && control.value) cal.goto = control.value.slice(0, 7);
@@ -10369,6 +10496,15 @@ function bind() {
                 addHighlight(hlUi.chat, found, { focus: true });
             }
         }
+        // D and O: mark the text selected in the open chat as a decision or as an open question
+        const marking = { d: 'decision', o: 'question' }[e.key.toLowerCase()];
+        if (marking && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && el.modal.open) {
+            const found = selectedPassage(hlUi.chat);
+            if (found) {
+                e.preventDefault();
+                addHighlight(hlUi.chat, found, { focus: true, kind: marking });
+            }
+        }
         // A while a conversation is read on one page: set aside the question being read, or bring it back
         if (e.key.toLowerCase() === 'a' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
             && !document.querySelector('dialog[open][role="alertdialog"]')) {
@@ -10653,6 +10789,8 @@ const SHORTCUTS = [
         { keys: ['M'], what: 'Move the chat to another workspace' },
         { keys: ['C'], what: 'Compare the answer with the other answers to its question' },
         { keys: ['H'], what: 'Highlight the words you selected' },
+        { keys: ['D'], what: 'Mark the words you selected as a decision' },
+        { keys: ['O'], what: 'Mark the words you selected as an open question' },
         { keys: ['A'], what: 'Ask about the words you selected, in a new chat in any AI tool' },
         { keys: ['K'],
             what: 'Read the answer aloud, from the words you selected or where you stopped; again to pause' },
@@ -11968,6 +12106,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     isDue, localDay, remindButtonLabel, remindChipHtml, remindChoices, remindDayText, reminderSideCount,
     remindersStats, remindFormHtml, remindMessage,
     gatheredMessage, gatherSummary, gatherWorkspace, highlightsNoteText, highlightsNoteTitle,
+    describeMark, highlightsEmptyHtml, HL_KIND_FILTERS, kindChangedText, kindCount, kindName,
     linkedPlace, placeParams, samePlace, placeEntry, closeSteps, chatLinkPlace, trail, trailStart, trailOpen,
     trailClosed, trailPush, trailReplace, trailHeard, trailStay, trailMoved, trailGuard,
     nextThemeChoice, themeFor, THEME_KEY,

@@ -117,9 +117,11 @@ class TrashRepository {
      */
     void putBackHighlights(long promptId, String highlights, int max) {
         jdbc.sql("""
-                insert into highlight (id, prompt_id, field, quote, prefix, suffix, position, note, created_at, updated_at)
+                insert into highlight (id, prompt_id, field, quote, prefix, suffix, position, note, kind, created_at,
+                                       updated_at)
                 overriding system value
-                select h.id, :prompt, h.field, h.quote, h.prefix, h.suffix, h.position, h.note, h.created_at, h.updated_at
+                select h.id, :prompt, h.field, h.quote, h.prefix, h.suffix, h.position, h.note, h.kind, h.created_at,
+                       h.updated_at
                 from jsonb_populate_recordset(null::highlight, cast(:highlights as jsonb)) h
                 where not exists (select 1 from highlight x where x.prompt_id = :prompt and x.field = h.field
                                   and x.position = h.position and x.quote = h.quote)

@@ -13,6 +13,8 @@ import com.kvn.promptstore.code.CodeQuery;
 import com.kvn.promptstore.code.CodeService;
 import com.kvn.promptstore.conversation.ConversationPage;
 import com.kvn.promptstore.conversation.ConversationService;
+import com.kvn.promptstore.highlight.HighlightPage;
+import com.kvn.promptstore.highlight.HighlightService;
 import com.kvn.promptstore.note.NoteInput;
 import com.kvn.promptstore.note.NoteService;
 import com.kvn.promptstore.notebook.Notebook;
@@ -44,6 +46,8 @@ public class PromptBackupTools {
 
     private static final int DEFAULT_LIMIT = 10;
     private static final int MAX_LIMIT = 200;
+    /** The most of one highlighted passage search_highlights gives; get_prompt has the whole chat. */
+    static final int MAX_PASSAGE = 2_000;
 
     private final PromptService prompts;
     private final NoteService notes;
@@ -52,12 +56,13 @@ public class PromptBackupTools {
     private final CodeService code;
     private final ConversationService conversations;
     private final SuggestionService suggestions;
+    private final HighlightService highlights;
     private final Environment environment;
     private final JsonMapper json;
 
     PromptBackupTools(PromptService prompts, NoteService notes, WorkspaceService workspaces, NotebookService notebooks,
-            CodeService code, ConversationService conversations, SuggestionService suggestions, Environment environment,
-            JsonMapper json) {
+            CodeService code, ConversationService conversations, SuggestionService suggestions,
+            HighlightService highlights, Environment environment, JsonMapper json) {
         this.prompts = prompts;
         this.notes = notes;
         this.workspaces = workspaces;
@@ -65,6 +70,7 @@ public class PromptBackupTools {
         this.code = code;
         this.conversations = conversations;
         this.suggestions = suggestions;
+        this.highlights = highlights;
         this.environment = environment;
         this.json = json;
     }
@@ -158,6 +164,42 @@ public class PromptBackupTools {
                     "promptId", c.promptId(), "language", c.language(), "lines", c.lines(), "workspace", c.workspace(),
                     "createdAt", c.createdAt().toString(), "question", c.question(), "code", c.code(),
                     "truncated", c.truncated() ? Boolean.TRUE : null)).toList()));
+        });
+    }
+
+    @McpTool(name = "search_highlights", title = "Read the decisions and open questions the user marked",
+            description = """
+                    Read the passages the user marked in their saved chats, newest first: decisions (what was \
+                    settled), open questions (what is still to settle) and plain highlights, each word for word with \
+                    the user's note, the day it was marked and the chat it is in (read that chat with get_prompt or \
+                    get_conversation). kind "decision,question" is a project's record: read it when you start work on \
+                    a project, or when the user asks what was decided or what is still open, and build on their \
+                    decisions instead of asking again. `query` finds words in the passages and their notes.""",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
+                    openWorldHint = false))
+    public String searchHighlights(
+            @McpToolParam(required = false, description = "Words or \"a phrase\" of the passage or its note, in any "
+                    + "case") String query,
+            @McpToolParam(required = false, description = "Limit to this workspace name") String workspace,
+            @McpToolParam(required = false, description = "decision, question, or decision,question for both; "
+                    + "omit for every highlight") String kind,
+            @McpToolParam(required = false, description = "Max results, default 20, max 100") Integer limit) {
+        return ToolErrors.plain("searchHighlights", () -> {
+            Optional<Long> workspaceId = workspaceFilter(workspace);
+            if (workspaceId.isEmpty()) {
+                return emptyResult();
+            }
+            HighlightPage page = highlights.search(query, workspaceId.get() < 0 ? null : workspaceId.get(),
+                    kind == null ? null : List.of(kind), 0,
+                    limit == null || limit <= 0 ? 20 : Math.min(limit, HighlightService.MAX_SIZE));
+            return json.writeValueAsString(Map.of("total", page.total(), "items", page.items().stream().map(h -> compact(
+                    "id", h.id(), "kind", h.kind(), "quote", h.quote().length() > MAX_PASSAGE
+                            ? h.quote().substring(0, MAX_PASSAGE) : h.quote(),
+                    "quoteCut", h.quote().length() > MAX_PASSAGE ? h.quote().length() - MAX_PASSAGE : null,
+                    "note", h.note(), "markedAt", h.createdAt().toString(), "promptId", h.promptId(),
+                    "in", "prompt".equals(h.field()) ? "question" : "answer", "question", h.promptPreview(),
+                    "conversation", h.conversationTitle(), "workspace", h.workspace(), "source", h.source()))
+                    .toList()));
         });
     }
 

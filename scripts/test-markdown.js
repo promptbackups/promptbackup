@@ -1228,7 +1228,8 @@ test('Highlights: the marks of one text come in order, and passages no longer th
         { id: 1, quote: 'alpha', prefix: '', suffix: ' beta', position: 0, note: null },
         { id: 2, quote: 'omega', prefix: '', suffix: '', position: 6, note: null },
     ]);
-    assert.deepEqual(ranges, [{ id: 1, start: 0, end: 5, note: null }, { id: 3, start: 11, end: 16, note: 'third' }]);
+    assert.deepEqual(ranges, [{ id: 1, start: 0, end: 5, note: null, kind: null },
+        { id: 3, start: 11, end: 16, note: 'third', kind: null }]);
 });
 
 test('Highlights: a passage over a list and a table reads with one blank line between its parts', () => {
@@ -4832,6 +4833,169 @@ test('Set aside: wired up while reading: the button, A, the page and the outline
     assert.match(app, /const data = reader\.turns\.get\(pos\);\s*if \(data\) data\.chapter = name;/,
         'a chapter named stays when its question is drawn again');
     assert.match(app, /keepSummary\(part\.kind, outline\.items\.filter\(item => item\.setAsideAt\)\.length\)/);
+});
+
+test('Decisions and open questions: each kind has a name, a count in words, a list title and a message', () => {
+    const { kindName, kindCount, kindChangedText, highlightStats, highlightsNoteTitle, gatheredMessage,
+        gatherSummary, HL_KIND_FILTERS } = render;
+    assert.deepEqual(HL_KIND_FILTERS, ['', 'decision,question', 'decision', 'question']);
+    assert.equal(kindName('decision'), 'Decision');
+    assert.equal(kindName('question'), 'Open question');
+    assert.equal(kindName(null), 'Highlight');
+    assert.equal(kindCount(1, 'decision'), '1 decision');
+    assert.equal(kindCount(3, 'question'), '3 open questions');
+    assert.equal(kindCount(5, 'decision,question'), '5 decisions and open questions');
+    assert.equal(kindCount(1, 'decision,question'), '1 decision or open question');
+    assert.equal(kindCount(1_200, ''), '1,200 highlights');
+    assert.equal(kindCount(1), '1 highlight');
+    assert.equal(highlightStats({ total: 3, kind: 'decision', workspace: 'shop' }), '3 decisions in shop');
+    assert.equal(highlightStats({ total: 1, kind: 'question', q: 'replica' }), '1 open question for “replica”');
+    assert.equal(highlightStats({ total: 12, q: 'retry', workspace: 'alpha' }), '12 highlights for “retry” in alpha');
+    assert.equal(highlightsNoteTitle('', 'shop', 'decision'), 'Decisions from shop');
+    assert.equal(highlightsNoteTitle('db', 'shop', 'question'), 'Open questions: db');
+    assert.equal(highlightsNoteTitle('', '', 'decision,question'), 'Decisions and open questions');
+    assert.equal(highlightsNoteTitle('', 'shop', ''), 'Highlights from shop');
+    assert.equal(gatheredMessage(2, 'General', 'decision'), 'Saved 2 decisions as a note in My Notes › General');
+    assert.equal(gatheredMessage(12, 'General'), 'Saved 12 highlights as a note in My Notes › General');
+    assert.equal(gatherSummary(3, 1, 'decision,question'), '3 decisions and open questions from 1 chat: each passage '
+        + 'word for word, with its note and a link to its chat. The chat stays as it is, and you can edit the note '
+        + 'afterwards.');
+    assert.equal(kindChangedText('decision'), 'Marked as a decision');
+    assert.equal(kindChangedText('question'), 'Marked as an open question');
+    assert.equal(kindChangedText(null), 'Now a plain highlight');
+});
+
+test('Decisions and open questions: a note of them says which passage is which, unless all are of one kind', () => {
+    const { highlightsNoteText } = render;
+    const chat = { promptPreview: 'Which database?', promptCreatedAt: '2026-12-01T09:00:00Z', source: 'claude-code-mcp',
+        conversationTitle: null, workspaceId: 1, workspace: 'shop' };
+    const items = [
+        { id: 1, promptId: 4, field: 'prompt', quote: 'read replica', note: null, kind: 'question', ...chat },
+        { id: 2, promptId: 4, field: 'response', quote: 'Go with Postgres 17.', note: 'Signed off', kind: 'decision',
+            ...chat },
+        { id: 3, promptId: 4, field: 'response', quote: 'Keep the retry at 3.', note: null, kind: null, ...chat },
+    ];
+    const on = new Date('2026-12-08T06:00:00Z');
+    assert.equal(highlightsNoteText(items, { workspace: 'shop', on, timeZone: 'UTC' }),
+        '3 highlights from 1 chat in shop, gathered on Tue, Dec 8, 2026.\n\n'
+        + '## Which database?\n\n'
+        + 'Claude Code · Tue, Dec 1, 2026 · [Open the chat](/?chat=4&hl=1)\n\n'
+        + '**Open question**, from the question:\n\n'
+        + '> read replica\n\n'
+        + '**Decision:**\n\n'
+        + '> Go with Postgres 17.\n\n'
+        + '**Note:** Signed off\n\n'
+        + '> Keep the retry at 3.\n');
+    assert.equal(highlightsNoteText(items.slice(1, 2), { workspace: 'shop', kind: 'decision', on, timeZone: 'UTC' }),
+        '1 decision from 1 chat in shop, gathered on Tue, Dec 8, 2026.\n\n'
+        + '## Which database?\n\n'
+        + 'Claude Code · Tue, Dec 1, 2026 · [Open the chat](/?chat=4&hl=2)\n\n'
+        + '> Go with Postgres 17.\n\n'
+        + '**Note:** Signed off\n', 'a note of decisions only needs no label on each');
+    assert.ok(highlightsNoteText(items.slice(0, 2), { kind: 'decision,question', on, timeZone: 'UTC' })
+        .startsWith('2 decisions and open questions from 1 chat, gathered'), 'both kinds: each says which it is');
+});
+
+test('Decisions and open questions: painted in their own colours with a sign, and said to screen readers', () => {
+    const { highlightRanges, describeMark } = render;
+    const ranges = highlightRanges('Go with Postgres 17. Is a replica needed?', [
+        { id: 2, quote: 'Is a replica needed?', prefix: '17. ', suffix: '', position: 21, note: 'ask ops',
+            kind: 'question' },
+        { id: 1, quote: 'Go with Postgres 17.', prefix: '', suffix: ' Is', position: 0, note: null, kind: 'decision' },
+    ]);
+    assert.deepEqual(ranges.map(r => [r.id, r.kind]), [[1, 'decision'], [2, 'question']]);
+    const said = {};
+    const mark = { setAttribute: (name, value) => { said[name] = value; } };
+    describeMark(mark, null, 'decision');
+    assert.equal(said['aria-description'],
+        'Decision. Press Enter to add a note, mark it as an open question or a plain highlight, or remove it.');
+    describeMark(mark, null, 'question');
+    assert.equal(said['aria-description'],
+        'Open question. Press Enter to add a note, mark it as a decision or a plain highlight, or remove it.');
+    describeMark(mark, null, null);
+    assert.equal(said['aria-description'],
+        'Highlight. Press Enter to add a note, mark it as a decision or an open question, or remove it.');
+    describeMark(mark, 'ask ops', 'question');
+    assert.equal(said['aria-description'], 'Open question with a note: ask ops');
+    describeMark(mark, 'why', null);
+    assert.equal(said['aria-description'], 'Highlight with a note: why');
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /mark\.className = `hl\$\{r\.kind \? ` kind-\$\{r\.kind\}` : ''\}\$\{r\.note \? ' has-note' : ''\}`;/);
+    assert.match(app, /describeMark\(mark, r\.note, r\.kind\);/);
+    const STYLES = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.match(STYLES, /mark\.hl\.kind-decision\s*\{[^}]*background:\s*var\(--hl-decision\)/);
+    assert.match(STYLES, /mark\.hl\.kind-question\s*\{[^}]*background:\s*var\(--hl-question\)/);
+    assert.match(STYLES, /mark\.hl\.kind-decision\[tabindex\]::before\s*\{[^}]*content:\s*"✓"/, 'not by colour alone');
+    assert.match(STYLES, /mark\.hl\.kind-question\[tabindex\]::before\s*\{[^}]*content:\s*"\?"/);
+    assert.equal((STYLES.match(/--hl-decision:\s*#[0-9a-f]{6};/g) ?? []).length, 2, 'the dark theme has its own');
+    assert.equal((STYLES.match(/--hl-question:\s*#[0-9a-f]{6};/g) ?? []).length, 2);
+    assert.match(STYLES, /\.hl-bar\s*\{[^}]*flex-wrap:\s*wrap/, 'the bar wraps on a narrow window');
+});
+
+test('Decisions and open questions: marked from the selection bar or with D and O, changed in the highlight', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /changeHighlightKind: \(id, kind\) => request\('PUT', `\/api\/highlights\/\$\{id\}\/kind`, \{ kind \}\)/);
+    assert.match(app, /data-hl-add="decision" aria-keyshortcuts="D">/);
+    assert.match(app, /data-hl-add="question" aria-keyshortcuts="O">/);
+    assert.match(app, /if \(choice\) addHighlight\(chat, found, \{ note: choice === 'note', kind: HIGHLIGHT_KINDS\.includes\(choice\) \? choice : null \}\);/);
+    assert.match(app, /made = await api\.addHighlight\(chat\.entry\.id, \{ field: found\.field, \.\.\.found\.anchor, kind \}\);/);
+    assert.match(app, /toast\(kind \? kindChangedText\(kind\) : 'Highlighted'\);/);
+    // D and O, like H, only over words selected in an open chat
+    assert.match(app, /const marking = \{ d: 'decision', o: 'question' \}\[e\.key\.toLowerCase\(\)\];\s*if \(marking && !typing && !e\.ctrlKey && !e\.metaKey && !e\.altKey && el\.modal\.open\) \{\s*const found = selectedPassage\(hlUi\.chat\);\s*if \(found\) \{\s*e\.preventDefault\(\);\s*addHighlight\(hlUi\.chat, found, \{ focus: true, kind: marking \}\);/);
+    assert.match(app, /\{ keys: \['D'\], what: 'Mark the words you selected as a decision' \}/);
+    assert.match(app, /\{ keys: \['O'\], what: 'Mark the words you selected as an open question' \}/);
+    // in the highlight's own box: what it is, as radio buttons; a change is saved at once and keeps the note
+    assert.match(app, /<fieldset class="hl-kinds"><legend class="hl-pop-label">Mark as<\/legend>/);
+    assert.match(app, /name="hl-kind" value="\$\{value\}"\$\{\s*\(h\.kind \?\? ''\) === value \? ' checked' : ''\}>/);
+    assert.match(app, /pop\.addEventListener\('change', e => \{\s*if \(e\.target\.name === 'hl-kind'\) setHighlightKind\(chat, h, e\.target\.value \|\| null\);/);
+    assert.match(app, /saved = await api\.changeHighlightKind\(h\.id, kind\);/);
+    assert.match(app, /marksOf\(h\.id\)\.forEach\(m => HIGHLIGHT_KINDS\.forEach\(k => m\.classList\.toggle\(`kind-\$\{k\}`, saved\.kind === k\)\)\);/);
+    assert.match(app, /describeMark\(mark, saved\.note, saved\.kind\);/);
+});
+
+test('Decisions and open questions: the Highlights list keeps to them, in the address too, and a note gathers them', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    assert.match(page, /<select id="hl-kind" aria-label="Which highlights" title="Which highlights" hidden>\s*<option value="">All highlights<\/option>\s*<option value="decision,question">Decisions and open questions<\/option>\s*<option value="decision">Decisions<\/option>\s*<option value="question">Open questions<\/option>\s*<\/select>/);
+    assert.match(app, /state\.kind = state\.view === 'highlights' && HL_KIND_FILTERS\.includes\(p\.get\('kind'\)\) \? p\.get\('kind'\) : '';/);
+    assert.match(app, /if \(state\.view === 'highlights' && state\.kind\) p\.set\('kind', state\.kind\);/);
+    assert.match(app, /params = \{ q: state\.q, workspaceId: state\.workspaceId, kind: state\.kind, page: state\.page, size: PAGE_SIZE \};/);
+    assert.match(app, /el\.hlKind\.value = state\.kind;\s*el\.hlKind\.hidden = state\.view !== 'highlights';/);
+    assert.match(app, /\[el\.order, 'order'\], \[el\.hlKind, 'kind'\]/);
+    assert.match(app, /if \(action === 'any-kind'\) state\.kind = '';/);
+    assert.match(app, /if \(next\.view !== state\.view\) \{\s*state\.language = '';\s*state\.kind = '';/, 'another view starts with every highlight');
+    assert.match(app, /api\.gatherHighlights\(\{ q: state\.q, workspaceId: state\.workspaceId \?\? '', kind: state\.kind \}\)/);
+    assert.match(app, /highlightsNoteTitle\(state\.q, listed, state\.kind\)/);
+    assert.match(app, /highlightsNoteText\(items, \{ q: state\.q, workspace: listed, kind: state\.kind \}\)/);
+    assert.match(app, /gatherSummary\(items\.length, chats, state\.kind\)/);
+    assert.match(app, /gatheredMessage\(items\.length, note\.notebook, state\.kind\)/);
+    assert.match(app, /title: `Save \$\{kindCount\(items\.length, state\.kind\)\} as a note`/);
+    assert.match(app, /highlightStats\(\{ total, q: state\.q, kind: state\.kind,/);
+    assert.match(app, /card\.className = `card hl-card\$\{h\.kind \? ` kind-\$\{h\.kind\}` : ''\}`;/);
+    assert.match(app, /\$\{h\.kind \? `<span class="hl-kind-tag">\$\{kindName\(h\.kind\)\}<\/span>` : ''\}/);
+    const STYLES = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.match(STYLES, /\.card\.hl-card\.kind-decision\s*\{[^}]*border-left-color/);
+    assert.match(STYLES, /\.card\.hl-card\.kind-question\s*\{[^}]*border-left-color/);
+    // the passage on the card in its kind's colours too, not the plain highlighter's yellow
+    assert.match(STYLES, /\.hl-card\.kind-decision \.hl-quote\s*\{[^}]*background:\s*var\(--hl-decision-soft\)/);
+    assert.match(STYLES, /\.hl-card\.kind-question \.hl-quote\s*\{[^}]*background:\s*var\(--hl-question-soft\)/);
+});
+
+test('Decisions and open questions: an empty list says how to mark them, and offers every highlight', () => {
+    const { highlightsEmptyHtml } = render;
+    const none = highlightsEmptyHtml({ kind: 'decision', inWorkspace: true });
+    assert.match(none, /<h3>No decisions in this workspace yet<\/h3>/);
+    assert.match(none, /choose <b>Decision<\/b>, or press <kbd>D<\/kbd>/);
+    assert.match(none, /your AI tools can read them too/);
+    assert.match(none, /data-suggest="any-kind">All highlights</);
+    assert.match(highlightsEmptyHtml({ kind: 'question' }), /<h3>No open questions yet<\/h3>[\s\S]*choose <b>Open question<\/b>, or press <kbd>O<\/kbd>/);
+    assert.match(highlightsEmptyHtml({ kind: 'decision,question' }), /<h3>No decisions or open questions yet<\/h3>/);
+    assert.match(highlightsEmptyHtml({ q: 'db <x>', kind: 'decision' }), /<h3>No decisions match “db &lt;x&gt;”<\/h3>/);
+    const plain = highlightsEmptyHtml({ inWorkspace: true, anywhere: true });
+    assert.match(plain, /<h3>No highlights in this workspace yet<\/h3>/);
+    assert.match(plain, /data-suggest="all">Highlights from every workspace</);
+    assert.doesNotMatch(plain, /any-kind/);
+    assert.match(highlightsEmptyHtml({ q: 'x', inWorkspace: true }), /<h3>No highlights match “x”<\/h3>[\s\S]*data-suggest="all">Search everywhere</);
 });
 
 console.log(`\n${passed} passed`);
