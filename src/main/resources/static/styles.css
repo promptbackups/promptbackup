@@ -1093,6 +1093,26 @@ mark.diff.diff-current { outline: 2px solid var(--teal-700); outline-offset: 1px
 .export-form input[type=radio] { accent-color: var(--teal-500); }
 .export-choice input { margin-top: 3px; }
 .export-choice span { display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; }
+
+/* ---------- Save as note from Read on one page: the questions to keep, then where the note goes ---------- */
+.keep-pick { min-width: 0; margin: 12px 0; padding: 0; border: 0; }
+.keep-pick legend { margin-bottom: 6px; padding: 0; font-size: 13px; font-weight: 600; }
+.keep-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.keep-count { margin: 8px 0 6px; font-size: 13px; }
+.keep-list { max-height: min(42vh, 380px); margin: 0; padding: 4px; overflow-y: auto; list-style: none;
+    border: 1px solid var(--teal-100); border-radius: 8px; }
+.keep-item { display: flex; align-items: baseline; gap: 8px; padding: 5px 6px; border-radius: 6px; font-size: 13.5px;
+    cursor: pointer; }
+.keep-item:hover { background: var(--teal-50); }
+.keep-item input { flex: none; align-self: center; margin: 0; accent-color: var(--teal-500); }
+.keep-item .thread-q { min-width: 0; overflow-wrap: anywhere; }
+.keep-item .star-icon { width: 14px; height: 14px; }
+.keep-item .star-icon path { fill: var(--star); stroke: var(--star-edge); }
+/* the page-wide teal-100 ring barely shows around a box on white: a darker outline, and the row marked */
+.keep-item input:focus-visible { box-shadow: none; outline: 2px solid var(--teal-700); outline-offset: 2px; }
+.keep-item:has(input:focus-visible) { background: var(--teal-50); }
+.keep-chapter { padding: 8px 6px 2px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.keep-more { margin: 6px 0 0; font-size: 13px; }
 .export-choice small { color: var(--muted); font-size: 12.5px; line-height: 1.4; }
 .move-form { gap: 10px; }
 .move-now { margin: -4px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.4; }

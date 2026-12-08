@@ -3617,7 +3617,7 @@ async function openGatherForm() {
                 content: highlightsNoteText(items, { q: state.q, workspace: listed }), source: 'from-highlights' });
             toast(gatheredMessage(items.length, note.notebook));
             await refreshAll();
-            openNote(note.id);
+            openNote(note.id, { focusTitle: true });
         } catch (e) {
             error.textContent = e.message;
         }
@@ -3636,6 +3636,183 @@ async function openGatherForm() {
     });
     title.focus();
     title.select();
+}
+
+// ---------------------------------------------------------------- a conversation's best parts, kept as a note
+
+/** A note keeps at most this many questions of a conversation: more is a book, not a note (keep them in two). */
+const KEEP_MOST = 500;
+
+/** What "Save as note" in Read on one page does, in words, over its fields. */
+function keepSummary(kind) {
+    const what = kind === 'session' ? 'session' : 'conversation';
+    return 'Pick the questions worth keeping: each goes into the note with its answer, word for word, and a link to '
+        + `its chat. The ${what} stays as it is, and you can edit the note afterwards.`;
+}
+
+/** How many of the questions go into the note, said again as they are picked. */
+function keepCountText(chosen, total) {
+    const n = chosen.toLocaleString('en-US');
+    if (!chosen) return 'No question chosen yet: pick the ones worth keeping';
+    if (chosen > KEEP_MOST) return `${n} of ${plural(total, 'question')} chosen: a note keeps up to ${KEEP_MOST} of them`;
+    if (chosen === total) return total === 1 ? 'The question goes into the note' : `All ${plural(total, 'question')} go into the note`;
+    return `${n} of ${plural(total, 'question')} ${chosen === 1 ? 'goes' : 'go'} into the note`;
+}
+
+/** The message once the note is saved, and how many chats could not be loaded (deleted meanwhile). */
+function keptMessage(count, notebook, missing = 0) {
+    return `Saved ${plural(count, 'question')} as a note in My Notes › ${notebook}`
+        + (missing ? `; ${plural(missing, 'question')} could not be loaded` : '');
+}
+
+/** Whether a quick pick ticks a question: All every one, None none, Starred only the starred ones. */
+function keepChoice(tool, starred) {
+    return tool === 'all' || (tool === 'starred' && starred);
+}
+
+/** What stops "Save as note" with this many questions picked, in words; null when nothing does. */
+function keepProblem(count) {
+    if (!count) return 'Pick at least one question to keep';
+    return count > KEEP_MOST ? `A note keeps up to ${KEEP_MOST} questions: pick fewer, or keep them in two notes` : null;
+}
+
+/** The quick picks over the questions: All, None and, when some are starred, Starred only. */
+function keepToolsHtml(anyStarred) {
+    return `<button type="button" class="btn btn-outline btn-sm" data-keep="all">All</button>
+        <button type="button" class="btn btn-outline btn-sm" data-keep="none">None</button>${anyStarred ? `
+        <button type="button" class="btn btn-outline btn-sm" data-keep="starred">Starred only</button>` : ''}`;
+}
+
+/**
+ * The questions of a conversation to pick from (its outline's items), numbered as in Read on one page, each ticked to
+ * begin with, the starred ones marked, and a chapter's name over the question it starts at.
+ */
+function keepListHtml(items) {
+    return items.map(item => {
+        const n = Number(item.position);
+        const starred = Boolean(item.starredAt);
+        const chapter = item.chapter
+            ? `<li class="keep-chapter"><span class="sr-only">Chapter: </span>${escapeHtml(item.chapter)}</li>` : '';
+        return `${chapter}<li><label class="keep-item"><input type="checkbox" name="keep" value="${Number(item.id)
+            }" data-pos="${n}"${starred ? ' data-starred' : ''} checked><span class="thread-n">${n
+            }</span><span class="related-star">${starred ? ICONS.star : ''}</span><span class="thread-q">${
+            escapeHtml(item.prompt)}</span>${starred ? '<span class="sr-only">, starred</span>' : ''}</label></li>`;
+    }).join('');
+}
+
+/**
+ * The note "Save as note" makes of a conversation's questions (full chats in order, each with its {@code position}):
+ * a line on where they come from, then each question under its first line, with its place, its day, its AI tool and
+ * a link to its chat, in full when it says more than that line, and its answer word for word (a code block it leaves
+ * open closed, so it can't swallow the questions after it). Days in the person's time zone (or the one given).
+ */
+function conversationNoteText(items, { title, kind, total, on = new Date(), timeZone = undefined }) {
+    const what = kind === 'session' ? 'session' : 'conversation';
+    const count = total === 1 ? 'The question' : items.length === total ? `All ${plural(total, 'question')}`
+        : `${items.length.toLocaleString('en-US')} of ${plural(total, 'question')}`;
+    const blocks = [`${count} of the ${what} “${mdText(title)}”, kept on ${noteDay(on, timeZone)}.`];
+    for (const chat of items) {
+        const question = String(chat.prompt ?? '').trim();
+        const headline = cutAtWord(question.split(/\r?\n/).map(line => line.trim()).find(Boolean) ?? '', 80)
+            || 'Untitled question';
+        const where = [`Question ${Number(chat.position).toLocaleString('en-US')} of ${total.toLocaleString('en-US')}`,
+            noteDay(chat.createdAt, timeZone), toolName(chat.source), `[Open the chat](${chatLink(chat.id)})`];
+        blocks.push(`## ${mdText(headline)}`, where.filter(Boolean).join(' · '));
+        const answer = chat.response ? closeOpenFence(chat.response) : '*No answer saved*';
+        if (question && question !== headline) blocks.push('**Question**', closeOpenFence(chat.prompt), '**Answer**');
+        blocks.push(answer);
+    }
+    return `${blocks.join('\n\n')}\n`;
+}
+
+/**
+ * "Save as note" in Read on one page: the questions of the conversation, every one ticked to begin with (All, None or
+ * Starred only in one go), and where the note goes. The chosen chats are fetched in full and made into one note in the
+ * conversation's workspace, and the new note opens. {@code back}: to the page, at the question being read.
+ */
+function openKeepForm({ outline, part, back }) {
+    const named = readerTitle(part, outline.items[0]?.prompt);
+    const ws = input(part.workspace, { disabled: 'disabled' });
+    const { field: notebook, datalist } = notebookField('General', ws);
+    const title = input(named, { maxlength: 500 });
+    const tags = input('', { placeholder: 'comma separated' });
+    const grid = document.createElement('div');
+    grid.className = 'form-grid four';
+    grid.append(formRow('Workspace', ws), formRow('Notebook', notebook), formRow('Title', title), formRow('Tags', tags));
+    const what = document.createElement('p');
+    what.className = 'save-search-what'; // the same band as the other "Save as note" dialogs: what goes in, in words
+    what.textContent = keepSummary(part.kind);
+    const pick = fragment(`<fieldset class="keep-pick">
+            <legend>Questions to keep</legend>
+            <div class="keep-tools">${keepToolsHtml(outline.items.some(item => item.starredAt))}</div>
+            <p class="keep-count" role="status"></p>
+            <ol class="keep-list">${keepListHtml(outline.items)}</ol>${outline.total > outline.items.length ? `
+            <p class="keep-more muted">The first ${plural(outline.items.length, 'question')} are listed.</p>` : ''}
+        </fieldset>`).firstElementChild;
+    const boxes = [...pick.querySelectorAll('input[name="keep"]')];
+    const count = pick.querySelector('.keep-count');
+    const error = errorSpan();
+    const recount = () => {
+        error.textContent = ''; // what stopped Save may no longer hold
+        count.textContent = keepCountText(boxes.filter(box => box.checked).length, outline.total);
+    };
+    pick.querySelector('.keep-tools').addEventListener('click', e => {
+        const tool = e.target.closest('[data-keep]')?.dataset.keep;
+        if (!tool) return;
+        boxes.forEach(box => { box.checked = keepChoice(tool, box.hasAttribute('data-starred')); });
+        recount();
+    });
+    pick.addEventListener('change', recount);
+    recount();
+    let saveButton;
+    const save = async () => {
+        if (saveButton.disabled) return; // saving already: Enter again in Title or Tags makes no second note
+        error.textContent = '';
+        const ids = boxes.filter(box => box.checked).map(box => Number(box.value));
+        const problem = keepProblem(ids.length);
+        if (problem) {
+            error.textContent = problem;
+            return;
+        }
+        saveButton.disabled = true;
+        const progress = (done, all) => {
+            if (all > 50) saveButton.textContent = `Gathering… ${done.toLocaleString('en-US')} of ${all.toLocaleString('en-US')}`;
+        };
+        try {
+            const { items, missing } = await fetchInFull(ids, id => api.getPrompt(id), progress);
+            if (!items.length) throw new Error('Nothing could be loaded: the chats may have been deleted');
+            const positions = new Map(outline.items.map(item => [item.id, item.position]));
+            const models = [...new Set(items.map(chat => chat.model).filter(Boolean))];
+            const note = await api.createNote({ workspace: part.workspace, notebook: notebook.value, title: title.value,
+                tags: parseTags(tags.value), model: models.length === 1 ? models[0] : null,
+                content: conversationNoteText(items.map(chat => ({ ...chat, position: positions.get(chat.id) })),
+                    { title: named, kind: part.kind, total: outline.total }),
+                source: 'from-conversation' });
+            toast(keptMessage(items.length, note.notebook, missing));
+            await refreshAll();
+            openNote(note.id, { focusTitle: true });
+        } catch (e) {
+            error.textContent = e.message;
+            saveButton.disabled = false;
+            saveButton.textContent = 'Save as note';
+        }
+    };
+    saveButton = button('Save as note', 'btn btn-primary', save);
+    for (const field of [title, tags]) {
+        field.addEventListener('keydown', e => {
+            if (e.key === 'Enter' && !e.isComposing) {
+                e.preventDefault();
+                save();
+            }
+        });
+    }
+    openModal({
+        title: part.kind === 'session' ? 'Save this session as a note' : 'Save this conversation as a note',
+        body: [what, pick, grid, datalist],
+        foot: [error, button('Cancel', 'btn btn-outline', () => leaveModal(back)), saveButton],
+        form: true,
+    });
+    (boxes[0] ?? title).focus();
 }
 
 function totalHighlights() {
@@ -6288,6 +6465,7 @@ async function openReader(id, { last = false, travel = false } = {}) {
         show(pos);
     };
     const track = () => {
+        if (!root.isConnected) return; // taken away (another view in the popup): 0 px high, nothing to track
         const turns = [...turnsBox.querySelectorAll('.read-turn')];
         if (turns.length && Math.abs(main.scrollTop - reader.shownAt) >= 2) {
             // the question whose top passed the line just under the top of the page; at the very end, the last one
@@ -6479,7 +6657,11 @@ async function openReader(id, { last = false, travel = false } = {}) {
     showEnds();
     renderOutline();
     openModal({ title: readerTitle(part, outline.items[0]?.prompt), body: root, reader: true,
-        place: { kind: 'read', id }, travel, foot: [button('Close', 'btn btn-primary', closeModal)] });
+        place: { kind: 'read', id }, travel, foot: [
+            button('Save as note', 'btn btn-outline', () => openKeepForm({ outline, part, back: () =>
+                openReader(Number(turnAt(reader.current)?.dataset.id) || id) }), {
+                title: 'Keep the questions worth keeping, with their answers, as one note' }),
+            button('Close', 'btn btn-primary', closeModal)] });
     show(last ? part.to : part.from);
     requestAnimationFrame(track);
     return true;
@@ -8447,7 +8629,7 @@ async function emptyTrash() {
 
 // ---------------------------------------------------------------- notes
 
-async function openNote(id, { travel = false } = {}) {
+async function openNote(id, { travel = false, focusTitle = false } = {}) {
     let note;
     try {
         note = await api.getNote(id);
@@ -8500,6 +8682,10 @@ async function openNote(id, { travel = false } = {}) {
             button('Close', 'btn btn-primary', closeModal),
         ],
     });
+    if (focusTitle) {
+        el.modalTitle.tabIndex = -1; // the form it was saved from is gone: keep keyboard users in the dialog
+        el.modalTitle.focus();
+    }
     return true;
 }
 
@@ -8555,7 +8741,7 @@ function openNoteForm(note = null) {
                 });
                 toast('Note saved');
                 await refreshAll();
-                openNote(note.id);
+                openNote(note.id, { focusTitle: true });
             } else {
                 const created = await api.createNote({ workspace: ws.value, notebook: notebook.value, title: title.value,
                     tags: parseTags(tags.value), content: content.value, source: 'manual-ui' });
@@ -11512,6 +11698,8 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     mergeTagResults, selectionTags, tagChangeText, tagDialogCount, tagDialogTitle, tagOffChipHtml, tagUndoRequests,
     deleteTagConfirmText, filterTagUses, mergeConfirmText, tagDeletedText, tagRenamedText, tagRowHtml, tagUseText,
     tagUseWords,
+    conversationNoteText, KEEP_MOST, keepChoice, keepCountText, keepListHtml, keepProblem, keepSummary, keepToolsHtml,
+    keptMessage,
     claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate,

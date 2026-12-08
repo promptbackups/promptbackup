@@ -4470,4 +4470,129 @@ test('Tags on conversations: wired up: Tag on the card, the whole conversation c
         'and after Undo too (a conversation card has no Open of a chat)');
 });
 
+test('Save as note from a conversation: the questions kept, in order, each with its answer and a link to its chat', () => {
+    const { conversationNoteText } = render;
+    const chat = (id, position, prompt, response, extra) => ({ id, position, prompt, response,
+        createdAt: '2026-12-08T04:00:00Z', source: 'claude-code-mcp', ...extra });
+    const items = [chat(12, 2, 'How do I retry a failed refund?', 'Use the **retry** endpoint.'),
+        chat(15, 5, 'Why does the webhook\nfire twice?\n\n```\nlog line\n```', 'At least once.\n\n```js\nconst x = 1;'),
+        chat(17, 7, '  And the *tests*?  ', null, { source: null })];
+    assert.equal(conversationNoteText(items, { title: 'Refund bug hunt', kind: 'conversation', total: 12,
+        on: new Date('2026-12-08T06:00:00Z'), timeZone: 'UTC' }),
+        '3 of 12 questions of the conversation “Refund bug hunt”, kept on Tue, Dec 8, 2026.\n\n'
+        + '## How do I retry a failed refund?\n\n'
+        + 'Question 2 of 12 · Tue, Dec 8, 2026 · Claude Code · [Open the chat](/?chat=12)\n\n'
+        + 'Use the **retry** endpoint.\n\n'
+        + '## Why does the webhook\n\n'
+        + 'Question 5 of 12 · Tue, Dec 8, 2026 · Claude Code · [Open the chat](/?chat=15)\n\n'
+        + '**Question**\n\n'
+        + 'Why does the webhook\nfire twice?\n\n```\nlog line\n```\n\n' // more than its first line: kept in full
+        + '**Answer**\n\n'
+        + 'At least once.\n\n```js\nconst x = 1;\n```\n\n' // a code block left open is closed: it can't swallow the rest
+        + '## And the \\*tests\\*?\n\n' // shown as typed
+        + 'Question 7 of 12 · Tue, Dec 8, 2026 · [Open the chat](/?chat=17)\n\n'
+        + '*No answer saved*\n');
+});
+
+test('Save as note from a conversation: the line it starts with, for all of it, a session, one question, any title', () => {
+    const { conversationNoteText } = render;
+    const one = (id, position) => ({ id, position, prompt: `Question ${id}`, response: 'Yes.',
+        createdAt: '2026-12-08T04:00:00Z', source: 'chatgpt' });
+    const on = new Date('2026-12-08T06:00:00Z');
+    const first = text => text.split('\n')[0];
+    assert.equal(first(conversationNoteText([one(1, 1), one(2, 2)], { title: 'Offsite plans', kind: 'conversation',
+        total: 2, on, timeZone: 'UTC' })), 'All 2 questions of the conversation “Offsite plans”, kept on Tue, Dec 8, 2026.');
+    assert.equal(first(conversationNoteText([one(1, 1)], { title: 'Monday', kind: 'session', total: 4, on,
+        timeZone: 'UTC' })), '1 of 4 questions of the session “Monday”, kept on Tue, Dec 8, 2026.');
+    assert.equal(first(conversationNoteText([one(1, 1)], { title: 'Hi', kind: 'single', total: 1, on,
+        timeZone: 'UTC' })), 'The question of the conversation “Hi”, kept on Tue, Dec 8, 2026.');
+    assert.equal(first(conversationNoteText([one(1, 1)], { title: 'C# *fast* <b>', kind: 'conversation', total: 3, on,
+        timeZone: 'America/Los_Angeles' })), '1 of 3 questions of the conversation “C\\# \\*fast\\* \\<b\\>”, kept on '
+        + 'Mon, Dec 7, 2026.', 'the title shown as typed; the day in the person\'s time zone');
+    const pasted = conversationNoteText([{ id: 8, position: 2, prompt: 'Why this?\n```\nat Refunds.split', response:
+        'A bug.', createdAt: '2026-12-08T04:00:00Z' }], { title: 'T', kind: 'conversation', total: 2, on, timeZone: 'UTC' });
+    assert.ok(pasted.endsWith('**Question**\n\nWhy this?\n```\nat Refunds.split\n```\n\n**Answer**\n\nA bug.\n'),
+        'a question that leaves a code block open (a pasted log) is closed too, or it would swallow its answer');
+    const untitled = conversationNoteText([{ id: 9, position: 1, prompt: ' \n ', response: 'x', createdAt:
+        '2026-12-08T04:00:00Z' }], { title: 'T', kind: 'conversation', total: 1, on, timeZone: 'UTC' });
+    assert.ok(untitled.includes('\n\n## Untitled question\n\nQuestion 1 of 1 · Tue, Dec 8, 2026 · [Open the chat](/?chat=9)\n\nx\n'),
+        untitled);
+});
+
+test('Save as note from a conversation: the list to pick from, its quick picks, the count and the message', () => {
+    const { keepListHtml, keepToolsHtml, keepCountText, keptMessage, keepSummary, KEEP_MOST } = render;
+    const html = keepListHtml([
+        { position: 1, id: 41, prompt: 'Set up <the> database', starredAt: null, chapter: 'Setup' },
+        { position: 2, id: 42, prompt: 'Add an index', starredAt: '2026-12-08T04:00:00Z', chapter: null },
+        { position: 3, id: 43, prompt: 'Ship it', starredAt: null, chapter: 'Release' }]).replace(/\s+/g, ' ');
+    assert.equal((html.match(/<input type="checkbox" name="keep"/g) ?? []).length, 3, 'one box per question');
+    assert.match(html, /<input type="checkbox" name="keep" value="41" data-pos="1" checked>/, 'every question is in to begin with');
+    assert.match(html, /Set up &lt;the&gt; database/, 'the words shown as typed');
+    assert.match(html, /value="42" data-pos="2" data-starred checked>[\s\S]*?<span class="sr-only">, starred<\/span>/);
+    assert.ok(!/value="41"[^>]*data-starred/.test(html), 'only starred questions are marked');
+    assert.match(html, /<li class="keep-chapter"><span class="sr-only">Chapter: <\/span>Setup<\/li>\s*<li>[\s\S]*?value="41"/,
+        'a chapter\'s name over its first question');
+    assert.ok(html.indexOf('Release') > html.indexOf('value="42"') && html.indexOf('Release') < html.indexOf('value="43"'));
+    assert.equal((keepToolsHtml(false).match(/data-keep="/g) ?? []).length, 2, 'All and None');
+    assert.match(keepToolsHtml(true), /data-keep="starred"[^>]*>Starred only</, 'Starred only when some are starred');
+    assert.match(keepToolsHtml(true), /data-keep="all"[^>]*>All</);
+    assert.match(keepToolsHtml(true), /data-keep="none"[^>]*>None</);
+    assert.equal(keepCountText(3, 12), '3 of 12 questions go into the note');
+    assert.equal(keepCountText(1, 12), '1 of 12 questions goes into the note');
+    assert.equal(keepCountText(12, 12), 'All 12 questions go into the note');
+    assert.equal(keepCountText(1, 1), 'The question goes into the note');
+    assert.equal(keepCountText(0, 12), 'No question chosen yet: pick the ones worth keeping');
+    assert.equal(KEEP_MOST, 500);
+    assert.equal(keepCountText(501, 800), '501 of 800 questions chosen: a note keeps up to 500 of them');
+    assert.equal(keptMessage(3, 'General'), 'Saved 3 questions as a note in My Notes › General');
+    assert.equal(keptMessage(1, 'Study', 2), 'Saved 1 question as a note in My Notes › Study; 2 questions could not be loaded');
+    assert.equal(keepSummary('conversation'), 'Pick the questions worth keeping: each goes into the note with its answer, '
+        + 'word for word, and a link to its chat. The conversation stays as it is, and you can edit the note afterwards.');
+    assert.ok(keepSummary('session').includes('The session stays as it is'));
+});
+
+test('Save as note from a conversation: what All, None and Starred only tick, and what stops Save', () => {
+    const { keepChoice, keepProblem } = render;
+    assert.equal(keepChoice('all', false), true);
+    assert.equal(keepChoice('all', true), true);
+    assert.equal(keepChoice('none', true), false);
+    assert.equal(keepChoice('starred', true), true);
+    assert.equal(keepChoice('starred', false), false, 'Starred only leaves the others out');
+    assert.equal(keepProblem(0), 'Pick at least one question to keep');
+    assert.equal(keepProblem(501), 'A note keeps up to 500 questions: pick fewer, or keep them in two notes');
+    assert.equal(keepProblem(500), null);
+    assert.equal(keepProblem(1), null);
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /boxes\.forEach\(box => \{ box\.checked = keepChoice\(tool, box\.hasAttribute\('data-starred'\)\); \}\);/);
+    assert.match(app, /const problem = keepProblem\(ids\.length\);\s*if \(problem\) \{\s*error\.textContent = problem;\s*return;/);
+    assert.match(app, /const save = async \(\) => \{\s*if \(saveButton\.disabled\) return;/,
+        'Enter pressed again in Title or Tags while the chats load makes no second note');
+    assert.match(app, /const recount = \(\) => \{\s*error\.textContent = '';/,
+        'FOUND: the message stayed after a question was picked again');
+});
+
+test('Save as note from a conversation: wired up in Read on one page, back to it on Cancel, the new note opened', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /button\('Save as note', 'btn btn-outline', \(\) => openKeepForm\(\{ outline, part, back: \(\) =>/,
+        'beside Close in the reader');
+    assert.match(app, /function openKeepForm\(\{ outline, part, back \}\) \{[\s\S]*?keepListHtml\(outline\.items\)/);
+    assert.match(app, /fetchInFull\(ids, id => api\.getPrompt\(id\), progress\)/, 'the chosen chats in full');
+    assert.match(app, /content: conversationNoteText\(/);
+    assert.match(app, /source: 'from-conversation'/);
+    assert.match(app, /toast\(keptMessage\(items\.length, note\.notebook, missing\)\);\s*await refreshAll\(\);\s*openNote\(note\.id, \{ focusTitle: true \}\);/,
+        'the new note opens, the keys on its title');
+    assert.match(app, /button\('Cancel', 'btn btn-outline', \(\) => leaveModal\(back\)\)/, 'Cancel goes back to the page');
+    // FOUND: pressed as the page opened, Cancel came back at the last question: the page's tracker ran once more on
+    // the page taken away, where everything is 0 px high, so "at the very end" held and the last one became current
+    assert.match(app, /const track = \(\) => \{\s*if \(!root\.isConnected\) return;/,
+        'a page that is no longer shown is not tracked');
+});
+
+test('A note opened from a form keeps the keys in the dialog, on its title (FOUND: they fell to the page)', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /async function openNote\(id, \{ travel = false, focusTitle = false \} = \{\}\) \{[\s\S]*?if \(focusTitle\) \{\s*el\.modalTitle\.tabIndex = -1;[^\n]*\n\s*el\.modalTitle\.focus\(\);/);
+    assert.equal((app.match(/openNote\(note\.id, \{ focusTitle: true \}\);/g) ?? []).length, 3,
+        'after saving highlights or a conversation as a note, and after saving an edited note');
+});
+
 console.log(`\n${passed} passed`);
