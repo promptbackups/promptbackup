@@ -5490,9 +5490,9 @@ test('Hide from AI tools: wired up: the sidebar\'s mark, the note and its button
     assert.match(app, /hideWorkspaceFromAi: id => request\('PUT', `\/api\/workspaces\/\$\{id\}\/ai-hidden`\)/);
     assert.match(app, /showWorkspaceToAi: id => request\('DELETE', `\/api\/workspaces\/\$\{id\}\/ai-hidden`\)/);
     // the sidebar: the mark after the name of a hidden workspace, and its name's tooltip says so too
-    assert.match(app, /sub = false, addNotebook = false, icon = null, editLabel = 'Rename', archive = null, aiHidden = false \}\)/);
+    assert.match(app, /sub = false, addNotebook = false, icon = null, editLabel = 'Rename', archive = null, aiHidden = false,\s*color = '', room = false \}\)/);
     assert.match(app, /<span class="name" title="\$\{escapeHtml\(title\)\}">\$\{escapeHtml\(name\)\}<\/span>\$\{aiHidden \? aiHiddenMark\(\) : ''\}`/);
-    assert.match(app, /archive: isArchived \? 'restore' : 'archive', sub: isArchived, aiHidden: Boolean\(w\.aiHiddenAt\), editLabel: 'Edit',/);
+    assert.match(app, /archive: isArchived \? 'restore' : 'archive', sub: isArchived, editLabel: 'Edit',\s*aiHidden: Boolean\(w\.aiHiddenAt\), color: w\.color, room: colored,/);
     assert.match(app, /\$\{isArchived \? ' \(archived\)' : ''\}\$\{w\.aiHiddenAt \? ' \(hidden from AI tools\)' : ''\}`/);
     // the note over the list of a hidden workspace, and its button
     assert.match(html, /<div class="archived-note ai-hidden-note" id="ai-hidden-note" role="status" hidden><\/div>/);
@@ -5521,7 +5521,7 @@ test('Hide from AI tools: wired up: the sidebar\'s mark, the note and its button
     assert.match(form, /await refreshAll\(\);\s+\/\/ the sidebar was drawn anew: the keys go to the workspace saved, not to the page\s+el\.workspaceList\.querySelector\(`\.side-item\[data-ws="\$\{saved\.id\}"\]`\)\?\.focus\(\);/,
         'found in the browser: after Save the keys fell to <body> (the button that opened the form was drawn anew)');
     assert.match(form, /title: ws \? 'Edit workspace' : 'New workspace',/);
-    assert.match(form, /body: \[formRow\('Name', name\), formRow\('Description', description\), formRow\('Path', pathField\), hiding\],/);
+    assert.match(form, /body: \[formRow\('Name', name\), formRow\('Description', description\), formRow\('Path', pathField\), coloring,\s*hiding\],/);
     assert.match(css, /\.ai-hidden-mark \{[^}]*color: var\(--teal-700\)/, 'a quiet sign in the app\'s teal');
     // found in the browser: at the row's end it stood among Archive, Edit and Delete, like one more button
     assert.match(css, /\.side-item \.name:has\(\+ \.ai-hidden-mark\) \{ flex: 0 1 auto; \}/,
@@ -6173,6 +6173,93 @@ test('Continue reading: the app keeps the paragraph as you read, offers it at th
     assert.match(STYLES, /\.continue-bar\s*\{/);
     assert.match(STYLES, /\.spot-here\s*\{/);
     assert.match(STYLES, /@media \(prefers-reduced-motion: reduce\)\s*\{[^}]*\.spot-here/);
+});
+
+test('Workspace colours: blue, yellow or red, found by the workspace name, drawn as a dot and an edge', () => {
+    const { WS_COLORS, wsColorOf, wsDotHtml, wsChipHtml, wsEdgeClass } = render;
+    assert.deepEqual(WS_COLORS, ['blue', 'yellow', 'red'], 'the colours the server takes, in the order offered');
+    const workspaces = [{ id: 1, name: 'Shop-API', color: 'blue' }, { id: 2, name: 'notes', color: null },
+        { id: 3, name: 'newer', color: 'teal' }];
+    assert.equal(wsColorOf('shop-api', workspaces), 'blue', 'names are matched in any case, as the server does');
+    assert.equal(wsColorOf('notes', workspaces), '');
+    assert.equal(wsColorOf('newer', workspaces), '', 'a colour this page does not draw is none');
+    assert.equal(wsColorOf('gone', workspaces), '');
+    assert.equal(wsColorOf(null, workspaces), '');
+    assert.equal(wsColorOf('shop-api', undefined), '');
+    assert.equal(wsDotHtml('red'), '<span class="ws-dot ws-red" aria-hidden="true"></span>');
+    assert.equal(wsDotHtml(''), '');
+    assert.equal(wsDotHtml('teal'), '');
+    // in the sidebar, once some workspace has a colour, the others keep the room of a dot: their names line up
+    assert.equal(wsDotHtml('', true), '<span class="ws-dot ws-none" aria-hidden="true"></span>');
+    assert.equal(wsDotHtml('red', true), wsDotHtml('red'));
+    assert.equal(wsChipHtml('a <b>', '', 'yellow'),
+        '<span class="card-ws"><span class="ws-dot ws-yellow" aria-hidden="true"></span>a &lt;b&gt;</span>');
+    assert.equal(wsChipHtml('notes', ' › General', ''), '<span class="card-ws">notes › General</span>',
+        'no colour: the name alone, as before');
+    assert.equal(wsEdgeClass('blue'), ' ws-edge ws-blue');
+    assert.equal(wsEdgeClass(''), '');
+    assert.equal(wsEdgeClass('teal'), '');
+});
+
+test('Workspace colours: the workspace form offers them as one group, the one it has ticked', () => {
+    const { wsColorFieldHtml } = render;
+    const html = wsColorFieldHtml('yellow');
+    assert.match(html, /<fieldset class="form-row ws-color-row" aria-describedby="ws-color-what">\s*<legend>Colour<\/legend>/);
+    const radios = [...html.matchAll(/<input type="radio" name="ws-color"\s+value="([a-z]*)"( checked)?>/g)];
+    assert.deepEqual(radios.map(m => m[1]), ['', 'blue', 'yellow', 'red'], 'No colour first');
+    assert.deepEqual(radios.filter(m => m[2]).map(m => m[1]), ['yellow']);
+    assert.ok(html.includes('No colour</label>') && html.includes('Blue</label>') && html.includes('Red</label>'));
+    assert.ok(html.includes('<span class="ws-dot ws-blue" aria-hidden="true"></span>Blue'), 'each with its dot');
+    assert.ok(html.includes('id="ws-color-what"'));
+    for (const none of [null, '', 'teal']) {
+        const ticked = [...wsColorFieldHtml(none).matchAll(/value="([a-z]*)" checked>/g)].map(m => m[1]);
+        assert.deepEqual(ticked, [''], `${none}: No colour ticked`);
+    }
+});
+
+test('Workspace colours: wired up in the sidebar, the lists, the open chat and note, the form and the styles', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    // every place that names a workspace puts the dot before its name
+    assert.equal((app.match(/<span class="card-ws">\$\{escapeHtml\(/g) ?? []).length, 0, 'no name without its dot');
+    assert.equal((app.match(/wsChipHtml\(/g) ?? []).length, 9, 'eight places, and the function itself');
+    // the edge: chats, notes, code and conversations; highlights keep the colour of their kind, deleted chats grey
+    for (const head of ['function promptCard(', 'function noteCard(', 'function codeCard(']) {
+        assert.match(functionSource(app, head), /card\.className = [^;]*wsEdgeClass\(wsColorOf\(\w+\.workspace\)\)/, head);
+    }
+    assert.match(functionSource(app, 'function conversationCard('), /wsEdgeClass\(/);
+    assert.doesNotMatch(functionSource(app, 'function trashCard('), /wsEdgeClass/);
+    assert.doesNotMatch(app, /hl-card[^\n]*wsEdgeClass/);
+    // the sidebar: the dot before the workspace's name
+    assert.match(functionSource(app, 'function sideItem('), /\$\{wsDotHtml\(color, room\)\}`\s*\+ `<span class="name"/);
+    assert.match(app, /aiHidden: Boolean\(w\.aiHiddenAt\), color: w\.color, room: colored,/);
+    assert.match(functionSource(app, 'function renderSidebar('),
+        /const colored = state\.workspaces\.some\(w => WS_COLORS\.includes\(w\.color\)\);/);
+    assert.match(STYLES, /\.ws-none \{ --ws: transparent; \}/);
+    assert.match(STYLES, /\.side-item \.ws-dot \{ margin: 0 3px; \}/, 'as wide as the icons: names line up with theirs');
+    assert.match(STYLES, /\.ws-color-choice input \{ margin: 0; accent-color: var\(--teal-600\); \}/,
+        'found in the browser: the ticked choice was the browser\'s blue, as if Blue were picked');
+    // the form: the colour saved only when it changed, with the request of its own
+    const form = functionSource(app, 'function openWorkspaceForm(');
+    assert.match(form, /wsColorFieldHtml\(ws\?\.color\)/);
+    assert.match(form, /if \(picked !== \(ws\?\.color \?\? ''\)\)/);
+    assert.match(form, /picked \? api\.setWorkspaceColor\(saved\.id, picked\) : api\.clearWorkspaceColor\(saved\.id\)/);
+    assert.match(app, /setWorkspaceColor: \(id, color\) => request\('PUT', `\/api\/workspaces\/\$\{id\}\/color`, \{ color \}\)/);
+    assert.match(app, /clearWorkspaceColor: id => request\('DELETE', `\/api\/workspaces\/\$\{id\}\/color`\)/);
+    // a colour picked and not saved yet counts as a change (Cancel asks first)
+    assert.match(functionSource(app, 'function formValues('), /c\.type === 'checkbox' \|\| c\.type === 'radio'/);
+    // the colours, light and dark, and the edge after every kind of card it may paint
+    for (const [name, light, dark] of [['blue', '#2a78d6', '#3987e5'], ['yellow', '#eda100', '#c98500'],
+        ['red', '#e34948', '#e85d75']]) {
+        assert.match(STYLES, new RegExp(`--ws-${name}: ${light};`), `${name} light`);
+        assert.match(STYLES, new RegExp(`--ws-${name}: ${dark};`), `${name} dark`);
+        assert.match(STYLES, new RegExp(`\\.ws-${name} \\{ --ws: var\\(--ws-${name}\\); \\}`));
+    }
+    assert.match(STYLES, /\.ws-dot \{[^}]*background: var\(--ws\)/);
+    const edge = STYLES.indexOf('.card.ws-edge {');
+    assert.ok(edge > STYLES.indexOf('.card.conv-card {') && edge > STYLES.indexOf('.card.code-card {')
+        && edge > STYLES.indexOf('.card.note {') && edge > STYLES.indexOf('.card.selected {'),
+        'the edge rule comes after the card kinds it paints over');
+    assert.match(STYLES, /\.card\.ws-edge \{ border-left-color: var\(--ws\); \}/);
 });
 
 console.log(`\n${passed} passed`);

@@ -192,6 +192,10 @@ public class BackupService {
                 // that was there already; and a restore never lets AI tools read a workspace hidden here
                 repository.hideWorkspaceFromAi(ws.id(), w.aiHiddenAt());
             }
+            if (w.color() != null && WorkspaceService.COLORS.contains(w.color())) {
+                // its colour, where it has none here; one this version doesn't draw (a newer file) is left out
+                repository.colorWorkspace(ws.id(), w.color());
+            }
             workspacesCreated += existed ? 0 : 1;
             wsById.put(w.id(), ws);
         }

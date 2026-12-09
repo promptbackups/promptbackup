@@ -32,12 +32,17 @@ class BackupRepository {
     }
 
     List<WorkspaceRow> workspaces() {
-        return jdbc.sql("select id, name, description, path, created_at, archived_at, ai_hidden_at from workspace"
-                + " order by id")
+        return jdbc.sql("select id, name, description, path, created_at, archived_at, ai_hidden_at, color"
+                + " from workspace order by id")
                 .query((rs, n) -> new WorkspaceRow(rs.getLong("id"), rs.getString("name"), rs.getString("description"),
                         rs.getString("path"), instant(rs, "created_at"), instant(rs, "archived_at"),
-                        instant(rs, "ai_hidden_at")))
+                        instant(rs, "ai_hidden_at"), rs.getString("color")))
                 .list();
+    }
+
+    /** Its colour as it was in the file, unless it has one here: a colour chosen here is never repainted. */
+    void colorWorkspace(long id, String color) {
+        jdbc.sql("update workspace set color = coalesce(color, ?) where id = ?").param(color).param(id).update();
     }
 
     /** A workspace this restore made: archived as it was in the file. */

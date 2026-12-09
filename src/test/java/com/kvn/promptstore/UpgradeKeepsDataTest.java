@@ -217,4 +217,32 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
         db.sql("insert into suggestion(action, chat_ids, mark_ids) values ('outdated', '{7}', '{9}')").update();
         assertThat(db.sql("select count(*) from suggestion").query(Long.class).single()).isEqualTo(5);
     }
+
+    /** The last schema version before a workspace could have a colour. */
+    private static final String BEFORE_WORKSPACE_COLORS = "31";
+
+    @Test
+    void workspacesMadeBeforeColoursStayAsTheyWereWhenUpdated() {
+        DataSource ds = freshDatabase("upgrade31");
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_WORKSPACE_COLORS).load()
+                .migrate();
+        JdbcClient db = JdbcClient.create(ds);
+        db.sql("""
+                insert into workspace(name, description, path, archived_at, ai_hidden_at)
+                values ('shop-api', 'payments', 'C:\\code\\shop', null, null),
+                       ('health', null, null, now(), now())""").update();
+        String select = "select id, name, description, path, created_at, archived_at, ai_hidden_at "
+                + "from workspace order by id";
+        String before = db.sql(select).query().listOfRows().toString();
+
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+
+        assertThat(db.sql(select).query().listOfRows().toString()).isEqualTo(before);
+        assertThat(db.sql("select count(*) from workspace where color is null").query(Long.class).single())
+                .isEqualTo(2); // no workspace gets a colour by itself
+        assertThat(db.sql("update workspace set color = 'blue' where name = 'shop-api'").update()).isEqualTo(1);
+        org.assertj.core.api.Assertions
+                .assertThatThrownBy(() -> db.sql("update workspace set color = 'green'").update())
+                .as("only the colours the page draws").isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
 }

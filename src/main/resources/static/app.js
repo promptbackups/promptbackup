@@ -664,6 +664,8 @@ const api = {
     restoreWorkspace: id => request('DELETE', `/api/workspaces/${id}/archive`),
     hideWorkspaceFromAi: id => request('PUT', `/api/workspaces/${id}/ai-hidden`),
     showWorkspaceToAi: id => request('DELETE', `/api/workspaces/${id}/ai-hidden`),
+    setWorkspaceColor: (id, color) => request('PUT', `/api/workspaces/${id}/color`, { color }),
+    clearWorkspaceColor: id => request('DELETE', `/api/workspaces/${id}/color`),
     deleteWorkspace: id => request('DELETE', `/api/workspaces/${id}`),
 
     searchPrompts: params => request('GET', `/api/prompts/search?${query(params)}`),
@@ -1894,10 +1896,60 @@ function search({ resetPage = true } = {}) {
     runSearch();
 }
 
+// ---------------------------------------------------------------- workspace colours
+
+/**
+ * The colours a workspace can have, in the order the form offers them (the server's WorkspaceService.COLORS): any two
+ * of them, and each next to the teal of a workspace without one, stay easy to tell apart in both themes.
+ */
+const WS_COLORS = ['blue', 'yellow', 'red'];
+const WS_COLOR_NAMES = { blue: 'Blue', yellow: 'Yellow', red: 'Red' };
+
+/** A workspace's colour by its name (in any case, as the server matches names), '' for none. */
+function wsColorOf(name, workspaces = state.workspaces) {
+    const key = String(name ?? '').toLowerCase();
+    const color = (workspaces ?? []).find(w => String(w.name).toLowerCase() === key)?.color;
+    return WS_COLORS.includes(color) ? color : '';
+}
+
+/**
+ * The dot of a workspace's colour, before its name: the name next to it says which workspace it is. None: nothing, or
+ * with {@code room} an empty dot's room, so that names line up with those of workspaces that have one.
+ */
+function wsDotHtml(color, room = false) {
+    if (WS_COLORS.includes(color)) return `<span class="ws-dot ws-${color}" aria-hidden="true"></span>`;
+    return room ? '<span class="ws-dot ws-none" aria-hidden="true"></span>' : '';
+}
+
+/** A workspace's name on a card or over an open chat or note, after its colour's dot; {@code rest}: HTML after it. */
+function wsChipHtml(name, rest = '', color = wsColorOf(name)) {
+    return `<span class="card-ws">${wsDotHtml(color)}${escapeHtml(name)}${rest}</span>`;
+}
+
+/** The classes that give a card the edge of its workspace's colour ('' for none). */
+function wsEdgeClass(color) {
+    return WS_COLORS.includes(color) ? ` ws-edge ws-${color}` : '';
+}
+
+/** The colours the workspace form offers, as one group, No colour first; the one it has is ticked. */
+function wsColorFieldHtml(current) {
+    const has = WS_COLORS.includes(current) ? current : '';
+    const choice = (value, label) => `<label class="ws-color-choice"><input type="radio" name="ws-color"
+        value="${value}"${has === value ? ' checked' : ''}>${wsDotHtml(value)}${label}</label>`;
+    return `<fieldset class="form-row ws-color-row" aria-describedby="ws-color-what">
+        <legend>Colour</legend>
+        <div class="ws-color-choices">${choice('', 'No colour')}${
+            WS_COLORS.map(color => choice(color, WS_COLOR_NAMES[color])).join('')}</div>
+        <p class="muted small" id="ws-color-what">A dot by its name, and the edge of its chats and notes in every list,
+            to tell them apart at a glance.</p>
+    </fieldset>`;
+}
+
 // ---------------------------------------------------------------- sidebar
 
 function sideItem({ name, count, active, data, folder = false, actions = false, kind = 'workspace', title = name,
-    sub = false, addNotebook = false, icon = null, editLabel = 'Rename', archive = null, aiHidden = false }) {
+    sub = false, addNotebook = false, icon = null, editLabel = 'Rename', archive = null, aiHidden = false,
+    color = '', room = false }) {
     const li = document.createElement('li');
     li.className = `side-item${active ? ' active' : ''}${sub ? ' sub' : ''}${icon === 'star' ? ' starred-entry' : ''}`
         + (archive === 'restore' ? ' archived' : '')
@@ -1906,7 +1958,8 @@ function sideItem({ name, count, active, data, folder = false, actions = false, 
     li.tabIndex = 0;
     if (active) li.setAttribute('aria-current', 'true');
     Object.entries(data).forEach(([k, v]) => { li.dataset[k] = v; });
-    li.innerHTML = `${icon ? ICONS[icon] : folder ? ICONS.folder : ''}<span class="name" title="${escapeHtml(title)}">${escapeHtml(name)}</span>${aiHidden ? aiHiddenMark() : ''}`
+    li.innerHTML = `${icon ? ICONS[icon] : folder ? ICONS.folder : ''}${wsDotHtml(color, room)}`
+        + `<span class="name" title="${escapeHtml(title)}">${escapeHtml(name)}</span>${aiHidden ? aiHiddenMark() : ''}`
         + (actions || addNotebook ? `<span class="side-actions">${addNotebook
             ? `<button class="icon-btn" data-action="add-notebook" title="New notebook" aria-label="New notebook in ${escapeHtml(name)}">+</button>` : ''}${archive === 'archive' ? `
               <button class="icon-btn" data-action="archive" title="Archive: out of this list, nothing deleted" aria-label="Archive ${escapeHtml(name)}">${ICONS.archive}</button>` : ''}${archive === 'restore' ? `
@@ -2087,9 +2140,11 @@ function renderSidebar() {
     // a workspace hidden from AI tools carries a sign after its name; its form holds that switch, so it is "Edit"
     const workspaceTitle = (w, isArchived) => `${w.path ? `${w.name} — ${w.path}` : w.name}`
         + `${isArchived ? ' (archived)' : ''}${w.aiHiddenAt ? ' (hidden from AI tools)' : ''}`;
+    // once one has a colour, the others keep the room of its dot: the names line up
+    const colored = state.workspaces.some(w => WS_COLORS.includes(w.color));
     const workspaceItem = (w, isArchived = false) => sideItem({ name: w.name, count: w.promptCount, actions: true,
-        archive: isArchived ? 'restore' : 'archive', sub: isArchived, aiHidden: Boolean(w.aiHiddenAt), editLabel: 'Edit',
-        title: workspaceTitle(w, isArchived),
+        archive: isArchived ? 'restore' : 'archive', sub: isArchived, editLabel: 'Edit',
+        aiHidden: Boolean(w.aiHiddenAt), color: w.color, room: colored, title: workspaceTitle(w, isArchived),
         active: (prompts || code || marked || conversations) && state.workspaceId === w.id,
         data: { view: 'prompts', ws: w.id } });
 
@@ -3387,14 +3442,15 @@ function chips(tags) {
 function promptCard(p, at = null, total = 0) {
     const reminders = state.view === 'reminders'; // a list to work through one by one: nothing to select there
     const card = document.createElement('article');
-    card.className = `card${state.selected.has(p.id) ? ' selected' : ''}${reminders ? ' remind-card' : ''}`;
+    card.className = `card${state.selected.has(p.id) ? ' selected' : ''}${reminders ? ' remind-card' : ''}`
+        + wsEdgeClass(wsColorOf(p.workspace)); // the edge of its workspace's colour
     card.dataset.id = p.id;
     card.innerHTML = `
         ${reminders ? '' : `<input type="checkbox" class="sel" aria-label="Select prompt ${p.id}" ${
             state.selected.has(p.id) ? 'checked' : ''}>`}
         <div class="card-head">
             ${starButton(p.id, p.starredAt != null)}
-            <span class="card-ws">${escapeHtml(p.workspace)}</span>
+            ${wsChipHtml(p.workspace)}
             <span class="card-meta">${meta(formatDate(p.createdAt), p.model, toolName(p.source))}</span>
             ${remindChipHtml(p.id, p.remindOn, localDay())}
             <span class="card-tags">${chips(p.tags)}</span>
@@ -3437,12 +3493,12 @@ function starButton(id, starred) {
 
 function noteCard(n) {
     const card = document.createElement('article');
-    card.className = `card note${state.selected.has(n.id) ? ' selected' : ''}`;
+    card.className = `card note${state.selected.has(n.id) ? ' selected' : ''}${wsEdgeClass(wsColorOf(n.workspace))}`;
     card.dataset.id = n.id;
     card.innerHTML = `
         <input type="checkbox" class="sel" aria-label="Select note ${n.id}" ${state.selected.has(n.id) ? 'checked' : ''}>
         <div class="card-head">
-            <span class="card-ws">${escapeHtml(n.workspace)} › ${escapeHtml(n.notebook)}</span>
+            ${wsChipHtml(n.workspace, ` › ${escapeHtml(n.notebook)}`)}
             <span class="card-meta">${meta(formatDate(n.updatedAt), toolName(n.source))}</span>
             <span class="card-tags">${chips(n.tags)}</span>
             <span class="card-actions">
@@ -3528,13 +3584,13 @@ function codeCard(c) {
     const card = document.createElement('article');
     const name = languageName(c.language);
     const long = c.lines > CODE_PREVIEW_LINES;
-    card.className = 'card code-card';
+    card.className = `card code-card${wsEdgeClass(wsColorOf(c.workspace))}`;
     card.dataset.block = c.id; // not data-id: that names an answer (stars find their cards by it)
     card.setAttribute('aria-label', `${name}, ${plural(c.lines, 'line')}, from: ${c.question || 'an answer'}`);
     card.innerHTML = `
         <div class="card-head">
             <span class="lang-badge">${escapeHtml(name)}</span>
-            <span class="card-ws">${escapeHtml(c.workspace)}</span>
+            ${wsChipHtml(c.workspace)}
             <span class="card-meta">${meta(plural(c.lines, 'line'), formatDate(c.createdAt), c.model)}</span>
             ${c.starred ? `<span class="code-starred" role="img" aria-label="From a starred answer"
                 title="From a starred answer">${ICONS.star}</span>` : ''}
@@ -5459,7 +5515,7 @@ function highlightCardHtml(h) {
         <div class="card-head">
             ${h.kind ? `<span class="hl-kind-tag">${kindName(h.kind)}</span>` : ''}
             ${since ? `<span class="hl-ended-tag">${ended.label}</span>` : ''}
-            <span class="card-ws">${escapeHtml(h.workspace)}</span>
+            ${wsChipHtml(h.workspace)}
             <span class="card-meta">${meta(`highlighted ${formatDate(h.createdAt)}`, since,
                 h.field === 'prompt' ? 'in the question' : 'in the answer', h.model)}</span>
             <span class="card-actions">
@@ -6947,7 +7003,7 @@ function conversationCardHtml(c, timeZone = undefined) {
     const starred = c.starred > 0 ? `${c.starred.toLocaleString('en-US')} starred` : '';
     return `
         <div class="card-head">
-            <span class="card-ws">${escapeHtml(c.workspace)}</span>
+            ${wsChipHtml(c.workspace)}
             <span class="card-meta">${meta(c.kind === 'session' ? 'Session' : '', plural(c.questions, 'question'),
                 toolName(c.source), conversationSpan(c.startedAt, c.lastAt, timeZone), starred)}</span>
             ${c.tags?.length ? `<span class="card-tags">${chips(c.tags)}</span>` : ''}
@@ -6965,7 +7021,7 @@ function conversationCardHtml(c, timeZone = undefined) {
 
 function conversationCard(c) {
     const card = document.createElement('article');
-    card.className = 'card conv-card';
+    card.className = `card conv-card${wsEdgeClass(wsColorOf(c.workspace))}`;
     card.dataset.first = c.firstId;
     card.dataset.last = c.lastId;
     card.dataset.questions = c.questions;
@@ -8253,7 +8309,7 @@ const modal = { snapshot: null, focusBack: null, place: null };
 /** Values of every form control in the modal: a form is "dirty" when they differ from the snapshot taken at open. */
 function formValues() {
     return [...el.modalBody.querySelectorAll('input, textarea, select')]
-        .map(c => (c.type === 'checkbox' ? String(c.checked) : c.value)).join('\u0000');
+        .map(c => (c.type === 'checkbox' || c.type === 'radio' ? String(c.checked) : c.value)).join('\u0000');
 }
 
 /** {@code form: true} guards Escape, the backdrop, Close and Cancel against losing unsaved edits. */
@@ -8436,7 +8492,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
     }
     const body = fragment(`
         <div class="detail-meta">
-            <span class="card-ws">${escapeHtml(entry.workspace)}</span>
+            ${wsChipHtml(entry.workspace)}
             <span class="card-meta">${meta(formatDate(entry.createdAt), entry.model, toolName(entry.source),
                 entry.updatedAt !== entry.createdAt ? `edited ${formatDate(entry.updatedAt)}` : '')}</span>
             <span class="card-tags">${chips(entry.tags)}</span>
@@ -10152,7 +10208,7 @@ function trashCard(item) {
     card.dataset.trash = item.id; // not data-id: that names a chat that can be opened
     card.innerHTML = `
         <div class="card-head">
-            <span class="card-ws">${escapeHtml(item.workspace)}</span>
+            ${wsChipHtml(item.workspace)}
             <span class="card-meta">${meta(`saved ${formatDate(item.createdAt)}`, item.model, toolName(item.source))}</span>
             <span class="card-actions">
                 <button type="button" class="btn btn-outline btn-sm" data-act="restore"
@@ -10221,7 +10277,7 @@ async function openNote(id, { travel = false, focusTitle = false } = {}) {
     }
     const body = fragment(`
         <div class="detail-meta">
-            <span class="card-ws">${escapeHtml(note.workspace)} › ${escapeHtml(note.notebook)}</span>
+            ${wsChipHtml(note.workspace, ` › ${escapeHtml(note.notebook)}`)}
             <span class="card-meta">${meta(`updated ${formatDate(note.updatedAt)}`, note.model, toolName(note.source))}</span>
             <span class="card-tags">${chips(note.tags)}</span>
         </div>
@@ -10486,6 +10542,8 @@ function openWorkspaceForm(ws = null) {
         aria-describedby="ai-hidden-what"> Hide from AI tools</label>
         <p class="muted small ai-hidden-what" id="ai-hidden-what">${AI_HIDDEN_WHAT}</p>`;
     const hide = hiding.querySelector('input');
+    // its colour: a dot by its name and the edge of its chats and notes in the lists
+    const coloring = fragment(wsColorFieldHtml(ws?.color)).firstElementChild;
     const error = errorSpan();
     const save = async () => {
         error.textContent = '';
@@ -10496,6 +10554,10 @@ function openWorkspaceForm(ws = null) {
             const shown = !hide.checked && Boolean(ws?.aiHiddenAt);
             if (hid) await api.hideWorkspaceFromAi(saved.id);
             if (shown) await api.showWorkspaceToAi(saved.id);
+            const picked = coloring.querySelector('input[name="ws-color"]:checked')?.value ?? '';
+            if (picked !== (ws?.color ?? '')) {
+                await (picked ? api.setWorkspaceColor(saved.id, picked) : api.clearWorkspaceColor(saved.id));
+            }
             toast(workspaceSavedText({ isNew: !ws, name: saved.name, hid, shown }));
             closeModal();
             await refreshAll();
@@ -10508,7 +10570,8 @@ function openWorkspaceForm(ws = null) {
     name.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
     openModal({
         title: ws ? 'Edit workspace' : 'New workspace',
-        body: [formRow('Name', name), formRow('Description', description), formRow('Path', pathField), hiding],
+        body: [formRow('Name', name), formRow('Description', description), formRow('Path', pathField), coloring,
+            hiding],
         foot: [error, button('Cancel', 'btn btn-outline', () => leaveModal()), button('Save', 'btn btn-primary', save)],
         narrow: true,
         form: true,
@@ -13556,4 +13619,5 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     rangeElement, READ_BOXES, READ_CUES, readerListenParts, runSentences, sentenceSpans, spokenTex, spotAt, storedListen,
     storeListen, voiceLabel,
     continueBarHtml, dismissReading, forgetReading, keepReading, lastReading, placeToResume, READING_KEY, readingKey,
-    storedReading, storeReading };
+    storedReading, storeReading,
+    WS_COLORS, wsChipHtml, wsColorFieldHtml, wsColorOf, wsDotHtml, wsEdgeClass };

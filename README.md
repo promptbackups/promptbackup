@@ -87,6 +87,11 @@ privately ([SECURITY.md](SECURITY.md)).
   for by its number is "not there"; saving new chats to it still works; here you see everything as before, with an
   eye struck through beside its name and a note over its list; **Let AI tools read it** undoes it; backups keep it,
   and a restore never lets AI tools read what was hidden),
+  **Workspace colours** (**Blue**, **Yellow** or **Red** under **Colour** in a workspace's **Edit**, ✎ beside its
+  name: a dot before its name in the sidebar and wherever a card names it, and the edge of its chats, notes, code and
+  conversations in every list, so the chats of several projects stand apart at a glance; three, because any two of
+  them, and each next to the teal of a workspace without one, stay easy to tell apart in both themes; the name always
+  stays beside the colour; backups keep it, and a restore never repaints a colour chosen since),
   **Read by AI tools** (every time an AI tool connected to PromptBackup searches or reads your chats, notes, marks or
   workspaces, it is listed: when, which tool by the name it gives (Claude Code, GitHub Copilot, Claude Desktop through
   PromptBackup's bridge, …), what it asked, in plain words, which chats and notes it was given, each a click away,

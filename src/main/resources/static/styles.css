@@ -79,6 +79,11 @@
     --banner-text: #8d6e00;
     --banner-edge: #ffe082;
     --trash-edge: #9fb8b5;           /* a deleted chat's card */
+    /* a workspace's colour: any two of them, and each next to the teal, stay apart for normal vision (OKLab ΔE >= 16)
+       in both themes; the name beside each mark says which workspace it is (yellow is 2.2:1 on white) */
+    --ws-blue: #2a78d6;
+    --ws-yellow: #eda100;
+    --ws-red: #e34948;
     --shade: 0, 77, 64;              /* shadows: rgba(var(--shade), alpha) */
     --backdrop: rgba(0, 77, 64, .35); /* behind a popup */
     --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23004d40' stroke-width='1.4'/%3E%3C/svg%3E");
@@ -1577,6 +1582,9 @@ mark.find-hit { box-shadow: inset 0 -2px 0 var(--teal-600); }
         --banner-text: #ffd666;
         --banner-edge: #5c4a12;
         --trash-edge: #5d7a76;
+        --ws-blue: #3987e5;      /* the workspace colours stepped for the dark page: each 3:1 or more on it */
+        --ws-yellow: #c98500;
+        --ws-red: #e85d75;       /* a rose red: next to the yellow, the plain red looked alike */
         --shade: 0, 0, 0;
         --backdrop: rgba(0, 0, 0, .6);
         --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23dcebe9' stroke-width='1.4'/%3E%3C/svg%3E");
@@ -1792,3 +1800,31 @@ mtd[columnalign="right"] { text-align: right; text-align: -webkit-right; }
 .tex-boxed { border: 1px solid currentColor; padding: .2em .35em; }
 /* a formula math.js could not draw: shown as it was written */
 .md code.tex { white-space: pre-wrap; }
+
+/* ---------- a workspace's colour: a dot by its name, and the edge of its chats, notes, code and conversations
+   in the lists (highlights keep the colour of their kind, deleted chats their grey). Last: it paints over each kind */
+.ws-blue { --ws: var(--ws-blue); }
+.ws-yellow { --ws: var(--ws-yellow); }
+.ws-red { --ws: var(--ws-red); }
+.ws-none { --ws: transparent; }
+.ws-dot {
+    display: inline-block;
+    flex: none;
+    width: 9px;
+    height: 9px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: var(--ws);
+    vertical-align: 0;
+}
+.side-item .ws-dot { margin: 0 3px; }
+/* the place on screen is filled with teal: its dot is ringed in white */
+.side-item.active .ws-dot { box-shadow: 0 0 0 2px var(--on-fill); }
+.card.ws-edge { border-left-color: var(--ws); }
+.ws-color-row { margin: 0; padding: 0; border: 0; min-width: 0; }
+.ws-color-row legend { margin-bottom: 4px; padding: 0; font-size: 13px; font-weight: 600; }
+.ws-color-choices { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.ws-color-choice { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.ws-color-choice .ws-dot { width: 12px; height: 12px; margin-right: 0; }
+.ws-color-choice input { margin: 0; accent-color: var(--teal-600); }
+.ws-color-row p { margin: 2px 0 0; }

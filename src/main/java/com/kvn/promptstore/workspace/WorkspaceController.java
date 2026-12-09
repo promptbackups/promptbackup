@@ -68,6 +68,21 @@ class WorkspaceController {
         return service.showToAi(id);
     }
 
+    /** Its colour: blue, yellow or red. */
+    @PutMapping("/{id}/color")
+    Workspace color(@PathVariable long id, @RequestBody ColorRequest request) {
+        return service.color(id, request.color());
+    }
+
+    /** No colour any more. */
+    @DeleteMapping("/{id}/color")
+    Workspace noColor(@PathVariable long id) {
+        return service.noColor(id);
+    }
+
+    record ColorRequest(String color) {
+    }
+
     /** Cascades to the workspace's prompts, notebooks and notes. */
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

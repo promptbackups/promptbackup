@@ -19,6 +19,11 @@ public class WorkspaceService {
 
     public static final String DEFAULT_NAME = "default";
     public static final int MAX_NAME = 255;
+    /**
+     * The colours a workspace can have, as the page draws them: any two of them, and each next to the teal of a
+     * workspace without one, stay easy to tell apart in both themes (more colours would start to look alike).
+     */
+    public static final List<String> COLORS = List.of("blue", "yellow", "red");
 
     private final WorkspaceRepository repository;
     private final AdvisoryLocks locks;
@@ -135,6 +140,32 @@ public class WorkspaceService {
     public Workspace showToAi(long id) {
         repository.showToAi(id);
         return get(id); // none with this id: 404
+    }
+
+    /**
+     * Gives it a colour, read in any case and with spaces around: one of {@link #COLORS}. The colour only changes how
+     * it looks: nothing in it changes.
+     */
+    @Transactional
+    public Workspace color(long id, String color) {
+        if (color == null || color.isBlank()) {
+            throw new BadRequestException("Pick a colour: blue, yellow or red (or remove the colour)");
+        }
+        String clean = color.strip().toLowerCase(java.util.Locale.ROOT);
+        if (!COLORS.contains(clean)) {
+            throw new BadRequestException("The colour must be blue, yellow or red");
+        }
+        get(id); // none with this id: 404
+        repository.color(id, clean);
+        return get(id);
+    }
+
+    /** Takes its colour away: it looks like any other again. */
+    @Transactional
+    public Workspace noColor(long id) {
+        get(id); // none with this id: 404
+        repository.color(id, null);
+        return get(id);
     }
 
     /** New work saved to it (a new chat or note): an archived workspace comes back to the list by itself. */
