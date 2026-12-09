@@ -18,8 +18,9 @@ import tools.jackson.databind.json.JsonMapper;
  * tables are emptied before every test. All subclasses share one application context and one container.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"promptstore.backup.dir=target/test-backups",
-        "promptstore.tagging.backfill=false", "promptstore.code.backfill=false", "promptstore.secrets.backfill=false"})
-        // tests call tagUntagged() and indexPending() themselves
+        "promptstore.tagging.backfill=false", "promptstore.code.backfill=false", "promptstore.secrets.backfill=false",
+        "promptstore.ai-reads.purge-initial-delay-ms=86400000"})
+        // tests call tagUntagged(), indexPending() and AiReadService.prune() themselves
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)
 public abstract class ApiTestSupport {
@@ -42,8 +43,8 @@ public abstract class ApiTestSupport {
 
     @BeforeEach
     void cleanDatabase() {
-        jdbc.sql("TRUNCATE workspace, attachment, prompt_template, secret_ignored, suggestion RESTART IDENTITY CASCADE")
-                .update();
+        jdbc.sql("TRUNCATE workspace, attachment, prompt_template, secret_ignored, suggestion, ai_read"
+                + " RESTART IDENTITY CASCADE").update();
     }
 
     protected MvcTestResult postJson(String uri, Object body) {

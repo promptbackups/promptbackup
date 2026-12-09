@@ -22,7 +22,7 @@ import org.junit.jupiter.api.Test;
 class StdioBridgeTest {
 
     /** What the stand-in server received: the body and the headers that matter. */
-    record Received(String body, String contentType, String accept, String sessionId) {
+    record Received(String body, String contentType, String accept, String sessionId, String userAgent) {
     }
 
     /** What the stand-in answers: status, content type, body and an optional session id header. */
@@ -46,7 +46,8 @@ class StdioBridgeTest {
     private void handle(HttpExchange exchange, Function<String, Answer> answer) throws IOException {
         String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
         received.add(new Received(body, exchange.getRequestHeaders().getFirst("Content-Type"),
-                exchange.getRequestHeaders().getFirst("Accept"), exchange.getRequestHeaders().getFirst("Mcp-Session-Id")));
+                exchange.getRequestHeaders().getFirst("Accept"), exchange.getRequestHeaders().getFirst("Mcp-Session-Id"),
+                exchange.getRequestHeaders().getFirst("User-Agent")));
         Answer a = answer.apply(body);
         if (a.sessionId() != null) {
             exchange.getResponseHeaders().add("Mcp-Session-Id", a.sessionId());
@@ -112,6 +113,33 @@ class StdioBridgeTest {
         assertThat(bridge(url, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/list\"}")).containsExactly(
                 "{\"jsonrpc\":\"2.0\",\"id\":5, \"result\":{}}",
                 "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}");
+    }
+
+    @Test
+    void tellsTheAppWhichAiToolItCarriesFor() throws IOException {
+        String url = serve(body -> Answer.json("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"));
+
+        bridge(url, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\","
+                        + "\"capabilities\":{},\"clientInfo\":{\"name\":\"claude-ai\",\"version\":\"0.1.0\"}}}",
+                "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"list_workspaces\"}}");
+
+        assertThat(received).extracting(Received::userAgent).containsExactly("PromptBackup stdio bridge",
+                "claude-ai/0.1.0 (PromptBackup stdio bridge)", "claude-ai/0.1.0 (PromptBackup stdio bridge)");
+    }
+
+    @Test
+    void anAiToolsNameCannotAddHeadersOrBreakTheRequest() throws IOException {
+        String url = serve(body -> Answer.json("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"));
+
+        List<String> out = bridge(url, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":"
+                + "{\"clientInfo\":{\"name\":\"tool\\r\\nX-Evil: 1 ✓\",\"version\":\"" + "9".repeat(200) + "\"}}}",
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"version\":7}}}");
+
+        assertThat(out).hasSize(2); // both answered: nothing the tool said broke a request
+        assertThat(received.get(0).userAgent()).startsWith("toolX-Evil: 1").contains("/9999")
+                .hasSizeLessThanOrEqualTo(150).endsWith(" (PromptBackup stdio bridge)");
+        assertThat(received.get(1).userAgent()).isEqualTo("PromptBackup stdio bridge"); // no name: the bridge's own
     }
 
     @Test

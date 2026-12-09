@@ -2118,8 +2118,15 @@ test('Quick actions: the places, filters and actions offered for what is on scre
     const all = finderEntries(screen);
     const labels = (group, list = all) => list.filter(e => e.group === group).map(e => e.label);
     const entry = (label, list = all) => list.find(e => e.label === label);
-    assert.deepEqual(labels('Go to'), ['All workspaces', 'Conversations', 'Starred', 'Reminders', 'Code', 'Highlights',
-        'Your 2026', 'Recently deleted', 'All notes']);
+    assert.deepEqual(labels('Go to'), ['All workspaces', 'Conversations', 'Starred', 'Reminders', 'Read by AI tools',
+        'Code', 'Highlights', 'Your 2026', 'Recently deleted', 'All notes']);
+    assert.deepEqual(entry('Read by AI tools').action, { go: { view: 'ai-reads', ws: '' } });
+    assert.equal(entry('Read by AI tools').hint, '', 'offered before any read too: its empty list says what comes there');
+    assert.equal(entry('Read by AI tools', finderEntries({ ...screen, aiReads: 12 })).hint, '12 reads');
+    // found in the browser: asked the way people ask it, it wasn't found ("did" and "see" were not its words)
+    for (const asked of ['what did claude see', 'what ai tools read', 'mcp log', 'copilot opened', 'privacy audit']) {
+        assert.equal(render.finderResults(all, asked)[0]?.entry.label, 'Read by AI tools', asked);
+    }
     assert.deepEqual(entry('Reminders').action, { go: { view: 'reminders', ws: '' } });
     assert.equal(entry('Reminders').hint, '2 due');
     assert.equal(entry('Reminders', finderEntries({ ...screen, remindersDue: 0 })).hint, '');
@@ -2166,7 +2173,7 @@ test('Quick actions: the places, filters and actions offered for what is on scre
     assert.deepEqual(entry('Not only starred', open).action, { starred: false });
     assert.deepEqual(entry('Clear filters', open).action, { clear: true });
     assert.equal(entry('Keys and passwords', open).hint, '2 findings');
-    assert.deepEqual(labels('Go to', open).slice(6, 9), ['Your 2026', 'Keys and passwords', 'Recently deleted']);
+    assert.deepEqual(labels('Go to', open).slice(7, 10), ['Your 2026', 'Keys and passwords', 'Recently deleted']);
 
     // nothing saved yet: no year to look back on; an empty bin has no count
     assert.ok(!labels('Go to', finderEntries({ ...screen, chats: 0, trash: 0 })).includes('Your 2026'));
@@ -2234,8 +2241,8 @@ test('Quick actions: the places carry the sidebar\u2019s icons', () => {
         savedSearches: [{ id: 7, name: 'Kafka retries' }], templates: [{ id: 3, name: 'Code review' }], sources: [],
         models: [], tags: [], windowTitle: '', windowActions: [] });
     const icons = Object.fromEntries(all.filter(e => e.icon).map(e => [e.label, e.icon]));
-    assert.deepEqual(icons, { Conversations: 'conversation', Starred: 'star', Reminders: 'bell', Code: 'code',
-        Highlights: 'highlight', 'Your 2026': 'year',
+    assert.deepEqual(icons, { Conversations: 'conversation', Starred: 'star', Reminders: 'bell',
+        'Read by AI tools': 'aiShown', Code: 'code', Highlights: 'highlight', 'Your 2026': 'year',
         'Keys and passwords': 'key', 'Recently deleted': 'trash', 'Notes in shop-api': 'folder',
         'Kafka retries': 'search', 'Code review': 'template', 'Dark theme': 'moon', 'Show the sidebar': 'sidebar' });
     assert.ok(all.every(e => typeof e.icon === 'string'));
@@ -4549,7 +4556,7 @@ test('Archive: wired up: the sidebar\'s actions and its Archived fold, the note,
     assert.match(app, /state\.workspaces\.filter\(w => !w\.archivedAt \|\| w\.id === state\.workspaceId\)\.flatMap\(/,
         'My notes leaves out archived workspaces too, unless one is on screen');
     assert.match(app, /if \(a\.archive !== undefined\) return setArchived\(/, 'Quick actions archive and restore');
-    assert.match(app, /suggestions: state\.suggestions\?\.count \?\? 0, workspaceId: state\.workspaceId,/,
+    assert.match(app, /aiReads: state\.aiReads\?\.count \?\? 0, workspaceId: state\.workspaceId,/,
         'Quick actions know the workspace on screen');
     assert.match(html, /<div class="archived-note" id="archived-note" role="status" hidden><\/div>/);
     assert.match(app, /renderArchivedNote\(\);/);
@@ -5522,6 +5529,204 @@ test('Hide from AI tools: wired up: the sidebar\'s mark, the note and its button
     assert.match(css, /\.ai-hidden-mark \{[^}]*margin-right: auto/, 'and the buttons and the count stay at the end');
     assert.match(css, /\.side-item\.active \.ai-hidden-mark \{[^}]*color: inherit/, 'on the teal fill: the fill\'s words colour');
     assert.match(css, /\.ai-hidden-what \{[^}]*margin: 4px 0 0 22px/, 'the words under the switch line up with its label');
+});
+
+const { aiReaderName, aiReadWhat, aiReadGiven, aiReadsStats, aiReadDays, aiReadHtml, aiReadsEmptyHtml, aiReadsClearText,
+    AI_READ_SHOWN } = render;
+
+test('Read by AI tools: who read, by the name the AI tool gives, or as an AI tool', () => {
+    assert.equal(aiReaderName({ client: 'Claude Code', userAgent: 'claude-cli/2.1.331 (external, cli)' }), 'Claude Code');
+    assert.equal(aiReaderName({ client: null, userAgent: 'node' }), 'An AI tool (node)');
+    assert.equal(aiReaderName({ client: null, userAgent: 'Java-http-client/21.0.11' }), 'An AI tool (Java-http-client)');
+    assert.equal(aiReaderName({ client: null, userAgent: 'python-httpx/0.28.1 (extra)' }), 'An AI tool (python-httpx)');
+    assert.equal(aiReaderName({ client: null, userAgent: null }), 'An AI tool');
+    assert.equal(aiReaderName({ client: null, userAgent: '   ' }), 'An AI tool');
+});
+
+test('Read by AI tools: what each tool asked, in plain words', () => {
+    const what = (tool, asked = {}) => aiReadWhat({ tool, asked });
+    assert.equal(what('search_prompts', { query: 'kafka retry', workspace: 'shop-api' }),
+        'searched your chats for “kafka retry” in shop-api');
+    assert.equal(what('search_prompts', { query: '', starred: true }), 'looked through your starred chats');
+    assert.equal(what('search_prompts', { query: 'a\n   b' }), 'searched your chats for “a b”', 'on one line');
+    assert.equal(what('search_code', { query: 'docker run', language: 'shell' }),
+        'searched the shell code in your answers for “docker run”');
+    assert.equal(what('search_code'), 'looked through the code in your answers');
+    assert.equal(what('search_highlights', { kind: 'decision,question,dead_end', workspace: 'shop-api' }),
+        'read your decisions, open questions and dead ends in shop-api');
+    assert.equal(what('search_highlights', { query: 'retry' }), 'searched your highlights for “retry”');
+    assert.equal(what('search_highlights', { kind: 'dead_end' }), 'read your dead ends');
+    assert.equal(what('search_highlights', { kind: 'nonsense' }), 'read your highlights', 'a kind it does not know');
+    assert.equal(what('search_notes', { query: 'runbook', workspace: 'shop-api', notebook: 'Ops' }),
+        'searched your notes for “runbook” in shop-api › Ops');
+    assert.equal(what('search_notes'), 'looked at your newest notes');
+    assert.equal(what('list_conversations', { workspace: 'shop-api' }), 'listed your conversations in shop-api');
+    assert.equal(what('list_conversations', { query: 'kafka' }), 'looked for conversations about “kafka”');
+    assert.equal(what('get_prompt', { id: 3 }), 'read a chat');
+    assert.equal(what('get_conversation', { id: 3, from: -5 }), 'read a conversation');
+    assert.equal(what('get_note', { id: 9 }), 'read a note');
+    assert.equal(what('list_workspaces'), 'listed your workspaces');
+    assert.equal(what('list_notebooks', { workspace: 'shop-api' }), 'listed your notebooks in shop-api');
+    assert.equal(what('list_notebooks'), 'listed your notebooks');
+    assert.equal(what('a_future_tool'), 'used a_future_tool');
+    assert.equal(aiReadWhat({ tool: 'search_prompts' }), 'looked through your chats', 'nothing asked at all');
+});
+
+test('Read by AI tools: what each tool was given', () => {
+    const given = (tool, found, n) => aiReadGiven({ tool, found, given: n });
+    assert.equal(given('search_prompts', 37, 10), 'Given 10 of 37 chats: a few lines of each');
+    assert.equal(given('search_prompts', 2, 2), 'Given 2 chats: a few lines of each');
+    assert.equal(given('search_prompts', 1, 1), 'Given 1 chat: a few lines of it');
+    assert.equal(given('search_prompts', 1200, 200), 'Given 200 of 1,200 chats: a few lines of each');
+    assert.equal(given('search_prompts', 0, 0), 'Nothing found');
+    assert.equal(given('search_code', 5, 2), 'Given code from 2 chats');
+    assert.equal(given('search_code', 1, 1), 'Given code from 1 chat');
+    assert.equal(given('search_highlights', 4, 2), 'Given marked passages from 2 chats');
+    assert.equal(given('search_notes', 1, 1), 'Given 1 note: a few lines of it');
+    assert.equal(given('search_notes', 8, 3), 'Given 3 of 8 notes: a few lines of each');
+    assert.equal(given('list_conversations', 12, 10), 'Given 10 of 12 conversations: their names and first questions');
+    assert.equal(given('list_conversations', 0, 0), 'Nothing found');
+    assert.equal(given('get_prompt', 1, 1), 'Given the whole chat: its question and its answer');
+    assert.equal(given('get_conversation', 9, 9), 'Given all 9 questions with their answers');
+    assert.equal(given('get_conversation', 40, 5), 'Given 5 of its 40 questions with their answers');
+    assert.equal(given('get_conversation', 1, 1), 'Given its question and its answer');
+    assert.equal(given('get_note', 1, 1), 'Given the whole note');
+    assert.equal(given('list_workspaces', 6, 0), 'Given the names of 6 workspaces and how many chats and notes each holds');
+    assert.equal(given('list_workspaces', 1, 0), 'Given the name of 1 workspace and how many chats and notes it holds');
+    assert.equal(given('list_workspaces', 0, 0), 'Nothing found');
+    assert.equal(given('list_notebooks', 3, 0), 'Given the names of 3 notebooks and how many notes each holds');
+    assert.equal(given('list_notebooks', 1, 0), 'Given the name of 1 notebook and how many notes it holds');
+});
+
+test('Read by AI tools: the count over the list', () => {
+    assert.equal(aiReadsStats(14, '', 30), '14 reads by AI tools in the last 30 days');
+    assert.equal(aiReadsStats(1, '', 30), '1 read by AI tools in the last 30 days');
+    assert.equal(aiReadsStats(0, '', 30), 'Nothing read by AI tools in the last 30 days');
+    assert.equal(aiReadsStats(3, 'kafka', 30), '3 reads for “kafka”');
+    assert.equal(aiReadsStats(0, 'kafka', 30), '0 reads for “kafka”');
+});
+
+test('Read by AI tools: the list goes by day in this PC\'s time zone, today and yesterday by name', () => {
+    const items = [
+        { id: 4, readAt: '2026-12-09T04:40:00Z' }, // 10:10 in India, December 9
+        { id: 3, readAt: '2026-12-08T20:00:00Z' }, // 01:30 in India, already December 9
+        { id: 2, readAt: '2026-12-08T10:00:00Z' },
+        { id: 1, readAt: '2026-12-01T10:00:00Z' },
+    ];
+    const days = aiReadDays(items, '2026-12-09', 'Asia/Kolkata');
+    assert.deepEqual(days.map(d => [d.key, d.label, d.items.map(i => i.id)]), [
+        ['2026-12-09', 'Today', [4, 3]], ['2026-12-08', 'Yesterday', [2]],
+        ['2026-12-01', 'Tuesday, December 1, 2026', [1]]]);
+    assert.deepEqual(aiReadDays([], '2026-12-09', 'UTC'), []);
+});
+
+test('Read by AI tools: a read is a line; its chats open from it, the first few shown; what it asked stays text', () => {
+    const read = {
+        id: 7, readAt: '2026-12-09T04:40:00Z', tool: 'search_prompts', client: 'Claude Code',
+        userAgent: 'claude-cli/2.1.331', asked: { query: '<img src=x onerror=alert(1)>', workspace: 'shop-api' },
+        found: 5, given: 5, gone: 1, notes: [],
+        chats: [{ id: 1, workspace: 'shop-api', title: 'Payment <b>retries</b>', question: 'How do I retry?' },
+            { id: 2, workspace: 'shop-api', title: null, question: 'Is kafka\nordering per key?' },
+            { id: 3, workspace: 'blog', title: null, question: '' },
+            { id: 4, workspace: 'blog', title: 'Docker', question: 'How <i>now</i>?' }],
+    };
+    const html = aiReadHtml(read, 'Asia/Kolkata');
+    assert.match(html, /^<li class="ai-read" data-read="7">/);
+    assert.match(html, /<time class="ai-read-time" datetime="2026-12-09T04:40:00Z">10:10 AM<\/time>/);
+    assert.match(html, /<b>Claude Code<\/b> searched your chats for “&lt;img src=x onerror=alert\(1\)&gt;” in shop-api/);
+    assert.ok(!html.includes('<img'), 'what the AI tool asked is text, never markup');
+    assert.match(html, /<p class="ai-read-given">Given 5 chats: a few lines of each<\/p>/);
+    // found in the browser: two chats of one conversation both read "Payment retries"; a chat is its question (what
+    // the AI tool saw), its conversation's name beside the workspace
+    assert.match(html, /<button type="button" class="link-btn ai-read-open" data-act="ai-open" data-open="chat" data-id="1">How do I retry\?<\/button> <span class="ai-read-where">Payment &lt;b&gt;retries&lt;\/b&gt; · shop-api<\/span>/);
+    assert.match(html, /data-id="2">Is kafka ordering per key\?<\/button> <span class="ai-read-where">shop-api<\/span>/,
+        'its question on one line; no conversation name: the workspace alone');
+    assert.match(html, /data-id="3">Untitled question<\/button>/);
+    assert.match(html, /data-id="4">How &lt;i&gt;now&lt;\/i&gt;\?<\/button> <span class="ai-read-where">Docker · blog<\/span>/,
+        'a question is text too');
+    assert.equal(AI_READ_SHOWN, 3);
+    assert.equal((html.match(/<li class="ai-read-item"/g) ?? []).length, 4);
+    assert.equal((html.match(/<li class="ai-read-item" hidden>/g) ?? []).length, 1, 'past the first three: hidden');
+    assert.match(html, /<button type="button" class="link-btn ai-read-more" data-act="ai-more" aria-expanded="false" data-all="Show all 4 chats">Show all 4 chats<\/button>/);
+    assert.match(html, /<p class="ai-read-gone">1 of them was deleted since<\/p>/);
+    const two = aiReadHtml({ ...read, gone: 2, chats: read.chats.slice(0, 2) }, 'UTC');
+    assert.ok(!two.includes('ai-read-more'), 'three or fewer: no Show all');
+    assert.match(two, /2 of them were deleted since/);
+});
+
+test('Read by AI tools: a note opens as a note, a conversation on one page, a list of names has nothing to open', () => {
+    const base = { readAt: '2026-12-09T04:40:00Z', client: null, userAgent: 'node', gone: 0, chats: [], notes: [] };
+    const note = aiReadHtml({ ...base, id: 8, tool: 'get_note', asked: { id: 9 }, found: 1, given: 1,
+        notes: [{ id: 9, workspace: 'shop-api', notebook: 'Ops', title: 'kafka runbook' }] }, 'UTC');
+    assert.match(note, /<b>An AI tool \(node\)<\/b> read a note/);
+    assert.match(note, /data-act="ai-open" data-open="note" data-id="9">kafka runbook<\/button> <span class="ai-read-where">shop-api › Ops<\/span>/);
+    const chats = [{ id: 1, workspace: 'shop-api', title: 'Payment retries', question: 'How?' },
+        { id: 2, workspace: 'shop-api', title: 'Payment retries', question: 'And?' }];
+    const conversation = aiReadHtml({ ...base, id: 9, tool: 'get_conversation', asked: { id: 2 }, found: 2, given: 2,
+        chats }, 'UTC');
+    assert.equal((conversation.match(/<li class="ai-read-item"/g) ?? []).length, 1, 'one conversation: one entry');
+    assert.match(conversation, /data-act="ai-open" data-open="conversation" data-id="1">Payment retries<\/button>/);
+    assert.match(conversation, /Given all 2 questions with their answers/);
+    const listed = aiReadHtml({ ...base, id: 10, tool: 'list_conversations', asked: {}, found: 2, given: 2,
+        chats: [chats[0], { id: 5, workspace: 'blog', title: null, question: 'Docker?' }] }, 'UTC');
+    assert.match(listed, /data-open="conversation" data-id="1"/);
+    assert.match(listed, /data-open="conversation" data-id="5">Docker\?<\/button>/);
+    const workspaces = aiReadHtml({ ...base, id: 11, tool: 'list_workspaces', asked: {}, found: 2, given: 0 }, 'UTC');
+    assert.ok(!workspaces.includes('ai-read-items'), 'given no chat or note: no list under it');
+    assert.match(workspaces, /Given the names of 2 workspaces/);
+});
+
+test('Read by AI tools: the empty list says what comes here, where it stays, and how to keep a workspace out of reach', () => {
+    const none = aiReadsEmptyHtml('', 30);
+    assert.match(none, /<h3>Nothing read yet<\/h3>/);
+    assert.match(none, /When an AI tool connected to PromptBackup, such as Claude Code or GitHub Copilot, searches or reads your chats and notes/);
+    assert.match(none, /stays on this computer and keeps 30 days/);
+    assert.match(none, /hide it from AI tools/);
+    const found = aiReadsEmptyHtml('<x>', 30);
+    assert.match(found, /<h3>No reads match “&lt;x&gt;”<\/h3>/);
+    assert.match(found, /Every word must be in what the AI tool asked or in its name, in any case\./);
+});
+
+test('Read by AI tools: clearing asks first, says what stays, and that a search does not narrow it', () => {
+    assert.equal(aiReadsClearText(14, ''), 'Clear the list of what AI tools read (14 reads)? Your chats and notes '
+        + 'stay as they are; the list starts again with the next read.');
+    assert.equal(aiReadsClearText(1, 'kafka'), 'Clear the whole list of what AI tools read (1 read), not only what '
+        + 'was found for “kafka”? Your chats and notes stay as they are; the list starts again with the next read.');
+});
+
+test('Read by AI tools: a view of its own, in the sidebar once there is something, in Quick actions, refreshed', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.match(app, /aiReads: params => request\('GET', `\/api\/ai-reads\?\$\{query\(params\)\}`\),/);
+    assert.match(app, /aiReadSummary: \(\) => request\('GET', '\/api\/ai-reads\/summary'\),/);
+    assert.match(app, /clearAiReads: \(\) => request\('DELETE', '\/api\/ai-reads'\),/);
+    // a view like Suggestions: words only, no filters, nothing to select, one place for every workspace
+    assert.match(app, /const LIST_VIEWS = \['highlights', 'trash', 'conversations', 'reminders', 'suggestions', 'ai-reads'\];/);
+    assert.equal((app.match(/LIST_VIEWS\.includes\(/g) ?? []).length, 6, 'the address and its words, the controls, '
+        + 'the filters\' choices, whether filters are on and the sidebar\'s targets all know it');
+    assert.match(app, /PLACEHOLDER = \{[^}]*'ai-reads': 'Find a read by what the AI tool asked or its name…  e\.g\.  kafka',/s);
+    assert.match(app, /\} else if \(state\.view === 'ai-reads'\) \{\s+params = \{ q: state\.q, page: state\.page, size: PAGE_SIZE \};/);
+    assert.match(app, /: state\.view === 'ai-reads' \? await api\.aiReads\(params\)/);
+    assert.match(app, /if \(state\.view === 'ai-reads'\) return renderAiReads\(\);/);
+    assert.match(app, /if \(state\.view === 'ai-reads'\) return onAiReadsClick\(event\);/);
+    // the sidebar shows it once an AI tool read something, and while it is on screen
+    assert.match(app, /\.\.\.\(state\.aiReads\?\.count > 0 \|\| state\.view === 'ai-reads' \? \[sideItem\(\{ name: 'Read by AI tools',/);
+    assert.match(app, /api\.suggestionSummary\(\)\.catch\(\(\) => state\.suggestions\),\s+api\.aiReadSummary\(\)\.catch\(\(\) => state\.aiReads\)\]\);/);
+    assert.match(app, /add\('Go to', 'Read by AI tools', \{ go: \{ view: 'ai-reads', ws: '' \} \}/);
+    assert.match(app, /if \(state\.aiReads\) refreshAiReads\(\);/, 'back in the window: new reads show');
+    // each entry opens what it is: a note as a note, a conversation on one page, a chat in its popup
+    const click = app.slice(app.indexOf('function onAiReadsClick('), app.indexOf('\n}\n', app.indexOf('function onAiReadsClick(')));
+    assert.match(click, /if \(act\.dataset\.open === 'note'\) return openNote\(id\);\s+if \(act\.dataset\.open === 'conversation'\) return openReader\(id\);\s+return openPrompt\(id\);/);
+    assert.match(click, /\.forEach\(\(li, i\) => \{ li\.hidden = !open && i >= AI_READ_SHOWN; \}\);\s+act\.setAttribute\('aria-expanded', String\(open\)\);\s+act\.textContent = open \? 'Show fewer' : act\.dataset\.all;/,
+        'Show all and Show fewer, said to a screen reader');
+    // the list is cleared only after asking; then the keys go to the search box
+    const clear = app.slice(app.indexOf('async function clearAiReads('), app.indexOf('\n}\n', app.indexOf('async function clearAiReads(')));
+    assert.match(clear, /if \(!await confirmDialog\(aiReadsClearText\(/);
+    assert.match(clear, /el\.q\.focus\(\);/);
+    assert.match(css, /\.ai-read \{[^}]*border-left: 4px solid var\(--teal-700\)/, 'the app\'s teal edge, like Suggestions');
+    assert.match(css, /\.ai-read-item\[hidden\] \{ display: none; \}/);
+    // found in the browser: the app's soft ring around a focused button hardly shows on the white card
+    assert.match(css, /\.ai-read-open:focus-visible, \.ai-read-more:focus-visible \{\s+box-shadow: none; outline: 2px solid var\(--teal-700\); outline-offset: 1px;/);
 });
 
 console.log(`\n${passed} passed`);

@@ -74,6 +74,12 @@ privately ([SECURITY.md](SECURITY.md)).
   for by its number is "not there"; saving new chats to it still works; here you see everything as before, with an
   eye struck through beside its name and a note over its list; **Let AI tools read it** undoes it; backups keep it,
   and a restore never lets AI tools read what was hidden),
+  **Read by AI tools** (every time an AI tool connected to PromptBackup searches or reads your chats, notes, marks or
+  workspaces, it is listed: when, which tool by the name it gives (Claude Code, GitHub Copilot, Claude Desktop through
+  PromptBackup's bridge, …), what it asked, in plain words, and which chats and notes it was given, each a click away;
+  by day, the newest first; the box over it finds a read by what was asked or the tool's name; saving and changing
+  aren't reads, and a read that was refused gave nothing, so it isn't there; the list stays on this computer, is never
+  in a backup, keeps 30 days and can be cleared; in the sidebar once an AI tool read something, and in Quick actions),
   **Tag selected** (tick chats, or **Select all** the results of a search, then **Tag selected**: add tags, several at
   once with commas, or click tags they have to take them off; across workspaces, with **Undo** or `Ctrl+Z`; tags
   changed this way stay as you set them; in **Conversations** each conversation shows its tags, and **Tag** on it
@@ -372,6 +378,8 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | GET | `/api/suggestions/summary` | → `{count}`: how many wait (the sidebar's count) |
 | POST | `/api/suggestions/{id}/apply` | `{except}` (the chats left out) → `{id, action, move, deleted, title, previousTitle, chatId}`: does it as the app would (a move's result with where each chat came from, the chats moved to Recently deleted, or the conversation's new and previous names), then forgets it; none ticked → 400; gone already → 404 |
 | DELETE / POST | `/api/suggestions/{id}` / `/api/suggestions/dismiss` | dismiss one → 204 (again is fine) / `{ids}` → `{dismissed}`; the chats stay as they are |
+| GET | `/api/ai-reads` | `q` (words that must all be in what the AI tool asked or its name, ignoring case), `page`, `size` (default 20, max 100) → `{items, total, page, size, keepDays}`: what AI tools read over MCP, newest first, each `{id, readAt, tool (the MCP tool), client (the AI tool's name, null when it didn't say), userAgent (how it called itself), asked (the tool's arguments, texts cut at 300 characters), found (matches, the conversation's questions, the workspaces), given (chats and notes it was given), gone (of those, deleted since), chats [{id, workspace, title, question, source}], notes [{id, workspace, notebook, title}]}`; kept 30 days, never in backups |
+| GET / DELETE | `/api/ai-reads/summary` / `/api/ai-reads` | → `{count, keepDays}` / clear the list → `{cleared}`; the chats and notes stay as they are |
 | GET / POST | `/api/saved-searches` | sorted by name / `{name, view (prompts or notes), workspaceId, notebookId, q, mode, scope, sort, model, tags, from, to, starred, contains, source}` → 201; values as in a search, dates `yyyy-MM-dd`, `source` ≤64; name ≤255, unique ignoring case (`409`); at most 200; a notes search keeps its notebook and drops scope, model, starred, contains and source |
 | GET / POST | `/api/templates` | sorted by name / `{name, body}` → 201 `{id, name, command, body, fields: [{id, label}], createdAt, updatedAt}`: a prompt to reuse, kept verbatim; `{{field}}` = 1-40 letters, digits, spaces, `-` or `_` (spellings like `{{Target language}}` and `{{target-language}}` are one field, id `target_language`; `${{ x }}`, `{{{x}}}` and `{{a.b}}` stay text); `command` = the name in lowercase words joined by `-` (the slash command; unique, `409`); name ≤80, text ≤50,000 characters, ≤20 fields, at most 200 templates |
 | GET / PUT / DELETE | `/api/templates/{id}` | one template / `{name, body}` edits / delete → 204 |

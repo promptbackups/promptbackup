@@ -1,5 +1,6 @@
 package com.kvn.promptstore.mcp;
 
+import io.modelcontextprotocol.common.McpTransportContext;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -8,6 +9,7 @@ import org.springframework.ai.mcp.annotation.McpToolParam;
 import org.springframework.stereotype.Component;
 import org.springframework.core.env.Environment;
 import tools.jackson.databind.json.JsonMapper;
+import com.kvn.promptstore.airead.AiReadService;
 import com.kvn.promptstore.code.CodePage;
 import com.kvn.promptstore.code.CodeQuery;
 import com.kvn.promptstore.code.CodeService;
@@ -42,7 +44,9 @@ import com.kvn.promptstore.workspace.WorkspaceService;
  * the user's to do, in the app or its API. An AI tool can only suggest it (suggest_change), for the user to apply.
  * Results are compact JSON text so agents can read them cheaply. A workspace the user hid from AI tools is not there
  * for these tools ({@link AiHidden}): every search and list leaves it out, a chat or note of it asked for by its id is
- * missing, with the words a missing one gets, and only saving to it (backup_prompt, save_note) works.
+ * missing, with the words a missing one gets, and only saving to it (backup_prompt, save_note) works. Each search or
+ * read is noted down for the user's list of what AI tools read ({@link AiReadService}): which tool, by the name it
+ * gives when it connects, what it asked and which chats and notes it was given.
  */
 @Component
 public class PromptBackupTools {
@@ -61,12 +65,14 @@ public class PromptBackupTools {
     private final SuggestionService suggestions;
     private final HighlightService highlights;
     private final AiHidden aiHidden;
+    private final AiReadService reads;
     private final Environment environment;
     private final JsonMapper json;
 
     PromptBackupTools(PromptService prompts, NoteService notes, WorkspaceService workspaces, NotebookService notebooks,
             CodeService code, ConversationService conversations, SuggestionService suggestions,
-            HighlightService highlights, AiHidden aiHidden, Environment environment, JsonMapper json) {
+            HighlightService highlights, AiHidden aiHidden, AiReadService reads, Environment environment,
+            JsonMapper json) {
         this.prompts = prompts;
         this.notes = notes;
         this.workspaces = workspaces;
@@ -76,8 +82,21 @@ public class PromptBackupTools {
         this.suggestions = suggestions;
         this.highlights = highlights;
         this.aiHidden = aiHidden;
+        this.reads = reads;
         this.environment = environment;
         this.json = json;
+    }
+
+    /** Notes down what the AI tool read, for its user's list: never fails the call. */
+    private void read(McpTransportContext context, String tool, Map<String, Object> asked, long found, List<Long> chats,
+            List<Long> notesGiven) {
+        reads.record(McpRequestHeaders.userAgent(context), tool, asked, found, chats, notesGiven);
+    }
+
+    /** A search in a workspace that isn't there for AI tools: noted down as finding nothing. */
+    private String nothingFound(McpTransportContext context, String tool, Map<String, Object> asked) {
+        read(context, tool, asked, 0, List.of(), List.of());
+        return emptyResult();
     }
 
     /** A chat of a workspace hidden from AI tools is, for them, a chat that isn't there. */
@@ -140,15 +159,20 @@ public class PromptBackupTools {
             @McpToolParam(required = false, description = "true: only answers the user starred (with an empty "
                     + "query, in the order the user put them in)") Boolean starred,
             @McpToolParam(required = false, description = "Only chats saved by this AI tool, its id as in each result's "
-                    + "source, e.g. copilot-mcp") String source) {
+                    + "source, e.g. copilot-mcp") String source,
+            McpTransportContext context) {
         return ToolErrors.plain("searchPrompts", () -> {
+            Map<String, Object> asked = compact("query", query, "workspace", workspace, "mode", mode, "scope", scope,
+                    "limit", limit, "starred", starred, "source", source);
             Optional<Long> workspaceId = workspaceFilter(workspace);
             if (workspaceId.isEmpty()) {
-                return emptyResult();
+                return nothingFound(context, "search_prompts", asked);
             }
             PageResult<PromptSummary> page = prompts.search(new SearchCriteria(query, SearchMode.from(mode),
                     SearchScope.from(scope), SortOrder.AUTO, workspaceId.get() < 0 ? null : workspaceId.get(), null, null,
                     null, null, 0, limit(limit), Boolean.TRUE.equals(starred)).withSource(source).forAiTools());
+            read(context, "search_prompts", asked, page.total(), page.items().stream().map(PromptSummary::id).toList(),
+                    List.of());
             return json.writeValueAsString(Map.of("total", page.total(), "items", page.items().stream().map(p -> compact(
                     "id", p.id(), "workspace", p.workspace(), "createdAt", p.createdAt().toString(), "model", p.model(),
                     "source", p.source(),
@@ -171,14 +195,19 @@ public class PromptBackupTools {
             String query,
             @McpToolParam(required = false, description = "Language, e.g. python, shell, sql, java, yaml") String language,
             @McpToolParam(required = false, description = "Limit to this workspace name") String workspace,
-            @McpToolParam(required = false, description = "Max results, default 10, max 50") Integer limit) {
+            @McpToolParam(required = false, description = "Max results, default 10, max 50") Integer limit,
+            McpTransportContext context) {
         return ToolErrors.plain("searchCode", () -> {
+            Map<String, Object> asked = compact("query", query, "language", language, "workspace", workspace,
+                    "limit", limit);
             Optional<Long> workspaceId = workspaceFilter(workspace);
             if (workspaceId.isEmpty()) {
-                return emptyResult();
+                return nothingFound(context, "search_code", asked);
             }
             CodePage page = code.search(CodeQuery.of(query, language, workspaceId.get() < 0 ? null : workspaceId.get(),
                     false, null, null, 0, Math.min(limit(limit), 50)).forAiTools());
+            read(context, "search_code", asked, page.total(), page.items().stream().map(c -> c.promptId()).toList(),
+                    List.of());
             return json.writeValueAsString(Map.of("total", page.total(), "items", page.items().stream().map(c -> compact(
                     "promptId", c.promptId(), "language", c.language(), "lines", c.lines(), "workspace", c.workspace(),
                     "createdAt", c.createdAt().toString(), "question", c.question(), "code", c.code(),
@@ -205,15 +234,19 @@ public class PromptBackupTools {
             @McpToolParam(required = false, description = "decision, question or dead_end, or several "
                     + "comma-separated (decision,question,dead_end for a project's record); omit for every highlight")
             String kind,
-            @McpToolParam(required = false, description = "Max results, default 20, max 100") Integer limit) {
+            @McpToolParam(required = false, description = "Max results, default 20, max 100") Integer limit,
+            McpTransportContext context) {
         return ToolErrors.plain("searchHighlights", () -> {
+            Map<String, Object> asked = compact("query", query, "workspace", workspace, "kind", kind, "limit", limit);
             Optional<Long> workspaceId = workspaceFilter(workspace);
             if (workspaceId.isEmpty()) {
-                return emptyResult();
+                return nothingFound(context, "search_highlights", asked);
             }
             HighlightPage page = highlights.search(query, workspaceId.get() < 0 ? null : workspaceId.get(),
                     kind == null ? null : List.of(kind), 0,
                     limit == null || limit <= 0 ? 20 : Math.min(limit, HighlightService.MAX_SIZE), true);
+            read(context, "search_highlights", asked, page.total(),
+                    page.items().stream().map(h -> h.promptId()).toList(), List.of());
             return json.writeValueAsString(Map.of("total", page.total(), "items", page.items().stream().map(h -> compact(
                     "id", h.id(), "kind", h.kind(), "quote", h.quote().length() > MAX_PASSAGE
                             ? h.quote().substring(0, MAX_PASSAGE) : h.quote(),
@@ -342,7 +375,8 @@ public class PromptBackupTools {
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
                     openWorldHint = false))
     public String listNotebooks(
-            @McpToolParam(required = false, description = "Workspace name; omit for all workspaces") String workspace) {
+            @McpToolParam(required = false, description = "Workspace name; omit for all workspaces") String workspace,
+            McpTransportContext context) {
         return ToolErrors.plain("listNotebooks", () -> {
             List<Notebook> found;
             if (workspace == null || workspace.isBlank()) {
@@ -351,6 +385,7 @@ public class PromptBackupTools {
             } else {
                 found = workspaceFilter(workspace).map(ws -> notebooks.list(ws)).orElse(List.of());
             }
+            read(context, "list_notebooks", compact("workspace", workspace), found.size(), List.of(), List.of());
             return json.writeValueAsString(found.stream().map(nb -> Map.of("id", nb.id(), "workspace", nb.workspace(),
                     "name", nb.name(), "noteCount", nb.noteCount())).toList());
         });
@@ -371,10 +406,13 @@ public class PromptBackupTools {
             description = "Return the full, verbatim prompt and response of a backed-up exchange by id.",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
                     openWorldHint = false))
-    public String getPrompt(@McpToolParam(description = "Prompt entry id (from search_prompts)") long id) {
+    public String getPrompt(@McpToolParam(description = "Prompt entry id (from search_prompts)") long id,
+            McpTransportContext context) {
         return ToolErrors.plain("getPrompt", () -> {
             readableChat(id);
-            return json.writeValueAsString(prompts.get(id));
+            String chat = json.writeValueAsString(prompts.get(id));
+            read(context, "get_prompt", compact("id", id), 1, List.of(id), List.of());
+            return chat;
         });
     }
 
@@ -394,14 +432,18 @@ public class PromptBackupTools {
             @McpToolParam(required = false, description = "Limit to this workspace name") String workspace,
             @McpToolParam(required = false, description = "recent (the last used first, default), started (the newest "
                     + "first), questions (the most first) or name") String sort,
-            @McpToolParam(required = false, description = "Max results, default 10, max 50") Integer limit) {
+            @McpToolParam(required = false, description = "Max results, default 10, max 50") Integer limit,
+            McpTransportContext context) {
         return ToolErrors.plain("listConversations", () -> {
+            Map<String, Object> asked = compact("query", query, "workspace", workspace, "sort", sort, "limit", limit);
             Optional<Long> workspaceId = workspaceFilter(workspace);
             if (workspaceId.isEmpty()) {
-                return emptyResult();
+                return nothingFound(context, "list_conversations", asked);
             }
             ConversationPage page = conversations.list(query, workspaceId.get() < 0 ? null : workspaceId.get(), sort,
                     0, Math.min(limit(limit), 50), true);
+            read(context, "list_conversations", asked, page.total(),
+                    page.items().stream().map(c -> c.firstId()).toList(), List.of());
             return json.writeValueAsString(Map.of("total", page.total(), "items", page.items().stream()
                     .map(c -> compact("id", c.firstId(), "name", c.title(), "firstQuestion", c.question(),
                             "kind", c.kind(), "questions", c.questions(), "workspace", c.workspace(),
@@ -431,10 +473,13 @@ public class PromptBackupTools {
                     + "(default), next from the previous part, or negative to count from the end: -5 = the last five")
             Integer from,
             @McpToolParam(required = false, description = "About how many characters of questions and answers to "
-                    + "return: default 30000, at least 1000, at most 60000") Integer maxChars) {
+                    + "return: default 30000, at least 1000, at most 60000") Integer maxChars,
+            McpTransportContext context) {
         return ToolErrors.plain("getConversation", () -> {
             readableChat(id); // a conversation is in one workspace: the one of any of its chats
             ConversationPart part = prompts.readConversation(id, from, maxChars);
+            read(context, "get_conversation", compact("id", id, "from", from, "maxChars", maxChars), part.questions(),
+                    part.items().stream().map(t -> t.id()).toList(), List.of());
             return json.writeValueAsString(compact("kind", part.kind(), "name", part.title(),
                     "workspace", part.workspace(), "source", part.source(), "questions", part.questions(),
                     "startedAt", part.startedAt().toString(), "lastAt", part.lastAt().toString(),
@@ -455,9 +500,10 @@ public class PromptBackupTools {
                     + "with these tools; saving to one still works.",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
                     openWorldHint = false))
-    public String listWorkspaces() {
+    public String listWorkspaces(McpTransportContext context) {
         return ToolErrors.plain("listWorkspaces", () -> {
             List<Workspace> all = workspaces.list().stream().filter(w -> w.aiHiddenAt() == null).toList();
+            read(context, "list_workspaces", Map.of(), all.size(), List.of(), List.of());
             return json.writeValueAsString(all.stream().map(w -> Map.of("id", w.id(), "name", w.name(),
                     "promptCount", w.promptCount(), "noteCount", w.noteCount(), "archived", w.archivedAt() != null))
                     .toList());
@@ -520,15 +566,20 @@ public class PromptBackupTools {
             @McpToolParam(required = false, description = "Limit to this notebook name") String notebook,
             @McpToolParam(required = false, description = "Only notes having all these tags") List<String> tags,
             @McpToolParam(required = false, description = "Max results, default 10, max 200") Integer limit,
-            @McpToolParam(required = false, description = "Page number, default 0") Integer page) {
+            @McpToolParam(required = false, description = "Page number, default 0") Integer page,
+            McpTransportContext context) {
         return ToolErrors.plain("searchNotes", () -> {
+            Map<String, Object> asked = compact("query", query, "workspace", workspace, "notebook", notebook,
+                    "tags", tags, "limit", limit, "page", page);
             Optional<Long> workspaceId = workspaceFilter(workspace);
             if (workspaceId.isEmpty()) {
-                return emptyResult();
+                return nothingFound(context, "search_notes", asked);
             }
             PageResult<NoteSummary> found = notes.search(new SearchCriteria(query, SearchMode.FULLTEXT, SearchScope.ALL,
                     SortOrder.AUTO, workspaceId.get() < 0 ? null : workspaceId.get(), null, tags, null, null,
                     page == null ? 0 : page, limit(limit)).forAiTools(), null, notebook);
+            read(context, "search_notes", asked, found.total(), List.of(),
+                    found.items().stream().map(NoteSummary::id).toList());
             return json.writeValueAsString(Map.of("total", found.total(), "items", found.items().stream().map(n -> compact(
                     "id", n.id(), "workspace", n.workspace(), "notebook", n.notebook(), "title", n.title(),
                     "content", n.contentPreview(), "updatedAt", n.updatedAt().toString())).toList()));
@@ -543,10 +594,13 @@ public class PromptBackupTools {
             description = "Return a saved note in full by id.",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
                     openWorldHint = false))
-    public String getNote(@McpToolParam(description = "Note id (from search_notes)") long id) {
+    public String getNote(@McpToolParam(description = "Note id (from search_notes)") long id,
+            McpTransportContext context) {
         return ToolErrors.plain("getNote", () -> {
             readableNote(id);
-            return json.writeValueAsString(notes.get(id));
+            String note = json.writeValueAsString(notes.get(id));
+            read(context, "get_note", compact("id", id), 1, List.of(), List.of(id));
+            return note;
         });
     }
 

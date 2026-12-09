@@ -703,6 +703,9 @@ const api = {
     applySuggestion: (id, except) => request('POST', `/api/suggestions/${id}/apply`, { except }),
     dismissSuggestion: id => request('DELETE', `/api/suggestions/${id}`),
     dismissSuggestions: ids => request('POST', '/api/suggestions/dismiss', { ids }),
+    aiReads: params => request('GET', `/api/ai-reads?${query(params)}`),
+    aiReadSummary: () => request('GET', '/api/ai-reads/summary'),
+    clearAiReads: () => request('DELETE', '/api/ai-reads'),
 
     searchCode: params => request('GET', `/api/code?${query(params)}`),
     getCode: id => request('GET', `/api/code/${id}`),
@@ -1166,7 +1169,10 @@ const PLACEHOLDER = {
     conversations: 'Find a conversation by its name or first question…  e.g.  kafka retry',
     reminders: 'Find a reminder by its words…  e.g.  certificate',
     suggestions: 'Find a suggestion by its words or workspace…  e.g.  kubernetes',
+    'ai-reads': 'Find a read by what the AI tool asked or its name…  e.g.  kafka',
 };
+/** The lists found by their words only: no search mode, no filters, nothing to select. */
+const LIST_VIEWS = ['highlights', 'trash', 'conversations', 'reminders', 'suggestions', 'ai-reads'];
 /** The orders of the conversations list, the first being the one it starts in. */
 const CONVERSATION_ORDERS = ['recent', 'started', 'questions', 'name'];
 /** Lines a code block shows before "Show all". */
@@ -1176,6 +1182,7 @@ const state = {
     view: 'prompts',        // 'prompts' | 'notes' | 'code' (the code blocks of the answers) | 'highlights' | 'trash'
                             // | 'conversations' (every conversation and session once) | 'reminders' (chats to
                             // come back to) | 'suggestions' (changes AI tools suggested, to apply or dismiss)
+                            // | 'ai-reads' (what the AI tools connected to PromptBackup searched and read)
     order: 'recent',        // conversations view: one of CONVERSATION_ORDERS
     language: '',           // code view: one language, '' for any
     kind: '',               // highlights view: '' every highlight, the project's record or one kind (HL_KIND_FILTERS)
@@ -1195,6 +1202,7 @@ const state = {
     trash: null,            // sidebar "Recently deleted": { count, keepDays } or null before the first look
     reminders: null,        // sidebar "Reminders": { count, due } or null before the first look
     suggestions: null,      // sidebar "Suggestions": { count } or null before the first look
+    aiReads: null,          // sidebar "Read by AI tools": { count, keepDays } or null before the first look
     facets: { models: [], tags: [] },
     result: null,
     shown: null,            // the search on screen: { key, params } (its page aside)
@@ -1326,9 +1334,7 @@ function changed(original, edited) {
 
 function readUrl() {
     const p = new URLSearchParams(location.search);
-    state.view = ['notes', 'code', 'highlights', 'trash', 'conversations', 'reminders', 'suggestions']
-        .includes(p.get('view'))
-        ? p.get('view')
+    state.view = ['notes', 'code'].includes(p.get('view')) || LIST_VIEWS.includes(p.get('view')) ? p.get('view')
         : 'prompts';
     state.order = state.view === 'conversations' && CONVERSATION_ORDERS.includes(p.get('order')) ? p.get('order')
         : CONVERSATION_ORDERS[0];
@@ -1355,7 +1361,7 @@ function listParams() {
     const p = new URLSearchParams();
     const code = state.view === 'code'; // searches inside code: no mode, field, sort, model or tags
     // words of the highlights and their notes, of the deleted chats or of the conversations' names: no filters at all
-    const marked = ['highlights', 'trash', 'conversations', 'reminders', 'suggestions'].includes(state.view);
+    const marked = LIST_VIEWS.includes(state.view);
     const plain = code || marked;
     if (state.view !== 'prompts') p.set('view', state.view);
     if (state.view === 'conversations' && state.order !== CONVERSATION_ORDERS[0]) p.set('order', state.order);
@@ -1731,7 +1737,7 @@ function syncControls() {
     const notes = state.view === 'notes';
     const code = state.view === 'code';
     // the conversations list, like the highlights and the bin: words only, no filters, nothing to select
-    const marked = ['highlights', 'trash', 'conversations', 'reminders', 'suggestions'].includes(state.view);
+    const marked = LIST_VIEWS.includes(state.view);
     // note mode hides the prompt-only controls (field, sort, model); the code view searches inside code, by language;
     // the highlights view finds words in the highlights and their notes, with no filters
     el.mode.hidden = code || marked;
@@ -1755,10 +1761,12 @@ function syncControls() {
 
 async function refreshWorkspaces() {
     // the keys-and-passwords and recently-deleted counts are extra: if one can't be read, the sidebar shows without it
-    [state.workspaces, state.savedSearches, state.secrets, state.trash, state.reminders, state.suggestions] =
+    [state.workspaces, state.savedSearches, state.secrets, state.trash, state.reminders, state.suggestions,
+        state.aiReads] =
         await Promise.all([api.workspaces(), api.savedSearches(), api.secretSummary().catch(() => state.secrets),
             api.trashSummary().catch(() => state.trash), api.reminderSummary(localDay()).catch(() => state.reminders),
-            api.suggestionSummary().catch(() => state.suggestions)]);
+            api.suggestionSummary().catch(() => state.suggestions),
+            api.aiReadSummary().catch(() => state.aiReads)]);
     if (state.workspaceId && !state.workspaces.some(w => w.id === state.workspaceId)) {
         state.workspaceId = null;
     }
@@ -1772,7 +1780,7 @@ async function refreshWorkspaces() {
 
 async function refreshFacets() {
     // no facets; code languages come with a search
-    if (['code', 'highlights', 'trash', 'conversations', 'reminders', 'suggestions'].includes(state.view)) return;
+    if (state.view === 'code' || LIST_VIEWS.includes(state.view)) return;
     const facets = state.view === 'notes' ? await api.noteFacets(state.workspaceId)
         : await api.promptFacets(state.workspaceId);
     state.facets = facets;
@@ -1800,6 +1808,8 @@ async function runSearch({ keepSelection = false } = {}) {
         params = { q: state.q, today: localDay() }; // all of them, on one page: people set reminders one at a time
     } else if (state.view === 'suggestions') {
         params = { q: state.q }; // all of them, on one page: a few at a time, each to decide on
+    } else if (state.view === 'ai-reads') {
+        params = { q: state.q, page: state.page, size: PAGE_SIZE };
     } else if (state.view === 'prompts') {
         params.scope = state.scope;
         params.model = state.model;
@@ -1823,7 +1833,8 @@ async function runSearch({ keepSelection = false } = {}) {
                         : state.view === 'conversations' ? await api.conversations(params)
                             : state.view === 'reminders' ? await api.reminders(params)
                                 : state.view === 'suggestions' ? await api.suggestions(params)
-                                    : await api.searchPrompts(params);
+                                    : state.view === 'ai-reads' ? await api.aiReads(params)
+                                        : await api.searchPrompts(params);
         if (seq !== state.seq) return;
         if (result.items.length === 0 && result.total > 0 && state.page > 0) {
             state.page = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
@@ -2089,6 +2100,12 @@ function renderSidebar() {
             count: state.suggestions?.count ?? 0, icon: 'idea',
             title: 'Changes your AI tool suggested for your chats: apply or dismiss each one',
             active: state.view === 'suggestions', data: { view: 'suggestions', ws: '' } })] : []),
+        // once an AI tool read something (or while the list is on screen): what the AI tools read, and when
+        ...(state.aiReads?.count > 0 || state.view === 'ai-reads' ? [sideItem({ name: 'Read by AI tools',
+            count: null, icon: 'aiShown',
+            title: `What the AI tools connected to PromptBackup searched and read, the last ${
+                state.aiReads?.keepDays ?? 30} days`,
+            active: state.view === 'ai-reads', data: { view: 'ai-reads', ws: '' } })] : []),
         sideItem({ name: 'Code', count: totalCode, icon: 'code',
             title: 'Code from the answers of every workspace, ready to copy', active: code && !state.workspaceId,
             data: { view: 'code', ws: '' } }),
@@ -2163,8 +2180,7 @@ function sidebarTarget(current, data) {
     const notebookId = data.notebook ? Number(data.notebook) : null;
     let starred = current.starred;
     if (view === 'prompts' && data.starred === '1') starred = true;
-    else if (['prompts', 'code', 'highlights', 'trash', 'conversations', 'reminders', 'suggestions'].includes(view)
-        && workspaceId === null) {
+    else if ((['prompts', 'code'].includes(view) || LIST_VIEWS.includes(view)) && workspaceId === null) {
         starred = false;
     }
     if (view === 'prompts' && workspaceId !== null && ['code', 'highlights', 'conversations'].includes(current.view)) {
@@ -3212,9 +3228,7 @@ function jumpCalendar(day) {
 
 function hasFilters() {
     if (state.view === 'code') return Boolean(state.q || state.language || state.from || state.to || state.starred);
-    if (['highlights', 'trash', 'conversations', 'reminders', 'suggestions'].includes(state.view)) {
-        return Boolean(state.q);
-    }
+    if (LIST_VIEWS.includes(state.view)) return Boolean(state.q);
     return state.q || state.model || state.tags.length || state.from || state.to
         || (state.view === 'prompts' && (state.starred || state.contains.length || state.source));
 }
@@ -3227,6 +3241,7 @@ function renderResults() {
     if (state.view === 'conversations') return renderConversations();
     if (state.view === 'reminders') return renderReminders();
     if (state.view === 'suggestions') return renderSuggestions();
+    if (state.view === 'ai-reads') return renderAiReads();
     const { items, total, tookMs } = state.result;
     const noun = state.view === 'prompts' && state.starred ? 'starred answer' : 'result';
     const summary = [plural(total, noun) + (state.q ? ` for “${state.q}”` : ''), `${tookMs} ms`];
@@ -3588,6 +3603,7 @@ function onResultsClick(event) {
     const suggest = event.target.closest('[data-suggest]')?.dataset.suggest;
     if (suggest) return onSuggestion(suggest);
     if (state.view === 'suggestions') return onSuggestionCardClick(event);
+    if (state.view === 'ai-reads') return onAiReadsClick(event);
     const card = event.target.closest('.card');
     if (!card) return;
     if (state.view === 'code') return onCodeClick(event, card);
@@ -5918,6 +5934,235 @@ async function refreshSuggestions({ always = false } = {}) {
     state.suggestions = await api.suggestionSummary().catch(() => state.suggestions);
     if (state.suggestions?.count === before && !always) return;
     if (state.view === 'suggestions') await runSearch();
+    else renderSidebar();
+}
+
+// ---------------------------------------------------------------- what AI tools read: when, which tool, what it got
+
+/** The chats or notes of one read listed before "Show all". */
+const AI_READ_SHOWN = 3;
+
+/** Who read: the AI tool by the name it gives; one that names only its program is "An AI tool (node)". */
+function aiReaderName(read) {
+    if (read.client) return read.client;
+    const program = String(read.userAgent ?? '').trim().split(/[\s/;(]/)[0];
+    return program ? `An AI tool (${program})` : 'An AI tool';
+}
+
+/** What an AI tool did, after its name: "searched your chats for “kafka retry” in shop-api", "read a chat". */
+function aiReadWhat(read) {
+    const asked = read.asked ?? {};
+    const query = oneLine(asked.query);
+    const quoted = query ? `“${query}”` : '';
+    const words = quoted ? ` for ${quoted}` : '';
+    const place = [asked.workspace, asked.notebook].filter(Boolean).join(' › ');
+    const where = place ? ` in ${place}` : '';
+    switch (read.tool) {
+        case 'search_prompts':
+            return `${quoted ? 'searched' : 'looked through'} your ${asked.starred ? 'starred ' : ''}chats`
+                + `${words}${where}`;
+        case 'search_code':
+            return `${quoted ? 'searched' : 'looked through'} the ${asked.language ? `${asked.language} ` : ''}code in `
+                + `your answers${words}${where}`;
+        case 'search_highlights':
+            return `${quoted ? 'searched' : 'read'} your ${kindWords(asked.kind ?? '').many}${words}${where}`;
+        case 'search_notes':
+            return quoted ? `searched your notes${words}${where}` : `looked at your newest notes${where}`;
+        case 'list_conversations':
+            return quoted ? `looked for conversations about ${quoted}${where}` : `listed your conversations${where}`;
+        case 'get_prompt': return 'read a chat';
+        case 'get_conversation': return 'read a conversation';
+        case 'get_note': return 'read a note';
+        case 'list_workspaces': return 'listed your workspaces';
+        case 'list_notebooks': return `listed your notebooks${where}`;
+        default: return `used ${read.tool}`;
+    }
+}
+
+/** "2 of 3 chats", or "2 chats" when that was all of them. */
+function partOf(given, found, word) {
+    return given < found ? `${given.toLocaleString('en-US')} of ${plural(found, word)}` : plural(given, word);
+}
+
+/** What an AI tool was given, in words: "Given 2 of 3 chats: a few lines of each", "Given the whole note". */
+function aiReadGiven(read) {
+    const { tool, found = 0, given = 0 } = read;
+    if (!found && tool !== 'get_prompt' && tool !== 'get_note') return 'Nothing found';
+    const lines = given === 1 ? 'a few lines of it' : 'a few lines of each';
+    switch (tool) {
+        case 'search_prompts': return `Given ${partOf(given, found, 'chat')}: ${lines}`;
+        case 'search_notes': return `Given ${partOf(given, found, 'note')}: ${lines}`;
+        case 'search_code': return `Given code from ${plural(given, 'chat')}`;
+        case 'search_highlights': return `Given marked passages from ${plural(given, 'chat')}`;
+        case 'list_conversations':
+            return `Given ${partOf(given, found, 'conversation')}: their names and first questions`;
+        case 'get_prompt': return 'Given the whole chat: its question and its answer';
+        case 'get_note': return 'Given the whole note';
+        case 'get_conversation':
+            if (found === 1) return 'Given its question and its answer';
+            return given < found
+                ? `Given ${given.toLocaleString('en-US')} of its ${plural(found, 'question')} with their answers`
+                : `Given all ${plural(found, 'question')} with their answers`;
+        case 'list_workspaces':
+            return found === 1 ? 'Given the name of 1 workspace and how many chats and notes it holds'
+                : `Given the names of ${plural(found, 'workspace')} and how many chats and notes each holds`;
+        case 'list_notebooks':
+            return found === 1 ? 'Given the name of 1 notebook and how many notes it holds'
+                : `Given the names of ${plural(found, 'notebook')} and how many notes each holds`;
+        default: return `Given ${plural(given, 'chat or note', 'chats and notes')}`;
+    }
+}
+
+/** "14 reads by AI tools in the last 30 days"; with words looked for: "3 reads for “kafka”". */
+function aiReadsStats(total, q = '', keepDays = 30) {
+    if (q) return `${plural(total, 'read')} for “${q}”`;
+    return total ? `${plural(total, 'read')} by AI tools in the last ${keepDays} days`
+        : `Nothing read by AI tools in the last ${keepDays} days`;
+}
+
+/** The reads by the day they were made on this PC's clock: [{ key, label (Today, Yesterday or the day), items }]. */
+function aiReadDays(items, today = localDay(), timeZone = undefined) {
+    const days = [];
+    for (const read of items) {
+        const key = readerDayKey(read.readAt, timeZone);
+        if (days.at(-1)?.key !== key) {
+            const label = key === today ? 'Today' : key === shiftDay(today, -1) ? 'Yesterday'
+                : readerDayLabel(read.readAt, timeZone);
+            days.push({ key, label, items: [] });
+        }
+        days.at(-1).items.push(read);
+    }
+    return days;
+}
+
+/**
+ * What one read was given, to open: its notes, or its chats, each by its question (what the AI tool saw), its
+ * conversation's name beside the workspace; or conversations, by their names (one read once, opened on one page).
+ */
+function aiReadItems(read) {
+    const conversation = read.tool === 'get_conversation' || read.tool === 'list_conversations';
+    const chats = read.tool === 'get_conversation' ? (read.chats ?? []).slice(0, 1) : read.chats ?? [];
+    return [...chats.map(c => (conversation
+        ? { id: c.id, open: 'conversation', label: c.title || oneLine(c.question) || 'Untitled question',
+            where: c.workspace ?? '' }
+        : { id: c.id, open: 'chat', label: oneLine(c.question) || 'Untitled question',
+            where: [c.title, c.workspace].filter(Boolean).join(' · ') })),
+    ...(read.notes ?? []).map(n => ({ id: n.id, open: 'note', label: n.title || 'Untitled note',
+        where: [n.workspace, n.notebook].filter(Boolean).join(' › ') }))];
+}
+
+/**
+ * One read as a line: its time, who read and what it asked (as text: an AI tool's words never become markup), what it
+ * was given, then those chats and notes to open (the first few, then Show all) and how many were deleted since.
+ */
+function aiReadHtml(read, timeZone = undefined) {
+    const items = aiReadItems(read);
+    const noun = items.every(i => i.open === 'note') ? 'note'
+        : items.every(i => i.open === 'conversation') ? 'conversation' : 'chat';
+    const list = items.map((item, i) => `<li class="ai-read-item"${i >= AI_READ_SHOWN ? ' hidden' : ''}><button
+        type="button" class="link-btn ai-read-open" data-act="ai-open" data-open="${item.open}" data-id="${item.id}">${
+        escapeHtml(item.label)}</button> <span class="ai-read-where">${escapeHtml(item.where)}</span></li>`
+        .replace(/\s*\n\s*/g, ' ')).join('');
+    const all = `Show all ${plural(items.length, noun)}`;
+    const more = items.length > AI_READ_SHOWN
+        ? `<button type="button" class="link-btn ai-read-more" data-act="ai-more" aria-expanded="false" data-all="${
+            all}">${all}</button>` : '';
+    const gone = read.gone > 0 ? `<p class="ai-read-gone">${read.gone === 1 ? '1 of them was'
+        : `${read.gone.toLocaleString('en-US')} of them were`} deleted since</p>` : '';
+    return `<li class="ai-read" data-read="${read.id}"><p class="ai-read-what"><time class="ai-read-time" datetime="${
+        escapeHtml(read.readAt)}">${clockTime(read.readAt, timeZone)}</time> <span><b>${escapeHtml(aiReaderName(read))
+        }</b> ${escapeHtml(aiReadWhat(read))}</span></p><p class="ai-read-given">${escapeHtml(aiReadGiven(read))}</p>${
+        items.length ? `<ul class="ai-read-items">${list}</ul>` : ''}${more}${gone}</li>`;
+}
+
+/** A day of reads: its name as a heading over them. */
+function aiReadDayHtml(day, timeZone = undefined) {
+    return `<section class="ai-day" aria-labelledby="ai-day-${day.key}"><h3 class="ai-day-title" id="ai-day-${
+        day.key}">${escapeHtml(day.label)}</h3><ol class="ai-reads">${day.items.map(r => aiReadHtml(r, timeZone))
+        .join('')}</ol></section>`;
+}
+
+function aiReadsEmptyHtml(q, keepDays = 30) {
+    if (q) {
+        return `<div class="empty-state"><h3>No reads match “${escapeHtml(q)}”</h3>`
+            + '<p>Every word must be in what the AI tool asked or in its name, in any case.</p></div>';
+    }
+    return '<div class="empty-state"><h3>Nothing read yet</h3>'
+        + '<p>When an AI tool connected to PromptBackup, such as Claude Code or GitHub Copilot, searches or reads your '
+        + 'chats and notes, it shows here: when, which tool, what it asked and which chats and notes it was given.</p>'
+        + `<p>The list stays on this computer and keeps ${keepDays} days. To keep a workspace out of their reach, `
+        + 'hide it from AI tools: Edit it in the sidebar.</p></div>';
+}
+
+/** What Clear the list asks first: all of it goes, also with words looked for; the chats and notes stay. */
+function aiReadsClearText(count, q = '') {
+    const after = ' Your chats and notes stay as they are; the list starts again with the next read.';
+    return q ? `Clear the whole list of what AI tools read (${plural(count, 'read')}), not only what was found for `
+        + `“${q}”?${after}` : `Clear the list of what AI tools read (${plural(count, 'read')})?${after}`;
+}
+
+/** What the AI tools read, the newest first, by day, a page at a time; Clear the list above it. */
+function renderAiReads() {
+    const { items, total, keepDays } = state.result;
+    el.stats.textContent = aiReadsStats(total, state.q, keepDays);
+    renderSidebar();
+    if (!items.length) {
+        el.results.innerHTML = aiReadsEmptyHtml(state.q, keepDays);
+        el.pager.replaceChildren();
+        return;
+    }
+    const intro = document.createElement('div');
+    intro.className = 'trash-intro ai-reads-intro';
+    intro.innerHTML = '<p>What the AI tools connected to PromptBackup searched and read in your chats and notes, the '
+        + `newest first. The list stays on this computer and keeps ${keepDays} days.</p>`;
+    intro.append(button('Clear the list', 'btn btn-outline btn-sm', clearAiReads,
+        { title: 'Forget every read listed here: your chats and notes stay as they are' }));
+    el.results.replaceChildren(intro);
+    el.results.insertAdjacentHTML('beforeend', aiReadDays(items).map(day => aiReadDayHtml(day)).join(''));
+    renderPager(total);
+}
+
+function onAiReadsClick(event) {
+    const act = event.target.closest('[data-act]');
+    if (!act) return;
+    if (act.dataset.act === 'ai-open') {
+        const id = Number(act.dataset.id);
+        if (act.dataset.open === 'note') return openNote(id);
+        if (act.dataset.open === 'conversation') return openReader(id);
+        return openPrompt(id);
+    }
+    if (act.dataset.act === 'ai-more') {
+        const open = act.getAttribute('aria-expanded') !== 'true';
+        act.closest('.ai-read').querySelectorAll('.ai-read-item')
+            .forEach((li, i) => { li.hidden = !open && i >= AI_READ_SHOWN; });
+        act.setAttribute('aria-expanded', String(open));
+        act.textContent = open ? 'Show fewer' : act.dataset.all;
+    }
+}
+
+/** Empties the list after asking (the chats and notes stay); the keys go back to the search box. */
+async function clearAiReads() {
+    const count = state.aiReads?.count ?? state.result?.total ?? 0;
+    if (!await confirmDialog(aiReadsClearText(count, state.q), 'Clear the list')) return;
+    let cleared;
+    try {
+        ({ cleared } = await api.clearAiReads());
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    toast(`Cleared ${plural(cleared, 'read')}: your chats and notes stay as they are`);
+    state.aiReads = { count: 0, keepDays: state.aiReads?.keepDays ?? 30 };
+    state.page = 0;
+    await runSearch();
+    el.q.focus();
+}
+
+/** Looks again how many reads there are; when that changed, the list on screen (else the sidebar) shows the new. */
+async function refreshAiReads() {
+    const before = state.aiReads?.count;
+    state.aiReads = await api.aiReadSummary().catch(() => state.aiReads);
+    if (state.aiReads?.count === before) return;
+    if (state.view === 'ai-reads') await runSearch();
     else renderSidebar();
 }
 
@@ -11559,6 +11804,10 @@ function finderEntries(s) {
             words: 'suggested changes ai tidy up organise organize sort clean up review approve',
             hint: `${s.suggestions} to review`, icon: 'idea' });
     }
+    add('Go to', 'Read by AI tools', { go: { view: 'ai-reads', ws: '' } }, {
+        words: 'what did ai tools read see saw seen used looked at searched opened accessed mcp claude copilot log '
+            + 'history privacy audit activity',
+        hint: s.aiReads ? plural(s.aiReads, 'read') : '', icon: 'aiShown' });
     add('Go to', 'Code', { go: { view: 'code', ws: '' } }, { words: 'code library snippets blocks',
         icon: 'code' });
     add('Go to', 'Highlights', { go: { view: 'highlights', ws: '' } }, {
@@ -11698,7 +11947,7 @@ function finderSnapshot() {
             || state.contains.length || state.language),
         chats: state.workspaces.reduce((n, w) => n + w.promptCount, 0),
         secrets: state.secrets?.count ?? 0, trash: state.trash?.count ?? 0, remindersDue: state.reminders?.due ?? 0,
-        suggestions: state.suggestions?.count ?? 0, workspaceId: state.workspaceId,
+        suggestions: state.suggestions?.count ?? 0, aiReads: state.aiReads?.count ?? 0, workspaceId: state.workspaceId,
         workspaces: state.workspaces, savedSearches: state.savedSearches, templates: state.templates,
         sources: state.facets.sources ?? [], models: state.facets.models ?? [], tags: state.facets.tags ?? [],
         windowTitle: el.modal.open ? el.modalTitle.textContent : '',
@@ -12636,8 +12885,11 @@ if (typeof document !== 'undefined') {
     refreshAll();
     loadTemplates();
     if (linked) reopenPlace(linked);
-    // back from the AI tool (a terminal, an editor): the suggestions it made meanwhile show at once
-    window.addEventListener('focus', () => { if (state.suggestions) refreshSuggestions(); });
+    // back from the AI tool (a terminal, an editor): the suggestions it made meanwhile show at once, and what it read
+    window.addEventListener('focus', () => {
+        if (state.suggestions) refreshSuggestions();
+        if (state.aiReads) refreshAiReads();
+    });
 }
 
 // Pure helpers for scripts/test-markdown.js (the browser ignores these exports).
@@ -12665,6 +12917,8 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     closesSidebar, sidebarButton, sidebarHiddenFor, SIDEBAR_KEY, SIDEBAR_NARROW,
     agoText, suggestApplyLabel, suggestionCardHtml, suggestionMeta, suggestionsEmptyHtml, suggestionsStats,
     suggestionTitleHtml,
+    AI_READ_SHOWN, aiReadDays, aiReaderName, aiReadGiven, aiReadHtml, aiReadsClearText, aiReadsEmptyHtml, aiReadsStats,
+    aiReadWhat,
     deleteAllPlan, inChunks, mergeResults, selectAllLine, selectionKey,
     barShare, daysSoFar, hourText, recapChange, recapPeak, recapSearch, recapSummary, recapYear,
     fitText, recapPicture, recapPictureAlt, recapPictureName, recapPictureText, yearCells,

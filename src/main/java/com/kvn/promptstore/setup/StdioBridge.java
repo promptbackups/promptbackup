@@ -30,11 +30,16 @@ import tools.jackson.databind.json.JsonMapper;
  * it is, and each answer goes to stdout on one line (a JSON body, or each event of a server-sent-event stream).
  * Messages are handled one after the other, in order. When the app isn't running, a request gets a JSON-RPC error that
  * says so; a notification is dropped. Nothing but MCP messages is written to stdout; nothing leaves this computer
- * (the app only listens on localhost). Ends when stdin closes.
+ * (the app only listens on localhost). Ends when stdin closes. The app hears which AI tool it carries for: the name
+ * and version that tool gives when it starts (its {@code initialize}), so its list of what AI tools read can name it.
  */
 public final class StdioBridge {
 
     static final String COMMAND = "mcp-stdio";
+    /** How the bridge calls itself to the app, after the AI tool's own name when it gave one. */
+    static final String NAME = "PromptBackup stdio bridge";
+    /** The most characters of the AI tool's name and version passed on. */
+    private static final int MAX_NAME = 100;
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final Duration CONNECT = Duration.ofSeconds(5);
     private static final Duration ANSWER = Duration.ofMinutes(5); // an export or a big search can take a while
@@ -45,6 +50,7 @@ public final class StdioBridge {
     private final OutputStream out;
     private final PrintStream err;
     private String sessionId;
+    private String userAgent = NAME;
 
     private StdioBridge(String server, OutputStream out, PrintStream err) {
         this.server = server.replaceAll("/+$", "");
@@ -82,10 +88,33 @@ public final class StdioBridge {
         return 0;
     }
 
+    /**
+     * How the bridge calls itself to the app once an AI tool started with {@code params}: its name and version, as it
+     * gave them but with only printable ASCII kept (nothing it says can add a header or break the request), then the
+     * bridge's own name; without a name, the bridge's name alone.
+     */
+    static String userAgent(Object params) {
+        if (!(params instanceof Map<?, ?> p && p.get("clientInfo") instanceof Map<?, ?> info
+                && info.get("name") instanceof String given) || printable(given).isEmpty()) {
+            return NAME;
+        }
+        Object version = info.get("version");
+        String who = printable(given) + (version == null ? "" : "/" + printable(String.valueOf(version)));
+        return (who.length() > MAX_NAME ? who.substring(0, MAX_NAME) : who).strip() + " (" + NAME + ")";
+    }
+
+    private static String printable(String text) {
+        return text.replaceAll("[^\\x20-\\x7E]", "").strip();
+    }
+
     private void relay(String message) {
         Object id;
         try {
-            id = Json.parse(message) instanceof Map<?, ?> m ? m.get("id") : null;
+            Object parsed = Json.parse(message);
+            id = parsed instanceof Map<?, ?> m ? m.get("id") : null;
+            if (parsed instanceof Map<?, ?> m && "initialize".equals(m.get("method"))) {
+                userAgent = userAgent(m.get("params"));
+            }
         } catch (IllegalArgumentException | Json.Unwritable e) {
             write(error(null, -32700, "Parse error: each line must be one JSON-RPC message"));
             return;
@@ -93,6 +122,7 @@ public final class StdioBridge {
         HttpRequest.Builder request = HttpRequest.newBuilder(endpoint).timeout(ANSWER)
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json, text/event-stream")
+                .header("User-Agent", userAgent)
                 .POST(HttpRequest.BodyPublishers.ofString(message, StandardCharsets.UTF_8));
         if (sessionId != null) {
             request.header("Mcp-Session-Id", sessionId);

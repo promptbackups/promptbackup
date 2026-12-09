@@ -37,6 +37,7 @@ class SseMcpServerConfig {
                 .jsonMapper(new JacksonMcpJsonMapper(jsonMapper))
                 .sseEndpoint(SSE_ENDPOINT)
                 .messageEndpoint(MESSAGE_ENDPOINT)
+                .contextExtractor(McpRequestHeaders.EXTRACTOR) // how the AI tool calls itself, as on /mcp
                 .build();
     }
 
