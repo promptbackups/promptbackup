@@ -123,6 +123,15 @@ public class HighlightService {
         return repository.find(id).orElseThrow(() -> notFound(id));
     }
 
+    /**
+     * Says these marks no longer hold, those that still did: a plain highlight, one that no longer held and one that
+     * isn't there are passed over. The ids it changed, the smallest first (to say they hold again, for an undo).
+     */
+    @Transactional
+    public List<Long> noLongerHold(Collection<Long> ids) {
+        return ids.isEmpty() ? List.of() : repository.outdate(ids);
+    }
+
     @Transactional
     public void remove(long id) {
         if (repository.delete(id) == 0) {

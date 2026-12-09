@@ -39,10 +39,13 @@ class SuggestionController {
         return service.suggest(request);
     }
 
-    /** {@code except}: the chats its user unticked, which stay as they are. */
+    /**
+     * {@code except}: the chats (or the marks, of an outdated one) its user unticked, which stay as they are;
+     * {@code anchor}: for a mark, where its words are as the chat shows them, found by the page.
+     */
     @PostMapping("/{id}/apply")
     SuggestionService.Applied apply(@PathVariable long id, @RequestBody(required = false) ApplyRequest request) {
-        return service.apply(id, request == null ? null : request.except());
+        return service.apply(id, request == null ? null : request.except(), request == null ? null : request.anchor());
     }
 
     @DeleteMapping("/{id}")
@@ -56,7 +59,7 @@ class SuggestionController {
         return Map.of("dismissed", service.dismiss(request == null ? null : request.ids()));
     }
 
-    record ApplyRequest(List<Long> except) {
+    record ApplyRequest(List<Long> except, SuggestionService.Anchor anchor) {
     }
 
     record DismissRequest(List<Long> ids) {

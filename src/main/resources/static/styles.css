@@ -1605,7 +1605,29 @@ mark.find-hit { box-shadow: inset 0 -2px 0 var(--teal-600); }
 .suggest-label { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; cursor: pointer; }
 .suggest-label input { flex: none; margin: 0; accent-color: var(--teal-500); }
 .suggest-q { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.suggest-label input:not(:checked) + .suggest-q { color: var(--muted); text-decoration: line-through; }
+.suggest-label input:not(:checked) ~ .suggest-q { color: var(--muted); text-decoration: line-through; }
+/* a mark an AI tool suggests: its words as the chat shows them, in the colour of its kind */
+.suggest-quote { display: block; max-height: 14em; overflow: auto; margin: 6px 0 0; white-space: normal; cursor: auto; }
+.suggest-card.kind-decision .suggest-quote {
+    border-left-color: var(--hl-decision-edge); background: var(--hl-decision-soft);
+}
+.suggest-card.kind-question .suggest-quote {
+    border-left-color: var(--hl-question-edge); background: var(--hl-question-soft);
+}
+.suggest-card.kind-dead_end .suggest-quote {
+    border-left-color: var(--hl-dead-end-edge); background: var(--hl-dead-end-soft);
+}
+.suggest-mark-note { margin-top: 6px; }
+/* a mark said to no longer hold: its words get the line (up to two), where it is goes under them, beside Open */
+.suggest-chat.suggest-mark { flex-wrap: wrap; }
+.suggest-mark .suggest-label { flex: 1 1 100%; align-items: flex-start; }
+.suggest-mark .suggest-label input { margin-top: 3px; }
+.suggest-mark .hl-kind-tag, .suggest-mark .hl-ended-tag { flex: none; }
+.suggest-mark .suggest-q {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal;
+    overflow-wrap: anywhere;
+}
+.suggest-mark .suggest-where { flex: 1 1 0; min-width: 0; white-space: normal; padding-left: 24px; }
 .suggest-where { flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .suggest-chat .link-btn, .suggest-conv .link-btn { flex: none; padding: 2px 6px; }
 .suggest-more { margin-top: 2px; padding-left: 0; }

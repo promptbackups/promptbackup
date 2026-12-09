@@ -65,7 +65,7 @@ class HighlightRepository {
     Map<Long, List<ChatMark>> marksOf(Collection<Long> promptIds, int most, int cut) {
         Map<Long, List<ChatMark>> byChat = new LinkedHashMap<>();
         jdbc.sql("""
-                select prompt_id, kind, field, left(quote, :cut) as quote,
+                select id, prompt_id, kind, field, left(quote, :cut) as quote,
                        greatest(char_length(quote) - :cut, 0) as cut, note, created_at, outdated_at, of_chat
                 from (select h.id, h.prompt_id, h.kind, h.field, h.quote, h.position, h.note, h.created_at,
                              h.outdated_at,
@@ -78,9 +78,9 @@ class HighlightRepository {
                 order by prompt_id, field = 'response', position, id""")
                 .param("cut", cut).param("most", most).param("ids", promptIds.toArray(Long[]::new))
                 .query((ResultSet rs) -> {
-                    ChatMark mark = new ChatMark(rs.getLong("prompt_id"), rs.getString("kind"), rs.getString("field"),
-                            rs.getString("quote"), rs.getInt("cut"), rs.getString("note"), instant(rs, "created_at"),
-                            instantOrNull(rs, "outdated_at"), rs.getInt("of_chat"));
+                    ChatMark mark = new ChatMark(rs.getLong("id"), rs.getLong("prompt_id"), rs.getString("kind"),
+                            rs.getString("field"), rs.getString("quote"), rs.getInt("cut"), rs.getString("note"),
+                            instant(rs, "created_at"), instantOrNull(rs, "outdated_at"), rs.getInt("of_chat"));
                     byChat.computeIfAbsent(mark.promptId(), id -> new ArrayList<>()).add(mark);
                 });
         return byChat;
@@ -139,6 +139,17 @@ class HighlightRepository {
                 update highlight
                 set outdated_at = case when ? then coalesce(outdated_at, now()) end, updated_at = now()
                 where id = ? and (not ? or kind is not null)""").params(outdated, id, outdated).update();
+    }
+
+    /**
+     * Says these marks no longer hold, of those that still did (a plain one, one that no longer held and one that isn't
+     * there are passed over); the ids it changed, the smallest first.
+     */
+    List<Long> outdate(Collection<Long> ids) {
+        return jdbc.sql("""
+                update highlight set outdated_at = now(), updated_at = now()
+                where id = any(?::bigint[]) and kind is not null and outdated_at is null
+                returning id""").param(ids.toArray(Long[]::new)).query(Long.class).list().stream().sorted().toList();
     }
 
     /** New text for a highlight whose passage changed in its chat; its note and times stay. */

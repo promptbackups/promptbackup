@@ -700,7 +700,7 @@ const api = {
     reminderSummary: today => request('GET', `/api/prompts/reminders/summary?${query({ today })}`),
     suggestions: params => request('GET', `/api/suggestions?${query(params)}`),
     suggestionSummary: () => request('GET', '/api/suggestions/summary'),
-    applySuggestion: (id, except) => request('POST', `/api/suggestions/${id}/apply`, { except }),
+    applySuggestion: (id, except, anchor) => request('POST', `/api/suggestions/${id}/apply`, { except, anchor }),
     dismissSuggestion: id => request('DELETE', `/api/suggestions/${id}`),
     dismissSuggestions: ids => request('POST', '/api/suggestions/dismiss', { ids }),
     aiReads: params => request('GET', `/api/ai-reads?${query(params)}`),
@@ -5804,18 +5804,94 @@ function oneLine(text) {
     return String(text ?? '').replace(/\s+/g, ' ').trim();
 }
 
+/** A kind of mark as a suggestion to mark a passage names it: "Mark as a decision". */
+const MARK_AS = { decision: 'a decision', question: 'an open question', dead_end: 'a dead end' };
+
+/** The words of a text and where each is: letters with their marks, and digits; in lower case, to compare. */
+function wordsOf(text) {
+    return [...String(text ?? '').matchAll(/[\p{L}\p{M}\p{N}]+/gu)]
+        .map(m => ({ word: m[0].toLowerCase(), start: m.index, end: m.index + m[0].length }));
+}
+
+/**
+ * Where the words an AI tool quoted are in text (a chat as the page shows it): one after another, whatever lies
+ * between them there (markdown, white space, punctuation), in any case. { start, end } from the first word to the last,
+ * with the punctuation the quote has around them where the text has it too; null when they aren't there.
+ */
+function findWords(text, quote) {
+    const want = wordsOf(quote);
+    if (!want.length) return null;
+    const have = wordsOf(text);
+    for (let i = 0; i + want.length <= have.length; i++) {
+        if (!want.every((w, j) => have[i + j].word === w.word)) continue;
+        let start = have[i].start;
+        let end = have[i + want.length - 1].end;
+        const head = quote.slice(0, want[0].start).replace(/[*_`~#>]/g, '').trimStart();
+        const tail = quote.slice(want.at(-1).end).replace(/[*_`~]/g, '').trimEnd();
+        start -= sharedEnd(text.slice(Math.max(0, start - head.length), start), head);
+        end += sharedStart(text.slice(end, end + tail.length), tail);
+        return { start, end };
+    }
+    return null;
+}
+
+/** Where to mark the words an AI tool suggested in a chat as the page shows it, as a highlight keeps it; or null. */
+function suggestedAnchor(text, quote) {
+    const found = findWords(text, quote);
+    return found && highlightAnchor(text, found.start, found.end);
+}
+
+/** A question or answer's text as the page shows it (what highlights count in), without putting it on the page. */
+function shownTextOf(text) {
+    const box = document.createElement('div');
+    box.innerHTML = markdown(text ?? '');
+    return shownText(box);
+}
+
+/**
+ * "Mark 1 decision and 1 open question as no longer holding", "Mark 1 open question as answered": the marks that still
+ * hold; when none does any more, those listed; when none is left, how many there were.
+ */
+function outdatedTitle(s) {
+    const listed = s.marks ?? [];
+    const holding = listed.filter(m => !m.outdatedAt);
+    const named = holding.length ? holding : listed;
+    const counts = HIGHLIGHT_KINDS.map(k => [k, named.filter(m => m.kind === k).length]).filter(([, n]) => n);
+    const what = counts.length
+        ? wordList(counts.map(([k, n]) => plural(n, KIND_WORDS[k].one, KIND_WORDS[k].many)), 'and')
+        : plural(s.missing ?? 0, 'mark');
+    return `Mark ${what} as ${counts.length === 1 && counts[0][0] === 'question' ? 'answered' : 'no longer holding'}`;
+}
+
 /** What a suggestion asks, as its heading: "Move 14 chats to k8s", "Delete 6 chats", "Name a conversation “…”". */
 function suggestionTitleHtml(s) {
+    if (s.action === 'mark') return `Mark as ${MARK_AS[s.kind] ?? 'a highlight'}`;
+    if (s.action === 'outdated') return outdatedTitle(s);
     if (s.action === 'rename') return `Name a conversation <b>“${escapeHtml(s.title)}”</b>`;
     if (s.action === 'delete') return `Delete ${plural(s.count, 'chat')}`;
     return `Move ${plural(s.count, 'chat')} to <b>${escapeHtml(s.workspace)}</b>${s.workspaceId == null
         ? ' <span class="suggest-tag">new workspace</span>' : ''}`;
 }
 
-/** The button that applies a suggestion, with how many chats are ticked. */
-function suggestApplyLabel(action, ticked) {
+/**
+ * The button that applies a suggestion, with how many chats (or marks) are ticked; {@code kind}: a mark's, or
+ * 'question' for marks that are all open questions (answered, not "no longer holding").
+ */
+function suggestApplyLabel(action, ticked, kind = '') {
     if (action === 'rename') return 'Rename';
+    if (action === 'mark') return `Mark as ${KIND_WORDS[kind]?.one ?? 'highlight'}`;
+    if (action === 'outdated') {
+        return `Mark ${ticked.toLocaleString('en-US')} as ${kind === 'question' ? 'answered' : 'no longer holding'}`;
+    }
     return `${action === 'delete' ? 'Delete' : 'Move'} ${plural(ticked, 'chat')}`;
+}
+
+/** The kind the Apply button names: a mark's own; for marks that no longer hold, 'question' when all ticked are. */
+function suggestKind(s, unticked = null) {
+    if (s.action === 'mark') return s.kind ?? '';
+    if (s.action !== 'outdated') return '';
+    const ticked = (s.marks ?? []).filter(m => !m.outdatedAt && !unticked?.has(m.id));
+    return ticked.length && ticked.every(m => m.kind === 'question') ? 'question' : '';
 }
 
 /** "3 suggestions to review"; with words looked for: "1 suggestion for “kafka”". */
@@ -5845,11 +5921,58 @@ function suggestionChatHtml(c, { checked, hidden, timeZone }) {
         >Open</button></li>`;
 }
 
+/** A suggested mark: its words as the chat will show them, its note, and the chat they are in. */
+function markSuggestionHtml(s, timeZone) {
+    const chat = s.chats[0];
+    const where = [chat.workspace, chat.source ? toolName(chat.source) : '', noteDay(chat.createdAt, timeZone)]
+        .filter(Boolean).join(' · ');
+    const note = s.note ? `<p class="hl-note suggest-mark-note"><span class="hl-note-label">Note</span> ${
+        escapeHtml(s.note)}</p>` : '';
+    return `<div class="md hl-quote suggest-quote">${markdown(s.quote ?? '')}</div>${note}
+        <p class="suggest-conv">${s.field === 'prompt' ? 'In the question' : 'In the answer to'} “${
+        escapeHtml(oneLine(chat.prompt) || 'Untitled question')}” · ${escapeHtml(where)} <button type="button"
+        class="link-btn" data-act="sg-open" data-id="${chat.id}" aria-label="Open chat #${chat.id}">Open</button></p>`;
+}
+
+/**
+ * The marks a suggestion says no longer hold: each that still holds with a box to untick it, what it is, its words and
+ * the chat it is in; one that no longer holds already is listed as such, without a box.
+ */
+function outdatedMarksHtml(s, unticked, timeZone) {
+    const items = (s.marks ?? []).map((m, i) => {
+        const box = m.outdatedAt ? '' : `<input type="checkbox" class="suggest-pick" value="${m.id}"${
+            unticked?.has(m.id) ? '' : ' checked'}> `;
+        const ended = m.outdatedAt ? ` <span class="hl-ended-tag">${m.kind === 'question' ? 'Answered already'
+            : 'No longer holds already'}</span>` : '';
+        const where = [`in “${oneLine(m.prompt) || 'Untitled question'}”`, m.workspace,
+            `marked ${noteDay(m.markedAt, timeZone)}`].join(' · ');
+        const label = m.outdatedAt ? 'span' : 'label';
+        return `<li class="suggest-chat suggest-mark kind-${m.kind}"${i >= SUGGEST_SHOWN ? ' hidden' : ''}><${label}
+            class="suggest-label">${box}<span class="hl-kind-tag">${kindName(m.kind)}</span> <span class="suggest-q">${
+            escapeHtml(oneLine(m.quote))}</span>${ended}</${label}>
+            <span class="suggest-where">${escapeHtml(where)}</span>
+            <button type="button" class="link-btn" data-act="sg-open" data-id="${m.promptId}"
+            aria-label="Open chat #${m.promptId}">Open</button></li>`;
+    }).join('');
+    const more = (s.marks ?? []).length > SUGGEST_SHOWN ? `<button type="button" class="link-btn suggest-more"
+        data-act="sg-more" aria-expanded="false">Show all ${plural(s.marks.length, 'mark')}</button>` : '';
+    return `<fieldset class="suggest-chats"><legend class="sr-only">Marks that no longer hold</legend><ul
+        class="suggest-list">${items}</ul>${more}</fieldset>`;
+}
+
+/** What is left of a suggestion whose chats (or marks) are all gone: nothing to do, only Dismiss. */
+function suggestGoneText(action) {
+    if (action === 'mark') return 'Its chat was deleted since: there is nothing left to do.';
+    if (action === 'outdated') return 'Its marks were removed since, or no longer hold: there is nothing left to do.';
+    return 'Its chats were deleted since: there is nothing left to do.';
+}
+
 /**
  * A suggestion as a card: what it asks, why (the AI tool's words, shown as text), who suggested it and when, its
  * chats with a box each (a delete leaves starred chats out unless ticked), and Apply / Dismiss. A rename shows the
- * conversation's name now instead; a suggestion whose chats are all gone only offers Dismiss. {@code unticked}: the
- * chats its user left out so far, when the card is drawn again.
+ * conversation's name now instead, a mark its words and note, an outdated one its marks with a box each; a
+ * suggestion whose chats are all gone only offers Dismiss. {@code unticked}: the chats (or marks) its user left out so
+ * far, when the card is drawn again.
  */
 function suggestionCardHtml(s, now = new Date(), timeZone = undefined, unticked = null) {
     const titleId = `sg-${s.id}`;
@@ -5857,7 +5980,12 @@ function suggestionCardHtml(s, now = new Date(), timeZone = undefined, unticked 
     let body;
     let ticked = s.count;
     if (s.count === 0) {
-        body = '<p class="suggest-gone">Its chats were deleted since: there is nothing left to do.</p>';
+        body = `<p class="suggest-gone">${suggestGoneText(s.action)}</p>`;
+    } else if (s.action === 'mark') {
+        body = markSuggestionHtml(s, timeZone);
+    } else if (s.action === 'outdated') {
+        ticked = s.count - (s.marks ?? []).filter(m => !m.outdatedAt && unticked?.has(m.id)).length;
+        body = outdatedMarksHtml(s, unticked, timeZone);
     } else if (s.action === 'rename') {
         const chat = s.chats[0];
         const name = s.previousTitle ? `Now “${escapeHtml(s.previousTitle)}”`
@@ -5882,8 +6010,9 @@ function suggestionCardHtml(s, now = new Date(), timeZone = undefined, unticked 
             : 'Chats to move'}</legend><ul class="suggest-list">${items}</ul>${more}${rest}</fieldset>${note}`;
     }
     const apply = s.count === 0 ? '' : `<button type="button" class="btn btn-primary btn-sm" data-act="sg-apply">${
-        escapeHtml(suggestApplyLabel(s.action, ticked))}</button>`;
-    return `<article class="suggest-card" data-id="${s.id}" aria-labelledby="${titleId}">
+        escapeHtml(suggestApplyLabel(s.action, ticked, suggestKind(s, unticked)))}</button>`;
+    const kind = s.action === 'mark' && HIGHLIGHT_KINDS.includes(s.kind) ? ` kind-${s.kind}` : '';
+    return `<article class="suggest-card${kind}" data-id="${s.id}" aria-labelledby="${titleId}">
         <h3 class="suggest-title" id="${titleId}">${ICONS.idea}<span>${suggestionTitleHtml(s)}</span></h3>
         ${why}<p class="suggest-meta">${escapeHtml(suggestionMeta(s, now))}</p>
         ${body}
@@ -5894,15 +6023,18 @@ function suggestionCardHtml(s, now = new Date(), timeZone = undefined, unticked 
 function suggestionsEmptyHtml(q) {
     if (q) {
         return `<div class="empty-state"><h3>No suggestions match “${escapeHtml(q)}”</h3>
-            <p>Every word must be in the suggestion's reason, its workspace or its name, in any case.</p></div>`;
+            <p>Every word must be in the suggestion's reason, its workspace, its name, or the words it marks and their
+            note, in any case.</p></div>`;
     }
     return `<div class="empty-state"><h3>No suggestions</h3>
         <p>Your AI tool can help you tidy up your chats: sort them into workspaces, name conversations and find the
-        ones you no longer need. Ask it in Claude Code or GitHub Copilot, for example:</p>
+        ones you no longer need. It can also suggest marking what you settle in a chat as a decision, an open question
+        or a dead end, and say when one no longer holds. Ask it in Claude Code or GitHub Copilot, for example:</p>
         <blockquote class="suggest-example">${escapeHtml(SUGGEST_EXAMPLE)}</blockquote>
         <p><button type="button" class="btn btn-outline btn-sm" data-copy="${escapeHtml(SUGGEST_EXAMPLE)}">Copy the
         example</button></p>
-        <p>Each change it suggests waits here. Nothing changes until you apply it, and you can leave out any chat.</p>
+        <p>Each change it suggests waits here. Nothing changes until you apply it, and you can leave out any chat or
+        mark.</p>
         </div>`;
 }
 
@@ -5919,7 +6051,7 @@ function renderSuggestions() {
     const intro = document.createElement('div');
     intro.className = 'trash-intro suggest-intro';
     intro.innerHTML = '<p>Your AI tool suggested these changes. Nothing changes until you apply one, and you can '
-        + 'untick the chats to leave out.</p>';
+        + 'untick what to leave out.</p>';
     if (items.length > 1) {
         intro.append(button('Dismiss all', 'btn btn-outline btn-sm', dismissAllSuggestions,
             { title: 'Dismiss every suggestion listed: your chats stay as they are' }));
@@ -5950,7 +6082,8 @@ function onSuggestionCardClick(event) {
         const open = act.getAttribute('aria-expanded') !== 'true';
         card.querySelectorAll('.suggest-chat').forEach((li, i) => { li.hidden = !open && i >= SUGGEST_SHOWN; });
         act.setAttribute('aria-expanded', String(open));
-        act.textContent = open ? 'Show fewer' : `Show all ${plural(item.chats.length, 'chat')}`;
+        act.textContent = open ? 'Show fewer' : `Show all ${item.action === 'outdated'
+            ? plural(item.marks.length, 'mark') : plural(item.chats.length, 'chat')}`;
         return;
     }
     if (act.dataset.act === 'sg-apply') return applySuggestion(card, item);
@@ -5964,7 +6097,7 @@ function updateSuggestApply(card, item) {
     const unticked = [...card.querySelectorAll('.suggest-pick:not(:checked)')].map(box => Number(box.value));
     suggestUnticked.set(item.id, new Set(unticked));
     const ticked = item.count - unticked.length;
-    apply.textContent = suggestApplyLabel(item.action, ticked);
+    apply.textContent = suggestApplyLabel(item.action, ticked, suggestKind(item, new Set(unticked)));
     apply.disabled = ticked === 0;
 }
 
@@ -5980,6 +6113,7 @@ function focusSuggestion(index) {
  * Recently deleted) or a rename, each with Undo.
  */
 async function applySuggestion(card, item) {
+    if (item.action === 'mark') return applyMarkSuggestion(card, item);
     const index = [...el.results.querySelectorAll('.suggest-card')].indexOf(card);
     const except = [...card.querySelectorAll('.suggest-pick:not(:checked)')].map(box => Number(box.value));
     let done;
@@ -5995,11 +6129,63 @@ async function applySuggestion(card, item) {
     } else if (done.action === 'delete') {
         if (done.deleted.length) undoToast(deletedMessage(done.deleted.length), () => restoreChats(done.deleted));
         else toast('Those chats were deleted already');
+    } else if (done.action === 'outdated') {
+        const one = done.marks.length === 1 ? item.marks.find(m => m.id === done.marks[0]) : null;
+        if (done.marks.length) {
+            undoToast(one ? outdatedText(one.kind, true) : `Marked ${done.marks.length} as no longer holding`,
+                () => holdAgain(done.marks));
+        } else {
+            toast('They no longer held already');
+        }
     } else {
         undoToast(renamedMessage(done.title), () => renameBack(done.chatId, done.previousTitle));
     }
     await refreshAll();
     focusSuggestion(index);
+}
+
+/**
+ * Applies a suggested mark: finds its words in the chat as the page shows it (markdown drawn, as highlights count
+ * them) and marks them there, with Undo. When they aren't in the chat any more, it says so and the suggestion waits.
+ */
+async function applyMarkSuggestion(card, item) {
+    const index = [...el.results.querySelectorAll('.suggest-card')].indexOf(card);
+    let done;
+    try {
+        const entry = await api.getPrompt(item.chats[0].id);
+        const anchor = suggestedAnchor(shownTextOf(entry[item.field]), item.quote);
+        if (!anchor) {
+            return toast('Those words are not in the chat as it shows them any more: open it to mark them yourself',
+                'error');
+        }
+        done = await api.applySuggestion(item.id, [], anchor);
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    suggestUnticked.delete(item.id);
+    undoToast(KIND_WORDS[item.kind]?.marked ?? 'Marked', async () => {
+        try {
+            if (done.added) await api.removeHighlight(done.highlightId);
+            else await api.changeHighlightKind(done.highlightId, done.previousKind ?? '');
+            toast('Mark taken back');
+        } catch (e) {
+            toast(e.message, 'error');
+        }
+        await refreshAll();
+    });
+    await refreshAll();
+    focusSuggestion(index);
+}
+
+/** Undo of marks said to no longer hold: they hold again. */
+async function holdAgain(ids) {
+    try {
+        for (const id of ids) await api.markHighlightOutdated(id, false);
+        toast(ids.length === 1 ? 'It holds again' : 'They hold again');
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+    await refreshAll();
 }
 
 /** Undo of a rename: the conversation gets its name back (or none, as before). */
@@ -13047,7 +13233,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     trashStats, ICONS,
     closesSidebar, sidebarButton, sidebarHiddenFor, SIDEBAR_KEY, SIDEBAR_NARROW,
     agoText, suggestApplyLabel, suggestionCardHtml, suggestionMeta, suggestionsEmptyHtml, suggestionsStats,
-    suggestionTitleHtml,
+    suggestionTitleHtml, findWords, suggestedAnchor, wordsOf,
     AI_READ_SHOWN, aiReadDays, aiReaderName, aiReadGiven, aiReadHtml, aiReadMarks, aiReadsClearText, aiReadsEmptyHtml,
     aiReadsStats, aiReadWhat,
     deleteAllPlan, inChunks, mergeResults, selectAllLine, selectionKey,

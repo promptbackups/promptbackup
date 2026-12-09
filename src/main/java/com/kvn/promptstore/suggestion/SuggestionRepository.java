@@ -14,14 +14,19 @@ import java.util.Optional;
 import java.util.Set;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import com.kvn.promptstore.workspace.AiHidden;
 
-/** The suggestions waiting for their user, and what they need to know about the chats they name. */
+/** The suggestions waiting for their user, and what they need to know about the chats and marks they name. */
 @Repository
 class SuggestionRepository {
 
-    /** A suggestion as stored: its chats by id, the smallest first. */
+    /**
+     * A suggestion as stored: its chats by id, the smallest first; a mark's kind, field, words and note; an outdated
+     * one's marks by id, the smallest first (none for the other actions).
+     */
     record Row(long id, String action, List<Long> chatIds, String workspace, String title, String reason,
-            String source, OffsetDateTime createdAt) {
+            String source, OffsetDateTime createdAt, String kind, String field, String quote, String note,
+            List<Long> markIds) {
     }
 
     /** A chat's conversation: none when it was saved without one; its name now (newest given) and its size. */
@@ -32,8 +37,16 @@ class SuggestionRepository {
     record Chats(Map<Long, List<Suggestion.Chat>> shown, Map<Long, Integer> present) {
     }
 
-    private static final String ROW = "select id, action, chat_ids, workspace, title, reason, source, created_at"
-            + " from suggestion";
+    /** A mark as an outdated suggestion needs to know it: its chat, its kind (null: plain) and whether it holds. */
+    record MarkState(long id, long promptId, String kind, boolean holds) {
+    }
+
+    /** A chat's question and answer, as stored. */
+    record Texts(String prompt, String response) {
+    }
+
+    private static final String ROW = "select id, action, chat_ids, workspace, title, reason, source, created_at, kind,"
+            + " field, quote, note, mark_ids from suggestion";
 
     private final JdbcClient jdbc;
 
@@ -48,7 +61,7 @@ class SuggestionRepository {
     List<Long> missing(List<Long> ids, boolean aiTools) {
         Set<Long> there = new HashSet<>(aiTools
                 ? jdbc.sql("select p.id from prompt_entry p where p.id = any(?::bigint[]) and "
-                        + com.kvn.promptstore.workspace.AiHidden.readable("p"))
+                        + AiHidden.readable("p"))
                         .param(ids.toArray(Long[]::new)).query(Long.class).list()
                 : existing(ids));
         return ids.stream().filter(id -> !there.contains(id)).toList();
@@ -82,14 +95,44 @@ class SuggestionRepository {
                 .optional();
     }
 
-    /** A suggestion just like it that is waiting already: the same action, chats, workspace (in any case) and name. */
-    Optional<Long> same(String action, List<Long> chatIds, String workspace, String title) {
+    Texts texts(long chat) {
+        return jdbc.sql("select prompt, response from prompt_entry where id = ?").param(chat)
+                .query((rs, n) -> new Texts(rs.getString(1), rs.getString(2))).single();
+    }
+
+    /**
+     * The marks among these ids, by id: those removed, or never there, are not; {@code aiTools}: nor those in a
+     * workspace hidden from AI tools.
+     */
+    Map<Long, MarkState> markStates(List<Long> ids, boolean aiTools) {
+        Map<Long, MarkState> found = new LinkedHashMap<>();
+        jdbc.sql("select h.id, h.prompt_id, h.kind, h.outdated_at is null as holds from highlight h"
+                + " join prompt_entry p on p.id = h.prompt_id where h.id = any(?::bigint[])"
+                + (aiTools ? " and " + AiHidden.readable("p") : "") + " order by h.id")
+                .param(ids.toArray(Long[]::new))
+                .query((ResultSet rs) -> {
+                    found.put(rs.getLong(1), new MarkState(rs.getLong(1), rs.getLong(2), rs.getString(3),
+                            rs.getBoolean(4)));
+                });
+        return found;
+    }
+
+    /**
+     * A suggestion just like it that is waiting already: the same action, chats, workspace (in any case) and name; for
+     * a mark the same kind and words, for an outdated one the same marks.
+     */
+    Optional<Long> same(String action, List<Long> chatIds, String workspace, String title, String kind, String quote,
+            List<Long> markIds) {
         return jdbc.sql("""
                 select id from suggestion
                 where action = ? and chat_ids = ?::bigint[]
                   and lower(coalesce(workspace, '')) = lower(coalesce(?, '')) and coalesce(title, '') = coalesce(?, '')
+                  and coalesce(kind, '') = coalesce(?, '') and coalesce(quote, '') = coalesce(?, '')
+                  and coalesce(mark_ids, '{}') = ?::bigint[]
                 order by id limit 1""")
-                .params(action, chatIds.toArray(Long[]::new), workspace, title).query(Long.class).optional();
+                .params(action, chatIds.toArray(Long[]::new), workspace, title, kind, quote,
+                        markIds.toArray(Long[]::new))
+                .query(Long.class).optional();
     }
 
     long count() {
@@ -97,19 +140,30 @@ class SuggestionRepository {
     }
 
     long insert(String action, List<Long> chatIds, String workspace, String title, String reason, String source) {
+        return insert(action, chatIds, workspace, title, reason, source, null, null, null, null, null);
+    }
+
+    /** {@code markIds}: null but for an outdated suggestion. */
+    long insert(String action, List<Long> chatIds, String workspace, String title, String reason, String source,
+            String kind, String field, String quote, String note, List<Long> markIds) {
         return jdbc.sql("""
-                insert into suggestion (action, chat_ids, workspace, title, reason, source)
-                values (?, ?::bigint[], ?, ?, ?, ?) returning id""")
-                .params(action, chatIds.toArray(Long[]::new), workspace, title, reason, source)
+                insert into suggestion (action, chat_ids, workspace, title, reason, source, kind, field, quote, note,
+                                        mark_ids)
+                values (?, ?::bigint[], ?, ?, ?, ?, ?, ?, ?, ?, ?::bigint[]) returning id""")
+                .params(action, chatIds.toArray(Long[]::new), workspace, title, reason, source, kind, field, quote,
+                        note, markIds == null ? null : markIds.toArray(Long[]::new))
                 .query(Long.class).single();
     }
 
-    /** The suggestions with every term in their reason, workspace or name (in any case), in the order they came. */
+    /**
+     * The suggestions with every term in their reason, workspace, name, or a mark's words or note (in any case), in
+     * the order they came.
+     */
     List<Row> list(List<String> terms) {
         StringBuilder sql = new StringBuilder(ROW);
         for (int i = 0; i < terms.size(); i++) {
             sql.append(i == 0 ? " where " : " and ")
-                    .append("strpos(lower(concat_ws(' ', reason, workspace, title)), lower(?)) > 0");
+                    .append("strpos(lower(concat_ws(' ', reason, workspace, title, quote, note)), lower(?)) > 0");
         }
         sql.append(" order by created_at, id");
         return jdbc.sql(sql.toString()).params(new ArrayList<Object>(terms)).query(SuggestionRepository::row).list();
@@ -152,11 +206,46 @@ class SuggestionRepository {
         return new Chats(chats, present);
     }
 
+    /**
+     * For each outdated suggestion, its marks still there that are a decision, an open question or a dead end: in their
+     * chats, the newest first, and in the order of their text; each passage cut to {@code cut} characters.
+     */
+    Map<Long, List<Suggestion.Mark>> marks(List<Long> suggestionIds, int preview, int cut) {
+        Map<Long, List<Suggestion.Mark>> marks = new LinkedHashMap<>();
+        jdbc.sql("""
+                select s.id as suggestion_id, m.*
+                from suggestion s
+                cross join lateral (
+                    select h.id, h.prompt_id, h.kind, h.field, left(h.quote, :cut) as quote,
+                           greatest(char_length(h.quote) - :cut, 0) as quote_cut, h.note, h.created_at, h.outdated_at,
+                           left(p.prompt, :preview) as prompt, w.name as workspace
+                    from highlight h
+                    join prompt_entry p on p.id = h.prompt_id
+                    join workspace w on w.id = p.workspace_id
+                    where h.id = any(s.mark_ids) and h.kind is not null
+                    order by p.created_at desc, p.id desc, h.field = 'response', h.position, h.id) m
+                where s.id = any(:ids::bigint[]) and s.action = 'outdated'""")
+                .param("preview", preview).param("cut", cut).param("ids", suggestionIds.toArray(Long[]::new))
+                .query((ResultSet rs) -> {
+                    marks.computeIfAbsent(rs.getLong("suggestion_id"), k -> new ArrayList<>()).add(new Suggestion.Mark(
+                            rs.getLong("id"), rs.getLong("prompt_id"), rs.getString("kind"), rs.getString("field"),
+                            rs.getString("quote"), rs.getInt("quote_cut"), rs.getString("note"),
+                            rs.getObject("created_at", OffsetDateTime.class),
+                            rs.getObject("outdated_at", OffsetDateTime.class), rs.getString("prompt"),
+                            rs.getString("workspace")));
+                });
+        return marks;
+    }
+
     private static Row row(ResultSet rs, int n) throws SQLException {
-        Array ids = rs.getArray("chat_ids");
-        List<Long> chatIds = Arrays.stream((Long[]) ids.getArray()).toList();
-        return new Row(rs.getLong("id"), rs.getString("action"), chatIds, rs.getString("workspace"),
-                rs.getString("title"), rs.getString("reason"), rs.getString("source"),
-                rs.getObject("created_at", OffsetDateTime.class));
+        return new Row(rs.getLong("id"), rs.getString("action"), ids(rs.getArray("chat_ids")),
+                rs.getString("workspace"), rs.getString("title"), rs.getString("reason"), rs.getString("source"),
+                rs.getObject("created_at", OffsetDateTime.class), rs.getString("kind"), rs.getString("field"),
+                rs.getString("quote"), rs.getString("note"), ids(rs.getArray("mark_ids")));
+    }
+
+    /** A bigint[] as a list; none for SQL null. */
+    private static List<Long> ids(Array array) throws SQLException {
+        return array == null ? List.of() : Arrays.stream((Long[]) array.getArray()).toList();
     }
 }

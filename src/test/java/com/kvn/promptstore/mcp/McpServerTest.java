@@ -99,7 +99,7 @@ class McpServerTest extends ApiTestSupport {
         assertThat(readLong(get("/api/suggestions/summary"), "$.count")).isEqualTo(3);
 
         assertThat(toolError("suggest_change", Map.of("action", "archive", "ids", List.of(first))))
-                .contains("move, rename or delete");
+                .contains("move, rename, delete, mark or outdated");
         assertThat(toolError("suggest_change", Map.of("action", "delete", "ids", List.of(999_999))))
                 .contains("#999999");
     }

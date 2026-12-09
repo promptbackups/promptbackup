@@ -54,10 +54,13 @@ privately ([SECURITY.md](SECURITY.md)).
   **Export** them in one go (a delete asks first and keeps the starred chats unless you untick that),
   **Suggestions** (ask your AI tool to tidy up your chats, e.g. "look through my chats in default and suggest where
   each belongs": with `suggest_change` it suggests moving chats to a workspace, new or not, naming a conversation, or
-  deleting chats, each with a reason; nothing changes until you decide: **Suggestions** in the sidebar lists them,
-  each with its chats to untick, **Apply** does it as if you had (a delete goes to Recently deleted; starred chats are
-  left out of a delete unless ticked) with Undo, **Dismiss** forgets it; the count updates when you come back to the
-  page),
+  deleting chats, each with a reason; and as you work it can suggest marking what you settled, left open or ruled out
+  in a chat as a decision, an open question or a dead end, with a note, or that a decision of yours no longer holds, an
+  open question was answered or a dead end is worth trying again; nothing changes until you decide: **Suggestions** in
+  the sidebar lists them, each with its chats (or marks) to untick, a mark with its words as the chat shows them,
+  **Apply** does it as if you had (a delete goes to Recently deleted; starred chats are left out of a delete unless
+  ticked; a mark lands on those words in the chat) with Undo, **Dismiss** forgets it; the count updates when you come
+  back to the page),
   **Reminders** (**Remind me** in an open chat, or `L`: tomorrow, in a week, in a month or a day you pick; from that
   day on the chat is due: **Reminders** in the sidebar says how many, and the list there shows the due ones first,
   then the ones coming up; each card shows its day, a click on it changes or removes it, and **Done** takes it off,
@@ -297,10 +300,12 @@ the marks the user said no longer hold come only with `outdated: true`, each wit
 from any AI tool, found by its name or first question and read word for word, oldest question first, in parts of about
 30,000 characters, with the chapters its user named; `from: -5` reads its last five questions, so an agent can pick up
 where it left off) and `suggest_change` (a change to the user's chats for them to approve: move chats to a
-workspace, name a conversation or delete chats, with why; it changes nothing until the user applies it under
+workspace, name a conversation, delete chats, mark a passage of a chat as a decision, an open question or a dead end
+(`mark`: its words as `quote`, found in the chat whatever markdown lies between them, with a `note`), or say marks no
+longer hold (`outdated`: the `id` each mark carries), with why; it changes nothing until the user applies it under
 Suggestions) — no tools that move or delete chats (that is the user's to do, in the app or its API). A chat that
 `search_prompts`, `get_prompt` or `get_conversation` gives carries `marks`: the passages its user marked in it, each
-a `decision`, `question`, `dead_end` or `highlight`, word for word (cut to 300 characters) with the user's note, in
+with its `id`, a `decision`, `question`, `dead_end` or `highlight`, word for word (cut to 300 characters) with the user's note, in
 the order of its text (a search result carries up to five, its decisions, open questions and dead ends before plain
 highlights; a chat read whole up to 50; `marksMore` says how many more), so an agent goes by them over the chat's own words;
 a mark that no longer holds (a decision replaced or reversed, a question answered) has `outdatedAt`, so the agent
@@ -388,9 +393,9 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | PUT / DELETE | `/api/highlights/{id}` | `{note}` changes the note (empty takes it away) / remove → 204 |
 | PUT | `/api/highlights/{id}/kind` | `{kind}` (`decision`, `question`, `dead_end`, or null or empty for a plain highlight) → the highlight; its note stays; another kind starts it afresh (it holds again). Backups and Recently deleted keep the kind; a version without a kind restores its highlights as plain ones |
 | PUT | `/api/highlights/{id}/outdated` | `{outdated}`: `true`, the decision, open question or dead end no longer holds (replaced or reversed, answered, worth trying again; `outdatedAt` keeps when it first stopped holding), `false`, it holds again → the highlight. The mark stays, as history; a plain highlight → 400; missing → 400. Backups and Recently deleted keep it; **Continue in new chat** leaves it out |
-| GET / POST | `/api/suggestions` | `q` (words that must all be in the reason, workspace or name, ignoring case) → `{items, total}`: the suggestions waiting, oldest first, each `{id, action, workspace, workspaceId (null: a new one), title, previousTitle, questions, reason, source, createdAt, count, missing, chats}` (the first 100 chats still there, newest first) / `{action (move, rename or delete), ids (≤1,000 chats; rename: one of the conversation), workspace (move), name (rename, ≤200), why (≤1,000), source}` → `{id, action, chats, workspace, newWorkspace, title, previousTitle, duplicate}`: kept for the user to decide, nothing else changes (the MCP tool `suggest_change` does the same); unknown chats, a move to where they all are, a chat without a conversation to name or more than 200 waiting → 400; the same suggestion again → the one waiting |
+| GET / POST | `/api/suggestions` | `q` (words that must all be in the reason, workspace or name, ignoring case) → `{items, total}`: the suggestions waiting, oldest first, each `{id, action, workspace, workspaceId (null: a new one), title, previousTitle, questions, reason, source, createdAt, count, missing, chats, kind, field, quote, note, marks}` (the first 100 chats still there, newest first; a mark: its kind, the field its words were found in, the words and the note; an outdated one: its marks still there, `count` of them still holding) / `{action (move, rename, delete, mark or outdated), ids (≤1,000 chats; rename: one of the conversation; mark: the chat with the words), workspace (move), name (rename, ≤200), kind, quote (≤2,000) and note (≤1,000) (mark: decision, question or dead_end; the quote's words one after another in the chat's answer or question, in any case, whatever markdown lies between them), marks (outdated: ≤100 decisions, open questions or dead ends, one at least still holding), why (≤1,000), source}` → `{id, action, chats, workspace, newWorkspace, title, previousTitle, duplicate, kind, field, quote, marks, kinds}`: kept for the user to decide, nothing else changes (the MCP tool `suggest_change` does the same); unknown chats, a move to where they all are, a chat without a conversation to name, words not in the chat or marked as that kind already, unknown or plain marks, or more than 200 waiting → 400; the same suggestion again → the one waiting |
 | GET | `/api/suggestions/summary` | → `{count}`: how many wait (the sidebar's count) |
-| POST | `/api/suggestions/{id}/apply` | `{except}` (the chats left out) → `{id, action, move, deleted, title, previousTitle, chatId}`: does it as the app would (a move's result with where each chat came from, the chats moved to Recently deleted, or the conversation's new and previous names), then forgets it; none ticked → 400; gone already → 404 |
+| POST | `/api/suggestions/{id}/apply` | `{except, anchor}` (the chats or marks left out; a mark: where its words are as the chat shows them, `{quote, prefix, suffix, position}`) → `{id, action, move, deleted, title, previousTitle, chatId, highlightId, added, previousKind, marks}`: does it as the app would (a move's result with where each chat came from, the chats moved to Recently deleted, the conversation's new and previous names, the mark made or the highlight on those words that became the kind, or the marks that no longer hold now), then forgets it; none ticked, or other words than suggested → 400; gone already → 404 |
 | DELETE / POST | `/api/suggestions/{id}` / `/api/suggestions/dismiss` | dismiss one → 204 (again is fine) / `{ids}` → `{dismissed}`; the chats stay as they are |
 | GET | `/api/ai-reads` | `q` (words that must all be in what the AI tool asked or its name, ignoring case), `page`, `size` (default 20, max 100) → `{items, total, page, size, keepDays}`: what AI tools read over MCP, newest first, each `{id, readAt, tool (the MCP tool), client (the AI tool's name, null when it didn't say), userAgent (how it called itself), asked (the tool's arguments, texts cut at 300 characters), found (matches, the conversation's questions, the workspaces), given (chats and notes it was given), gone (of those, deleted since), chats [{id, workspace, title, question, source}], notes [{id, workspace, notebook, title}]}`; kept 30 days, never in backups |
 | GET / DELETE | `/api/ai-reads/summary` / `/api/ai-reads` | → `{count, keepDays}` / clear the list → `{cleared}`; the chats and notes stay as they are |

@@ -5903,4 +5903,112 @@ test('No longer holds: Continue in a new chat carries only what holds; a note of
     assert.match(go, /openHandoff\(\[\], \{ marks: holding \}\);/);
 });
 
+// AI tools suggest marks: what was settled, left open or ruled out in a chat, and marks that no longer hold
+test('Suggested marks: the words an AI tool quotes are found in the chat as it shows them', () => {
+    const { wordsOf, findWords, suggestedAnchor } = render;
+    assert.deepEqual(wordsOf('Use **Kafka**, 3x!'), [{ word: 'use', start: 0, end: 3 },
+        { word: 'kafka', start: 6, end: 11 }, { word: '3x', start: 15, end: 17 }]);
+    assert.deepEqual(wordsOf('Café über'), [{ word: 'café', start: 0, end: 4 }, { word: 'über', start: 5, end: 9 }]);
+    const shown = 'We weighed RabbitMQ and Kafka. Use Kafka with one partition per merchant. Is a DLQ needed?';
+    // the markdown's stars are gone from the shown text; the full stop after the last word comes along
+    assert.deepEqual(findWords(shown, '**Use Kafka** with one partition per merchant.'), { start: 31, end: 73 });
+    assert.deepEqual(findWords(shown, 'IS A dlq NEEDED'), { start: 74, end: 89 }, 'in any case');
+    assert.deepEqual(findWords(shown, '“Is a DLQ needed?”'), { start: 74, end: 90 }, 'the question mark comes along');
+    assert.deepEqual(findWords('kafka kafka use kafka', 'use kafka'), { start: 12, end: 21 }, 'one after another');
+    assert.equal(findWords(shown, 'Use Kafka everywhere'), null);
+    assert.equal(findWords(shown, 'RabbitMQ Kafka'), null, 'a word between them: not these words');
+    assert.equal(findWords(shown, '…'), null, 'no words: nothing to find');
+    assert.equal(findWords(shown, ''), null);
+    assert.deepEqual(suggestedAnchor(shown, '**Use Kafka** with one partition per merchant.'), {
+        quote: 'Use Kafka with one partition per merchant.', prefix: 'We weighed RabbitMQ and Kafka. ',
+        suffix: ' Is a DLQ needed?', position: 31 });
+    assert.equal(suggestedAnchor(shown, 'Use Kafka everywhere'), null);
+});
+
+test('Suggested marks: a card shows the words to mark, its note and its chat; another lists the marks that no longer hold', () => {
+    const { suggestionCardHtml, suggestionTitleHtml, suggestApplyLabel } = render;
+    const now = new Date('2026-12-09T12:00:00Z');
+    const chat = { id: 7, workspaceId: 1, workspace: 'shop-api', prompt: 'Which queue for\npayment retries?',
+        source: 'claude-code-mcp', model: 'claude-opus-5-5', createdAt: '2026-12-09T10:00:00Z', starred: false,
+        conversationTitle: null };
+    const mark = { id: 3, action: 'mark', workspace: null, workspaceId: null, title: null, previousTitle: null,
+        questions: null, reason: 'You settled the retry queue.', source: 'claude-code-mcp',
+        createdAt: '2026-12-09T11:55:00Z', count: 1, missing: 0, chats: [chat], kind: 'decision', field: 'response',
+        quote: '**Use Kafka** with one partition per merchant.', note: 'Ordering <per> merchant', marks: null };
+    assert.equal(suggestionTitleHtml(mark), 'Mark as a decision');
+    assert.equal(suggestionTitleHtml({ ...mark, kind: 'question' }), 'Mark as an open question');
+    assert.equal(suggestionTitleHtml({ ...mark, kind: 'dead_end' }), 'Mark as a dead end');
+    assert.equal(suggestApplyLabel('mark', 1, 'decision'), 'Mark as decision');
+    assert.equal(suggestApplyLabel('mark', 1, 'question'), 'Mark as open question');
+    assert.equal(suggestApplyLabel('mark', 1, 'dead_end'), 'Mark as dead end');
+    const html = suggestionCardHtml(mark, now, 'UTC');
+    assert.ok(html.includes('<strong>Use Kafka</strong> with one partition per merchant.'), 'the words as the chat shows them');
+    assert.ok(html.includes('<article class="suggest-card kind-decision"'), 'in the colour of its kind');
+    assert.ok(html.includes('Ordering &lt;per&gt; merchant'), 'the note is text');
+    assert.ok(html.includes('In the answer to “Which queue for payment retries?” · shop-api · Claude Code · '), html);
+    assert.ok(suggestionCardHtml({ ...mark, field: 'prompt' }, now, 'UTC').includes('In the question “Which queue'));
+    assert.ok(html.includes('data-act="sg-open" data-id="7" aria-label="Open chat #7">Open</button>'), 'named by its chat');
+    assert.ok(html.includes('data-act="sg-apply">Mark as decision</button>'));
+    assert.ok(!html.includes('suggest-pick'), 'one passage: nothing to untick');
+    assert.ok(!suggestionCardHtml({ ...mark, note: null }, now, 'UTC').includes('suggest-mark-note'));
+    const gone = suggestionCardHtml({ ...mark, count: 0, missing: 1, chats: [] }, now, 'UTC');
+    assert.ok(gone.includes('Its chat was deleted since: there is nothing left to do.'), gone);
+    assert.ok(!gone.includes('sg-apply'), 'only Dismiss is left');
+
+    const m = (id, kind, quote, extra) => ({ id, promptId: 7, kind, field: 'response', quote, quoteCut: 0, note: null,
+        markedAt: '2026-12-02T10:00:00Z', outdatedAt: null, prompt: 'Which queue for payment retries?',
+        workspace: 'shop-api', ...extra });
+    const outdated = { ...mark, id: 4, action: 'outdated', kind: null, field: null, quote: null, note: null, count: 2,
+        marks: [m(1, 'decision', 'Use RabbitMQ <for> retries.'), m(2, 'question', 'Is a DLQ needed?'),
+            m(5, 'decision', 'Retry forever.', { outdatedAt: '2026-12-08T10:00:00Z' })] };
+    assert.equal(suggestionTitleHtml(outdated), 'Mark 1 decision and 1 open question as no longer holding');
+    assert.equal(suggestionTitleHtml({ ...outdated, count: 1, marks: [outdated.marks[1]] }),
+        'Mark 1 open question as answered');
+    assert.equal(suggestionTitleHtml({ ...outdated, marks: [m(1, 'decision', 'a'), m(6, 'decision', 'b')] }),
+        'Mark 2 decisions as no longer holding');
+    assert.equal(suggestionTitleHtml({ ...outdated, count: 0, marks: [outdated.marks[2]] }),
+        'Mark 1 decision as no longer holding', 'all no longer hold already: still named by what they are');
+    assert.equal(suggestionTitleHtml({ ...outdated, count: 0, missing: 2, marks: [] }),
+        'Mark 2 marks as no longer holding', 'all removed: only how many');
+    assert.equal(suggestApplyLabel('outdated', 2, ''), 'Mark 2 as no longer holding');
+    assert.equal(suggestApplyLabel('outdated', 1, 'question'), 'Mark 1 as answered');
+    const oh = suggestionCardHtml(outdated, now, 'UTC');
+    assert.equal((oh.match(/class="suggest-pick"/g) ?? []).length, 2, 'a box for each mark that still holds');
+    assert.ok(oh.includes('value="1" checked>') && oh.includes('value="2" checked>'));
+    assert.ok(oh.includes('Use RabbitMQ &lt;for&gt; retries.'), 'the words are text');
+    assert.ok(oh.includes('<span class="hl-kind-tag">Decision</span>'));
+    assert.ok(oh.includes('<span class="hl-ended-tag">No longer holds already</span>'), oh);
+    assert.ok(oh.includes('data-act="sg-open" data-id="7"'));
+    assert.ok(oh.includes('<legend class="sr-only">Marks that no longer hold</legend>'));
+    assert.ok(oh.includes('data-act="sg-apply">Mark 2 as no longer holding</button>'));
+    const left = suggestionCardHtml(outdated, now, 'UTC', new Set([1]));
+    assert.ok(left.includes('value="1">'), 'unticked, it stays unticked');
+    assert.ok(left.includes('data-act="sg-apply">Mark 1 as answered</button>'), 'the ticked one is an open question');
+    const none = suggestionCardHtml({ ...outdated, count: 0, missing: 2, marks: [] }, now, 'UTC');
+    assert.ok(none.includes('Its marks were removed since, or no longer hold: there is nothing left to do.'), none);
+    assert.ok(!none.includes('sg-apply'));
+    assert.match(render.suggestionsEmptyHtml(''), /decision, an open question\s+or a dead end/);
+});
+
+test('Suggested marks: applying one marks its words where the chat shows them, with Undo, and their look', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const mark = functionSource(app, 'async function applyMarkSuggestion(');
+    assert.match(mark, /api\.getPrompt\(item\.chats\[0\]\.id\)/);
+    assert.match(mark, /suggestedAnchor\(shownTextOf\(entry\[item\.field\]\), item\.quote\)/);
+    assert.match(mark, /api\.applySuggestion\(item\.id, \[\], anchor\)/);
+    assert.match(mark, /api\.removeHighlight\(done\.highlightId\)/);
+    assert.match(mark, /api\.changeHighlightKind\(done\.highlightId, done\.previousKind \?\? ''\)/);
+    const apply = functionSource(app, 'async function applySuggestion(');
+    assert.match(apply, /if \(item\.action === 'mark'\) return applyMarkSuggestion\(card, item\);/);
+    assert.match(apply, /done\.action === 'outdated'/);
+    assert.match(apply, /holdAgain\(done\.marks\)/);
+    assert.match(app, /applySuggestion: \(id, except, anchor\) => request\('POST', `\/api\/suggestions\/\$\{id\}\/apply`,\s*\{ except, anchor \}\)/);
+    const shown = functionSource(app, 'function shownTextOf(');
+    assert.match(shown, /box\.innerHTML = markdown\(text \?\? ''\);/);
+    assert.match(shown, /return shownText\(box\);/);
+    assert.match(STYLES, /\.suggest-quote\s*\{[^}]*white-space:\s*normal/);
+    assert.match(STYLES, /\.suggest-card\.kind-question \.suggest-quote\s*\{[^}]*var\(--hl-question-soft\)/);
+    assert.match(STYLES, /\.suggest-label input:not\(:checked\) ~ \.suggest-q/);
+});
+
 console.log(`\n${passed} passed`);

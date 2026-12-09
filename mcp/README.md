@@ -44,7 +44,7 @@ Most tools offer MCP tools only in **Agent** mode and ask once to start or trust
 | `search_prompts` / `get_prompt` | `query`, optional `workspace`, `mode`, `scope`, `limit` (≤ 200), `starred` (only starred answers) / full exchange by `id` |
 | `star_prompt` | star a backed-up answer (`id`) so it waits in the Starred view; `starred: false` removes the star |
 | `set_reminder` | the day to come back to a backed-up answer (`id`): `on` (yyyy-MM-dd) or `days` from today; from that day on it waits under Reminders; `remove: true` takes it off |
-| `suggest_change` | a change to the user's chats for them to approve: `action` `move` (`ids`, `workspace`), `rename` (one id of the conversation, `name`) or `delete` (`ids`), `why`; it changes nothing until the user applies it under Suggestions |
+| `suggest_change` | a change to the user's chats for them to approve: `action` `move` (`ids`, `workspace`), `rename` (one id of the conversation, `name`), `delete` (`ids`), `mark` (the chat's id in `ids`, `kind` decision, question or dead_end, its words as `quote`, an optional `note`) or `outdated` (`marks`: the `id` of each mark that no longer holds), `why`; it changes nothing until the user applies it under Suggestions |
 | `search_notes` / `get_note` | optional `query` (none = newest), `workspace`, `notebook`, `tags`, `limit`, `page` / full note by `id` |
 
 ## Check it

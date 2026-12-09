@@ -70,6 +70,12 @@ call `suggest_change` once per group: `move` (`ids`, `workspace`), `rename` (one
 `delete` (`ids`), with `why` in one short sentence. It changes nothing: the user applies or dismisses each suggestion
 under Suggestions in PromptBackup.
 
+When the user settles something, leaves a question open or rules something out in a chat you backed up, you may call
+`suggest_change` with `mark`: the chat's id in `ids`, `kind` (`decision`, `question` or `dead_end`), its words copied
+as `quote` (a sentence or two) and an optional `note`; not for every answer. When a decision they marked is replaced,
+an open question answered or a dead end worth trying again, call it with `outdated` and the `marks` (the `id` of each,
+from `search_highlights` or a chat's `marks`). Nothing is marked until the user applies it under Suggestions.
+
 ## Recall
 
 To recall earlier conversations, use the `search_prompts` / `get_prompt` tools (`mode`: `fulltext` default, `fuzzy`,

@@ -188,4 +188,33 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 .isZero(); // every mark made before still holds
         assertThat(db.sql("update highlight set outdated_at = now() where kind = 'decision'").update()).isEqualTo(1);
     }
+
+    /** The last schema version before AI tools could suggest marks. */
+    private static final String BEFORE_SUGGESTED_MARKS = "30";
+
+    @Test
+    void suggestionsWaitingBeforeStayAsTheyWereWhenUpdated() {
+        DataSource ds = freshDatabase("upgrade30");
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_SUGGESTED_MARKS).load()
+                .migrate();
+        JdbcClient db = JdbcClient.create(ds);
+        db.sql("""
+                insert into suggestion(action, chat_ids, workspace, title, reason, source)
+                values ('move', '{3,4}', 'k8s', null, 'About Kubernetes', 'claude-code-mcp'),
+                       ('rename', '{5}', null, 'CSV in Python', null, 'copilot-mcp'),
+                       ('delete', '{6}', null, null, 'Tests', null)""").update();
+        String select = "select id, action, chat_ids::text, workspace, title, reason, source, created_at "
+                + "from suggestion order by id";
+        String before = db.sql(select).query().listOfRows().toString();
+
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+
+        assertThat(db.sql(select).query().listOfRows().toString()).isEqualTo(before);
+        assertThat(db.sql("select count(*) from suggestion where kind is null and field is null and quote is null "
+                + "and note is null and mark_ids is null").query(Long.class).single()).isEqualTo(3);
+        db.sql("insert into suggestion(action, chat_ids, kind, field, quote) values ('mark', '{7}', 'decision', "
+                + "'response', 'Use Kafka')").update(); // the new actions are let in
+        db.sql("insert into suggestion(action, chat_ids, mark_ids) values ('outdated', '{7}', '{9}')").update();
+        assertThat(db.sql("select count(*) from suggestion").query(Long.class).single()).isEqualTo(5);
+    }
 }

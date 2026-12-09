@@ -24,6 +24,11 @@ The `prompt-backup` MCP server keeps every chat turn verbatim, per workspace, pl
   call `suggest_change` once per group: `move` (ids, `workspace`), `rename` (one id of the conversation, `name`) or
   `delete` (ids), with `why` in one short sentence. It changes nothing: the user applies or dismisses each suggestion
   under Suggestions in PromptBackup.
+- When the user settles something, leaves a question open or rules something out in a chat you backed up, you may
+  call `suggest_change` with `mark`: the chat's id in `ids`, `kind` (`decision`, `question` or `dead_end`), its words
+  copied as `quote` (a sentence or two) and an optional `note`; not for every answer. When a decision they marked is
+  replaced, an open question answered or a dead end worth trying again, call it with `outdated` and the `marks` (the
+  `id` of each, from `search_highlights` or a chat's `marks`). Nothing is marked until the user applies it.
 - To recall earlier work use `search_prompts` / `get_prompt` and `search_notes` / `get_note` / `list_notebooks`; pass
   `workspace` to stay within the current project. When the user refers to an earlier conversation ("continue our
   Kafka conversation", "what did we decide yesterday?"), from any AI tool, find it with `list_conversations` and read

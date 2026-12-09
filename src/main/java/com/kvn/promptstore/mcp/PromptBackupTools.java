@@ -36,6 +36,7 @@ import com.kvn.promptstore.search.SearchScope;
 import com.kvn.promptstore.search.SortOrder;
 import com.kvn.promptstore.suggestion.SuggestionRequest;
 import com.kvn.promptstore.suggestion.SuggestionService;
+import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.trash.TrashService;
 import com.kvn.promptstore.workspace.AiHidden;
 import com.kvn.promptstore.workspace.Workspace;
@@ -123,7 +124,7 @@ public class PromptBackupTools {
      * it stopped holding (only for one that no longer holds).
      */
     private static List<Map<String, Object>> marks(List<ChatMark> of) {
-        return of == null ? null : of.stream().map(m -> compact("kind", kindOf(m),
+        return of == null ? null : of.stream().map(m -> compact("id", m.id(), "kind", kindOf(m),
                 "in", "prompt".equals(m.field()) ? "question" : "answer", "quote", m.quote(),
                 "quoteCut", m.quoteCut() > 0 ? m.quoteCut() : null, "note", m.note(),
                 "markedAt", m.markedAt().toString(),
@@ -385,26 +386,42 @@ public class PromptBackupTools {
             description = """
                     Suggest a change to the user's saved chats, for them to approve: move chats to a workspace \
                     (action move: ids and workspace, an existing name or a new one), name a conversation (action \
-                    rename: the id of any chat of it and name) or delete chats (action delete: ids). It changes \
-                    nothing: the suggestion waits under Suggestions in PromptBackup until the user applies it (they \
-                    can leave chats out) or dismisses it. Give why in one short sentence the user reads first. Use it \
+                    rename: the id of any chat of it and name), delete chats (action delete: ids), mark a passage of \
+                    a chat as a decision, an open question or a dead end (action mark: the chat's id in ids, kind and \
+                    quote, with an optional note), or say decisions, open questions or dead ends the user marked no \
+                    longer hold (action outdated: marks, their ids). It changes nothing: the suggestion waits under \
+                    Suggestions in PromptBackup until the user applies it (they can leave chats or marks out) or \
+                    dismisses it. Give why in one short sentence the user reads first. Use move, rename and delete \
                     when the user asks to tidy up, sort, organise or clean up their chats: find them with \
-                    search_prompts or list_conversations, then make one suggestion per group of chats.""",
+                    search_prompts or list_conversations, then make one suggestion per group of chats. Use mark when \
+                    the user settles something, leaves a question open or rules something out in a chat you saved \
+                    (quote its words exactly, a sentence or two; not for every answer), and outdated when a decision \
+                    they marked is replaced or reversed, an open question answered, or a dead end worth trying \
+                    again.""",
             annotations = @McpTool.McpAnnotations(readOnlyHint = false, destructiveHint = false, idempotentHint = true,
                     openWorldHint = false))
     public String suggestChange(
-            @McpToolParam(description = "move, rename or delete") String action,
-            @McpToolParam(description = "Ids of the chats (from search_prompts or list_conversations); for rename, "
-                    + "one id of the conversation") List<Long> ids,
+            @McpToolParam(description = "move, rename, delete, mark or outdated") String action,
+            @McpToolParam(required = false, description = "Ids of the chats (from search_prompts or "
+                    + "list_conversations); for rename, one id of the conversation; for mark, the id of the chat with "
+                    + "the words") List<Long> ids,
             @McpToolParam(required = false, description = "For move: the workspace to move them to; a new name makes "
                     + "a new workspace") String workspace,
             @McpToolParam(required = false, description = "For rename: the conversation's new name") String name,
+            @McpToolParam(required = false, description = "For mark: decision, question (an open one) or dead_end")
+            String kind,
+            @McpToolParam(required = false, description = "For mark: the words to mark, copied from the chat's "
+                    + "question or answer (markdown may stay): one passage, at most 2,000 characters") String quote,
+            @McpToolParam(required = false, description = "For mark: a short note to keep with it, e.g. what was "
+                    + "weighed") String note,
+            @McpToolParam(required = false, description = "For outdated: the ids of the marks that no longer hold "
+                    + "(the id of each in search_highlights, or of a chat's marks)") List<Long> marks,
             @McpToolParam(required = false, description = "Why, in one short sentence the user reads before deciding")
             String why,
             @McpToolParam(required = false, description = "Client id, e.g. claude-code-mcp or copilot-mcp") String source) {
         return ToolErrors.plain("suggestChange", () -> {
             SuggestionService.Created made = suggestions.suggest(new SuggestionRequest(action, ids, workspace, name,
-                    why, source), true);
+                    why, source, kind, quote, note, marks), true);
             String where = "under Suggestions in PromptBackup (http://localhost:"
                     + environment.getProperty("local.server.port", environment.getProperty("server.port", "18080"))
                     + "/?view=suggestions)";
@@ -417,12 +434,40 @@ public class PromptBackupTools {
                         + (made.newWorkspace() ? " (a new workspace)" : "");
                 case "rename" -> "name the conversation “" + made.title() + "”"
                         + (made.previousTitle() == null ? "" : " (now “" + made.previousTitle() + "”)");
+                case "mark" -> "mark “" + Text.truncate(made.quote(), 120) + "” as " + KIND_WORDS.get(made.kind())[2]
+                        + " in the " + ("prompt".equals(made.field()) ? "question" : "answer") + " of chat #"
+                        + ids.getFirst();
+                case "outdated" -> "say that " + noLongerHold(made.marks(), made.kinds());
                 default -> "delete " + chats + " (they would wait " + TrashService.KEEP_DAYS
                         + " days in Recently deleted)";
             };
             return "Suggested #" + made.id() + ": " + what + ". Nothing has changed: the user applies or dismisses it "
                     + where + ".";
         });
+    }
+
+    /** A kind of mark in words: one, many, and with its article. */
+    private static final Map<String, String[]> KIND_WORDS = Map.of(
+            "decision", new String[] {"decision", "decisions", "a decision"},
+            "question", new String[] {"open question", "open questions", "an open question"},
+            "dead_end", new String[] {"dead end", "dead ends", "a dead end"});
+
+    /**
+     * "1 decision no longer holds", "2 open questions were answered", "3 marks no longer hold (2 decisions and 1 dead
+     * end)": what an outdated suggestion says of its marks.
+     */
+    private static String noLongerHold(int marks, Map<String, Integer> kinds) {
+        if (kinds.size() == 1) {
+            Map.Entry<String, Integer> only = kinds.entrySet().iterator().next();
+            String words = marks + " " + KIND_WORDS.get(only.getKey())[marks == 1 ? 0 : 1];
+            return words + ("question".equals(only.getKey()) ? (marks == 1 ? " was answered" : " were answered")
+                    : (marks == 1 ? " no longer holds" : " no longer hold"));
+        }
+        List<String> each = kinds.entrySet().stream()
+                .map(k -> k.getValue() + " " + KIND_WORDS.get(k.getKey())[k.getValue() == 1 ? 0 : 1]).toList();
+        String list = each.size() == 1 ? each.getFirst()
+                : String.join(", ", each.subList(0, each.size() - 1)) + " and " + each.getLast();
+        return marks + " marks no longer hold (" + list + ")";
     }
 
     @McpTool(name = "list_notebooks", title = "List notebooks",
