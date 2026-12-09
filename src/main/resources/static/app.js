@@ -679,6 +679,7 @@ const api = {
     findInThread: (id, q) => request('GET', `/api/prompts/${id}/thread/find?${query({ q })}`),
     conversationPart: (id, params) => request('GET', `/api/prompts/${id}/conversation?${query(params)}`),
     conversationOutline: id => request('GET', `/api/prompts/${id}/conversation/outline`),
+    suggestChapters: id => request('GET', `/api/prompts/${id}/conversation/chapters/suggested`),
     renameConversation: (id, title) => request('PUT', `/api/prompts/${id}/conversation-title`, { title }),
     nameChapter: (id, title) => request('PUT', `/api/prompts/${id}/chapter`, { title }),
     removeChapter: id => request('DELETE', `/api/prompts/${id}/chapter`),
@@ -1262,11 +1263,22 @@ const el = typeof document === 'undefined' ? {} : {
 
 // ---------------------------------------------------------------- utilities
 
+/**
+ * The toasts go into the popup opened last while one is open, else on the page: a popup makes the rest of the page
+ * inert, so a toast outside it would be hidden under it, left out for screen readers, and its Undo out of reach.
+ */
+function homeToasts() {
+    const host = [...document.querySelectorAll('dialog[open]')].filter(dialog => dialog.matches(':modal'))
+        .at(-1) ?? document.body;
+    if (el.toasts.parentElement !== host) host.append(el.toasts);
+}
+
 function toast(message, type = 'info') {
     const node = document.createElement('div');
     node.className = `toast${type === 'error' ? ' error' : ''}`;
     node.setAttribute('role', type === 'error' ? 'alert' : 'status');
     node.textContent = message;
+    homeToasts();
     el.toasts.append(node);
     setTimeout(() => node.remove(), 3500);
 }
@@ -1283,6 +1295,7 @@ function undoToast(message, undo) {
     node.setAttribute('role', 'status');
     const text = document.createElement('span');
     text.textContent = message;
+    const back = document.activeElement; // where the focus goes back to after Undo, when it was in the toast
     let timer;
     const close = () => {
         clearTimeout(timer);
@@ -1290,13 +1303,16 @@ function undoToast(message, undo) {
         if (undoAction === run) undoAction = null;
     };
     const run = () => {
+        const inside = node.contains(document.activeElement);
         close();
         undo();
+        if (inside && back?.isConnected && back.getClientRects().length) back.focus({ preventScroll: true });
     };
     const wait = () => {
         timer = setTimeout(() => (node.matches(':hover, :focus-within') ? wait() : close()), 10_000);
     };
     node.append(text, button('Undo', 'toast-btn', run, { 'aria-keyshortcuts': 'Control+Z' }));
+    homeToasts();
     el.toasts.append(node);
     undoAction = run;
     wait();
@@ -6967,6 +6983,7 @@ function progressToast(message, total) {
     count.className = 'toast-count';
     count.setAttribute('aria-hidden', 'true');
     node.append(text, count);
+    homeToasts();
     el.toasts.append(node);
     return {
         update: done => { count.textContent = `${done.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}`; },
@@ -7668,6 +7685,30 @@ function chapterMessage(name, n, what = 'starts') {
     return what === 'removed' ? `Chapter “${name}” removed` : `Chapter “${name}” starts at question ${n}`;
 }
 
+/** Questions a conversation needs for Split into chapters: two chapters of three (as ChapterSplit on the server). */
+const CHAPTER_SPLIT_MIN = 6;
+
+/**
+ * What Split into chapters says: the chapters it started ({@code started}, their names, the first four), or why it
+ * started none ({@code found}: what the server found; {@code found.found}: how many chapters, before the ones next to
+ * a chapter already there were left out).
+ */
+function chapterSplitMessage(found, started) {
+    if (started.length) {
+        const names = started.map(chapter => chapter.name);
+        const listed = names.length > 5 ? [...names.slice(0, 4), `${names.length - 4} more`] : names;
+        const list = listed.length > 1 ? `${listed.slice(0, -1).join(', ')} and ${listed.at(-1)}` : listed[0];
+        return `Started ${plural(started.length, 'chapter')} where the topic changes: ${list}`;
+    }
+    return found.found ? 'Each change of topic found already has a chapter'
+        : 'No clear change of topic found: this conversation seems to keep to one topic';
+}
+
+/** What is said once Undo took away the chapters Split into chapters started. */
+function chapterSplitUndone(count) {
+    return count === 1 ? 'The chapter just started is gone' : `The ${count} chapters just started are gone`;
+}
+
 /**
  * Where an outline line's own headings begin: a question's day and chapter lines just over it, so they come into view
  * with it; a chapter line (Chapters only) is its own.
@@ -7803,6 +7844,8 @@ function readerShellHtml(part, { questionsOnly = false } = {}) {
     const what = part.kind === 'session' ? 'session' : 'conversation';
     const listenTitle = `Read this ${what} aloud from the question you are at: each question, then its answer. `
         + 'What is folded away is passed over (K)';
+    const splitTitle = `Start a chapter wherever this ${what} turns to a new topic, named after it: worked out on `
+        + 'this PC from its words';
     return `
         <div class="reader">
             <div class="read-top">
@@ -7824,6 +7867,10 @@ function readerShellHtml(part, { questionsOnly = false } = {}) {
                             <button type="button" class="btn btn-outline btn-sm read-chapters-only" aria-pressed="false"
                                 aria-controls="read-toc-list" title="List only the chapters of this ${what}"
                                 hidden>Chapters only</button>
+                            <button type="button" class="btn btn-outline btn-sm read-split"
+                                aria-controls="read-toc-list" title="${splitTitle}"${
+                                part.questions >= CHAPTER_SPLIT_MIN ? '' : ' hidden'
+                                }>Split into chapters</button>
                         </div>
                         <input class="form-field read-filter" type="search" name="read-filter" autocomplete="off"
                             placeholder="Filter the questions" aria-label="Filter the questions" aria-keyshortcuts="/">
@@ -7867,11 +7914,12 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
     const root = fragment(readerShellHtml(part, { questionsOnly })).firstElementChild;
     const reader = { from: part.from, to: part.to, next: part.next, total: part.questions, current: 0, busy: false,
         shownAt: -1, questionsOnly, flipped: new Set(), starts: readerChapterStarts(outline.items),
-        chaptersOnly: false, turns: new Map(), asideBusy: false };
+        chaptersOnly: false, turns: new Map(), asideBusy: false, splitting: false };
     const find = selector => root.querySelector(selector);
-    const [main, turnsBox, list, filter, note, earlier, later, end, status, toggle, foldAll, chaptersOnly] = [
-        '.read-main', '.read-turns', '.read-toc-list', '.read-filter', '.read-toc-note', '.read-earlier', '.read-later',
-        '.read-end', '.read-status', '.read-toc-toggle', '.read-fold-all', '.read-chapters-only'].map(find);
+    const [main, turnsBox, list, filter, note, earlier, later, end, status, toggle, foldAll, chaptersOnly,
+        splitButton] = ['.read-main', '.read-turns', '.read-toc-list', '.read-filter', '.read-toc-note',
+        '.read-earlier', '.read-later', '.read-end', '.read-status', '.read-toc-toggle', '.read-fold-all',
+        '.read-chapters-only', '.read-split'].map(find);
     const turnAt = pos => turnsBox.querySelector(`.read-turn[data-pos="${Number(pos)}"]`);
     const turnBoxes = turn => ({ prompt: turn.querySelector('.read-prompt'),
         response: turn.querySelector('.read-answer.md') });
@@ -8178,6 +8226,52 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
             }
         });
     };
+    /**
+     * Split into chapters: where the conversation turns to a new topic (the server works it out from its words), a
+     * chapter starts at each, named after it, and the outline lists the chapters; Undo takes them away again. None
+     * starts next to a chapter already there.
+     */
+    const splitChapters = async () => {
+        if (reader.splitting) return;
+        reader.splitting = true;
+        splitButton.setAttribute('aria-busy', 'true');
+        try {
+            const found = await api.suggestChapters(id);
+            const started = [];
+            let failed = false;
+            for (const chapter of found.chapters) {
+                try {
+                    const saved = await api.nameChapter(chapter.id, chapter.name);
+                    chapterChanged(chapter.position, saved.chapter);
+                    started.push(chapter);
+                } catch (e) {
+                    toast(e.message, 'error');
+                    failed = true;
+                    break;
+                }
+            }
+            if (started.length) {
+                if (!reader.chaptersOnly) setChaptersOnly(true);
+                undoToast(chapterSplitMessage(found, started), async () => {
+                    try {
+                        for (const chapter of started) {
+                            await api.removeChapter(chapter.id);
+                            chapterChanged(chapter.position, null);
+                        }
+                        toast(chapterSplitUndone(started.length));
+                    } catch (e) {
+                        toast(e.message, 'error');
+                    }
+                });
+            } else if (!failed) toast(chapterSplitMessage(found, started));
+        } catch (e) {
+            toast(e.message, 'error');
+        } finally {
+            reader.splitting = false;
+            splitButton.removeAttribute('aria-busy');
+        }
+    };
+    splitButton.addEventListener('click', splitChapters);
     /** The question at {@code pos} drawn again from what it holds, its day shown as before; null when not on the page. */
     const redraw = pos => {
         const old = turnAt(pos);
@@ -13640,6 +13734,9 @@ async function checkHealth() {
 }
 
 if (typeof document !== 'undefined') {
+    // the toasts move into a popup as it opens, and back as it closes (before it can be taken off the page)
+    const popupsOpening = { subtree: true, attributes: true, attributeFilter: ['open'] };
+    new MutationObserver(homeToasts).observe(document.body, popupsOpening);
     bindTheme();
     bindSidebar();
     readUrl();
@@ -13700,6 +13797,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     answerPeek, foldAllTitle, readerFolded, readerPeekText, readerShellHtml, READ_QUESTIONS_ONLY, storedQuestionsOnly,
     storeQuestionsOnly,
     chapterAt, chapterMessage, outlineHead, readerChapterFormHtml, readerChapterHtml, readerChapterStarts,
+    CHAPTER_SPLIT_MIN, chapterSplitMessage, chapterSplitUndone,
     isDue, localDay, remindButtonLabel, remindChipHtml, remindChoices, remindDayText, reminderSideCount,
     remindersStats, remindFormHtml, remindMessage,
     gatheredMessage, gatherSummary, gatherWorkspace, highlightsNoteText, highlightsNoteTitle,

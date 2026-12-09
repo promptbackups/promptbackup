@@ -2983,6 +2983,100 @@ test('Chapters: a chapter heading stands out over its question, and in the outli
     assert.match(STYLES, /\.read-chapter-form\s*\{[^}]*display:\s*flex/);
 });
 
+test('Split into chapters: a button by the outline of a conversation long enough to make two chapters', () => {
+    const { readerShellHtml, CHAPTER_SPLIT_MIN } = render;
+    const java = readFileSync(resolve(STATIC, '../../java/com/kvn/promptstore/prompt/ChapterSplit.java'), 'utf8');
+    assert.match(java, /static final int MIN_CHAPTER = 3;/);
+    assert.match(java, /static final int MIN_QUESTIONS = 2 \* MIN_CHAPTER;/);
+    assert.equal(CHAPTER_SPLIT_MIN, 6, 'as the server: two chapters of three questions');
+    const part = { kind: 'conversation', questions: 6, source: 'chatgpt-import', startedAt: '2026-12-01T10:00:00Z',
+        lastAt: '2026-12-02T09:00:00Z', workspace: 'alpha' };
+    const tag = html => html.replace(/\s+/g, ' ').match(/<button[^>]*read-split[^>]*>[^<]*<\/button>/)?.[0] ?? '';
+    const shown = tag(readerShellHtml(part));
+    assert.ok(shown.startsWith('<button type="button" class="btn btn-outline btn-sm read-split"'), shown);
+    assert.ok(shown.endsWith('>Split into chapters</button>') && !shown.includes('hidden'), shown);
+    assert.ok(shown.includes('aria-controls="read-toc-list"'), shown);
+    assert.ok(shown.includes('title="Start a chapter wherever this conversation turns to a new topic, named after '
+        + 'it: worked out on this PC from its words"'), shown);
+    assert.ok(tag(readerShellHtml({ ...part, kind: 'session' })).includes('wherever this session turns'));
+    assert.ok(tag(readerShellHtml({ ...part, questions: 5 })).includes(' hidden>'), 'too short to split');
+    const line = readerShellHtml(part).replace(/\s+/g, ' ').match(/<div class="read-toc-line">.*?<\/div>/)[0];
+    assert.ok(line.indexOf('read-chapters-only') < line.indexOf('read-split'), 'after Chapters only, in its line');
+    assert.ok(STYLES.includes('.reader.toc-closed .read-chapters-only, .reader.toc-closed .read-split '
+        + '{ display: none; }'), 'gone with the outline it splits');
+    assert.match(STYLES, /\.read-split\[aria-busy="true"\] \{ cursor: progress; \}/);
+});
+
+test('Split into chapters: what is said, with the chapters it started, or why it started none', () => {
+    const { chapterSplitMessage, chapterSplitUndone } = render;
+    const named = (...names) => names.map((name, i) => ({ position: i * 4 + 1, id: 10 + i, name }));
+    assert.equal(chapterSplitMessage({ found: 4 }, named('Docker', 'Tables', 'Endpoints', 'Kubernetes')),
+        'Started 4 chapters where the topic changes: Docker, Tables, Endpoints and Kubernetes');
+    assert.equal(chapterSplitMessage({ found: 3 }, named('Kyoto')),
+        'Started 1 chapter where the topic changes: Kyoto');
+    assert.equal(chapterSplitMessage({ found: 6 }, named('A', 'B', 'C', 'D', 'E', 'F')),
+        'Started 6 chapters where the topic changes: A, B, C, D and 2 more');
+    assert.equal(chapterSplitMessage({ found: 5 }, named('A', 'B', 'C', 'D', 'E')),
+        'Started 5 chapters where the topic changes: A, B, C, D and E', 'never "and 1 more"');
+    assert.equal(chapterSplitMessage({ found: 0 }, []),
+        'No clear change of topic found: this conversation seems to keep to one topic');
+    assert.equal(chapterSplitMessage({ found: 2 }, []), 'Each change of topic found already has a chapter');
+    assert.equal(chapterSplitUndone(4), 'The 4 chapters just started are gone');
+    assert.equal(chapterSplitUndone(1), 'The chapter just started is gone');
+});
+
+test('Split into chapters: asks where topics change, starts each chapter, and Undo takes them away', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.ok(app.includes("suggestChapters: id => request('GET', "
+        + '`/api/prompts/${id}/conversation/chapters/suggested`),'));
+    const reader = functionSource(app, 'async function openReader(');
+    const split = reader.slice(reader.indexOf('const splitChapters = async () => {'));
+    assert.ok(split.length > 40, 'the handler is in the reader');
+    const body = split.slice(0, split.indexOf('\n    };'));
+    assert.match(body, /if \(reader\.splitting\) return;/, 'one split at a time');
+    assert.match(body, /splitButton\.setAttribute\('aria-busy', 'true'\);/);
+    assert.match(body, /found = await api\.suggestChapters\(id\);/);
+    assert.match(body, /for \(const chapter of found\.chapters\) \{/);
+    assert.match(body, /const saved = await api\.nameChapter\(chapter\.id, chapter\.name\);/);
+    assert.match(body, /chapterChanged\(chapter\.position, saved\.chapter\);/);
+    assert.match(body, /started\.push\(chapter\);/);
+    assert.match(body, /if \(!reader\.chaptersOnly\) setChaptersOnly\(true\);/, 'the new chapters at a glance');
+    assert.match(body, /undoToast\(chapterSplitMessage\(found, started\), async \(\) => \{/);
+    assert.match(body, /await api\.removeChapter\(chapter\.id\);/);
+    assert.match(body, /chapterChanged\(chapter\.position, null\);/);
+    assert.match(body, /toast\(chapterSplitUndone\(started\.length\)\);/);
+    assert.match(body, /\} else if \(!failed\) toast\(chapterSplitMessage\(found, started\)\);/, 'none started: why');
+    assert.match(body, /toast\(e\.message, 'error'\);\s+failed = true;\s+break;/, 'a chapter refused: the rest wait');
+    assert.match(body, /\} finally \{\s+reader\.splitting = false;\s+splitButton\.removeAttribute\('aria-busy'\);/,
+        'ready again, whatever happened');
+    assert.match(reader, /splitButton\.addEventListener\('click', splitChapters\);/);
+});
+
+test('Toasts: in the popup on top while one is open, so they are seen, heard, and their Undo can be reached', () => {
+    // found in the browser: a popup makes the rest of the page inert, so a toast outside it was hidden under it,
+    // left out for screen readers, and its Undo could not be clicked (Split into chapters, Remove a chapter, ...)
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const home = functionSource(app, 'function homeToasts(');
+    assert.ok(home.includes("[...document.querySelectorAll('dialog[open]')]"
+        + ".filter(dialog => dialog.matches(':modal'))"), home);
+    assert.match(home, /\.at\(-1\) \?\? document\.body;/, 'the popup opened last, else the page');
+    assert.match(home, /if \(el\.toasts\.parentElement !== host\) host\.append\(el\.toasts\);/);
+    for (const head of ['function toast(', 'function undoToast(', 'function progressToast(']) {
+        const body = functionSource(app, head);
+        const at = body.indexOf('homeToasts();');
+        assert.ok(at >= 0 && at < body.indexOf('el.toasts.append(node);'), head);
+    }
+    // found in the browser: Undo clicked (focus in the toast) left the focus on the page's body as the toast went
+    const undo = functionSource(app, 'function undoToast(');
+    assert.match(undo, /const back = document\.activeElement; \/\/ where the focus goes back to after Undo/);
+    assert.match(undo, /const inside = node\.contains\(document\.activeElement\);\s+close\(\);\s+undo\(\);/);
+    assert.ok(undo.includes('if (inside && back?.isConnected && back.getClientRects().length) '
+        + 'back.focus({ preventScroll: true });'), undo);
+    assert.ok(app.includes("const popupsOpening = { subtree: true, attributes: true, attributeFilter: ['open'] };"));
+    assert.ok(app.includes('new MutationObserver(homeToasts).observe(document.body, popupsOpening);'),
+        'moved as a popup opens or closes');
+});
+
 // ---------------------------------------------------------------- reminders: come back to a chat on a day
 
 test('Reminders: the choices say their day, counted on the calendar of this PC', () => {

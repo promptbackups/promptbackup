@@ -917,7 +917,8 @@ dialog.modal.reading .modal-body { flex: 1; min-height: 0; overflow: hidden; }
 .reader.toc-closed .read-cols { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
 .reader.toc-closed .read-toc { padding: 4px 8px; }
 .reader.toc-closed .read-filter, .reader.toc-closed .read-toc-list, .reader.toc-closed .read-toc-note,
-.reader.toc-closed .read-chapters-only { display: none; }
+.reader.toc-closed .read-chapters-only, .reader.toc-closed .read-split { display: none; }
+.read-split[aria-busy="true"] { cursor: progress; }
 .read-main { position: relative; display: flex; flex-direction: column; gap: 12px; min-height: 0; padding: 0 6px 0 2px; overflow: auto; }
 .read-turns { display: flex; flex-direction: column; gap: 26px; }
 .read-turn { display: flex; flex-direction: column; gap: 8px; }

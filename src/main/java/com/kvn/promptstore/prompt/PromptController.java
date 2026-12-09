@@ -107,6 +107,16 @@ class PromptController {
     }
 
     /**
+     * Split into chapters: where this chat's conversation (or session) turns to a new topic, a chapter suggested at
+     * each, named after what it is about, worked out on this PC from its words alone; none where a chapter already
+     * starts or is about to. Asking changes nothing: the page starts the chapters.
+     */
+    @GetMapping("/{id}/conversation/chapters/suggested")
+    SuggestedChapters suggestedChapters(@PathVariable long id) {
+        return service.suggestChapters(id);
+    }
+
+    /**
      * Names the conversation of this chat, for every chat of it in the workspace ({@code title} blank: no name); only
      * chats saved with a conversation have one.
      */

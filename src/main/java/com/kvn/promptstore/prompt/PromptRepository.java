@@ -454,6 +454,40 @@ class PromptRepository {
     }
 
     /**
+     * An exchange of a thread as its words are read to split it into chapters: its 1-based position, how many the
+     * thread has, the chapter that starts at it (null for most), and the start of its question and answer.
+     */
+    record TextRow(int position, long id, int total, String chapter, String prompt, String response) {
+    }
+
+    /**
+     * The first {@code most} exchanges of this one's thread (its conversation, or its session), oldest first, their
+     * question cut to {@code promptChars} characters and their answer to {@code responseChars}.
+     */
+    List<TextRow> threadTexts(long id, ThreadSeed seed, int most, int promptChars, int responseChars) {
+        Map<String, Object> params = threadParams(id, seed);
+        params.put("most", most);
+        params.put("promptChars", promptChars);
+        params.put("responseChars", responseChars);
+        String sql = """
+                with thread as (
+                    %s
+                ), ordered as (
+                    select t.id, row_number() over (order by t.created_at, t.id) as pos, count(*) over () as total
+                    from thread t
+                )
+                select o.pos, o.total, p.id, p.chapter, left(p.prompt, :promptChars) as prompt,
+                       left(p.response, :responseChars) as response
+                from ordered o join prompt_entry p on p.id = o.id
+                where o.pos <= :most
+                order by o.pos""".formatted(threadSql(seed));
+        return jdbc.sql(sql).params(params)
+                .query((rs, n) -> new TextRow(rs.getInt("pos"), rs.getLong("id"), rs.getInt("total"),
+                        rs.getString("chapter"), rs.getString("prompt"), rs.getString("response")))
+                .list();
+    }
+
+    /**
      * An exchange of a thread that has the words looked for: its 1-based position in the whole thread, whether its
      * answer has any of them, the start of the answer (for a snippet) and how many exchanges of the thread match.
      */

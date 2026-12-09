@@ -67,6 +67,8 @@ public class PromptService {
     static final int CONVERSATION_PART_MOST = 50;
     /** Questions a conversation's outline lists at most (its total still counts them all). */
     public static final int CONVERSATION_OUTLINE_MOST = 5_000;
+    /** Questions of a conversation read at most to split it into chapters: the first ones. */
+    public static final int CHAPTER_SPLIT_MOST = 1_000;
     /** The width of a found answer's snippet, and the time all the snippets of one find may take together. */
     static final int FIND_SNIPPET = 200;
     private static final long FIND_SNIPPETS_NANOS = 1_000_000_000L;
@@ -320,6 +322,30 @@ public class PromptService {
     public ConversationOutline outline(long id) {
         PromptRepository.ThreadSeed seed = repository.threadSeed(id).orElseThrow(() -> notFound(id));
         return readOnly.execute(status -> repository.threadOutline(id, seed, CONVERSATION_OUTLINE_MOST));
+    }
+
+    /**
+     * Where this chat's conversation (or session) turns to a new topic: a chapter at each, named after what it is
+     * about ({@link ChapterSplit}), none where a chapter already starts or is about to. Changes nothing.
+     */
+    public SuggestedChapters suggestChapters(long id) {
+        return suggestChapters(id, CHAPTER_SPLIT_MOST);
+    }
+
+    /** {@link #suggestChapters(long)} from the first {@code most} questions (all of them still counted). */
+    SuggestedChapters suggestChapters(long id, int most) {
+        PromptRepository.ThreadSeed seed = repository.threadSeed(id).orElseThrow(() -> notFound(id));
+        List<PromptRepository.TextRow> rows = readOnly.execute(status -> repository.threadTexts(id, seed,
+                most, ChapterSplit.QUESTION_CHARS, ChapterSplit.ANSWER_CHARS));
+        List<ChapterSplit.Chapter> found = ChapterSplit.split(rows.stream()
+                .map(row -> new ChapterSplit.Turn(row.prompt(), row.response())).toList());
+        List<Integer> started = rows.stream().filter(row -> row.chapter() != null)
+                .map(PromptRepository.TextRow::position).toList();
+        List<SuggestedChapters.Chapter> chapters = found.stream()
+                .filter(c -> started.stream().noneMatch(at -> Math.abs(at - c.position()) < ChapterSplit.MIN_CHAPTER))
+                .map(c -> new SuggestedChapters.Chapter(c.position(), rows.get(c.position() - 1).id(), c.name()))
+                .toList();
+        return new SuggestedChapters(rows.isEmpty() ? 0 : rows.getFirst().total(), found.size(), chapters);
     }
 
     /**
