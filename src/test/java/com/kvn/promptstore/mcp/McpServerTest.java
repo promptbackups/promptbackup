@@ -115,7 +115,7 @@ class McpServerTest extends ApiTestSupport {
     void instructionsCoverBackupNotesAndRecall() {
         assertThat(init.instructions()).contains("every", "verbatim", "only when the user explicitly asks", "search_prompts",
                 "list_workspaces", "list_notebooks", "search_code", "list_conversations", "get_conversation",
-                "suggest_change", "search_highlights", "decision");
+                "suggest_change", "search_highlights", "decision", "dead_end", "don't suggest a dead end again");
     }
 
     private String toolError(String tool, Map<String, Object> args) {
@@ -192,6 +192,29 @@ class McpServerTest extends ApiTestSupport {
         assertThat(JsonPath.<Integer>read(call("search_highlights", Map.of("workspace", "nowhere")), "$.total"))
                 .isZero();
         assertThat(toolError("search_highlights", Map.of("kind", "idea"))).contains("decision", "question");
+    }
+
+    @Test
+    void searchHighlightsGivesTheDeadEndsTooSoAnAgentDoesNotGoDownThemAgain() {
+        long shop = chat("shop", "How should the shop retry payments?",
+                "Retry forever. Use a dead-letter topic after 3 tries.", "claude-code-mcp", "s2", "Payment retries",
+                "2026-12-01T10:00:00Z");
+        long dead = highlight(shop, "Retry forever.", 0, "Tried it: the queue backed up for hours", "dead_end");
+        long decided = highlight(shop, "Use a dead-letter topic after 3 tries.", 15, null, "decision");
+
+        String record = call("search_highlights", Map.of("workspace", "shop", "kind", "decision,question,dead_end"));
+        assertThat(JsonPath.<List<Integer>>read(record, "$.items[*].id"))
+                .containsExactlyInAnyOrder((int) dead, (int) decided);
+        assertThat(JsonPath.<List<String>>read(record, "$.items[?(@.id == " + dead + ")].kind"))
+                .containsExactly("dead_end");
+        String deadEnds = call("search_highlights", Map.of("kind", "dead_end"));
+        assertThat(JsonPath.<List<String>>read(deadEnds, "$.items[*].note"))
+                .containsExactly("Tried it: the queue backed up for hours");
+        McpSchema.Tool tool = client.listTools().tools().stream().filter(t -> t.name().equals("search_highlights"))
+                .findFirst().orElseThrow();
+        assertThat(tool.title()).contains("dead ends");
+        assertThat(tool.description()).contains("dead ends", "decision,question,dead_end", "don't suggest");
+        assertThat(toolError("search_highlights", Map.of("kind", "idea"))).contains("dead_end");
     }
 
     @Test

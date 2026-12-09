@@ -99,4 +99,38 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
         assertThat(db.sql("select count(*) from prompt_entry where workspace_id = ? and conversation_id = 'chat-42'")
                 .param(ws).query(Long.class).single()).isEqualTo(2);
     }
+
+    /** The last schema version before dead ends: highlights could be decisions and open questions only. */
+    private static final String BEFORE_DEAD_ENDS = "26";
+
+    @Test
+    void marksMadeBeforeDeadEndsKeepTheirKindsWhenUpdated() {
+        DataSource ds = freshDatabase("upgrade26");
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_DEAD_ENDS).load().migrate();
+        JdbcClient db = JdbcClient.create(ds);
+        long ws = db.sql("insert into workspace(name) values ('shop') returning id").query(Long.class).single();
+        long chat = db.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, model, source, content_hash)
+                values (?, 'Which database?', 'Go with Postgres 17. Retry forever. Is a replica needed?', 'gpt-5.1',
+                        'manual', 'h1') returning id""").param(ws).query(Long.class).single();
+        for (Object[] mark : new Object[][] {{"Go with Postgres 17.", 0, "decision"}, {"Retry forever.", 21, null},
+                {"Is a replica needed?", 36, "question"}}) {
+            db.sql("""
+                    insert into highlight(prompt_id, field, quote, position, note, kind)
+                    values (?, 'response', ?, ?, ?, ?)""").params(chat, mark[0], mark[1], "kept", mark[2]).update();
+        }
+        String select = "select id, prompt_id, field, quote, prefix, suffix, position, note, kind, created_at, "
+                + "updated_at from highlight order by id";
+        String before = db.sql(select).query().listOfRows().toString();
+
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+
+        assertThat(db.sql(select).query().listOfRows().toString()).isEqualTo(before);
+        // a mark made before can now be a dead end, and a word no version knows is still refused
+        assertThat(db.sql("update highlight set kind = 'dead_end' where kind is null").update()).isEqualTo(1);
+        assertThat(db.sql("select count(*) from highlight where kind = 'dead_end'").query(Long.class).single())
+                .isEqualTo(1);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> db.sql("update highlight set kind = 'todo'").update())
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+    }
 }

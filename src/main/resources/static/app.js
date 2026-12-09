@@ -1178,7 +1178,7 @@ const state = {
                             // come back to) | 'suggestions' (changes AI tools suggested, to apply or dismiss)
     order: 'recent',        // conversations view: one of CONVERSATION_ORDERS
     language: '',           // code view: one language, '' for any
-    kind: '',               // highlights view: '' every highlight, or decisions and/or open questions (HL_KIND_FILTERS)
+    kind: '',               // highlights view: '' every highlight, the project's record or one kind (HL_KIND_FILTERS)
     workspaceId: null,      // selected workspace id or null for all
     notebookId: null,       // notes view: selected notebook
     notebooks: [],          // notes view: notebooks of the selected workspace
@@ -3711,28 +3711,48 @@ function readableQuote(quote) {
     return quote.replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n');
 }
 
-// ---------------------------------------------------------------- decisions and open questions: what a passage is
+// ---------------------------------------------------------------- decisions, open questions and dead ends
 
 /**
  * What a highlight can be to its project besides a plain one (the server's HighlightService.KINDS): a decision (what
- * was settled) or an open question (what is still to settle).
+ * was settled), an open question (what is still to settle) or a dead end (what was tried or considered and ruled out,
+ * not to be tried again).
  */
-const HIGHLIGHT_KINDS = ['decision', 'question'];
-/** What the Highlights list can keep to: every highlight, decisions and open questions, decisions, open questions. */
-const HL_KIND_FILTERS = ['', 'decision,question', 'decision', 'question'];
-/** The words for a kind of highlight, or for the list's choice of them. */
+const HIGHLIGHT_KINDS = ['decision', 'question', 'dead_end'];
+/** A project's record: every kind together, as the list, Continue in a new chat and AI tools ask for it. */
+const RECORD_KINDS = HIGHLIGHT_KINDS.join(',');
+/** What the Highlights list can keep to: every highlight, the record, or one kind. */
+const HL_KIND_FILTERS = ['', RECORD_KINDS, ...HIGHLIGHT_KINDS];
+/** The words for a kind of highlight; several kinds take theirs from these. */
 const KIND_WORDS = {
     '': { one: 'highlight', many: 'highlights', none: 'highlights', title: 'Highlights' },
     decision: { one: 'decision', many: 'decisions', none: 'decisions', title: 'Decisions', name: 'Decision',
         marked: 'Marked as a decision' },
     question: { one: 'open question', many: 'open questions', none: 'open questions', title: 'Open questions',
         name: 'Open question', marked: 'Marked as an open question' },
-    'decision,question': { one: 'decision or open question', many: 'decisions and open questions',
-        none: 'decisions or open questions', title: 'Decisions and open questions' },
+    dead_end: { one: 'dead end', many: 'dead ends', none: 'dead ends', title: 'Dead ends', name: 'Dead end',
+        marked: 'Marked as a dead end' },
 };
 
+/** The kinds named in a comma-separated list, once each, in the kinds' own order; unknown ones left out. */
+function kindsIn(kind) {
+    const named = String(kind ?? '').split(',');
+    return HIGHLIGHT_KINDS.filter(k => named.includes(k));
+}
+
+/** "a and b", "a, b and c" (or "or"). */
+function wordList(words, and) {
+    return words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} ${and} ${words.at(-1)}`;
+}
+
+/** The words for a kind, or for several ("decisions, open questions and dead ends"); plain highlights otherwise. */
 function kindWords(kind) {
-    return KIND_WORDS[kind ?? ''] ?? KIND_WORDS[''];
+    const kinds = kindsIn(kind);
+    if (kinds.length < 2) return KIND_WORDS[kinds[0] ?? ''];
+    const words = kinds.map(k => KIND_WORDS[k]);
+    const many = wordList(words.map(w => w.many), 'and');
+    return { one: wordList(words.map(w => w.one), 'or'), many, none: wordList(words.map(w => w.none), 'or'),
+        title: many.charAt(0).toUpperCase() + many.slice(1) };
 }
 
 /** "Decision", "Open question", or "Highlight" for a plain one. */
@@ -3740,7 +3760,7 @@ function kindName(kind) {
     return kindWords(kind).name ?? 'Highlight';
 }
 
-/** "3 decisions", "1 open question", "5 decisions and open questions", "12 highlights". */
+/** "3 decisions", "1 open question", "2 dead ends", "5 decisions and open questions", "12 highlights". */
 function kindCount(n, kind = '') {
     const words = kindWords(kind);
     return plural(n, words.one, words.many);
@@ -3909,7 +3929,8 @@ async function openGatherForm() {
 /**
  * "Continue in new chat" over the Highlights list: every highlight it finds (not only this page), each passage word
  * for word with the question it came from, as one message to carry on in a new chat in any AI tool. Kept to a
- * workspace's decisions and open questions, that is the project's record, for an AI that cannot read it itself.
+ * workspace's decisions, open questions and dead ends, that is the project's record, for an AI that cannot read it
+ * itself.
  */
 async function continueHighlights() {
     let gathered;
@@ -4271,9 +4292,10 @@ function copyWithTex(event) {
 /** What a screen reader says about a highlight besides its words: what it is, its note, what Enter does. */
 function describeMark(mark, note, kind = null) {
     const name = kindName(kind);
-    const others = { decision: 'an open question or a plain highlight', question: 'a decision or a plain highlight' };
+    const others = [...HIGHLIGHT_KINDS.filter(k => k !== kind).map(k => KIND_WORDS[k].one),
+        ...kind ? ['plain highlight'] : []].map(what => `${/^[aeiou]/.test(what) ? 'an' : 'a'} ${what}`);
     mark.setAttribute('aria-description', note ? `${name} with a note: ${cutAtWord(note, 160)}`
-        : `${name}. Press Enter to add a note, mark it as ${others[kind] ?? 'a decision or an open question'}, or remove it.`);
+        : `${name}. Press Enter to add a note, mark it as ${wordList(others, 'or')}, or remove it.`);
 }
 
 /**
@@ -4363,6 +4385,8 @@ function offerHighlight(chat) {
         + '<span class="hl-swatch kind-decision" aria-hidden="true"></span>Decision</button>'
         + '<button type="button" class="hl-bar-btn" data-hl-add="question" aria-keyshortcuts="O">'
         + '<span class="hl-swatch kind-question" aria-hidden="true"></span>Open question</button>'
+        + '<button type="button" class="hl-bar-btn" data-hl-add="dead_end" aria-keyshortcuts="X">'
+        + '<span class="hl-swatch kind-dead_end" aria-hidden="true"></span>Dead end</button>'
         + '<button type="button" class="hl-bar-btn" data-hl-add="note">Add note</button>'
         + '<button type="button" class="hl-bar-btn" data-ask aria-keyshortcuts="A">Ask about this</button>'
         + (found.field === 'response'
@@ -4422,7 +4446,7 @@ function openHighlightNote(chat, id) {
     pop.setAttribute('role', 'dialog');
     pop.setAttribute('aria-label', kindName(h.kind));
     pop.innerHTML = `<fieldset class="hl-kinds"><legend class="hl-pop-label">Mark as</legend>${
-        [['', 'Highlight'], ['decision', 'Decision'], ['question', 'Open question']].map(([value, label]) =>
+        [['', 'Highlight'], ...HIGHLIGHT_KINDS.map(k => [k, KIND_WORDS[k].name])].map(([value, label]) =>
             `<label class="hl-kind-choice"><input type="radio" name="hl-kind" value="${value}"${
                 (h.kind ?? '') === value ? ' checked' : ''}><span class="hl-swatch${value ? ` kind-${value}` : ''}"
                 aria-hidden="true"></span>${label}</label>`).join('')}</fieldset>
@@ -5278,9 +5302,12 @@ const KIND_HOW = {
         + 'Every decision comes together here, newest first, with the chat it came from',
     question: 'Open a chat, select what is still to settle and choose <b>Open question</b>, or press <kbd>O</kbd>. '
         + 'Every open question comes together here, newest first, with the chat it came from',
-    'decision,question': 'Open a chat, select the words that settle something and choose <b>Decision</b> '
-        + '(<kbd>D</kbd>), or what is still to settle and choose <b>Open question</b> (<kbd>O</kbd>). They come together '
-        + 'here, newest first, each with the chat it came from: the project\'s record',
+    dead_end: 'Open a chat, select what was tried or ruled out and choose <b>Dead end</b>, or press <kbd>X</kbd>. '
+        + 'Every dead end comes together here, newest first, with the chat it came from',
+    [RECORD_KINDS]: 'Open a chat, select the words that settle something and choose <b>Decision</b> (<kbd>D</kbd>), '
+        + 'what is still to settle and choose <b>Open question</b> (<kbd>O</kbd>), or what was tried or ruled out and '
+        + 'choose <b>Dead end</b> (<kbd>X</kbd>). They come together here, newest first, each with the chat it came '
+        + 'from: the project\'s record',
 };
 
 /**
@@ -10098,22 +10125,36 @@ function handoffIntro(items, conversation) {
             + 'Read them so you have the context.';
 }
 
-/** What marked passages are, as the Highlights list says it: decisions, open questions, both, or '' (highlights). */
+/**
+ * What marked passages are, as the Highlights list says it: one kind, several ("decision,dead_end", in the kinds'
+ * order), or '' (highlights) when any of them is a plain one.
+ */
 function marksKind(marks) {
     const kinds = new Set((marks ?? []).map(m => m.kind ?? ''));
     if (kinds.size === 1) return [...kinds][0];
-    return kinds.size && !kinds.has('') ? 'decision,question' : '';
+    return kinds.size && !kinds.has('') ? HIGHLIGHT_KINDS.filter(k => kinds.has(k)).join(',') : '';
 }
 
 /** The tag a marked passage goes in, by what it is to its project; plain highlights after the others. */
-const MARK_TAGS = { decision: 'decision', question: 'open-question' };
-const MARK_ORDER = { decision: 0, question: 1 };
+const MARK_TAGS = { decision: 'decision', question: 'open-question', dead_end: 'dead-end' };
+const MARK_ORDER = Object.fromEntries(HIGHLIGHT_KINDS.map((k, i) => [k, i]));
+
+/** What each kind of marked passage is, said to the AI that reads them. */
+const MARK_SAY = {
+    decision: { what: 'what was decided', one: ': it is settled', many: ': they are settled',
+        all: 'the decisions are settled' },
+    question: { what: 'what is still open', one: ': it is still to settle', many: ': they are still to settle',
+        all: 'the open questions are still to settle' },
+    dead_end: { what: 'what was ruled out', one: ': it was tried or ruled out, so don\'t suggest it again',
+        many: ': they were tried or ruled out, so don\'t suggest them again',
+        all: 'the dead ends were tried or ruled out, so don\'t suggest them again' },
+};
 
 /**
- * Passages marked in chats as plain tags for a message: the decisions first, then the open questions, then plain
- * highlights, each in the order given (the conversation's); every passage word for word, with the day of its chat, the
- * start of its question, "in" when it is part of the question rather than the answer, and its note. What all of them
- * share (workspace, AI tool, conversation) is said once, on {@code <marked>}; what differs, on each.
+ * Passages marked in chats as plain tags for a message: the decisions first, then the open questions, the dead ends,
+ * then plain highlights, each in the order given (the conversation's); every passage word for word, with the day of
+ * its chat, the start of its question, "in" when it is part of the question rather than the answer, and its note. What
+ * all of them share (workspace, AI tool, conversation) is said once, on {@code <marked>}; what differs, on each.
  */
 function marksBlock(marks) {
     const shared = {};
@@ -10125,7 +10166,8 @@ function marksBlock(marks) {
     const own = m => [['workspace', shared.workspace === null ? m.workspace : null],
         ['tool', shared.tool === null ? m.source : null],
         ['conversation', shared.conversation === null ? m.conversationTitle : null]];
-    const ordered = [...marks].sort((a, b) => (MARK_ORDER[a.kind] ?? 2) - (MARK_ORDER[b.kind] ?? 2));
+    const last = HIGHLIGHT_KINDS.length;
+    const ordered = [...marks].sort((a, b) => (MARK_ORDER[a.kind] ?? last) - (MARK_ORDER[b.kind] ?? last));
     const parts = ordered.map(m => {
         const tag = MARK_TAGS[m.kind] ?? 'highlight';
         const date = m.promptCreatedAt ? handoffDate(m.promptCreatedAt) : null;
@@ -10138,24 +10180,27 @@ function marksBlock(marks) {
         ['conversation', shared.conversation]])}>\n${parts.join('\n')}\n</marked>`;
 }
 
+/** What passages of a kind (or of several, "decision,dead_end") are: "what was decided and what was ruled out". */
+function marksWhat(kind) {
+    return wordList(kindsIn(kind).map(k => MARK_SAY[k].what), 'and');
+}
+
 /** The line before the passages marked in the chats a message carries. */
 function marksLead(kind) {
-    if (kind === 'decision') return 'I marked what was decided, word for word:';
-    if (kind === 'question') return 'I marked what is still open, word for word:';
-    if (kind === 'decision,question') return 'I marked what was decided and what is still open, word for word:';
-    return 'I highlighted these passages, word for word:';
+    return kindsIn(kind).length ? `I marked ${marksWhat(kind)}, word for word:`
+        : 'I highlighted these passages, word for word:';
 }
 
 /** The first line of a message of marked passages only: what they are and where they come from. */
 function marksIntro(marks) {
     const kind = marksKind(marks);
+    const kinds = kindsIn(kind);
     const one = marks.length === 1;
-    const what = { decision: one ? 'a decision' : 'the decisions',
-        question: one ? 'an open question' : 'the open questions',
-        'decision,question': 'the decisions and open questions' }[kind] ?? (one ? 'a passage' : 'passages');
-    const settled = { decision: one ? ': it is settled' : ': they are settled',
-        question: one ? ': it is still to settle' : ': they are still to settle',
-        'decision,question': ': the decisions are settled, the open questions are still to settle' }[kind] ?? '';
+    const words = kindWords(kind);
+    const what = !kinds.length ? (one ? 'a passage' : 'passages')
+        : one ? `${/^[aeiou]/.test(words.one) ? 'an' : 'a'} ${words.one}` : `the ${words.many}`;
+    const settled = !kinds.length ? '' : kinds.length > 1 ? `: ${kinds.map(k => MARK_SAY[k].all).join(', ')}`
+        : MARK_SAY[kind][one ? 'one' : 'many'];
     const chats = new Set(marks.map(m => m.promptId)).size;
     const where = chats === 1 ? 'an earlier chat with an AI assistant' : 'earlier chats with AI assistants';
     return `Here ${one ? 'is' : 'are'} ${what} I marked in ${where}, word for word${settled}. Read ${one ? 'it' : 'them'} `
@@ -10163,13 +10208,10 @@ function marksIntro(marks) {
 }
 
 /** How a message of marked passages only ends when the person adds no next message of their own. */
-const MARKS_SUM_UP = {
-    decision: 'First, sum up in a few lines what was decided. Then wait for my next message.',
-    question: 'First, sum up in a few lines what is still open. Then wait for my next message.',
-    'decision,question': 'First, sum up in a few lines what was decided and what is still open. Then wait for my next '
-        + 'message.',
-    '': 'First, sum up in a few lines what these passages say. Then wait for my next message.',
-};
+function marksSumUp(kind) {
+    return `First, sum up in a few lines ${kindsIn(kind).length ? marksWhat(kind) : 'what these passages say'}. Then `
+        + 'wait for my next message.';
+}
 
 /** The choice in "Continue in a new chat" to bring along what was marked in the conversation. */
 function marksChoiceText(marks, conversation) {
@@ -10201,7 +10243,7 @@ function handoffText(items, { conversation = false, shorten = false, next = '', 
     const ask = String(next ?? '').trim();
     const then = sumUp => (ask ? `With that as context, here is my next message:\n\n${ask}` : sumUp);
     if (!list.length && carried.length) {
-        return `${marksIntro(carried)}\n\n${marksBlock(carried)}\n\n${then(MARKS_SUM_UP[marksKind(carried)])}`;
+        return `${marksIntro(carried)}\n\n${marksBlock(carried)}\n\n${then(marksSumUp(marksKind(carried)))}`;
     }
     const shared = {};
     for (const [key, field] of [['workspace', 'workspace'], ['tool', 'source']]) {
@@ -10357,12 +10399,12 @@ async function conversationInFull(entry) {
 }
 
 /**
- * The decisions and open questions marked anywhere in a chat's conversation, in its order; none when they can't be
- * loaded (the conversation still carries on without them).
+ * The decisions, open questions and dead ends marked anywhere in a chat's conversation, in its order; none when they
+ * can't be loaded (the conversation still carries on without them).
  */
 async function conversationMarks(id) {
     try {
-        return (await api.conversationHighlights(id, 'decision,question')).items;
+        return (await api.conversationHighlights(id, RECORD_KINDS)).items;
     } catch {
         return [];
     }
@@ -10370,7 +10412,7 @@ async function conversationMarks(id) {
 
 /**
  * "Continue in new chat" on an open answer: its whole conversation (or the answer alone), to carry on elsewhere, with
- * the decisions and open questions marked in it.
+ * the decisions, open questions and dead ends marked in it.
  */
 async function continueConversation(entry) {
     const [{ items, missing }, marks] = await Promise.all([conversationInFull(entry), conversationMarks(entry.id)]);
@@ -10410,9 +10452,9 @@ async function continueSelected() {
  * The "Continue in a new chat" dialog: which questions go in (all to start with), shorter answers, the person's next
  * message, the size, a preview, and Copy (Ctrl+Enter). Back returns to the answer it came from. With {@code quote} (a
  * passage selected in the open chat), "Ask about this part": the passage shown, the questions up to it ticked, and
- * the person's question about it; Back and Copy go back to the passage. With {@code marks} (the decisions and open
- * questions marked in the conversation), a tick adds them, all of them, whichever questions go in; with marks and no
- * items (the Highlights list), the marked passages are the message.
+ * the person's question about it; Back and Copy go back to the passage. With {@code marks} (the decisions, open
+ * questions and dead ends marked in the conversation), a tick adds them, all of them, whichever questions go in; with
+ * marks and no items (the Highlights list), the marked passages are the message.
  */
 function openHandoff(items, { conversation = false, currentId = null, missing = 0, back = null, quote = null,
     marks = [] } = {}) {
@@ -11008,8 +11050,8 @@ function bind() {
                 addHighlight(hlUi.chat, found, { focus: true });
             }
         }
-        // D and O: mark the text selected in the open chat as a decision or as an open question
-        const marking = { d: 'decision', o: 'question' }[e.key.toLowerCase()];
+        // D, O and X: mark the text selected in the open chat as a decision, an open question or a dead end
+        const marking = { d: 'decision', o: 'question', x: 'dead_end' }[e.key.toLowerCase()];
         if (marking && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && el.modal.open) {
             const found = selectedPassage(hlUi.chat);
             if (found) {
@@ -11312,6 +11354,7 @@ const SHORTCUTS = [
         { keys: ['H'], what: 'Highlight the words you selected' },
         { keys: ['D'], what: 'Mark the words you selected as a decision' },
         { keys: ['O'], what: 'Mark the words you selected as an open question' },
+        { keys: ['X'], what: 'Mark the words you selected as a dead end: tried or ruled out' },
         { keys: ['A'], what: 'Ask about the words you selected, in a new chat in any AI tool' },
         { keys: ['K'],
             what: 'Read the answer aloud, from the words you selected or where you stopped; again to pause' },
@@ -11518,8 +11561,8 @@ function finderEntries(s) {
     }
     add('Go to', 'Code', { go: { view: 'code', ws: '' } }, { words: 'code library snippets blocks',
         icon: 'code' });
-    add('Go to', 'Highlights', { go: { view: 'highlights', ws: '' } }, { words: 'marks marked passages',
-        icon: 'highlight' });
+    add('Go to', 'Highlights', { go: { view: 'highlights', ws: '' } }, {
+        words: 'marks marked passages decisions open questions dead ends', icon: 'highlight' });
     if (s.chats > 0) {
         add('Go to', `Your ${s.year}`, { open: 'recap' }, { words: 'year recap review stats look back', icon: 'year' });
     }
@@ -12639,6 +12682,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     remindersStats, remindFormHtml, remindMessage,
     gatheredMessage, gatherSummary, gatherWorkspace, highlightsNoteText, highlightsNoteTitle,
     describeMark, highlightsEmptyHtml, HL_KIND_FILTERS, kindChangedText, kindCount, kindName,
+    HIGHLIGHT_KINDS, RECORD_KINDS,
     linkedPlace, placeParams, samePlace, placeEntry, closeSteps, chatLinkPlace, trail, trailStart, trailOpen,
     trailClosed, trailPush, trailReplace, trailHeard, trailStay, trailMoved, trailGuard,
     nextThemeChoice, themeFor, THEME_KEY,

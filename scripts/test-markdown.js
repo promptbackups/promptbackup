@@ -4981,7 +4981,7 @@ test('Set aside: wired up while reading: the button, A, the page and the outline
 test('Decisions and open questions: each kind has a name, a count in words, a list title and a message', () => {
     const { kindName, kindCount, kindChangedText, highlightStats, highlightsNoteTitle, gatheredMessage,
         gatherSummary, HL_KIND_FILTERS } = render;
-    assert.deepEqual(HL_KIND_FILTERS, ['', 'decision,question', 'decision', 'question']);
+    assert.deepEqual(HL_KIND_FILTERS, ['', 'decision,question,dead_end', 'decision', 'question', 'dead_end']);
     assert.equal(kindName('decision'), 'Decision');
     assert.equal(kindName('question'), 'Open question');
     assert.equal(kindName(null), 'Highlight');
@@ -5050,14 +5050,14 @@ test('Decisions and open questions: painted in their own colours with a sign, an
     const said = {};
     const mark = { setAttribute: (name, value) => { said[name] = value; } };
     describeMark(mark, null, 'decision');
-    assert.equal(said['aria-description'],
-        'Decision. Press Enter to add a note, mark it as an open question or a plain highlight, or remove it.');
+    assert.equal(said['aria-description'], 'Decision. Press Enter to add a note, mark it as an open question, a dead '
+        + 'end or a plain highlight, or remove it.');
     describeMark(mark, null, 'question');
-    assert.equal(said['aria-description'],
-        'Open question. Press Enter to add a note, mark it as a decision or a plain highlight, or remove it.');
+    assert.equal(said['aria-description'], 'Open question. Press Enter to add a note, mark it as a decision, a dead '
+        + 'end or a plain highlight, or remove it.');
     describeMark(mark, null, null);
     assert.equal(said['aria-description'],
-        'Highlight. Press Enter to add a note, mark it as a decision or an open question, or remove it.');
+        'Highlight. Press Enter to add a note, mark it as a decision, an open question or a dead end, or remove it.');
     describeMark(mark, 'ask ops', 'question');
     assert.equal(said['aria-description'], 'Open question with a note: ask ops');
     describeMark(mark, 'why', null);
@@ -5084,7 +5084,7 @@ test('Decisions and open questions: marked from the selection bar or with D and 
     assert.match(app, /made = await api\.addHighlight\(chat\.entry\.id, \{ field: found\.field, \.\.\.found\.anchor, kind \}\);/);
     assert.match(app, /toast\(kind \? kindChangedText\(kind\) : 'Highlighted'\);/);
     // D and O, like H, only over words selected in an open chat
-    assert.match(app, /const marking = \{ d: 'decision', o: 'question' \}\[e\.key\.toLowerCase\(\)\];\s*if \(marking && !typing && !e\.ctrlKey && !e\.metaKey && !e\.altKey && el\.modal\.open\) \{\s*const found = selectedPassage\(hlUi\.chat\);\s*if \(found\) \{\s*e\.preventDefault\(\);\s*addHighlight\(hlUi\.chat, found, \{ focus: true, kind: marking \}\);/);
+    assert.match(app, /const marking = \{ d: 'decision', o: 'question', x: 'dead_end' \}\[e\.key\.toLowerCase\(\)\];\s*if \(marking && !typing && !e\.ctrlKey && !e\.metaKey && !e\.altKey && el\.modal\.open\) \{\s*const found = selectedPassage\(hlUi\.chat\);\s*if \(found\) \{\s*e\.preventDefault\(\);\s*addHighlight\(hlUi\.chat, found, \{ focus: true, kind: marking \}\);/);
     assert.match(app, /\{ keys: \['D'\], what: 'Mark the words you selected as a decision' \}/);
     assert.match(app, /\{ keys: \['O'\], what: 'Mark the words you selected as an open question' \}/);
     // in the highlight's own box: what it is, as radio buttons; a change is saved at once and keeps the note
@@ -5099,7 +5099,7 @@ test('Decisions and open questions: marked from the selection bar or with D and 
 test('Decisions and open questions: the Highlights list keeps to them, in the address too, and a note gathers them', () => {
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
     const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
-    assert.match(page, /<select id="hl-kind" aria-label="Which highlights" title="Which highlights" hidden>\s*<option value="">All highlights<\/option>\s*<option value="decision,question">Decisions and open questions<\/option>\s*<option value="decision">Decisions<\/option>\s*<option value="question">Open questions<\/option>\s*<\/select>/);
+    assert.match(page, /<select id="hl-kind" aria-label="Which highlights" title="Which highlights" hidden>\s*<option value="">All highlights<\/option>\s*<option value="decision,question,dead_end">Decisions, open questions, dead ends<\/option>\s*<option value="decision">Decisions<\/option>\s*<option value="question">Open questions<\/option>\s*<option value="dead_end">Dead ends<\/option>\s*<\/select>/);
     assert.match(app, /state\.kind = state\.view === 'highlights' && HL_KIND_FILTERS\.includes\(p\.get\('kind'\)\) \? p\.get\('kind'\) : '';/);
     assert.match(app, /if \(state\.view === 'highlights' && state\.kind\) p\.set\('kind', state\.kind\);/);
     assert.match(app, /params = \{ q: state\.q, workspaceId: state\.workspaceId, kind: state\.kind, page: state\.page, size: PAGE_SIZE \};/);
@@ -5254,7 +5254,8 @@ test('Continue with what was marked: wired up in an open chat and in the Highlig
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
     const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
     assert.match(app, /conversationHighlights: \(id, kind\) => request\('GET', `\/api\/prompts\/\$\{id\}\/thread\/highlights\?\$\{query\(\{ kind \}\)\}`\),/);
-    assert.match(app, /return \(await api\.conversationHighlights\(id, 'decision,question'\)\)\.items;/);
+    assert.match(app, /return \(await api\.conversationHighlights\(id, RECORD_KINDS\)\)\.items;/);
+    assert.match(app, /const RECORD_KINDS = HIGHLIGHT_KINDS\.join\(','\);/, 'the record: every kind, dead ends too');
     assert.match(app, /const \[\{ items, missing \}, marks\] = await Promise\.all\(\[conversationInFull\(entry\), conversationMarks\(entry\.id\)\]\);\s*openHandoff\(items, \{ conversation: true, currentId: entry\.id, missing, marks,/);
     const from = app.indexOf('function openHandoff(');
     const handoff = app.slice(from, app.indexOf('\n}\n', from));
@@ -5277,6 +5278,146 @@ test('Continue with what was marked: wired up in an open chat and in the Highlig
     const list = app.slice(start, app.indexOf('\n}\n', start));
     assert.match(list, /api\.gatherHighlights\(\{ q: state\.q, workspaceId: state\.workspaceId \?\? '', kind: state\.kind \}\)/);
     assert.match(list, /openHandoff\(\[\], \{ marks: gathered\.items \}\);/);
+});
+
+test('Dead ends: a third kind with its own words; several kinds read as one list, in the kinds\' order', () => {
+    const { kindName, kindCount, kindChangedText, highlightStats, highlightsNoteTitle, gatheredMessage, describeMark,
+        HIGHLIGHT_KINDS, RECORD_KINDS } = render;
+    assert.deepEqual(HIGHLIGHT_KINDS, ['decision', 'question', 'dead_end']);
+    assert.equal(RECORD_KINDS, 'decision,question,dead_end');
+    assert.equal(kindName('dead_end'), 'Dead end');
+    assert.equal(kindCount(1, 'dead_end'), '1 dead end');
+    assert.equal(kindCount(4, 'dead_end'), '4 dead ends');
+    assert.equal(kindCount(6, RECORD_KINDS), '6 decisions, open questions and dead ends');
+    assert.equal(kindCount(1, RECORD_KINDS), '1 decision, open question or dead end');
+    assert.equal(kindCount(2, 'decision,dead_end'), '2 decisions and dead ends');
+    assert.equal(kindCount(2, 'dead_end,decision'), '2 decisions and dead ends', 'in the kinds\' own order');
+    assert.equal(kindCount(5, 'decision,question'), '5 decisions and open questions', 'two kinds read as before');
+    assert.equal(kindCount(3, 'idea'), '3 highlights', 'a kind this page does not know');
+    assert.equal(highlightStats({ total: 2, kind: 'dead_end', workspace: 'shop' }), '2 dead ends in shop');
+    assert.equal(highlightsNoteTitle('', 'shop', 'dead_end'), 'Dead ends from shop');
+    assert.equal(highlightsNoteTitle('', 'shop', RECORD_KINDS), 'Decisions, open questions and dead ends from shop');
+    assert.equal(highlightsNoteTitle('kafka', '', 'dead_end'), 'Dead ends: kafka');
+    assert.equal(gatheredMessage(3, 'General', 'dead_end'), 'Saved 3 dead ends as a note in My Notes › General');
+    assert.equal(kindChangedText('dead_end'), 'Marked as a dead end');
+    const said = {};
+    const mark = { setAttribute: (name, value) => { said[name] = value; } };
+    describeMark(mark, null, 'dead_end');
+    assert.equal(said['aria-description'], 'Dead end. Press Enter to add a note, mark it as a decision, an open '
+        + 'question or a plain highlight, or remove it.');
+    describeMark(mark, 'the queue backed up', 'dead_end');
+    assert.equal(said['aria-description'], 'Dead end with a note: the queue backed up');
+});
+
+test('Dead ends: a note of the record says which passage is a dead end', () => {
+    const { highlightsNoteText, RECORD_KINDS } = render;
+    const chat = { promptPreview: 'How should payments retry?', promptCreatedAt: '2026-12-01T09:00:00Z',
+        source: 'claude-code-mcp', conversationTitle: null, workspaceId: 1, workspace: 'shop' };
+    const items = [
+        { id: 1, promptId: 4, field: 'response', quote: 'Retry forever.', note: 'The queue backed up', kind: 'dead_end',
+            ...chat },
+        { id: 2, promptId: 4, field: 'response', quote: 'Use a dead-letter topic.', note: null, kind: 'decision',
+            ...chat },
+    ];
+    const on = new Date('2026-12-08T06:00:00Z');
+    assert.equal(highlightsNoteText(items, { workspace: 'shop', kind: RECORD_KINDS, on, timeZone: 'UTC' }),
+        '2 decisions, open questions and dead ends from 1 chat in shop, gathered on Tue, Dec 8, 2026.\n\n'
+        + '## How should payments retry?\n\n'
+        + 'Claude Code · Tue, Dec 1, 2026 · [Open the chat](/?chat=4&hl=1)\n\n'
+        + '**Dead end:**\n\n'
+        + '> Retry forever.\n\n'
+        + '**Note:** The queue backed up\n\n'
+        + '**Decision:**\n\n'
+        + '> Use a dead-letter topic.\n');
+    assert.ok(!highlightsNoteText(items.slice(0, 1), { kind: 'dead_end', on, timeZone: 'UTC' }).includes('**Dead end'),
+        'a note of dead ends only needs no label on each');
+});
+
+test('Dead ends: rose with a ✕, readable in both themes, marked from the bar or with X, chosen in its box', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /'<button type="button" class="hl-bar-btn" data-hl-add="dead_end" aria-keyshortcuts="X">'\s*\+ '<span class="hl-swatch kind-dead_end" aria-hidden="true"><\/span>Dead end<\/button>'/);
+    // the highlight's own box offers every kind by its name: Highlight, Decision, Open question, Dead end
+    assert.match(app, /\[\['', 'Highlight'\], \.\.\.HIGHLIGHT_KINDS\.map\(k => \[k, KIND_WORDS\[k\]\.name\]\)\]\.map\(/);
+    assert.deepEqual(render.HIGHLIGHT_KINDS.map(k => render.kindName(k)), ['Decision', 'Open question', 'Dead end']);
+    assert.match(app, /\{ keys: \['X'\], what: 'Mark the words you selected as a dead end: tried or ruled out' \}/);
+    assert.match(app, /add\('Go to', 'Highlights', \{ go: \{ view: 'highlights', ws: '' \} \}, \{\s*words: 'marks marked passages decisions open questions dead ends',/);
+    const STYLES = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.match(STYLES, /mark\.hl\.kind-dead_end\s*\{[^}]*background:\s*var\(--hl-dead-end\)/);
+    assert.match(STYLES, /mark\.hl\.kind-dead_end\[tabindex\]::before\s*\{[^}]*content:\s*"✕";\s*content:\s*"✕" \/ "";/,
+        'a sign, so not by colour alone, silent for screen readers');
+    assert.equal((STYLES.match(/--hl-dead-end:\s*#[0-9a-f]{6};/g) ?? []).length, 2, 'the dark theme has its own');
+    assert.match(STYLES, /\.hl-swatch\.kind-dead_end\s*\{[^}]*background:\s*var\(--hl-dead-end\)/);
+    assert.match(STYLES, /\.card\.hl-card\.kind-dead_end\s*\{[^}]*border-left-color:\s*var\(--hl-dead-end-edge\)/);
+    assert.match(STYLES, /\.kind-dead_end \.hl-kind-tag\s*\{[^}]*background:\s*var\(--hl-dead-end\)/);
+    assert.match(STYLES, /\.hl-card\.kind-dead_end \.hl-quote\s*\{[^}]*background:\s*var\(--hl-dead-end-soft\)/);
+    // every kind's words, sign and edge stand out in both themes
+    for (const dark of [false, true]) {
+        const colour = themeColours(dark);
+        const low = [];
+        for (const kind of ['decision', 'question', 'dead-end']) {
+            for (const [fore, back, least] of [['--text', `--hl-${kind}`, 7], ['--text', `--hl-${kind}-soft`, 7],
+                [`--hl-${kind}-edge`, `--hl-${kind}`, 4.5], [`--hl-${kind}-edge`, '--white', 3]]) {
+                const ratio = contrast(colour(fore), colour(back));
+                if (ratio < least) low.push(`${fore} on ${back}: ${ratio.toFixed(2)}:1`);
+            }
+        }
+        assert.deepEqual(low, [], dark ? 'the dark theme' : 'the light theme');
+    }
+});
+
+test('Dead ends: an empty list says how to mark them; the record names all three keys', () => {
+    const { highlightsEmptyHtml, RECORD_KINDS } = render;
+    const none = highlightsEmptyHtml({ kind: 'dead_end', inWorkspace: true });
+    assert.match(none, /<h3>No dead ends in this workspace yet<\/h3>/);
+    assert.match(none, /choose <b>Dead end<\/b>, or press <kbd>X<\/kbd>/);
+    assert.match(none, /your AI tools can read them too/);
+    assert.match(none, /data-suggest="any-kind">All highlights</);
+    const record = highlightsEmptyHtml({ kind: RECORD_KINDS });
+    assert.match(record, /<h3>No decisions, open questions or dead ends yet<\/h3>/);
+    assert.match(record, /<b>Decision<\/b> \(<kbd>D<\/kbd>\)[\s\S]*<b>Open question<\/b> \(<kbd>O<\/kbd>\)[\s\S]*<b>Dead end<\/b> \(<kbd>X<\/kbd>\)/);
+    assert.match(highlightsEmptyHtml({ q: 'kafka', kind: 'dead_end' }), /<h3>No dead ends match “kafka”<\/h3>/);
+});
+
+test('Dead ends: Continue carries them after the open questions, so the next AI does not try them again', () => {
+    const { handoffText, marksKind, marksChoiceText, handoffCopiedText } = render;
+    const dead = { id: 8, promptId: 9, kind: 'dead_end', field: 'response', quote: 'Retry forever.',
+        note: 'The queue backed up', promptPreview: 'And dead letters?', promptCreatedAt: localIso(3, 14, 10),
+        workspace: 'shop', source: 'claude-code-mcp', conversationTitle: 'Kafka retries' };
+    const all = [dead, ...MARKS];
+    assert.equal(marksKind([dead]), 'dead_end');
+    assert.equal(marksKind([dead, MARKS[0]]), 'decision,dead_end');
+    assert.equal(marksKind(all), 'decision,question,dead_end');
+    assert.equal(marksKind([...all, { kind: null }]), '', 'with plain ones: highlights');
+    const block = MARKED_BLOCK.replace('</open-question>\n</marked>', '</open-question>\n'
+        + '<dead-end date="2026-12-03 14:10" asked="And dead letters?">\nRetry forever.\n<note>\nThe queue backed up\n'
+        + '</note>\n</dead-end>\n</marked>');
+    assert.equal(handoffText([], { marks: all }),
+        'Here are the decisions, open questions and dead ends I marked in earlier chats with AI assistants, word for '
+        + 'word: the decisions are settled, the open questions are still to settle, the dead ends were tried or ruled '
+        + 'out, so don\'t suggest them again. Read them so you have the context.\n\n'
+        + `${block}\n\nFirst, sum up in a few lines what was decided, what is still open and what was ruled out. Then `
+        + 'wait for my next message.');
+    assert.ok(handoffText([], { marks: [dead] }).startsWith('Here is a dead end I marked in an earlier chat with an AI '
+        + 'assistant, word for word: it was tried or ruled out, so don\'t suggest it again. Read it so you have the '
+        + 'context.\n\n'));
+    const two = handoffText([], { marks: [dead, { ...dead, id: 10 }] });
+    assert.ok(two.startsWith('Here are the dead ends I marked in an earlier chat with an AI assistant, word for word: '
+        + 'they were tried or ruled out, so don\'t suggest them again.'), two);
+    assert.ok(handoffText([], { marks: [dead] })
+        .endsWith('\n\nFirst, sum up in a few lines what was ruled out. Then wait for my next message.'));
+    assert.ok(handoffText(ASK_CHATS.slice(0, 1), { marks: [dead] })
+        .includes('</context>\n\nI marked what was ruled out, word for word:\n\n<marked '));
+    assert.ok(handoffText(ASK_CHATS.slice(0, 1), { marks: all }).includes('</context>\n\nI marked what was decided, '
+        + 'what is still open and what was ruled out, word for word:\n\n<marked '));
+    assert.equal(marksChoiceText(all, true), 'Add the 4 decisions, open questions and dead ends you marked in this '
+        + 'conversation, also from questions left out');
+    assert.equal(marksChoiceText([dead], false), 'Add the dead end you marked in this chat');
+    assert.equal(handoffCopiedText(2, 'question', { count: 2, kind: 'decision,dead_end' }),
+        'Copied 2 questions, with 2 decisions and dead ends, as one message: paste it into a new chat');
+    // plain highlights still go last, after the dead ends
+    const mixed = handoffText([], { marks: [{ ...dead, id: 9, kind: null, quote: 'Tabs.' }, dead, MARKS[0]] });
+    assert.ok(mixed.indexOf('<decision ') < mixed.indexOf('<dead-end ')
+        && mixed.indexOf('<dead-end ') < mixed.indexOf('<highlight '), mixed);
 });
 
 test('Hide from AI tools: the note over a hidden workspace and the messages, in plain words, escaped', () => {

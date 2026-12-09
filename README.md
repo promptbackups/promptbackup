@@ -13,23 +13,24 @@ privately ([SECURITY.md](SECURITY.md)).
 - **UI** — http://localhost:18080 (search, filters, saved searches, a code library of every code block in the answers,
   prompt templates (a prompt you reuse, with `{{fields}}` to fill in and copy; also a slash command in AI tools),
   **Continue in new chat** (an answer's whole conversation, or the selected answers or notes, as one message to paste
-  into a new chat in any AI tool: pick the questions, shorten long answers, add your next message; the decisions and
-  open questions you marked in the conversation go along word for word, also from the questions left out, so a long
-  conversation can carry on from its last few questions and what was settled; or select words in
-  an open chat and choose **Ask about this**, or press `A`, to ask about just that part: it comes quoted after the
-  conversation up to it, with your question, and Back or Copy takes you back to it),
+  into a new chat in any AI tool: pick the questions, shorten long answers, add your next message; the decisions, open
+  questions and dead ends you marked in the conversation go along word for word, also from the questions left out, so a
+  long conversation can carry on from its last few questions, what was settled and what not to try again; or select
+  words in an open chat and choose **Ask about this**, or press `A`, to ask about just that part: it comes quoted after
+  the conversation up to it, with your question, and Back or Copy takes you back to it),
   **Keys and passwords** (API keys, tokens, private keys and passwords pasted into your chats, found on this PC and
   blanked out on request: the value becomes a note like `[OpenAI API key removed]`; or marked "not a secret", with Undo),
   **Highlights** (select words in an open chat and choose Highlight, or press `H`; add a note to say why; **Highlights**
   in the sidebar lists them all, newest first, searchable, each one click from its chat; **Save as note** over the list
   gathers every highlight it finds into one note, chat by chat in the order they were asked, each passage word for word
   with its note and a link that opens its chat at that passage; the chat itself never changes),
-  **Decisions and open questions** (mark a passage as a **Decision**, `D`, or an **Open question**, `O`, from the same
-  bar, or later under **Mark as** in the highlight itself: each in its own colour with a sign, ✓ or ?; **Highlights** can
-  keep to decisions, open questions or both, a project's dated record with the chat each came from, in the address too;
-  **Save as note** turns it into one note, each passage saying which it is; AI tools read it with `search_highlights`
-  to build on what was decided instead of asking again, and **Continue in new chat** over the list copies it as one
-  message for any other AI tool, each passage word for word with the question it came from),
+  **Decisions, open questions and dead ends** (mark a passage as a **Decision**, `D`, an **Open question**, `O`, or a
+  **Dead end**, `X`, for what was tried or ruled out, from the same bar, or later under **Mark as** in the highlight
+  itself: each in its own colour with a sign, ✓, ? or ✕; **Highlights** can keep to one kind or to all three, a
+  project's dated record with the chat each came from, in the address too; **Save as note** turns it into one note,
+  each passage saying which it is; AI tools read it with `search_highlights` to build on what was decided instead of
+  asking again and to stay out of the dead ends, and **Continue in new chat** over the list copies it as one message
+  for any other AI tool, each passage word for word with the question it came from),
   **Listen** (**Listen** by an open answer, or `K`: the answer read aloud with a voice on this PC, never an online one,
   so the words never leave it; sentence by sentence, the one being read marked; `K` pauses, a sentence back or on, a
   slider to any place, the speed (0.75× to 2×) and the voice; select words and choose **Listen from here**; code blocks
@@ -278,8 +279,8 @@ tools for recall. Sixteen tools: `backup_prompt`, `search_prompts`, `get_prompt`
 `save_note`, `search_notes`, `get_note`, `promote_prompt_to_note`, `star_prompt`, `set_reminder` (the day the user
 wants to come back to an answer: `on` yyyy-MM-dd or `days` from today, `remove: true` takes it off), `search_code` (code blocks of earlier
 answers, exactly, so an agent can reuse them), `search_highlights` (the passages the user marked, newest first, word
-for word with their notes, days and chats: `kind: "decision,question"` is a project's record of decisions and open
-questions, for an agent to read when it starts work there), `list_conversations` and `get_conversation` (an earlier conversation
+for word with their notes, days and chats: `kind: "decision,question,dead_end"` is a project's record of decisions,
+open questions and dead ends, for an agent to read when it starts work there and not to go down a dead end again), `list_conversations` and `get_conversation` (an earlier conversation
 from any AI tool, found by its name or first question and read word for word, oldest question first, in parts of about
 30,000 characters, with the chapters its user named; `from: -5` reads its last five questions, so an agent can pick up
 where it left off) and `suggest_change` (a change to the user's chats for them to approve: move chats to a
@@ -361,12 +362,12 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | GET | `/api/prompts/facets` | `workspaceId` → models + tag counts (≤200) + `contents`: how many chats hold `code`, `image`, `video`, `audio`, `highlight` + `sources`: `[{source, count}]`, the AI tools that saved chats, most first (≤200) |
 | GET | `/api/code` | `q` (words or "phrases" that must all appear in the code, ignoring case; nothing else is special), `language` (a name or label: `py` = `python`), `workspaceId, starred, from, to, page, size` (≤100) → `{items, total, page, size, tookMs, languages, pending}`: the fenced code blocks of the answers, newest answer first; `languages` counts blocks per language without the language filter; `pending` = answers not read yet (saved before 1.7.0 or restored; read in the background); code over 20,000 characters is cut at a line end (`truncated`) |
 | GET | `/api/code/{id}` | → `{id, promptId, position, language, code, lines}`: the whole block, exactly as in the answer |
-| GET / POST | `/api/prompts/{id}/highlights` | the chat's highlights in the order of its text / `{field (prompt or response), quote, prefix, suffix, position, note, kind}` → 201 `{id, promptId, field, quote, prefix, suffix, position, note, kind, createdAt, updatedAt}`: `kind` is `decision`, `question` (an open one) or null for a plain highlight; a passage word for word as the page shows it (≤20,000 characters), up to 64 characters of the text before and after it (longer is cut) and where it starts (UTF-16), so the page finds it again after an edit moves it; the note is optional (≤10,000 characters); at most 500 per chat. The chat's text never changes; its highlights go away with it, and blanking out a key also blanks it out of them |
-| GET | `/api/prompts/{id}/thread/highlights` | `kind` (as the list) → `{items, chats}`: the highlights of that chat's whole conversation (or session), from any of its chats, however long: the chat asked first first and, in a chat, the question's before the answer's; items as in the list; at most 1,000; 404 when the chat doesn't exist. **Continue in new chat** carries its decisions and open questions (`kind=decision,question`) over |
-| GET | `/api/highlights` | `q` (words or "phrases" that must all be in the passage or the note, ignoring case; nothing else is special), `workspaceId`, `kind` (`decision`, `question`, or both: repeated or `decision,question`; none: every highlight; another → 400), `page, size` (≤100) → `{items, total, page, size}`: every highlight, newest first, with its kind and its chat (`promptId, workspaceId, workspace, promptPreview, promptCreatedAt, model, source, conversationTitle`) |
+| GET / POST | `/api/prompts/{id}/highlights` | the chat's highlights in the order of its text / `{field (prompt or response), quote, prefix, suffix, position, note, kind}` → 201 `{id, promptId, field, quote, prefix, suffix, position, note, kind, createdAt, updatedAt}`: `kind` is `decision`, `question` (an open one), `dead_end` (tried or ruled out) or null for a plain highlight; a passage word for word as the page shows it (≤20,000 characters), up to 64 characters of the text before and after it (longer is cut) and where it starts (UTF-16), so the page finds it again after an edit moves it; the note is optional (≤10,000 characters); at most 500 per chat. The chat's text never changes; its highlights go away with it, and blanking out a key also blanks it out of them |
+| GET | `/api/prompts/{id}/thread/highlights` | `kind` (as the list) → `{items, chats}`: the highlights of that chat's whole conversation (or session), from any of its chats, however long: the chat asked first first and, in a chat, the question's before the answer's; items as in the list; at most 1,000; 404 when the chat doesn't exist. **Continue in new chat** carries its decisions, open questions and dead ends (`kind=decision,question,dead_end`) over |
+| GET | `/api/highlights` | `q` (words or "phrases" that must all be in the passage or the note, ignoring case; nothing else is special), `workspaceId`, `kind` (`decision`, `question`, `dead_end`, or several: repeated or `decision,question,dead_end`; none: every highlight; another → 400), `page, size` (≤100) → `{items, total, page, size}`: every highlight, newest first, with its kind and its chat (`promptId, workspaceId, workspace, promptPreview, promptCreatedAt, model, source, conversationTitle`) |
 | GET | `/api/highlights/gather` | `q, workspaceId, kind` (as the list) → `{items, chats}`: every highlight the list finds, for a note of them (the page's **Save as note**, through `POST /api/notes`): the chat asked first first and, in a chat, the question's before the answer's, each by its place; items as in the list; more than 1,000 → 400 (add words or pick a workspace). In the note, `/?chat=<id>&hl=<highlight id>` opens the app at that chat and passage |
 | PUT / DELETE | `/api/highlights/{id}` | `{note}` changes the note (empty takes it away) / remove → 204 |
-| PUT | `/api/highlights/{id}/kind` | `{kind}` (`decision`, `question`, or null or empty for a plain highlight) → the highlight; its note stays. Backups and Recently deleted keep the kind |
+| PUT | `/api/highlights/{id}/kind` | `{kind}` (`decision`, `question`, `dead_end`, or null or empty for a plain highlight) → the highlight; its note stays. Backups and Recently deleted keep the kind; a version without a kind restores its highlights as plain ones |
 | GET / POST | `/api/suggestions` | `q` (words that must all be in the reason, workspace or name, ignoring case) → `{items, total}`: the suggestions waiting, oldest first, each `{id, action, workspace, workspaceId (null: a new one), title, previousTitle, questions, reason, source, createdAt, count, missing, chats}` (the first 100 chats still there, newest first) / `{action (move, rename or delete), ids (≤1,000 chats; rename: one of the conversation), workspace (move), name (rename, ≤200), why (≤1,000), source}` → `{id, action, chats, workspace, newWorkspace, title, previousTitle, duplicate}`: kept for the user to decide, nothing else changes (the MCP tool `suggest_change` does the same); unknown chats, a move to where they all are, a chat without a conversation to name or more than 200 waiting → 400; the same suggestion again → the one waiting |
 | GET | `/api/suggestions/summary` | → `{count}`: how many wait (the sidebar's count) |
 | POST | `/api/suggestions/{id}/apply` | `{except}` (the chats left out) → `{id, action, move, deleted, title, previousTitle, chatId}`: does it as the app would (a move's result with where each chat came from, the chats moved to Recently deleted, or the conversation's new and previous names), then forgets it; none ticked → 400; gone already → 404 |

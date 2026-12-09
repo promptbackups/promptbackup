@@ -186,22 +186,25 @@ public class PromptBackupTools {
         });
     }
 
-    @McpTool(name = "search_highlights", title = "Read the decisions and open questions the user marked",
+    @McpTool(name = "search_highlights", title = "Read the decisions, open questions and dead ends the user marked",
             description = """
                     Read the passages the user marked in their saved chats, newest first: decisions (what was \
-                    settled), open questions (what is still to settle) and plain highlights, each word for word with \
-                    the user's note, the day it was marked and the chat it is in (read that chat with get_prompt or \
-                    get_conversation). kind "decision,question" is a project's record: read it when you start work on \
-                    a project, or when the user asks what was decided or what is still open, and build on their \
-                    decisions instead of asking again. `query` finds words in the passages and their notes.""",
+                    settled), open questions (what is still to settle), dead ends (what was tried or considered and \
+                    ruled out) and plain highlights, each word for word with the user's note, the day it was marked \
+                    and the chat it is in (read that chat with get_prompt or get_conversation). kind \
+                    "decision,question,dead_end" is a project's record: read it when you start work on a project, or \
+                    when the user asks what was decided, what is still open or what didn't work; build on their \
+                    decisions instead of asking again, and don't suggest a dead end again unless the user asks. \
+                    `query` finds words in the passages and their notes.""",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
                     openWorldHint = false))
     public String searchHighlights(
             @McpToolParam(required = false, description = "Words or \"a phrase\" of the passage or its note, in any "
                     + "case") String query,
             @McpToolParam(required = false, description = "Limit to this workspace name") String workspace,
-            @McpToolParam(required = false, description = "decision, question, or decision,question for both; "
-                    + "omit for every highlight") String kind,
+            @McpToolParam(required = false, description = "decision, question or dead_end, or several "
+                    + "comma-separated (decision,question,dead_end for a project's record); omit for every highlight")
+            String kind,
             @McpToolParam(required = false, description = "Max results, default 20, max 100") Integer limit) {
         return ToolErrors.plain("searchHighlights", () -> {
             Optional<Long> workspaceId = workspaceFilter(workspace);

@@ -1,6 +1,7 @@
 package com.kvn.promptstore.highlight;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.HashMap;
 import java.util.List;
@@ -10,10 +11,10 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import com.kvn.promptstore.ApiTestSupport;
 
 /**
- * A highlight can say what the passage is to its project: a decision (what was settled) or an open question (what is
- * still to settle); one without a kind is a plain highlight, as every highlight made before kinds existed. The list and
- * a note of them can keep to one kind or to both: a project's record of decisions and open questions, each dated and
- * with the chat it came from.
+ * A highlight can say what the passage is to its project: a decision (what was settled), an open question (what is
+ * still to settle) or a dead end (what was tried or ruled out, not to be tried again); one without a kind is a plain
+ * highlight, as every highlight made before kinds existed. The list and a note of them can keep to one kind or to
+ * several: a project's record of decisions, open questions and dead ends, each dated and with the chat it came from.
  */
 class HighlightKindApiTest extends ApiTestSupport {
 
@@ -118,13 +119,16 @@ class HighlightKindApiTest extends ApiTestSupport {
     void anUnknownKindIsRefusedInPlainWords() {
         long id = chat("shop", QUESTION, ANSWER);
 
-        refused(add(id, "Go with Postgres 17.", 0, null, "todo"), 400, "\"decision\"", "\"question\"", "\"todo\"");
+        refused(add(id, "Go with Postgres 17.", 0, null, "todo"), 400, "\"decision\"", "\"question\"", "\"dead_end\"",
+                "\"todo\"");
         refused(add(id, "Go with Postgres 17.", 0, null, "Decision"), 400, "\"decision\"");
+        refused(add(id, "Go with Postgres 17.", 0, null, "dead end"), 400, "\"dead_end\"", "\"dead end\"");
         long hl = added(id, "Go with Postgres 17.", 0, null, null);
-        refused(kind(hl, "maybe"), 400, "\"decision\"", "\"question\"");
+        refused(kind(hl, "maybe"), 400, "\"decision\"", "\"question\"", "\"dead_end\"");
         refused(kind(999_999, "decision"), 404, "999999");
-        refused(list("/api/highlights", "kind", "idea"), 400, "\"decision\"", "\"question\"");
-        refused(list("/api/highlights/gather", "kind", "idea"), 400, "\"decision\"", "\"question\"");
+        refused(list("/api/highlights", "kind", "idea"), 400, "\"decision\"", "\"question\"", "\"dead_end\"",
+                "\"decision,question,dead_end\"");
+        refused(list("/api/highlights/gather", "kind", "idea"), 400, "\"decision\"", "\"question\"", "\"dead_end\"");
         assertThat(value(get("/api/prompts/{id}/highlights", id), "$[0].kind")).isNull();
     }
 
@@ -182,13 +186,86 @@ class HighlightKindApiTest extends ApiTestSupport {
     void kindsComeBackWithAChatRestoredFromRecentlyDeleted() {
         long id = chat("shop", QUESTION, ANSWER);
         added(id, "Go with Postgres 17.", 0, null, "decision");
+        added(id, "Keep the retry at 3.", 21, null, "dead_end");
         added(id, "Is a read replica needed yet?", 42, null, "question");
         assertThat(mvc.delete().uri("/api/prompts/{id}", id).exchange()).hasStatus(204);
         assertThat(readLong(list("/api/highlights"), "$.total")).isZero();
 
         assertThat(postJson("/api/trash/restore", Map.of("ids", List.of(id)))).hasStatusOk();
 
-        assertThat(list(get("/api/prompts/{id}/highlights", id), "$[*].kind")).containsExactly("decision", "question");
+        assertThat(list(get("/api/prompts/{id}/highlights", id), "$[*].kind")).containsExactly("decision", "dead_end",
+                "question");
+    }
+
+    @Test
+    void aPassageCanBeMarkedAsADeadEndWhatWasTriedOrRuledOut() {
+        long id = chat("shop", QUESTION, ANSWER);
+
+        MvcTestResult dead = add(id, "Keep the retry at 3.", 21, "Tried it: the queue backed up", "dead_end");
+        long hl = added(id, "Go with Postgres 17.", 0, null, null);
+
+        assertThat(dead).hasStatus(201);
+        assertThat((String) read(dead, "$.kind")).isEqualTo("dead_end");
+        assertThat((String) read(dead, "$.note")).isEqualTo("Tried it: the queue backed up");
+        assertThat((String) read(kind(hl, "dead_end"), "$.kind")).isEqualTo("dead_end");
+        assertThat((String) read(kind(hl, "decision"), "$.kind")).isEqualTo("decision");
+        assertThat(list(get("/api/prompts/{id}/highlights", id), "$[*].kind")).containsExactly("decision", "dead_end");
+        assertThat((String) read(get("/api/prompts/{id}", id), "$.response")).isEqualTo(ANSWER);
+    }
+
+    @Test
+    void aProjectsRecordIsItsDecisionsOpenQuestionsAndDeadEnds() {
+        long shop = chat("shop", QUESTION, ANSWER);
+        long decided = added(shop, "Go with Postgres 17.", 0, null, "decision");
+        long dead = added(shop, "Keep the retry at 3.", 21, "The queue backed up", "dead_end");
+        long open = added(shop, "Is a read replica needed yet?", 42, null, "question");
+        added(chat("blog", "Which theme?", "Use the light theme."), "Use the light theme.", 0, null, null);
+        madeHoursAgo(decided, 3);
+        madeHoursAgo(dead, 2);
+        madeHoursAgo(open, 1);
+
+        MvcTestResult deadEnds = list("/api/highlights", "kind", "dead_end");
+        assertThat(deadEnds).hasStatusOk();
+        assertThat(ids(deadEnds, "$.items[*].id")).containsExactly(dead);
+        assertThat(ids(list("/api/highlights", "kind", "decision,question,dead_end"), "$.items[*].id"))
+                .containsExactly(open, dead, decided);
+        assertThat(ids(list("/api/highlights", "kind", "decision,dead_end"), "$.items[*].id"))
+                .containsExactly(dead, decided);
+        assertThat(readLong(list("/api/highlights"), "$.total")).isEqualTo(4);
+
+        MvcTestResult note = list("/api/highlights/gather", "kind", "decision,question,dead_end");
+        assertThat(ids(note, "$.items[*].id")).containsExactly(decided, dead, open); // in the order of the text
+        MvcTestResult carried = list("/api/prompts/" + shop + "/thread/highlights", "kind",
+                "decision,question,dead_end");
+        assertThat(carried).hasStatusOk();
+        assertThat(list(carried, "$.items[*].kind")).containsExactly("decision", "dead_end", "question");
+    }
+
+    @Test
+    void theDatabaseStillRefusesAKindItDoesNotKnow() {
+        long id = chat("shop", QUESTION, ANSWER);
+        long hl = added(id, "Keep the retry at 3.", 21, null, "dead_end");
+
+        assertThatThrownBy(() -> jdbc.sql("update highlight set kind = 'todo' where id = ?").param(hl).update())
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+
+        assertThat(jdbc.sql("select kind from highlight where id = ?").param(hl).query(String.class).single())
+                .isEqualTo("dead_end");
+    }
+
+    @Test
+    void deadEndsTravelWithBackups() throws Exception {
+        long id = chat("shop", QUESTION, ANSWER);
+        added(id, "Keep the retry at 3.", 21, "The queue backed up", "dead_end");
+        byte[] export = mvc.get().uri("/api/backup/export").exchange().getResponse().getContentAsByteArray();
+        jdbc.sql("TRUNCATE workspace RESTART IDENTITY CASCADE").update();
+
+        MvcTestResult restored = mvc.post().uri("/api/backup/import").contentType("application/gzip").content(export)
+                .exchange();
+
+        assertThat(restored).hasStatusOk();
+        MvcTestResult listed = list("/api/highlights", "kind", "dead_end");
+        assertThat(list(listed, "$.items[*].note")).containsExactly("The queue backed up");
     }
 
     @Test

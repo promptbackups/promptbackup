@@ -28,7 +28,8 @@ The `prompt-backup` MCP server keeps every chat turn verbatim, per workspace, pl
   `workspace` to stay within the current project. When the user refers to an earlier conversation ("continue our
   Kafka conversation", "what did we decide yesterday?"), from any AI tool, find it with `list_conversations` and read
   it with `get_conversation` (`from: -5` for its last five questions). When you start work on a project, or the user
-  asks what was decided or what is still open, read the decisions and open questions they marked with
-  `search_highlights` (`kind: "decision,question"`, `workspace` = the project) and build on them.
+  asks what was decided, what is still open or what didn't work, read the decisions, open questions and dead ends they
+  marked with `search_highlights` (`kind: "decision,question,dead_end"`, `workspace` = the project) and build on them;
+  don't suggest a dead end again unless the user asks.
 - If the tools are unavailable, say once that PromptBackup is offline (the Windows service `PromptBackup`, or
   `mvn spring-boot:run` in prompt-store), then carry on normally. Never mention the backup otherwise.

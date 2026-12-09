@@ -32,8 +32,11 @@ public class HighlightService {
     public static final int MAX_SIZE = 100;
     /** The most highlights gathered for one note; more are refused, with what to do instead. */
     public static final int MOST_GATHERED = 1_000;
-    /** What a passage can be to its project besides a plain highlight: a decision, or an open question. */
-    public static final List<String> KINDS = List.of("decision", "question");
+    /**
+     * What a passage can be to its project besides a plain highlight: a decision, an open question, or a dead end (what
+     * was tried or considered and ruled out, not to be tried again). Together they are the project's record.
+     */
+    public static final List<String> KINDS = List.of("decision", "question", "dead_end");
     /**
      * Blanking out a key also blanks out the pieces of it a highlight holds at its edges (its passage, or the text kept
      * around it, may start or end inside the key), down to this many characters; shorter pieces give nothing away.
@@ -79,7 +82,7 @@ public class HighlightService {
         return repository.find(id).orElseThrow(() -> notFound(id));
     }
 
-    /** Makes it a decision or an open question, or a plain highlight again (null or empty); its note stays. */
+    /** Makes it a decision, an open question or a dead end, or a plain highlight (null or empty); its note stays. */
     @Transactional
     public Highlight changeKind(long id, String kind) {
         if (repository.updateKind(id, checkKind(kind)) == 0) {
@@ -263,21 +266,21 @@ public class HighlightService {
         return new Checked(field, quote, before, after, position, checkNote(note));
     }
 
-    /** "decision" or "question", or null for a plain highlight (null or empty); anything else is refused. */
+    /** "decision", "question", "dead_end", or null for a plain highlight (null or empty); anything else is refused. */
     static String checkKind(String kind) {
         if (kind == null || kind.isEmpty()) {
             return null;
         }
         if (!KINDS.contains(kind)) {
-            throw new BadRequestException("A highlight is a \"decision\", an open \"question\" or plain (no kind), not \""
-                    + Text.truncate(kind, 40) + "\"");
+            throw new BadRequestException("A highlight is a \"decision\", an open \"question\", a \"dead_end\" or "
+                    + "plain (no kind), not \"" + Text.truncate(kind, 40) + "\"");
         }
         return kind;
     }
 
     /**
-     * The kinds a list keeps to, each given once or comma-separated ("decision,question"); none: every highlight. An
-     * unknown one is refused.
+     * The kinds a list keeps to, each given once or comma-separated ("decision,question,dead_end": the project's
+     * record); none: every highlight. An unknown one is refused.
      */
     static List<String> kindsOf(List<String> kinds) {
         if (kinds == null) {
@@ -287,8 +290,9 @@ public class HighlightService {
                 .map(String::strip).filter(k -> !k.isEmpty()).distinct().toList();
         for (String kind : named) {
             if (!KINDS.contains(kind)) {
-                throw new BadRequestException("Show the highlights that are a \"decision\", an open \"question\" or both "
-                        + "(\"decision,question\"), not \"" + Text.truncate(kind, 40) + "\"");
+                throw new BadRequestException("Show the highlights that are a \"decision\", an open \"question\", a "
+                        + "\"dead_end\" or several of them (\"decision,question,dead_end\"), not \""
+                        + Text.truncate(kind, 40) + "\"");
             }
         }
         return named;

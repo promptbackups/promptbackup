@@ -35,14 +35,17 @@ class HighlightController {
 
     /**
      * The highlights of this chat's whole conversation (or session), in its order, for "Continue in a new chat";
-     * {@code kind} as the list's ("decision,question": its decisions and open questions).
+     * {@code kind} as the list's ("decision,question,dead_end": its decisions, open questions and dead ends).
      */
     @GetMapping("/api/prompts/{id}/thread/highlights")
     HighlightGather ofConversation(@PathVariable long id, @RequestParam(required = false) List<String> kind) {
         return service.ofConversation(id, kind);
     }
 
-    /** {@code kind}: only decisions, only open questions, or both ("decision,question"); none: every highlight. */
+    /**
+     * {@code kind}: only decisions, only open questions, only dead ends, or several ("decision,question,dead_end": the
+     * project's record); none: every highlight.
+     */
     @GetMapping("/api/highlights")
     HighlightPage search(@RequestParam(required = false) String q, @RequestParam(required = false) Long workspaceId,
             @RequestParam(required = false) List<String> kind, @RequestParam(required = false) Integer page,
@@ -63,7 +66,7 @@ class HighlightController {
         return service.changeNote(id, request.note());
     }
 
-    /** Makes it a decision or an open question, or a plain highlight again (none); its note stays. */
+    /** Makes it a decision, an open question or a dead end, or a plain highlight again (none); its note stays. */
     @PutMapping("/api/highlights/{id}/kind")
     Highlight changeKind(@PathVariable long id, @RequestBody KindRequest request) {
         return service.changeKind(id, request.kind());
