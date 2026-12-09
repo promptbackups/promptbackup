@@ -468,7 +468,8 @@ public class PromptService {
         return day;
     }
 
-    private static LocalDate remindDay(String on) {
+    /** The day {@link #remind} would set, checked the same way (a bad one is refused before the chat is looked up). */
+    public static LocalDate remindDay(String on) {
         if (on == null || on.isBlank()) {
             throw new BadRequestException("Pick the day to be reminded on (yyyy-MM-dd, for example 2026-12-14)");
         }
@@ -550,7 +551,8 @@ public class PromptService {
         }
     }
 
-    private static NotFoundException notFound(long id) {
+    /** What a chat that isn't there gets: also one an AI tool may not read (its workspace is hidden from them). */
+    public static NotFoundException notFound(long id) {
         return new NotFoundException("Prompt #" + id + " doesn't exist; it may have been deleted");
     }
 

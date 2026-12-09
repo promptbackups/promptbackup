@@ -5279,4 +5279,108 @@ test('Continue with what was marked: wired up in an open chat and in the Highlig
     assert.match(list, /openHandoff\(\[\], \{ marks: gathered\.items \}\);/);
 });
 
+test('Hide from AI tools: the note over a hidden workspace and the messages, in plain words, escaped', () => {
+    const { aiHiddenNoteHtml, aiHiddenToastText, aiShownToastText, workspaceSavedText, aiHiddenMark, AI_HIDDEN_WHAT } =
+        render;
+    const note = aiHiddenNoteHtml({ id: 7, name: 'health <1>' });
+    assert.match(note, /<b>health &lt;1&gt;<\/b> is hidden from AI tools: the AI tools connected to PromptBackup can't find or read its chats and notes\./);
+    assert.match(note, /Saving new chats to it still works\./);
+    assert.match(note, /<button type="button" class="btn btn-outline btn-sm" data-show-workspace="7">Let AI tools read it<\/button>/);
+    assert.doesNotMatch(note, /<1>/);
+    assert.equal(aiHiddenToastText('health'), '"health" is hidden from AI tools: they can\'t find or read its chats and notes');
+    assert.equal(aiShownToastText('health'), 'AI tools can read "health" again');
+    // the workspace form says what it did, in one message
+    assert.equal(workspaceSavedText({ isNew: true, name: 'health', hid: true }),
+        'Workspace "health" created, hidden from AI tools');
+    assert.equal(workspaceSavedText({ isNew: true, name: 'work' }), 'Workspace "work" created');
+    assert.equal(workspaceSavedText({ name: 'health', hid: true }), aiHiddenToastText('health'));
+    assert.equal(workspaceSavedText({ name: 'health', shown: true }), aiShownToastText('health'));
+    assert.equal(workspaceSavedText({ name: 'work' }), 'Workspace saved');
+    // what the switch does, said where it is chosen: which tools, what they can't do, and what still works
+    assert.match(AI_HIDDEN_WHAT, /^Claude Code, GitHub Copilot and any other AI tool connected to PromptBackup can't find or read its chats and notes\./);
+    assert.match(AI_HIDDEN_WHAT, /Saving new chats to it still works, and here you see everything as before\.$/);
+    // the sidebar's mark: a sign, and the same words for a screen reader
+    const mark = aiHiddenMark();
+    assert.match(mark, /^<span class="ai-hidden-mark" title="Hidden from AI tools"><svg class="icon ai-hidden-icon"[^>]*aria-hidden="true">/);
+    assert.match(mark, /<span class="sr-only">, hidden from AI tools<\/span><\/span>$/);
+});
+
+test('Hide from AI tools: Quick actions say which workspaces are hidden, and hide or show the one on screen', () => {
+    const { finderEntries } = render;
+    const screen = { view: 'prompts', starred: false, filtersOn: false, year: 2026, today: '2026-12-09', chats: 3,
+        secrets: 0, trash: 0, remindersDue: 0, savedSearches: [], templates: [], sources: [], models: [], tags: [],
+        windowTitle: '', windowActions: [], workspaceId: 2,
+        workspaces: [{ id: 1, name: 'work', promptCount: 2, noteCount: 0, archivedAt: null, aiHiddenAt: null },
+            { id: 2, name: 'health', promptCount: 1, noteCount: 0, archivedAt: null, aiHiddenAt: '2026-12-09T01:00:00Z' },
+            { id: 3, name: 'old', promptCount: 4, noteCount: 0, archivedAt: '2026-12-08T05:00:00Z',
+                aiHiddenAt: '2026-12-09T01:00:00Z' }] };
+    const all = finderEntries(screen);
+    const health = all.find(e => e.group === 'Workspaces' && e.label === 'health');
+    assert.equal(health.hint, 'hidden from AI tools · 1 chat');
+    assert.match(health.words, /\bprivate\b/);
+    assert.equal(all.find(e => e.group === 'Workspaces' && e.label === 'old').hint,
+        'archived · hidden from AI tools · 4 chats');
+    assert.equal(all.find(e => e.group === 'Workspaces' && e.label === 'work').hint, '2 chats');
+    const show = all.find(e => e.label === 'Let AI tools read "health"');
+    assert.deepEqual(show.action, { aiHidden: 2, on: false });
+    assert.match(show.words, /\bunhide\b/);
+    const hide = finderEntries({ ...screen, workspaceId: 1 }).find(e => e.label === 'Hide "work" from AI tools');
+    assert.deepEqual(hide.action, { aiHidden: 1, on: true });
+    assert.match(hide.words, /\bprivate\b/);
+    assert.match(hide.words, /\bclaude\b/);
+    assert.equal(hide.icon, 'aiHidden');
+    assert.equal(finderEntries({ ...screen, workspaceId: null }).filter(e => e.action.aiHidden !== undefined).length, 0,
+        'every workspace on screen: none to hide');
+    assert.equal(finderEntries({ ...screen, view: 'trash' }).filter(e => e.action.aiHidden !== undefined).length, 0,
+        'only where a workspace is on screen');
+});
+
+test('Hide from AI tools: wired up: the sidebar\'s mark, the note and its button, the workspace form, Quick actions', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    const html = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    assert.match(app, /hideWorkspaceFromAi: id => request\('PUT', `\/api\/workspaces\/\$\{id\}\/ai-hidden`\)/);
+    assert.match(app, /showWorkspaceToAi: id => request\('DELETE', `\/api\/workspaces\/\$\{id\}\/ai-hidden`\)/);
+    // the sidebar: the mark after the name of a hidden workspace, and its name's tooltip says so too
+    assert.match(app, /sub = false, addNotebook = false, icon = null, editLabel = 'Rename', archive = null, aiHidden = false \}\)/);
+    assert.match(app, /<span class="name" title="\$\{escapeHtml\(title\)\}">\$\{escapeHtml\(name\)\}<\/span>\$\{aiHidden \? aiHiddenMark\(\) : ''\}`/);
+    assert.match(app, /archive: isArchived \? 'restore' : 'archive', sub: isArchived, aiHidden: Boolean\(w\.aiHiddenAt\), editLabel: 'Edit',/);
+    assert.match(app, /\$\{isArchived \? ' \(archived\)' : ''\}\$\{w\.aiHiddenAt \? ' \(hidden from AI tools\)' : ''\}`/);
+    // the note over the list of a hidden workspace, and its button
+    assert.match(html, /<div class="archived-note ai-hidden-note" id="ai-hidden-note" role="status" hidden><\/div>/);
+    assert.match(app, /aiHiddenNote: \$\('#ai-hidden-note'\)/, 'the page knows the note');
+    assert.match(app, /renderArchivedNote\(\);\s+renderAiHiddenNote\(\);/);
+    assert.match(app, /const ws = state\.workspaceId \? state\.workspaces\.find\(w => w\.id === state\.workspaceId && w\.aiHiddenAt\) : null;/);
+    assert.match(app, /el\.aiHiddenNote\.addEventListener\('click', e => \{\s+const id = Number\(e\.target\.closest\('\[data-show-workspace\]'\)\?\.dataset\.showWorkspace\);\s+if \(id\) setAiHidden\(state\.workspaces\.find\(w => w\.id === id\), false\);/,
+        'its button lets AI tools read the workspace again');
+    // hiding asks nothing and can be undone; the keys go to the workspace in the sidebar
+    const start = app.indexOf('async function setAiHidden(');
+    assert.ok(start > 0);
+    const set = app.slice(start, app.indexOf('\n}\n', start));
+    assert.match(set, /await \(on \? api\.hideWorkspaceFromAi\(ws\.id\) : api\.showWorkspaceToAi\(ws\.id\)\);\s+await refreshWorkspaces\(\);/);
+    assert.match(set, /if \(on\) undoToast\(aiHiddenToastText\(ws\.name\), \(\) => setAiHidden\(ws, false\)\);\s+else toast\(aiShownToastText\(ws\.name\)\);/);
+    assert.match(set, /el\.workspaceList\.querySelector\(`\.side-item\[data-ws="\$\{ws\.id\}"\]`\)\?\.focus\(\);/);
+    assert.match(app, /if \(a\.aiHidden !== undefined\) return setAiHidden\(state\.workspaces\.find\(w => w\.id === a\.aiHidden\), a\.on\);/,
+        'Quick actions hide and show');
+    // the workspace form: the switch with what it does, read with it by a screen reader
+    const form = app.slice(app.indexOf('function openWorkspaceForm('), app.indexOf('async function deleteWorkspace('));
+    assert.match(form, /<label class="check-label"><input type="checkbox" name="ai-hidden"\$\{ws\?\.aiHiddenAt \? ' checked' : ''\}\s+aria-describedby="ai-hidden-what"> Hide from AI tools<\/label>/);
+    assert.match(form, /<p class="muted small ai-hidden-what" id="ai-hidden-what">\$\{AI_HIDDEN_WHAT\}<\/p>/);
+    assert.match(form, /const hide = hiding\.querySelector\('input'\);/);
+    assert.match(form, /const hid = hide\.checked && !ws\?\.aiHiddenAt;\s+const shown = !hide\.checked && Boolean\(ws\?\.aiHiddenAt\);/);
+    assert.match(form, /if \(hid\) await api\.hideWorkspaceFromAi\(saved\.id\);\s+if \(shown\) await api\.showWorkspaceToAi\(saved\.id\);/);
+    assert.match(form, /toast\(workspaceSavedText\(\{ isNew: !ws, name: saved\.name, hid, shown \}\)\);/);
+    assert.match(form, /await refreshAll\(\);\s+\/\/ the sidebar was drawn anew: the keys go to the workspace saved, not to the page\s+el\.workspaceList\.querySelector\(`\.side-item\[data-ws="\$\{saved\.id\}"\]`\)\?\.focus\(\);/,
+        'found in the browser: after Save the keys fell to <body> (the button that opened the form was drawn anew)');
+    assert.match(form, /title: ws \? 'Edit workspace' : 'New workspace',/);
+    assert.match(form, /body: \[formRow\('Name', name\), formRow\('Description', description\), formRow\('Path', pathField\), hiding\],/);
+    assert.match(css, /\.ai-hidden-mark \{[^}]*color: var\(--teal-700\)/, 'a quiet sign in the app\'s teal');
+    // found in the browser: at the row's end it stood among Archive, Edit and Delete, like one more button
+    assert.match(css, /\.side-item \.name:has\(\+ \.ai-hidden-mark\) \{ flex: 0 1 auto; \}/,
+        'the name keeps only its own width, so the sign follows it (a long name still ends in "…")');
+    assert.match(css, /\.ai-hidden-mark \{[^}]*margin-right: auto/, 'and the buttons and the count stay at the end');
+    assert.match(css, /\.side-item\.active \.ai-hidden-mark \{[^}]*color: inherit/, 'on the teal fill: the fill\'s words colour');
+    assert.match(css, /\.ai-hidden-what \{[^}]*margin: 4px 0 0 22px/, 'the words under the switch line up with its label');
+});
+
 console.log(`\n${passed} passed`);

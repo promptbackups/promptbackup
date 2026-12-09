@@ -102,13 +102,20 @@ public class HighlightService {
      */
     @Transactional(readOnly = true)
     public HighlightPage search(String q, Long workspaceId, List<String> kinds, Integer page, Integer size) {
+        return search(q, workspaceId, kinds, page, size, false);
+    }
+
+    /** As {@link #search}; {@code aiTools}: a search an AI tool makes, the workspaces hidden from it left out. */
+    @Transactional(readOnly = true)
+    public HighlightPage search(String q, Long workspaceId, List<String> kinds, Integer page, Integer size,
+            boolean aiTools) {
         List<String> terms = wordsOf(q);
         List<String> only = kindsOf(kinds);
         int pageNumber = page == null ? 0 : Math.max(0, page);
         int pageSize = size == null || size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
-        long total = repository.count(workspaceId, only, terms);
+        long total = repository.count(workspaceId, only, terms, aiTools);
         List<HighlightPage.Item> items = total == 0 ? List.of()
-                : repository.page(workspaceId, only, terms, pageSize, (long) pageNumber * pageSize);
+                : repository.page(workspaceId, only, terms, pageSize, (long) pageNumber * pageSize, aiTools);
         return new HighlightPage(items, total, pageNumber, pageSize);
     }
 
@@ -120,7 +127,7 @@ public class HighlightService {
     public HighlightGather gather(String q, Long workspaceId, List<String> kinds) {
         List<String> terms = wordsOf(q);
         List<String> only = kindsOf(kinds);
-        long total = repository.count(workspaceId, only, terms);
+        long total = repository.count(workspaceId, only, terms, false);
         if (total > MOST_GATHERED) {
             throw new BadRequestException(String.format(Locale.ENGLISH, "These are %,d highlights, more than can be "
                     + "gathered at once (%,d). Add words or pick a workspace to gather fewer.", total, MOST_GATHERED));

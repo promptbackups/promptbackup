@@ -33,13 +33,16 @@ import com.kvn.promptstore.search.SortOrder;
 import com.kvn.promptstore.suggestion.SuggestionRequest;
 import com.kvn.promptstore.suggestion.SuggestionService;
 import com.kvn.promptstore.trash.TrashService;
+import com.kvn.promptstore.workspace.AiHidden;
 import com.kvn.promptstore.workspace.Workspace;
 import com.kvn.promptstore.workspace.WorkspaceService;
 
 /**
  * MCP tools served at {@code /mcp} (server "prompt-backup"). Deliberately no tools that delete or move chats: that is
  * the user's to do, in the app or its API. An AI tool can only suggest it (suggest_change), for the user to apply.
- * Results are compact JSON text so agents can read them cheaply.
+ * Results are compact JSON text so agents can read them cheaply. A workspace the user hid from AI tools is not there
+ * for these tools ({@link AiHidden}): every search and list leaves it out, a chat or note of it asked for by its id is
+ * missing, with the words a missing one gets, and only saving to it (backup_prompt, save_note) works.
  */
 @Component
 public class PromptBackupTools {
@@ -57,12 +60,13 @@ public class PromptBackupTools {
     private final ConversationService conversations;
     private final SuggestionService suggestions;
     private final HighlightService highlights;
+    private final AiHidden aiHidden;
     private final Environment environment;
     private final JsonMapper json;
 
     PromptBackupTools(PromptService prompts, NoteService notes, WorkspaceService workspaces, NotebookService notebooks,
             CodeService code, ConversationService conversations, SuggestionService suggestions,
-            HighlightService highlights, Environment environment, JsonMapper json) {
+            HighlightService highlights, AiHidden aiHidden, Environment environment, JsonMapper json) {
         this.prompts = prompts;
         this.notes = notes;
         this.workspaces = workspaces;
@@ -71,8 +75,23 @@ public class PromptBackupTools {
         this.conversations = conversations;
         this.suggestions = suggestions;
         this.highlights = highlights;
+        this.aiHidden = aiHidden;
         this.environment = environment;
         this.json = json;
+    }
+
+    /** A chat of a workspace hidden from AI tools is, for them, a chat that isn't there. */
+    private void readableChat(long id) {
+        if (aiHidden.chat(id)) {
+            throw PromptService.notFound(id);
+        }
+    }
+
+    /** A note of a workspace hidden from AI tools is, for them, a note that isn't there. */
+    private void readableNote(long id) {
+        if (aiHidden.note(id)) {
+            throw NoteService.notFound(id);
+        }
     }
 
     @McpTool(name = "backup_prompt", title = "Back up prompt and response",
@@ -129,7 +148,7 @@ public class PromptBackupTools {
             }
             PageResult<PromptSummary> page = prompts.search(new SearchCriteria(query, SearchMode.from(mode),
                     SearchScope.from(scope), SortOrder.AUTO, workspaceId.get() < 0 ? null : workspaceId.get(), null, null,
-                    null, null, 0, limit(limit), Boolean.TRUE.equals(starred)).withSource(source));
+                    null, null, 0, limit(limit), Boolean.TRUE.equals(starred)).withSource(source).forAiTools());
             return json.writeValueAsString(Map.of("total", page.total(), "items", page.items().stream().map(p -> compact(
                     "id", p.id(), "workspace", p.workspace(), "createdAt", p.createdAt().toString(), "model", p.model(),
                     "source", p.source(),
@@ -159,7 +178,7 @@ public class PromptBackupTools {
                 return emptyResult();
             }
             CodePage page = code.search(CodeQuery.of(query, language, workspaceId.get() < 0 ? null : workspaceId.get(),
-                    false, null, null, 0, Math.min(limit(limit), 50)));
+                    false, null, null, 0, Math.min(limit(limit), 50)).forAiTools());
             return json.writeValueAsString(Map.of("total", page.total(), "items", page.items().stream().map(c -> compact(
                     "promptId", c.promptId(), "language", c.language(), "lines", c.lines(), "workspace", c.workspace(),
                     "createdAt", c.createdAt().toString(), "question", c.question(), "code", c.code(),
@@ -191,7 +210,7 @@ public class PromptBackupTools {
             }
             HighlightPage page = highlights.search(query, workspaceId.get() < 0 ? null : workspaceId.get(),
                     kind == null ? null : List.of(kind), 0,
-                    limit == null || limit <= 0 ? 20 : Math.min(limit, HighlightService.MAX_SIZE));
+                    limit == null || limit <= 0 ? 20 : Math.min(limit, HighlightService.MAX_SIZE), true);
             return json.writeValueAsString(Map.of("total", page.total(), "items", page.items().stream().map(h -> compact(
                     "id", h.id(), "kind", h.kind(), "quote", h.quote().length() > MAX_PASSAGE
                             ? h.quote().substring(0, MAX_PASSAGE) : h.quote(),
@@ -214,6 +233,7 @@ public class PromptBackupTools {
             @McpToolParam(description = "Prompt entry id (from backup_prompt or search_prompts)") long id,
             @McpToolParam(required = false, description = "false removes the star; default true") Boolean starred) {
         return ToolErrors.plain("starPrompt", () -> {
+            readableChat(id);
             if (Boolean.FALSE.equals(starred)) {
                 prompts.unstar(id);
                 return "Removed the star from #" + id + ".";
@@ -243,6 +263,7 @@ public class PromptBackupTools {
             @McpToolParam(required = false, description = "true takes the reminder off") Boolean remove) {
         return ToolErrors.plain("setReminder", () -> {
             if (Boolean.TRUE.equals(remove)) {
+                readableChat(id);
                 prompts.removeReminder(id);
                 return "Removed the reminder from #" + id + ".";
             }
@@ -259,6 +280,8 @@ public class PromptBackupTools {
                 throw new com.kvn.promptstore.web.BadRequestException(
                         "Say when: on (yyyy-MM-dd) or days from today (1 = tomorrow, 7 = in a week)");
             }
+            PromptService.remindDay(day); // a bad day is refused first, as for any chat
+            readableChat(id);
             java.time.LocalDate set = prompts.remind(id, day);
             return "Reminder set: #" + id + " comes back under Reminders in PromptBackup on " + REMIND_DAY.format(set)
                     + ".";
@@ -288,7 +311,7 @@ public class PromptBackupTools {
             @McpToolParam(required = false, description = "Client id, e.g. claude-code-mcp or copilot-mcp") String source) {
         return ToolErrors.plain("suggestChange", () -> {
             SuggestionService.Created made = suggestions.suggest(new SuggestionRequest(action, ids, workspace, name,
-                    why, source));
+                    why, source), true);
             String where = "under Suggestions in PromptBackup (http://localhost:"
                     + environment.getProperty("local.server.port", environment.getProperty("server.port", "18080"))
                     + "/?view=suggestions)";
@@ -320,9 +343,10 @@ public class PromptBackupTools {
         return ToolErrors.plain("listNotebooks", () -> {
             List<Notebook> found;
             if (workspace == null || workspace.isBlank()) {
-                found = notebooks.list(null);
+                java.util.Set<Long> hidden = aiHidden.workspaces();
+                found = notebooks.list(null).stream().filter(nb -> !hidden.contains(nb.workspaceId())).toList();
             } else {
-                found = workspaces.findByName(workspace).map(ws -> notebooks.list(ws.id())).orElse(List.of());
+                found = workspaceFilter(workspace).map(ws -> notebooks.list(ws)).orElse(List.of());
             }
             return json.writeValueAsString(found.stream().map(nb -> Map.of("id", nb.id(), "workspace", nb.workspace(),
                     "name", nb.name(), "noteCount", nb.noteCount())).toList());
@@ -346,6 +370,7 @@ public class PromptBackupTools {
                     openWorldHint = false))
     public String getPrompt(@McpToolParam(description = "Prompt entry id (from search_prompts)") long id) {
         return ToolErrors.plain("getPrompt", () -> {
+            readableChat(id);
             return json.writeValueAsString(prompts.get(id));
         });
     }
@@ -373,7 +398,7 @@ public class PromptBackupTools {
                 return emptyResult();
             }
             ConversationPage page = conversations.list(query, workspaceId.get() < 0 ? null : workspaceId.get(), sort,
-                    0, Math.min(limit(limit), 50));
+                    0, Math.min(limit(limit), 50), true);
             return json.writeValueAsString(Map.of("total", page.total(), "items", page.items().stream()
                     .map(c -> compact("id", c.firstId(), "name", c.title(), "firstQuestion", c.question(),
                             "kind", c.kind(), "questions", c.questions(), "workspace", c.workspace(),
@@ -405,6 +430,7 @@ public class PromptBackupTools {
             @McpToolParam(required = false, description = "About how many characters of questions and answers to "
                     + "return: default 30000, at least 1000, at most 60000") Integer maxChars) {
         return ToolErrors.plain("getConversation", () -> {
+            readableChat(id); // a conversation is in one workspace: the one of any of its chats
             ConversationPart part = prompts.readConversation(id, from, maxChars);
             return json.writeValueAsString(compact("kind", part.kind(), "name", part.title(),
                     "workspace", part.workspace(), "source", part.source(), "questions", part.questions(),
@@ -421,12 +447,14 @@ public class PromptBackupTools {
 
     @McpTool(name = "list_workspaces", title = "List workspaces",
             description = "List workspaces (projects) with their number of backed-up prompts and notes, and whether "
-                    + "the user archived them (taken out of the sidebar's list; saving to one brings it back).",
+                    + "the user archived them (taken out of the sidebar's list; saving to one brings it back). "
+                    + "Workspaces the user hid from AI tools are not listed, and nothing in them can be found or read "
+                    + "with these tools; saving to one still works.",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
                     openWorldHint = false))
     public String listWorkspaces() {
         return ToolErrors.plain("listWorkspaces", () -> {
-            List<Workspace> all = workspaces.list();
+            List<Workspace> all = workspaces.list().stream().filter(w -> w.aiHiddenAt() == null).toList();
             return json.writeValueAsString(all.stream().map(w -> Map.of("id", w.id(), "name", w.name(),
                     "promptCount", w.promptCount(), "noteCount", w.noteCount(), "archived", w.archivedAt() != null))
                     .toList());
@@ -472,6 +500,7 @@ public class PromptBackupTools {
             @McpToolParam(required = false, description = "Keep the prompt text as the note's source (default true)")
             Boolean includePrompt) {
         return ToolErrors.plain("promotePromptToNote", () -> {
+            readableChat(id);
             return savedNote(notes.promote(id, new NoteService.PromoteRequest(null, notebook, title, tags, includePrompt)));
         });
     }
@@ -496,7 +525,7 @@ public class PromptBackupTools {
             }
             PageResult<NoteSummary> found = notes.search(new SearchCriteria(query, SearchMode.FULLTEXT, SearchScope.ALL,
                     SortOrder.AUTO, workspaceId.get() < 0 ? null : workspaceId.get(), null, tags, null, null,
-                    page == null ? 0 : page, limit(limit)), null, notebook);
+                    page == null ? 0 : page, limit(limit)).forAiTools(), null, notebook);
             return json.writeValueAsString(Map.of("total", found.total(), "items", found.items().stream().map(n -> compact(
                     "id", n.id(), "workspace", n.workspace(), "notebook", n.notebook(), "title", n.title(),
                     "content", n.contentPreview(), "updatedAt", n.updatedAt().toString())).toList()));
@@ -513,16 +542,20 @@ public class PromptBackupTools {
                     openWorldHint = false))
     public String getNote(@McpToolParam(description = "Note id (from search_notes)") long id) {
         return ToolErrors.plain("getNote", () -> {
+            readableNote(id);
             return json.writeValueAsString(notes.get(id));
         });
     }
 
-    /** -1 = no filter; empty = a named workspace that does not exist (so nothing can match). */
+    /**
+     * -1 = no filter; empty = a named workspace that does not exist, or that the user hid from AI tools (so nothing can
+     * match).
+     */
     private Optional<Long> workspaceFilter(String workspace) {
         if (workspace == null || workspace.isBlank()) {
             return Optional.of(-1L);
         }
-        return workspaces.findByName(workspace).map(Workspace::id);
+        return workspaces.findByName(workspace).filter(w -> w.aiHiddenAt() == null).map(Workspace::id);
     }
 
     private String emptyResult() {

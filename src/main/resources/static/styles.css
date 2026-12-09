@@ -317,6 +317,13 @@ select {
 .archived-note > span { flex: 1 1 320px; }
 .archived-note .icon { width: 15px; height: 15px; margin-right: 6px; vertical-align: -3px; color: var(--teal-700); }
 .side-item.active .side-actions .icon-btn:hover { background: rgba(255, 255, 255, .2); }
+/* a workspace hidden from AI tools: an eye struck through after its name (said to screen readers too) */
+.ai-hidden-mark { display: inline-flex; flex: none; margin-right: auto; color: var(--teal-700); }
+.ai-hidden-mark .icon { width: 14px; height: 14px; }
+.side-item .name:has(+ .ai-hidden-mark) { flex: 0 1 auto; }
+.side-item.active .ai-hidden-mark { color: inherit; }
+/* under the switch in the workspace form: what hiding it from AI tools does */
+.ai-hidden-what { margin: 4px 0 0 22px; max-width: 52ch; line-height: 1.45; }
 
 /* "Templates" while there are none: what they are and where they come from */
 .side-hint { margin: 0 8px; font-size: 12px; line-height: 1.45; color: var(--muted); }

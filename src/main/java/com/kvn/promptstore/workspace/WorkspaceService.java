@@ -120,6 +120,23 @@ public class WorkspaceService {
         return get(id); // none with this id: 404
     }
 
+    /**
+     * Hides it from AI tools: nothing in it is found or read through MCP any more ({@link AiHidden}); the app shows it
+     * as before and saving to it still works. Hiding again keeps the first time.
+     */
+    @Transactional
+    public Workspace hideFromAi(long id) {
+        repository.hideFromAi(id);
+        return get(id); // none with this id: 404
+    }
+
+    /** AI tools find and read it again, like any other. */
+    @Transactional
+    public Workspace showToAi(long id) {
+        repository.showToAi(id);
+        return get(id); // none with this id: 404
+    }
+
     /** New work saved to it (a new chat or note): an archived workspace comes back to the list by itself. */
     public void bringBack(long id) {
         repository.bringBack(id);

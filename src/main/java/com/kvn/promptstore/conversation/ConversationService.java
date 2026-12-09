@@ -62,6 +62,12 @@ public class ConversationService {
      */
     @Transactional(readOnly = true)
     public ConversationPage list(String q, Long workspaceId, String sort, Integer page, Integer size) {
+        return list(q, workspaceId, sort, page, size, false);
+    }
+
+    /** As {@link #list}; {@code aiTools}: the list an AI tool reads, the workspaces hidden from it left out. */
+    @Transactional(readOnly = true)
+    public ConversationPage list(String q, Long workspaceId, String sort, Integer page, Integer size, boolean aiTools) {
         String text = q == null ? "" : q;
         if (text.length() > SearchCriteria.MAX_QUERY) {
             throw new BadRequestException("The search text is too long (" + text.length() + " characters): use at most "
@@ -73,10 +79,10 @@ public class ConversationService {
         int pageNumber = page == null ? 0 : Math.max(0, page);
         int pageSize = size == null || size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
         long offset = (long) pageNumber * pageSize;
-        List<ConversationRepository.Row> rows = repository.page(workspaceId, terms, order, pageSize, offset);
+        List<ConversationRepository.Row> rows = repository.page(workspaceId, terms, order, pageSize, offset, aiTools);
         long total = !rows.isEmpty() ? rows.getFirst().total()
                 : offset == 0 ? 0
-                        : repository.page(workspaceId, terms, order, 1, 0).stream()
+                        : repository.page(workspaceId, terms, order, 1, 0, aiTools).stream()
                                 .mapToLong(ConversationRepository.Row::total).findFirst().orElse(0);
         return new ConversationPage(rows.stream().map(ConversationRepository.Row::item).toList(), total, pageNumber,
                 pageSize);

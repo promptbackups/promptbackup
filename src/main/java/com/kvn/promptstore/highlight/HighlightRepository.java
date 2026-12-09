@@ -99,14 +99,16 @@ class HighlightRepository {
         return jdbc.sql("delete from highlight where id = ?").param(id).update();
     }
 
-    long count(Long workspaceId, List<String> kinds, List<String> terms) {
-        return bind(jdbc.sql("select count(*)" + FROM + where(workspaceId, kinds, terms)), workspaceId, kinds, terms)
-                .query(Long.class).single();
+    /** How many there are; {@code aiTools}: as an AI tool counts them, the workspaces hidden from it left out. */
+    long count(Long workspaceId, List<String> kinds, List<String> terms, boolean aiTools) {
+        return bind(jdbc.sql("select count(*)" + FROM + where(workspaceId, kinds, terms, aiTools)), workspaceId, kinds,
+                terms).query(Long.class).single();
     }
 
     /** One page of every highlight of these kinds that has all the terms in its passage or its note, newest first. */
-    List<HighlightPage.Item> page(Long workspaceId, List<String> kinds, List<String> terms, int limit, long offset) {
-        String sql = ITEM_COLUMNS + FROM + where(workspaceId, kinds, terms)
+    List<HighlightPage.Item> page(Long workspaceId, List<String> kinds, List<String> terms, int limit, long offset,
+            boolean aiTools) {
+        String sql = ITEM_COLUMNS + FROM + where(workspaceId, kinds, terms, aiTools)
                 + " order by h.created_at desc, h.id desc limit :limit offset :offset";
         return bind(jdbc.sql(sql), workspaceId, kinds, terms).param("limit", limit).param("offset", offset)
                 .query(HighlightRepository::item).list();
@@ -117,7 +119,7 @@ class HighlightRepository {
      * question's before the answer's, each by where it starts.
      */
     List<HighlightPage.Item> inReadingOrder(Long workspaceId, List<String> kinds, List<String> terms, int limit) {
-        String sql = ITEM_COLUMNS + FROM + where(workspaceId, kinds, terms)
+        String sql = ITEM_COLUMNS + FROM + where(workspaceId, kinds, terms, false)
                 + " order by p.created_at, p.id, h.field = 'response', h.position, h.id limit :limit";
         return bind(jdbc.sql(sql), workspaceId, kinds, terms).param("limit", limit).query(HighlightRepository::item)
                 .list();
@@ -128,7 +130,7 @@ class HighlightRepository {
      * first first) and of their text (the question's before the answer's).
      */
     List<HighlightPage.Item> inChats(List<Long> promptIds, List<String> kinds, int limit) {
-        String sql = ITEM_COLUMNS + FROM + " and h.prompt_id in (:chats)" + where(null, kinds, List.of())
+        String sql = ITEM_COLUMNS + FROM + " and h.prompt_id in (:chats)" + where(null, kinds, List.of(), false)
                 + " order by p.created_at, p.id, h.field = 'response', h.position, h.id limit :limit";
         return bind(jdbc.sql(sql), null, kinds, List.of()).param("chats", promptIds).param("limit", limit)
                 .query(HighlightRepository::item).list();
@@ -138,10 +140,13 @@ class HighlightRepository {
      * Only highlights of the kinds given (none: every one); each term must be in the passage or the note, ignoring case;
      * nothing in a term is special ("%" is a percent).
      */
-    private static String where(Long workspaceId, List<String> kinds, List<String> terms) {
+    private static String where(Long workspaceId, List<String> kinds, List<String> terms, boolean aiTools) {
         StringBuilder sql = new StringBuilder();
         if (workspaceId != null) {
             sql.append(" and p.workspace_id = :ws");
+        }
+        if (aiTools) {
+            sql.append(" and ").append(com.kvn.promptstore.workspace.AiHidden.readable("p"));
         }
         if (!kinds.isEmpty()) {
             sql.append(" and h.kind in (:kinds)");

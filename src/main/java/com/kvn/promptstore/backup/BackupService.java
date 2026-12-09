@@ -187,6 +187,11 @@ public class BackupService {
                 // archived as it was, when this restore made it; one in use here is never taken out of the list
                 repository.archiveWorkspace(ws.id(), w.archivedAt());
             }
+            if (w.aiHiddenAt() != null) {
+                // its chats in the file were hidden from AI tools: they stay hidden here too, also in a workspace
+                // that was there already; and a restore never lets AI tools read a workspace hidden here
+                repository.hideWorkspaceFromAi(ws.id(), w.aiHiddenAt());
+            }
             workspacesCreated += existed ? 0 : 1;
             wsById.put(w.id(), ws);
         }

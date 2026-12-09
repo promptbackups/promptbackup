@@ -65,9 +65,11 @@ class ConversationRepository {
 
     /**
      * One page of the conversations that have every term in their name or their first question, ignoring case
-     * (nothing in a term is special: "%" is a percent), in the order asked for.
+     * (nothing in a term is special: "%" is a percent), in the order asked for. {@code aiTools}: the page an AI tool
+     * reads, without the chats of the workspaces hidden from it.
      */
-    List<Row> page(Long workspaceId, List<String> terms, ConversationService.Order order, int limit, long offset) {
+    List<Row> page(Long workspaceId, List<String> terms, ConversationService.Order order, int limit, long offset,
+            boolean aiTools) {
         Map<String, Object> params = new HashMap<>();
         params.put("limit", limit);
         params.put("offset", offset);
@@ -80,7 +82,9 @@ class ConversationRepository {
             where.append(" and (strpos(lower(coalesce(g.title, '')), lower(:t").append(i).append(")) > 0")
                     .append(" or strpos(lower(f.prompt), lower(:t").append(i).append(")) > 0)");
         }
-        String sql = GROUPED.formatted(workspaceId == null ? "" : " and p.workspace_id = :ws") + """
+        String scope = (workspaceId == null ? "" : " and p.workspace_id = :ws")
+                + (aiTools ? " and " + com.kvn.promptstore.workspace.AiHidden.readable("p") : "");
+        String sql = GROUPED.formatted(scope) + """
 
                 select g.*, w.name as workspace, left(f.prompt, %d) as question, count(*) over () as total,
                        -- its chats' tags, counted for the page shown only

@@ -41,9 +41,16 @@ class SuggestionRepository {
         this.jdbc = jdbc;
     }
 
-    /** The ids, in the order given, that are not chats: deleted, or never there. */
-    List<Long> missing(List<Long> ids) {
-        Set<Long> there = new HashSet<>(existing(ids));
+    /**
+     * The ids, in the order given, that are not chats: deleted, or never there; {@code aiTools}: or not there for AI
+     * tools, their workspace hidden from them.
+     */
+    List<Long> missing(List<Long> ids, boolean aiTools) {
+        Set<Long> there = new HashSet<>(aiTools
+                ? jdbc.sql("select p.id from prompt_entry p where p.id = any(?::bigint[]) and "
+                        + com.kvn.promptstore.workspace.AiHidden.readable("p"))
+                        .param(ids.toArray(Long[]::new)).query(Long.class).list()
+                : existing(ids));
         return ids.stream().filter(id -> !there.contains(id)).toList();
     }
 

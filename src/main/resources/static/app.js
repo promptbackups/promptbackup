@@ -320,6 +320,16 @@ const ICONS = {
     restore: '<svg class="icon restore-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
         + '<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4.5v4h4" fill="none" stroke="currentColor" stroke-width="2.2" '
         + 'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    // a workspace hidden from AI tools (an eye struck through), and one they read again (the eye open)
+    aiHidden: '<svg class="icon ai-hidden-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<path d="M3 12s3.4-6 9-6 9 6 9 6-3.4 6-9 6-9-6-9-6Z" fill="none" stroke="currentColor" stroke-width="2" '
+        + 'stroke-linejoin="round"/><circle cx="12" cy="12" r="2.6" fill="none" stroke="currentColor" '
+        + 'stroke-width="2"/><path d="M4.5 19.5 19.5 4.5" stroke="currentColor" stroke-width="2.2" '
+        + 'stroke-linecap="round"/></svg>',
+    aiShown: '<svg class="icon ai-shown-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<path d="M3 12s3.4-6 9-6 9 6 9 6-3.4 6-9 6-9-6-9-6Z" fill="none" stroke="currentColor" stroke-width="2" '
+        + 'stroke-linejoin="round"/><circle cx="12" cy="12" r="2.6" fill="none" stroke="currentColor" '
+        + 'stroke-width="2"/></svg>',
     // the sidebar's button: a window with its side panel
     sidebar: '<svg class="icon sidebar-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">'
         + '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/>'
@@ -648,6 +658,8 @@ const api = {
     renameTag: (from, to) => request('POST', '/api/tags/rename', { from, to }),
     deleteTag: tag => request('POST', '/api/tags/delete', { tag }),
     restoreWorkspace: id => request('DELETE', `/api/workspaces/${id}/archive`),
+    hideWorkspaceFromAi: id => request('PUT', `/api/workspaces/${id}/ai-hidden`),
+    showWorkspaceToAi: id => request('DELETE', `/api/workspaces/${id}/ai-hidden`),
     deleteWorkspace: id => request('DELETE', `/api/workspaces/${id}`),
 
     searchPrompts: params => request('GET', `/api/prompts/search?${query(params)}`),
@@ -1218,6 +1230,7 @@ const el = typeof document === 'undefined' ? {} : {
     modal: $('#modal'), modalBox: $('#modal'), modalTitle: $('#modal-title'), modalBody: $('#modal-body'),
     modalFoot: $('#modal-foot'), modalClose: $('#modal-close'), modalBack: $('#modal-back'),
     modalFull: $('#modal-full'), toasts: $('#toasts'), listenBar: $('#listen-bar'), archivedNote: $('#archived-note'),
+    aiHiddenNote: $('#ai-hidden-note'),
     datalist: $('#workspace-names'),
     banner: $('#db-banner'),
     sideFooter: $('#side-footer'),
@@ -1861,7 +1874,7 @@ function search({ resetPage = true } = {}) {
 // ---------------------------------------------------------------- sidebar
 
 function sideItem({ name, count, active, data, folder = false, actions = false, kind = 'workspace', title = name,
-    sub = false, addNotebook = false, icon = null, editLabel = 'Rename', archive = null }) {
+    sub = false, addNotebook = false, icon = null, editLabel = 'Rename', archive = null, aiHidden = false }) {
     const li = document.createElement('li');
     li.className = `side-item${active ? ' active' : ''}${sub ? ' sub' : ''}${icon === 'star' ? ' starred-entry' : ''}`
         + (archive === 'restore' ? ' archived' : '')
@@ -1870,7 +1883,7 @@ function sideItem({ name, count, active, data, folder = false, actions = false, 
     li.tabIndex = 0;
     if (active) li.setAttribute('aria-current', 'true');
     Object.entries(data).forEach(([k, v]) => { li.dataset[k] = v; });
-    li.innerHTML = `${icon ? ICONS[icon] : folder ? ICONS.folder : ''}<span class="name" title="${escapeHtml(title)}">${escapeHtml(name)}</span>`
+    li.innerHTML = `${icon ? ICONS[icon] : folder ? ICONS.folder : ''}<span class="name" title="${escapeHtml(title)}">${escapeHtml(name)}</span>${aiHidden ? aiHiddenMark() : ''}`
         + (actions || addNotebook ? `<span class="side-actions">${addNotebook
             ? `<button class="icon-btn" data-action="add-notebook" title="New notebook" aria-label="New notebook in ${escapeHtml(name)}">+</button>` : ''}${archive === 'archive' ? `
               <button class="icon-btn" data-action="archive" title="Archive: out of this list, nothing deleted" aria-label="Archive ${escapeHtml(name)}">${ICONS.archive}</button>` : ''}${archive === 'restore' ? `
@@ -1901,6 +1914,40 @@ function archiveToastText(name) {
 
 function restoreToastText(name) {
     return `"${name}" is back in the list`;
+}
+
+/** What hiding a workspace from AI tools does, said by the switch in the workspace form. */
+const AI_HIDDEN_WHAT = 'Claude Code, GitHub Copilot and any other AI tool connected to PromptBackup can\'t find or read '
+    + 'its chats and notes. Saving new chats to it still works, and here you see everything as before.';
+
+/** The sidebar's sign after the name of a workspace hidden from AI tools, with the same words for a screen reader. */
+function aiHiddenMark() {
+    return `<span class="ai-hidden-mark" title="Hidden from AI tools">${ICONS.aiHidden}`
+        + '<span class="sr-only">, hidden from AI tools</span></span>';
+}
+
+/** Over the list of a workspace hidden from AI tools: what that means, and the way back. */
+function aiHiddenNoteHtml(ws) {
+    return `<span>${ICONS.aiHidden}<b>${escapeHtml(ws.name)}</b> is hidden from AI tools: the AI tools connected to `
+        + 'PromptBackup can\'t find or read its chats and notes. Saving new chats to it still works.</span>'
+        + `<button type="button" class="btn btn-outline btn-sm" data-show-workspace="${ws.id}">`
+        + 'Let AI tools read it</button>';
+}
+
+function aiHiddenToastText(name) {
+    return `"${name}" is hidden from AI tools: they can't find or read its chats and notes`;
+}
+
+function aiShownToastText(name) {
+    return `AI tools can read "${name}" again`;
+}
+
+/** What the workspace form says it did: made it (hidden from AI tools or not), hid it, let AI tools read it, or saved. */
+function workspaceSavedText({ isNew = false, name, hid = false, shown = false }) {
+    if (isNew) return `Workspace "${name}" created${hid ? ', hidden from AI tools' : ''}`;
+    if (hid) return aiHiddenToastText(name);
+    if (shown) return aiShownToastText(name);
+    return 'Workspace saved';
 }
 
 /** Whether the Archived fold is open: as last chosen, else open while an archived workspace is on screen. */
@@ -1957,6 +2004,38 @@ function renderArchivedNote() {
     el.archivedNote.innerHTML = shown ? archivedNoteHtml(ws) : '';
 }
 
+/**
+ * Hides a workspace from AI tools (nothing asked: Undo) or lets them read it again, and gives the keys to the
+ * workspace in the sidebar.
+ */
+async function setAiHidden(ws, on) {
+    if (!ws) return;
+    try {
+        await (on ? api.hideWorkspaceFromAi(ws.id) : api.showWorkspaceToAi(ws.id));
+        await refreshWorkspaces();
+    } catch (e) {
+        toast(e.message, 'error');
+        return;
+    }
+    if (on) undoToast(aiHiddenToastText(ws.name), () => setAiHidden(ws, false));
+    else toast(aiShownToastText(ws.name));
+    el.workspaceList.querySelector(`.side-item[data-ws="${ws.id}"]`)?.focus();
+}
+
+/**
+ * Over the list of a workspace hidden from AI tools on screen: that it is, and the way back (said once, when it
+ * changes).
+ */
+function renderAiHiddenNote() {
+    const ws = state.workspaceId ? state.workspaces.find(w => w.id === state.workspaceId && w.aiHiddenAt) : null;
+    const shown = Boolean(ws) && WORKSPACE_VIEWS.includes(state.view);
+    const key = shown ? `${ws.id}|${ws.name}` : '';
+    el.aiHiddenNote.hidden = !shown;
+    if (el.aiHiddenNote.dataset.key === key) return;
+    el.aiHiddenNote.dataset.key = key;
+    el.aiHiddenNote.innerHTML = shown ? aiHiddenNoteHtml(ws) : '';
+}
+
 /** The lists that show one workspace's things when one is picked. */
 const WORKSPACE_VIEWS = ['prompts', 'code', 'highlights', 'conversations', 'notes'];
 
@@ -1982,9 +2061,12 @@ function renderSidebar() {
     // the workspaces in use, then the archived ones folded under Archived (open while one of them is on screen)
     const { listed, archived } = workspaceGroups(state.workspaces);
     const archivedOpen = archiveUi.open ?? archived.some(w => w.id === state.workspaceId);
+    // a workspace hidden from AI tools carries a sign after its name; its form holds that switch, so it is "Edit"
+    const workspaceTitle = (w, isArchived) => `${w.path ? `${w.name} — ${w.path}` : w.name}`
+        + `${isArchived ? ' (archived)' : ''}${w.aiHiddenAt ? ' (hidden from AI tools)' : ''}`;
     const workspaceItem = (w, isArchived = false) => sideItem({ name: w.name, count: w.promptCount, actions: true,
-        archive: isArchived ? 'restore' : 'archive', sub: isArchived,
-        title: `${w.path ? `${w.name} — ${w.path}` : w.name}${isArchived ? ' (archived)' : ''}`,
+        archive: isArchived ? 'restore' : 'archive', sub: isArchived, aiHidden: Boolean(w.aiHiddenAt), editLabel: 'Edit',
+        title: workspaceTitle(w, isArchived),
         active: (prompts || code || marked || conversations) && state.workspaceId === w.id,
         data: { view: 'prompts', ws: w.id } });
 
@@ -2045,6 +2127,7 @@ function renderSidebar() {
             data: { view: 'notes', ws: '' } }),
         ...state.workspaces.filter(w => !w.archivedAt || w.id === state.workspaceId).flatMap(w => {
             const folder = sideItem({ name: w.name, count: w.noteCount, folder: true, addNotebook: true,
+                aiHidden: Boolean(w.aiHiddenAt), title: `${w.name}${w.aiHiddenAt ? ' (hidden from AI tools)' : ''}`,
                 active: notes && state.workspaceId === w.id && !state.notebookId, data: { view: 'notes', ws: w.id } });
             if (state.view !== 'notes' || state.workspaceId !== w.id) return [folder];
             return [folder, ...state.notebooks.map(nb => sideItem({ name: nb.name, count: nb.noteCount, sub: true,
@@ -2053,6 +2136,7 @@ function renderSidebar() {
         }));
     updateSaveButton();
     renderArchivedNote();
+    renderAiHiddenNote();
     showPlace();
     if (focused) {
         const li = [...document.querySelectorAll('.side-list .side-item')]
@@ -9516,23 +9600,36 @@ function openWorkspaceForm(ws = null) {
     const name = input(ws?.name ?? '', { maxlength: 255, placeholder: 'e.g. prompt-store' });
     const description = input(ws?.description ?? '', { placeholder: 'optional' });
     const pathField = input(ws?.path ?? '', { placeholder: 'project folder, optional' });
+    // whether the AI tools connected to PromptBackup may read it, with what that means read out with the switch
+    const hiding = document.createElement('div');
+    hiding.className = 'form-row ai-hidden-row';
+    hiding.innerHTML = `<label class="check-label"><input type="checkbox" name="ai-hidden"${ws?.aiHiddenAt ? ' checked' : ''}
+        aria-describedby="ai-hidden-what"> Hide from AI tools</label>
+        <p class="muted small ai-hidden-what" id="ai-hidden-what">${AI_HIDDEN_WHAT}</p>`;
+    const hide = hiding.querySelector('input');
     const error = errorSpan();
     const save = async () => {
         error.textContent = '';
         try {
             const body = { name: name.value, description: description.value, path: pathField.value };
             const saved = ws ? await api.updateWorkspace(ws.id, body) : await api.createWorkspace(body);
-            toast(ws ? 'Workspace renamed' : `Workspace "${saved.name}" created`);
+            const hid = hide.checked && !ws?.aiHiddenAt;
+            const shown = !hide.checked && Boolean(ws?.aiHiddenAt);
+            if (hid) await api.hideWorkspaceFromAi(saved.id);
+            if (shown) await api.showWorkspaceToAi(saved.id);
+            toast(workspaceSavedText({ isNew: !ws, name: saved.name, hid, shown }));
             closeModal();
             await refreshAll();
+            // the sidebar was drawn anew: the keys go to the workspace saved, not to the page
+            el.workspaceList.querySelector(`.side-item[data-ws="${saved.id}"]`)?.focus();
         } catch (e) {
             error.textContent = e.message;
         }
     };
     name.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
     openModal({
-        title: ws ? `Rename workspace` : 'New workspace',
-        body: [formRow('Name', name), formRow('Description', description), formRow('Path', pathField)],
+        title: ws ? 'Edit workspace' : 'New workspace',
+        body: [formRow('Name', name), formRow('Description', description), formRow('Path', pathField), hiding],
         foot: [error, button('Cancel', 'btn btn-outline', () => leaveModal()), button('Save', 'btn btn-primary', save)],
         narrow: true,
         form: true,
@@ -10628,6 +10725,10 @@ function bind() {
         const id = Number(e.target.closest('[data-restore-workspace]')?.dataset.restoreWorkspace);
         if (id) setArchived(state.workspaces.find(w => w.id === id), false);
     });
+    el.aiHiddenNote.addEventListener('click', e => {
+        const id = Number(e.target.closest('[data-show-workspace]')?.dataset.showWorkspace);
+        if (id) setAiHidden(state.workspaces.find(w => w.id === id), false);
+    });
     for (const list of [el.workspaceList, el.savedList, el.templatesList, el.notesList]) {
         list.addEventListener('keydown', e => {
             if (e.key !== 'Enter' || !e.target.classList.contains('side-item')) return;
@@ -11431,8 +11532,9 @@ function finderEntries(s) {
     add('Go to', 'All notes', { go: { view: 'notes', ws: '' } }, { words: 'my notes notebooks' });
     for (const w of s.workspaces) {
         add('Workspaces', w.name, { go: { view: 'prompts', ws: String(w.id) } }, {
-            words: `workspace project${w.archivedAt ? ' archived' : ''}`,
-            hint: w.archivedAt ? `archived · ${plural(w.promptCount, 'chat')}` : plural(w.promptCount, 'chat') });
+            words: `workspace project${w.archivedAt ? ' archived' : ''}${w.aiHiddenAt ? ' hidden private ai tools' : ''}`,
+            hint: [w.archivedAt && 'archived', w.aiHiddenAt && 'hidden from AI tools', plural(w.promptCount, 'chat')]
+                .filter(Boolean).join(' · ') });
     }
     // the workspace on screen: out of the sidebar's list, or back in it
     const here = WORKSPACE_VIEWS.includes(s.view) ? s.workspaces.find(w => w.id === s.workspaceId) : null;
@@ -11441,6 +11543,11 @@ function finderEntries(s) {
             { archive: here.id, on: !here.archivedAt }, here.archivedAt
                 ? { words: 'unarchive bring back sidebar list', icon: 'restore' }
                 : { words: 'hide tidy sidebar list out of the way old finished done', icon: 'archive' });
+        // and whether the AI tools connected to PromptBackup may read it
+        add('Workspaces', here.aiHiddenAt ? `Let AI tools read "${here.name}"` : `Hide "${here.name}" from AI tools`,
+            { aiHidden: here.id, on: !here.aiHiddenAt }, here.aiHiddenAt
+                ? { words: 'ai tools mcp claude copilot unhide show allow read', icon: 'aiShown' }
+                : { words: 'ai tools mcp claude copilot private privacy keep away secret personal', icon: 'aiHidden' });
     }
     for (const w of s.workspaces.filter(w => w.noteCount > 0)) {
         add('Notes', `Notes in ${w.name}`, { go: { view: 'notes', ws: String(w.id) } }, { words: 'my notes notebooks',
@@ -11670,6 +11777,7 @@ function runFinder(index) {
 function finderAction(a) {
     if (a.go) return goTo(a.go);
     if (a.archive !== undefined) return setArchived(state.workspaces.find(w => w.id === a.archive), a.on);
+    if (a.aiHidden !== undefined) return setAiHidden(state.workspaces.find(w => w.id === a.aiHidden), a.on);
     if (a.saved !== undefined) {
         const saved = state.savedSearches.find(s => s.id === a.saved);
         return saved && applySavedSearch(saved);
@@ -12493,6 +12601,7 @@ if (typeof document !== 'undefined') {
 export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, calendarDayLabel, chatImportSummary, claudeCodeFolder,
     CODE_ALIASES, codeBarHtml, codeFileName, codeFileText, codeLanguage, copiedCode,
     archivedNoteHtml, archiveToastText, restoreToastText, workspaceGroups,
+    AI_HIDDEN_WHAT, aiHiddenMark, aiHiddenNoteHtml, aiHiddenToastText, aiShownToastText, workspaceSavedText,
     mergeTagResults, selectionTags, tagChangeText, tagDialogCount, tagDialogTitle, tagOffChipHtml, tagUndoRequests,
     deleteTagConfirmText, filterTagUses, mergeConfirmText, tagDeletedText, tagRenamedText, tagRowHtml, tagUseText,
     tagUseWords,

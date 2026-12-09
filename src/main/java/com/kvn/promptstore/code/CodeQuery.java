@@ -12,10 +12,11 @@ import com.kvn.promptstore.web.BadRequestException;
 /**
  * A search of the code library, checked. {@code terms}: words or "quoted phrases" that must all appear in the code,
  * ignoring case; nothing else is special ("-" and "%" are code). {@code language}: one name (see
- * {@link CodeBlocks#language}), null for any.
+ * {@link CodeBlocks#language}), null for any. {@code aiTools}: a search an AI tool makes (MCP), which leaves out the
+ * workspaces the user hid from AI tools.
  */
 public record CodeQuery(List<String> terms, String language, Long workspaceId, boolean starred, Instant from,
-        Instant to, int page, int size) {
+        Instant to, int page, int size, boolean aiTools) {
 
     public static final int DEFAULT_SIZE = 20;
     public static final int MAX_SIZE = 100;
@@ -39,7 +40,12 @@ public record CodeQuery(List<String> terms, String language, Long workspaceId, b
         int pageNumber = page == null ? 0 : Math.max(0, page);
         int pageSize = size == null || size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
         return new CodeQuery(terms(text), language == null || language.isBlank() ? null : CodeBlocks.language(language),
-                workspaceId, Boolean.TRUE.equals(starred), start, end, pageNumber, pageSize);
+                workspaceId, Boolean.TRUE.equals(starred), start, end, pageNumber, pageSize, false);
+    }
+
+    /** The same search made by an AI tool: the workspaces the user hid from AI tools are left out. */
+    public CodeQuery forAiTools() {
+        return new CodeQuery(terms, language, workspaceId, starred, from, to, page, size, true);
     }
 
     static List<String> terms(String q) {

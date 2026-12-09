@@ -56,6 +56,18 @@ class WorkspaceController {
         return service.restore(id);
     }
 
+    /** Hidden from AI tools: nothing in it is found or read through MCP; the app shows it as before. */
+    @PutMapping("/{id}/ai-hidden")
+    Workspace hideFromAi(@PathVariable long id) {
+        return service.hideFromAi(id);
+    }
+
+    /** AI tools find and read it again. */
+    @DeleteMapping("/{id}/ai-hidden")
+    Workspace showToAi(@PathVariable long id) {
+        return service.showToAi(id);
+    }
+
     /** Cascades to the workspace's prompts, notebooks and notes. */
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

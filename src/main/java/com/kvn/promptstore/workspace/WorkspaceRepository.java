@@ -13,7 +13,7 @@ import org.springframework.stereotype.Repository;
 class WorkspaceRepository {
 
     private static final String COUNTS = """
-            select w.id, w.name, w.description, w.path, w.created_at, w.archived_at,
+            select w.id, w.name, w.description, w.path, w.created_at, w.archived_at, w.ai_hidden_at,
                    (select count(*) from prompt_entry p where p.workspace_id = w.id) as prompt_count,
                    (select count(*) from note n where n.workspace_id = w.id) as note_count,
                    (select count(*) from prompt_entry p where p.workspace_id = w.id and p.starred_at is not null)
@@ -96,12 +96,23 @@ class WorkspaceRepository {
         jdbc.sql("update workspace set archived_at = null where id = ? and archived_at is not null").param(id).update();
     }
 
+    /** Hides it from AI tools, keeping the first time when it already is. */
+    void hideFromAi(long id) {
+        jdbc.sql("update workspace set ai_hidden_at = coalesce(ai_hidden_at, now()) where id = ?").param(id).update();
+    }
+
+    /** AI tools read it again. */
+    void showToAi(long id) {
+        jdbc.sql("update workspace set ai_hidden_at = null where id = ?").param(id).update();
+    }
+
     private static Workspace map(ResultSet rs, int row) throws SQLException {
         return new Workspace(rs.getLong("id"), rs.getString("name"), rs.getString("description"), rs.getString("path"),
                 rs.getObject("created_at", OffsetDateTime.class).toInstant(),
                 rs.getLong("prompt_count"), rs.getLong("note_count"), rs.getLong("starred_count"),
                 rs.getObject("code_count", Long.class), rs.getObject("highlight_count", Long.class),
-                instant(rs.getObject("archived_at", OffsetDateTime.class)));
+                instant(rs.getObject("archived_at", OffsetDateTime.class)),
+                instant(rs.getObject("ai_hidden_at", OffsetDateTime.class)));
     }
 
     private static Instant instant(OffsetDateTime at) {

@@ -103,6 +103,15 @@ public class SuggestionService {
     /** Keeps the suggestion for its user to review; nothing else changes. Refuses one that cannot be done, saying why. */
     @Transactional
     public Created suggest(SuggestionRequest request) {
+        return suggest(request, false);
+    }
+
+    /**
+     * As {@link #suggest(SuggestionRequest)}; {@code aiTools}: one an AI tool makes, for which the chats of a workspace
+     * hidden from it are not there.
+     */
+    @Transactional
+    public Created suggest(SuggestionRequest request, boolean aiTools) {
         Action action = Action.of(request.action());
         List<Long> ids = request.ids() == null ? List.of()
                 : request.ids().stream().filter(Objects::nonNull).distinct().sorted().toList();
@@ -113,7 +122,7 @@ public class SuggestionService {
             throw new BadRequestException(String.format(Locale.ROOT,
                     "A suggestion takes at most %,d chats: make several", MAX_CHATS));
         }
-        List<Long> missing = repository.missing(ids);
+        List<Long> missing = repository.missing(ids, aiTools);
         if (!missing.isEmpty()) {
             throw new BadRequestException("There is no chat " + numbers(missing)
                     + ": take the ids from search_prompts or list_conversations");

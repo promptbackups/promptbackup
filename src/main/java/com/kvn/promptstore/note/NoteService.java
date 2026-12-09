@@ -102,7 +102,12 @@ public class NoteService {
     }
 
     public Note get(long id) {
-        return repository.findById(id).orElseThrow(() -> new NotFoundException("Note #" + id + " doesn't exist; it may have been deleted"));
+        return repository.findById(id).orElseThrow(() -> notFound(id));
+    }
+
+    /** What a note that isn't there gets: also one an AI tool may not read (its workspace is hidden from them). */
+    public static NotFoundException notFound(long id) {
+        return new NotFoundException("Note #" + id + " doesn't exist; it may have been deleted");
     }
 
     /**
@@ -167,8 +172,9 @@ public class NoteService {
     @Transactional(readOnly = true)
     public PageResult<NoteSummary> search(SearchCriteria c, Long notebookId, String notebookName) {
         long start = System.nanoTime();
-        SearchCriteria criteria = new SearchCriteria(c.q(), c.mode(), SearchScope.ALL, c.sort(), c.workspaceId(), null,
+        SearchCriteria notesOnly = new SearchCriteria(c.q(), c.mode(), SearchScope.ALL, c.sort(), c.workspaceId(), null,
                 c.tags(), c.from(), c.to(), c.page(), c.size());
+        SearchCriteria criteria = c.aiTools() ? notesOnly.forAiTools() : notesOnly; // an AI tool's search stays one
         TextSearchSql.Parts parts = TextSearchSql.build(SearchTarget.NOTES, criteria, repository::tsQueryIsEmpty);
         if (notebookId != null) {
             parts = parts.and("n.notebook_id = :notebookId", "notebookId", notebookId);

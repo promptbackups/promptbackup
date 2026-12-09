@@ -32,15 +32,23 @@ class BackupRepository {
     }
 
     List<WorkspaceRow> workspaces() {
-        return jdbc.sql("select id, name, description, path, created_at, archived_at from workspace order by id")
+        return jdbc.sql("select id, name, description, path, created_at, archived_at, ai_hidden_at from workspace"
+                + " order by id")
                 .query((rs, n) -> new WorkspaceRow(rs.getLong("id"), rs.getString("name"), rs.getString("description"),
-                        rs.getString("path"), instant(rs, "created_at"), instant(rs, "archived_at")))
+                        rs.getString("path"), instant(rs, "created_at"), instant(rs, "archived_at"),
+                        instant(rs, "ai_hidden_at")))
                 .list();
     }
 
     /** A workspace this restore made: archived as it was in the file. */
     void archiveWorkspace(long id, Instant at) {
         jdbc.sql("update workspace set archived_at = ? where id = ?").param(Timestamp.from(at)).param(id).update();
+    }
+
+    /** Hidden from AI tools as it was in the file; one hidden here already keeps its own time. */
+    void hideWorkspaceFromAi(long id, Instant at) {
+        jdbc.sql("update workspace set ai_hidden_at = coalesce(ai_hidden_at, ?) where id = ?").param(Timestamp.from(at))
+                .param(id).update();
     }
 
     List<NotebookRow> notebooks() {
