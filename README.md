@@ -199,7 +199,8 @@ privately ([SECURITY.md](SECURITY.md)).
 
 PromptBackup is a Spring Boot app: run it from source with Java 21 on Windows, macOS or Linux. On Windows this also
 works where Smart App Control blocks the unsigned setup, because it only needs Java, Git and Docker, which are signed.
-The same steps are on the website: https://promptbackups.com/source.
+The same steps are on the website: https://promptbackups.com/source. The short version, with tests and fixes for
+common problems: [QUICKSTART.md](QUICKSTART.md).
 
 Requirements: Java 21 (a JDK), Git, and a PostgreSQL 17 database (Docker starts one in step 1). Maven isn't needed:
 the Maven wrapper (`mvnw`, `mvnw.cmd`) fetches it.
