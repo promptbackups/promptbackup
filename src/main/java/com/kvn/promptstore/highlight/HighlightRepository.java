@@ -20,7 +20,7 @@ import com.kvn.promptstore.support.Text;
 class HighlightRepository {
 
     private static final String COLUMNS = "id, prompt_id, field, quote, prefix, suffix, position, note, kind, "
-            + "created_at, updated_at";
+            + "outdated_at, created_at, updated_at";
 
     /** Every highlight with its chat; the search adds its conditions after {@code where true}. */
     private static final String FROM = """
@@ -31,8 +31,9 @@ class HighlightRepository {
 
     /** A highlight and its chat, for the list and for a note of them. */
     private static final String ITEM_COLUMNS = """
-            select h.id, h.prompt_id, h.field, h.quote, h.note, h.kind, h.created_at, h.updated_at, p.workspace_id,
-                   w.name as workspace, left(p.prompt, %d) as prompt_head, p.created_at as prompt_created_at,
+            select h.id, h.prompt_id, h.field, h.quote, h.note, h.kind, h.outdated_at, h.created_at, h.updated_at,
+                   p.workspace_id, w.name as workspace, left(p.prompt, %d) as prompt_head,
+                   p.created_at as prompt_created_at,
                    p.model, p.source, p.conversation_title""".formatted(PromptService.PROMPT_PREVIEW + 1);
 
     private final JdbcClient jdbc;
@@ -58,17 +59,18 @@ class HighlightRepository {
 
     /**
      * The marks of these chats, by chat, each chat's in the order of its text (the question's first): at most
-     * {@code most} of one chat, its decisions, open questions and dead ends before its plain highlights, each passage
-     * cut to {@code cut} characters (whole ones: never half of one).
+     * {@code most} of one chat, its decisions, open questions and dead ends that hold, then those that no longer hold,
+     * before its plain highlights, each passage cut to {@code cut} characters (whole ones: never half of one).
      */
     Map<Long, List<ChatMark>> marksOf(Collection<Long> promptIds, int most, int cut) {
         Map<Long, List<ChatMark>> byChat = new LinkedHashMap<>();
         jdbc.sql("""
                 select prompt_id, kind, field, left(quote, :cut) as quote,
-                       greatest(char_length(quote) - :cut, 0) as cut, note, created_at, of_chat
+                       greatest(char_length(quote) - :cut, 0) as cut, note, created_at, outdated_at, of_chat
                 from (select h.id, h.prompt_id, h.kind, h.field, h.quote, h.position, h.note, h.created_at,
-                             row_number() over (partition by h.prompt_id
-                                 order by h.kind is null, h.field = 'response', h.position, h.id) as pick,
+                             h.outdated_at,
+                             row_number() over (partition by h.prompt_id order by h.kind is null,
+                                 h.outdated_at is not null, h.field = 'response', h.position, h.id) as pick,
                              count(*) over (partition by h.prompt_id) as of_chat
                       from highlight h
                       where h.prompt_id = any(:ids::bigint[])) m
@@ -78,7 +80,7 @@ class HighlightRepository {
                 .query((ResultSet rs) -> {
                     ChatMark mark = new ChatMark(rs.getLong("prompt_id"), rs.getString("kind"), rs.getString("field"),
                             rs.getString("quote"), rs.getInt("cut"), rs.getString("note"), instant(rs, "created_at"),
-                            rs.getInt("of_chat"));
+                            instantOrNull(rs, "outdated_at"), rs.getInt("of_chat"));
                     byChat.computeIfAbsent(mark.promptId(), id -> new ArrayList<>()).add(mark);
                 });
         return byChat;
@@ -97,12 +99,13 @@ class HighlightRepository {
                 .single();
     }
 
-    /** A highlight from a backup, with its own times. */
+    /** A highlight from a backup, with its own times (when it stopped holding: null while it holds). */
     void insert(long promptId, String field, String quote, String prefix, String suffix, int position, String note,
-            String kind, Instant createdAt, Instant updatedAt) {
-        jdbc.sql("insert into highlight(prompt_id, field, quote, prefix, suffix, position, note, kind, created_at, "
-                + "updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            String kind, Instant outdatedAt, Instant createdAt, Instant updatedAt) {
+        jdbc.sql("insert into highlight(prompt_id, field, quote, prefix, suffix, position, note, kind, outdated_at, "
+                + "created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
                 .params(promptId, field, quote, prefix, suffix, position, note, kind,
+                        outdatedAt == null ? null : outdatedAt.atOffset(ZoneOffset.UTC),
                         createdAt.atOffset(ZoneOffset.UTC), updatedAt.atOffset(ZoneOffset.UTC))
                 .update();
     }
@@ -117,8 +120,25 @@ class HighlightRepository {
         return jdbc.sql("update highlight set note = ?, updated_at = now() where id = ?").params(note, id).update();
     }
 
+    /** Another kind starts the mark afresh: it holds again. */
     int updateKind(long id, String kind) {
-        return jdbc.sql("update highlight set kind = ?, updated_at = now() where id = ?").params(kind, id).update();
+        return jdbc.sql("""
+                update highlight
+                set kind = ?, outdated_at = case when kind is distinct from cast(? as varchar) then null
+                                                 else outdated_at end,
+                    updated_at = now()
+                where id = ?""").params(kind, kind, id).update();
+    }
+
+    /**
+     * Says the mark no longer holds (keeping when it first stopped holding), or holds again; only a decision, an open
+     * question or a dead end can stop holding: 0 for a plain one, as for one that isn't there.
+     */
+    int updateOutdated(long id, boolean outdated) {
+        return jdbc.sql("""
+                update highlight
+                set outdated_at = case when ? then coalesce(outdated_at, now()) end, updated_at = now()
+                where id = ? and (not ? or kind is not null)""").params(outdated, id, outdated).update();
     }
 
     /** New text for a highlight whose passage changed in its chat; its note and times stay. */
@@ -131,17 +151,26 @@ class HighlightRepository {
         return jdbc.sql("delete from highlight where id = ?").param(id).update();
     }
 
-    /** How many there are; {@code aiTools}: as an AI tool counts them, the workspaces hidden from it left out. */
-    long count(Long workspaceId, List<String> kinds, List<String> terms, boolean aiTools) {
-        return bind(jdbc.sql("select count(*)" + FROM + where(workspaceId, kinds, terms, aiTools)), workspaceId, kinds,
-                terms).query(Long.class).single();
+    /**
+     * How many there are; {@code aiTools}: as an AI tool counts them, the workspaces hidden from it left out;
+     * {@code outdated}: also those that no longer hold.
+     */
+    long count(Long workspaceId, List<String> kinds, List<String> terms, boolean aiTools, boolean outdated) {
+        return bind(jdbc.sql("select count(*)" + FROM + where(workspaceId, kinds, terms, aiTools, outdated)),
+                workspaceId, kinds, terms).query(Long.class).single();
     }
 
-    /** One page of every highlight of these kinds that has all the terms in its passage or its note, newest first. */
+    /**
+     * One page of every highlight of these kinds that has all the terms in its passage or its note: what still holds
+     * first (ix_highlight_holding), newest first; with only what holds, simply newest first (ix_highlight_created and
+     * ix_highlight_kind: a key that is the same for every row would only cost a sort).
+     */
     List<HighlightPage.Item> page(Long workspaceId, List<String> kinds, List<String> terms, int limit, long offset,
-            boolean aiTools) {
-        String sql = ITEM_COLUMNS + FROM + where(workspaceId, kinds, terms, aiTools)
-                + " order by h.created_at desc, h.id desc limit :limit offset :offset";
+            boolean aiTools, boolean outdated) {
+        String order = outdated ? "h.outdated_at is not null, h.created_at desc, h.id desc"
+                : "h.created_at desc, h.id desc";
+        String sql = ITEM_COLUMNS + FROM + where(workspaceId, kinds, terms, aiTools, outdated)
+                + " order by " + order + " limit :limit offset :offset";
         return bind(jdbc.sql(sql), workspaceId, kinds, terms).param("limit", limit).param("offset", offset)
                 .query(HighlightRepository::item).list();
     }
@@ -150,8 +179,9 @@ class HighlightRepository {
      * Every highlight that has all the terms, the way a note reads them: the chat asked first first, then in a chat the
      * question's before the answer's, each by where it starts.
      */
-    List<HighlightPage.Item> inReadingOrder(Long workspaceId, List<String> kinds, List<String> terms, int limit) {
-        String sql = ITEM_COLUMNS + FROM + where(workspaceId, kinds, terms, false)
+    List<HighlightPage.Item> inReadingOrder(Long workspaceId, List<String> kinds, List<String> terms, boolean outdated,
+            int limit) {
+        String sql = ITEM_COLUMNS + FROM + where(workspaceId, kinds, terms, false, outdated)
                 + " order by p.created_at, p.id, h.field = 'response', h.position, h.id limit :limit";
         return bind(jdbc.sql(sql), workspaceId, kinds, terms).param("limit", limit).query(HighlightRepository::item)
                 .list();
@@ -159,20 +189,21 @@ class HighlightRepository {
 
     /**
      * The highlights of these chats, of the kinds given (none: every kind), in the order of the chats (the one asked
-     * first first) and of their text (the question's before the answer's).
+     * first first) and of their text (the question's before the answer's), each saying whether it still holds.
      */
     List<HighlightPage.Item> inChats(List<Long> promptIds, List<String> kinds, int limit) {
-        String sql = ITEM_COLUMNS + FROM + " and h.prompt_id in (:chats)" + where(null, kinds, List.of(), false)
+        String sql = ITEM_COLUMNS + FROM + " and h.prompt_id in (:chats)" + where(null, kinds, List.of(), false, true)
                 + " order by p.created_at, p.id, h.field = 'response', h.position, h.id limit :limit";
         return bind(jdbc.sql(sql), null, kinds, List.of()).param("chats", promptIds).param("limit", limit)
                 .query(HighlightRepository::item).list();
     }
 
     /**
-     * Only highlights of the kinds given (none: every one); each term must be in the passage or the note, ignoring case;
-     * nothing in a term is special ("%" is a percent).
+     * Only highlights of the kinds given (none: every one), and only those that still hold unless {@code outdated};
+     * each term must be in the passage or the note, ignoring case; nothing in a term is special ("%" is a percent).
      */
-    private static String where(Long workspaceId, List<String> kinds, List<String> terms, boolean aiTools) {
+    private static String where(Long workspaceId, List<String> kinds, List<String> terms, boolean aiTools,
+            boolean outdated) {
         StringBuilder sql = new StringBuilder();
         if (workspaceId != null) {
             sql.append(" and p.workspace_id = :ws");
@@ -182,6 +213,9 @@ class HighlightRepository {
         }
         if (!kinds.isEmpty()) {
             sql.append(" and h.kind in (:kinds)");
+        }
+        if (!outdated) {
+            sql.append(" and h.outdated_at is null");
         }
         for (int i = 0; i < terms.size(); i++) {
             sql.append(" and (strpos(lower(h.quote), lower(:t").append(i).append(")) > 0")
@@ -206,16 +240,22 @@ class HighlightRepository {
         return rs.getObject(column, OffsetDateTime.class).toInstant();
     }
 
+    private static Instant instantOrNull(ResultSet rs, String column) throws SQLException {
+        OffsetDateTime at = rs.getObject(column, OffsetDateTime.class);
+        return at == null ? null : at.toInstant();
+    }
+
     private static Highlight map(ResultSet rs, int row) throws SQLException {
         return new Highlight(rs.getLong("id"), rs.getLong("prompt_id"), rs.getString("field"), rs.getString("quote"),
                 rs.getString("prefix"), rs.getString("suffix"), rs.getInt("position"), rs.getString("note"),
-                rs.getString("kind"), instant(rs, "created_at"), instant(rs, "updated_at"));
+                rs.getString("kind"), instantOrNull(rs, "outdated_at"), instant(rs, "created_at"),
+                instant(rs, "updated_at"));
     }
 
     private static HighlightPage.Item item(ResultSet rs, int row) throws SQLException {
         return new HighlightPage.Item(rs.getLong("id"), rs.getLong("prompt_id"), rs.getString("field"),
-                rs.getString("quote"), rs.getString("note"), rs.getString("kind"), instant(rs, "created_at"),
-                instant(rs, "updated_at"),
+                rs.getString("quote"), rs.getString("note"), rs.getString("kind"), instantOrNull(rs, "outdated_at"),
+                instant(rs, "created_at"), instant(rs, "updated_at"),
                 rs.getLong("workspace_id"), rs.getString("workspace"),
                 Text.preview(rs.getString("prompt_head"), PromptService.PROMPT_PREVIEW),
                 instant(rs, "prompt_created_at"), rs.getString("model"), rs.getString("source"),

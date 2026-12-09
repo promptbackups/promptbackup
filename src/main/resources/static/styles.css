@@ -48,6 +48,9 @@
     --hl-decision-soft: #eef9e8; /* their passages quoted in the Highlights list */
     --hl-question-soft: #f4f0fe;
     --hl-dead-end-soft: #fdeff2;
+    --hl-outdated: #e3e9e8;      /* a mark that no longer holds: faded to grey behind teal-900 text, */
+    --hl-outdated-edge: #5c6b69; /* its sign struck through and its edges in a darker grey */
+    --hl-outdated-soft: #f2f5f4;
     --diff: #ffdcd0;     /* words only one of two compared answers has: soft coral behind teal-900 text (7.7:1), */
     --diff-edge: #c4502b; /* underlined in a darker coral that keeps 4.5:1 against white (seen without the colour) */
     /* roles the dark theme gives colours of their own (here the light theme's, as they always were) */
@@ -1184,6 +1187,9 @@ mark.hl.kind-decision[tabindex]::before { content: "✓"; content: "✓" / ""; c
 mark.hl.kind-question[tabindex]::before { content: "?"; content: "?" / ""; color: var(--hl-question-edge); }
 mark.hl.kind-dead_end[tabindex]::before { content: "✕"; content: "✕" / ""; color: var(--hl-dead-end-edge); }
 mark.hl[tabindex]::before { margin: 0 2px 0 1px; font-size: .85em; font-weight: 800; }
+/* a mark that no longer holds: faded, its sign struck through (not by colour alone) */
+mark.hl.outdated { background: var(--hl-outdated); }
+mark.hl.outdated[tabindex]::before { color: var(--hl-outdated-edge); text-decoration: line-through; }
 .hl-swatch {
     display: inline-block; flex: none; width: 10px; height: 10px; border: 1px solid var(--star-edge);
     border-radius: 3px; background: var(--hl);
@@ -1195,6 +1201,10 @@ mark.hl[tabindex]::before { margin: 0 2px 0 1px; font-size: .85em; font-weight: 
 .hl-kinds legend { padding: 0; margin-bottom: 2px; } /* not floated: a floated legend no longer names the group */
 .hl-kind-choice { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; cursor: pointer; }
 .hl-kind-choice input { margin: 0; accent-color: var(--teal-600); }
+/* the app's pale ring hardly shows on white: a box or choice with the keys gets a clear one */
+.hl-kind-choice input:focus-visible {
+    box-shadow: none; outline: 2px solid var(--teal-700); outline-offset: 2px;
+}
 .hl-tip { margin: 0; color: var(--muted); font-size: 12.5px; }
 .hl-bar {
     position: fixed; z-index: 5; display: flex; flex-wrap: wrap; gap: 2px; max-width: calc(100vw - 16px); padding: 4px;
@@ -1249,6 +1259,15 @@ textarea.form-field.hl-note-field { min-height: 96px; font-family: inherit; font
 .hl-card.kind-decision .hl-quote { border-left-color: var(--hl-decision-edge); background: var(--hl-decision-soft); }
 .hl-card.kind-question .hl-quote { border-left-color: var(--hl-question-edge); background: var(--hl-question-soft); }
 .hl-card.kind-dead_end .hl-quote { border-left-color: var(--hl-dead-end-edge); background: var(--hl-dead-end-soft); }
+/* one that no longer holds: grey, with a dashed tag saying so (after the kinds' colours, so it wins over them) */
+.card.hl-card.outdated { border-left-color: var(--hl-outdated-edge); }
+.hl-card.outdated .hl-quote { border-left-color: var(--hl-outdated-edge); background: var(--hl-outdated-soft); }
+.hl-card.outdated .hl-kind-tag { border-color: var(--hl-outdated-edge); background: var(--hl-outdated); }
+.hl-ended-tag {
+    padding: 1px 8px; border: 1px dashed var(--hl-outdated-edge); border-radius: 999px; background: var(--hl-outdated);
+    color: var(--text); font-size: 12px; font-weight: 700; white-space: nowrap;
+}
+.hl-ended-check { margin: 0 8px; white-space: nowrap; } /* a box to tick among the card's buttons */
 .hl-card .card-actions button { white-space: nowrap; }
 .hl-quote {
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden;
@@ -1497,6 +1516,9 @@ mark.find-hit { box-shadow: inset 0 -2px 0 var(--teal-600); }
         --hl-decision-soft: #1c2a16;
         --hl-question-soft: #221e35;
         --hl-dead-end-soft: #2b161c;
+        --hl-outdated: #2c3534;      /* no longer holds: a dim grey */
+        --hl-outdated-edge: #b4c2c0;
+        --hl-outdated-soft: #192120;
         --diff: #5a2a20;
         --diff-edge: #ff8f6b;
         --on-fill: #ffffff;

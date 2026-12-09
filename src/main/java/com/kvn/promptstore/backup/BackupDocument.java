@@ -65,10 +65,11 @@ public record BackupDocument(String format, Integer version, Instant exportedAt,
     /**
      * A highlighted passage of a prompt of the file ({@code promptId}), verbatim, with its note and its kind ("decision",
      * "question", "dead_end", or null for a plain one; files from before kinds have none, and a version that doesn't
-     * know a kind restores the highlight as a plain one).
+     * know a kind restores the highlight as a plain one) and when its owner said it no longer holds
+     * ({@code outdatedAt}; null while it holds, and in files from before).
      */
     public record HighlightRow(long id, long promptId, String field, String quote, String prefix, String suffix,
-            Integer position, String note, Instant createdAt, Instant updatedAt, String kind) {
+            Integer position, String note, Instant createdAt, Instant updatedAt, String kind, Instant outdatedAt) {
     }
 
     /**

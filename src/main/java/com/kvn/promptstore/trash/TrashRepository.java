@@ -112,16 +112,16 @@ class TrashRepository {
     }
 
     /**
-     * Puts the highlights back on the chat with their own ids and times, leaving out one the chat has already (the
-     * same passage at the same place) and any beyond {@code max} highlights on one chat.
+     * Puts the highlights back on the chat with their own ids and times (and whether each still holds), leaving out one
+     * the chat has already (the same passage at the same place) and any beyond {@code max} highlights on one chat.
      */
     void putBackHighlights(long promptId, String highlights, int max) {
         jdbc.sql("""
-                insert into highlight (id, prompt_id, field, quote, prefix, suffix, position, note, kind, created_at,
-                                       updated_at)
+                insert into highlight (id, prompt_id, field, quote, prefix, suffix, position, note, kind, outdated_at,
+                                       created_at, updated_at)
                 overriding system value
-                select h.id, :prompt, h.field, h.quote, h.prefix, h.suffix, h.position, h.note, h.kind, h.created_at,
-                       h.updated_at
+                select h.id, :prompt, h.field, h.quote, h.prefix, h.suffix, h.position, h.note, h.kind, h.outdated_at,
+                       h.created_at, h.updated_at
                 from jsonb_populate_recordset(null::highlight, cast(:highlights as jsonb)) h
                 where not exists (select 1 from highlight x where x.prompt_id = :prompt and x.field = h.field
                                   and x.position = h.position and x.quote = h.quote)

@@ -92,11 +92,33 @@ public class HighlightService {
         return repository.find(id).orElseThrow(() -> notFound(id));
     }
 
-    /** Makes it a decision, an open question or a dead end, or a plain highlight (null or empty); its note stays. */
+    /**
+     * Makes it a decision, an open question or a dead end, or a plain highlight (null or empty); its note stays.
+     * Another kind starts it afresh: one that no longer held holds again.
+     */
     @Transactional
     public Highlight changeKind(long id, String kind) {
         if (repository.updateKind(id, checkKind(kind)) == 0) {
             throw notFound(id);
+        }
+        return repository.find(id).orElseThrow(() -> notFound(id));
+    }
+
+    /**
+     * Says a decision, an open question or a dead end no longer holds ({@code outdated} true: replaced or reversed,
+     * answered, worth trying again), keeping when it first stopped holding, or that it holds again (false). The mark
+     * and its chat stay; a plain highlight has nothing to stop holding.
+     */
+    @Transactional
+    public Highlight markOutdated(long id, Boolean outdated) {
+        if (outdated == null) {
+            throw new BadRequestException("Say whether the mark still holds: outdated must be true (it no longer "
+                    + "holds) or false (it holds again)");
+        }
+        if (repository.updateOutdated(id, outdated) == 0) {
+            repository.find(id).orElseThrow(() -> notFound(id));
+            throw new BadRequestException("A plain highlight can't stop holding: only a decision, an open question or "
+                    + "a dead end can. Mark it as one of those first.");
         }
         return repository.find(id).orElseThrow(() -> notFound(id));
     }
@@ -109,44 +131,48 @@ public class HighlightService {
     }
 
     /**
-     * Every highlight, newest first: those of one workspace when {@code workspaceId} is set, only those of the
-     * {@code kinds} given (none: every kind, plain ones too), and only those with every word or "quoted phrase" of
-     * {@code q} in their passage or their note.
+     * Every highlight, what still holds first, newest first: those of one workspace when {@code workspaceId} is set,
+     * only those of the {@code kinds} given (none: every kind, plain ones too), and only those with every word or
+     * "quoted phrase" of {@code q} in their passage or their note.
      */
     @Transactional(readOnly = true)
     public HighlightPage search(String q, Long workspaceId, List<String> kinds, Integer page, Integer size) {
-        return search(q, workspaceId, kinds, page, size, false);
+        return search(q, workspaceId, kinds, page, size, false, true);
     }
 
-    /** As {@link #search}; {@code aiTools}: a search an AI tool makes, the workspaces hidden from it left out. */
+    /**
+     * As {@link #search}; {@code aiTools}: a search an AI tool makes, the workspaces hidden from it left out;
+     * {@code outdated}: also the marks that no longer hold, after those that do (false: only what still holds).
+     */
     @Transactional(readOnly = true)
     public HighlightPage search(String q, Long workspaceId, List<String> kinds, Integer page, Integer size,
-            boolean aiTools) {
+            boolean aiTools, boolean outdated) {
         List<String> terms = wordsOf(q);
         List<String> only = kindsOf(kinds);
         int pageNumber = page == null ? 0 : Math.max(0, page);
         int pageSize = size == null || size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
-        long total = repository.count(workspaceId, only, terms, aiTools);
+        long total = repository.count(workspaceId, only, terms, aiTools, outdated);
         List<HighlightPage.Item> items = total == 0 ? List.of()
-                : repository.page(workspaceId, only, terms, pageSize, (long) pageNumber * pageSize, aiTools);
+                : repository.page(workspaceId, only, terms, pageSize, (long) pageNumber * pageSize, aiTools, outdated);
         return new HighlightPage(items, total, pageNumber, pageSize);
     }
 
     /**
      * Every highlight the list finds with these words and of these kinds (none: every kind) in this workspace (null:
-     * every workspace), for one note of them: the chat asked first first, and in a chat the question's before the
-     * answer's, each by its place. More than {@value #MOST_GATHERED} are refused.
+     * every workspace), also those that no longer hold unless {@code outdated} is false, for one note of them: the chat
+     * asked first first, and in a chat the question's before the answer's, each by its place. More than
+     * {@value #MOST_GATHERED} are refused.
      */
-    public HighlightGather gather(String q, Long workspaceId, List<String> kinds) {
+    public HighlightGather gather(String q, Long workspaceId, List<String> kinds, boolean outdated) {
         List<String> terms = wordsOf(q);
         List<String> only = kindsOf(kinds);
-        long total = repository.count(workspaceId, only, terms, false);
+        long total = repository.count(workspaceId, only, terms, false, outdated);
         if (total > MOST_GATHERED) {
             throw new BadRequestException(String.format(Locale.ENGLISH, "These are %,d highlights, more than can be "
                     + "gathered at once (%,d). Add words or pick a workspace to gather fewer.", total, MOST_GATHERED));
         }
         List<HighlightPage.Item> items = total == 0 ? List.of()
-                : repository.inReadingOrder(workspaceId, only, terms, MOST_GATHERED);
+                : repository.inReadingOrder(workspaceId, only, terms, outdated, MOST_GATHERED);
         return new HighlightGather(items, items.stream().map(HighlightPage.Item::promptId).distinct().count());
     }
 
@@ -177,12 +203,12 @@ public class HighlightService {
     }
 
     /**
-     * Restores a highlight from a backup into the chat it was restored to; false when that chat already has it (or has
-     * as many highlights as one chat can have).
+     * Restores a highlight from a backup into the chat it was restored to, still holding or not as it was
+     * ({@code outdatedAt}); false when that chat already has it (or has as many highlights as one chat can have).
      */
     @Transactional
     public boolean restore(long promptId, String field, String quote, String prefix, String suffix, Integer position,
-            String note, String kind, Instant createdAt, Instant updatedAt) {
+            String note, String kind, Instant outdatedAt, Instant createdAt, Instant updatedAt) {
         Checked h = check(field, quote, prefix, suffix, position, note);
         locks.lock("highlights:" + promptId);
         if (repository.exists(promptId, h.field(), h.position(), h.quote())
@@ -190,9 +216,10 @@ public class HighlightService {
             return false;
         }
         Instant created = createdAt == null ? Instant.now() : createdAt;
-        // a kind this version doesn't know (a backup from a newer one) keeps the highlight, as a plain one
-        repository.insert(promptId, h.field(), h.quote(), h.prefix(), h.suffix(), h.position(), h.note(),
-                kind != null && KINDS.contains(kind) ? kind : null, created,
+        // a kind this version doesn't know (a backup from a newer one) keeps the highlight, as a plain one: holding
+        String known = kind != null && KINDS.contains(kind) ? kind : null;
+        repository.insert(promptId, h.field(), h.quote(), h.prefix(), h.suffix(), h.position(), h.note(), known,
+                known == null ? null : outdatedAt, created,
                 updatedAt == null || updatedAt.isBefore(created) ? created : updatedAt);
         return true;
     }

@@ -69,7 +69,9 @@ public class PromptBackupTools {
     private static final String MARKS = "Each mark is a decision (settled), question (still open), dead_end (tried or "
             + "considered and ruled out) or highlight, in the question or the answer, word for word (quoteCut: "
             + "characters left out) with the user's note. Go by the marks over the chat's own words: build on a "
-            + "decision, and don't suggest a dead end again, even where the chat argues for it, unless the user asks.";
+            + "decision, and don't suggest a dead end again, even where the chat argues for it, unless the user asks. "
+            + "A mark with outdatedAt no longer holds since then (a decision replaced or reversed, a question "
+            + "answered, a dead end worth trying again): it is history, so don't build on it.";
 
     private final PromptService prompts;
     private final NoteService notes;
@@ -116,12 +118,16 @@ public class PromptBackupTools {
         reads.record(McpRequestHeaders.userAgent(context), tool, asked, found, chats, List.of(), kinds);
     }
 
-    /** A chat's marks as an AI tool gets them (null for none): what each is, where, its words and the user's note. */
+    /**
+     * A chat's marks as an AI tool gets them (null for none): what each is, where, its words, the user's note, and when
+     * it stopped holding (only for one that no longer holds).
+     */
     private static List<Map<String, Object>> marks(List<ChatMark> of) {
         return of == null ? null : of.stream().map(m -> compact("kind", kindOf(m),
                 "in", "prompt".equals(m.field()) ? "question" : "answer", "quote", m.quote(),
                 "quoteCut", m.quoteCut() > 0 ? m.quoteCut() : null, "note", m.note(),
-                "markedAt", m.markedAt().toString())).toList();
+                "markedAt", m.markedAt().toString(),
+                "outdatedAt", m.outdatedAt() == null ? null : m.outdatedAt().toString())).toList();
     }
 
     /** How many marks of a chat were left out because it has more than go with it; null when none were. */
@@ -268,7 +274,9 @@ public class PromptBackupTools {
                     "decision,question,dead_end" is a project's record: read it when you start work on a project, or \
                     when the user asks what was decided, what is still open or what didn't work; build on their \
                     decisions instead of asking again, and don't suggest a dead end again unless the user asks. \
-                    `query` finds words in the passages and their notes.""",
+                    `query` finds words in the passages and their notes. Marks the user said no longer hold (a \
+                    decision replaced or reversed, a question answered, a dead end worth trying again) are left out: \
+                    outdated=true gives them too, after the others, each with outdatedAt, for how things changed.""",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
                     openWorldHint = false))
     public String searchHighlights(
@@ -279,23 +287,28 @@ public class PromptBackupTools {
                     + "comma-separated (decision,question,dead_end for a project's record); omit for every highlight")
             String kind,
             @McpToolParam(required = false, description = "Max results, default 20, max 100") Integer limit,
+            @McpToolParam(required = false, description = "true: also the marks that no longer hold, each with "
+                    + "outdatedAt (default false: only what still holds)") Boolean outdated,
             McpTransportContext context) {
         return ToolErrors.plain("searchHighlights", () -> {
-            Map<String, Object> asked = compact("query", query, "workspace", workspace, "kind", kind, "limit", limit);
+            Map<String, Object> asked = compact("query", query, "workspace", workspace, "kind", kind, "limit", limit,
+                    "outdated", outdated);
             Optional<Long> workspaceId = workspaceFilter(workspace);
             if (workspaceId.isEmpty()) {
                 return nothingFound(context, "search_highlights", asked);
             }
             HighlightPage page = highlights.search(query, workspaceId.get() < 0 ? null : workspaceId.get(),
                     kind == null ? null : List.of(kind), 0,
-                    limit == null || limit <= 0 ? 20 : Math.min(limit, HighlightService.MAX_SIZE), true);
+                    limit == null || limit <= 0 ? 20 : Math.min(limit, HighlightService.MAX_SIZE), true,
+                    Boolean.TRUE.equals(outdated));
             read(context, "search_highlights", asked, page.total(),
                     page.items().stream().map(h -> h.promptId()).toList(), List.of());
             return json.writeValueAsString(Map.of("total", page.total(), "items", page.items().stream().map(h -> compact(
                     "id", h.id(), "kind", h.kind(), "quote", h.quote().length() > MAX_PASSAGE
                             ? h.quote().substring(0, MAX_PASSAGE) : h.quote(),
                     "quoteCut", h.quote().length() > MAX_PASSAGE ? h.quote().length() - MAX_PASSAGE : null,
-                    "note", h.note(), "markedAt", h.createdAt().toString(), "promptId", h.promptId(),
+                    "note", h.note(), "markedAt", h.createdAt().toString(),
+                    "outdatedAt", h.outdatedAt() == null ? null : h.outdatedAt().toString(), "promptId", h.promptId(),
                     "in", "prompt".equals(h.field()) ? "question" : "answer", "question", h.promptPreview(),
                     "conversation", h.conversationTitle(), "workspace", h.workspace(), "source", h.source()))
                     .toList()));

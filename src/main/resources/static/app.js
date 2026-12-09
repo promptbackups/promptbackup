@@ -714,6 +714,7 @@ const api = {
     addHighlight: (id, body) => request('POST', `/api/prompts/${id}/highlights`, body),
     updateHighlight: (id, body) => request('PUT', `/api/highlights/${id}`, body),
     changeHighlightKind: (id, kind) => request('PUT', `/api/highlights/${id}/kind`, { kind }),
+    markHighlightOutdated: (id, outdated) => request('PUT', `/api/highlights/${id}/outdated`, { outdated }),
     removeHighlight: id => request('DELETE', `/api/highlights/${id}`),
     searchHighlights: params => request('GET', `/api/highlights?${query(params)}`),
     gatherHighlights: params => request('GET', `/api/highlights/gather?${query(params)}`),
@@ -3718,7 +3719,7 @@ function findHighlight(text, { quote, prefix = '', suffix = '', position = 0 }) 
 function highlightRanges(text, highlights) {
     return highlights.map(h => ({ h, range: findHighlight(text, h) })).filter(x => x.range)
         .map(({ h, range }) => ({ id: h.id, start: range.start, end: range.end, note: h.note ?? null,
-            kind: h.kind ?? null }))
+            kind: h.kind ?? null, outdated: Boolean(h.kind && h.outdatedAt) }))
         .sort((a, b) => a.start - b.start || b.end - a.end);
 }
 
@@ -3787,6 +3788,33 @@ function kindChangedText(kind) {
     return kindWords(kind).marked ?? 'Now a plain highlight';
 }
 
+/**
+ * The words for a mark that no longer holds, by its kind (a plain highlight has none): an open question is answered,
+ * a decision (replaced or reversed) or a dead end (worth trying again) no longer holds. {@code label}: the switch and
+ * the tag; {@code since}: before the day it stopped holding; {@code on} and {@code off}: the messages.
+ */
+const OUTDATED_WORDS = {
+    decision: { label: 'No longer holds', since: 'no longer holds since', on: 'Marked as no longer holding',
+        off: 'The decision holds again' },
+    question: { label: 'Answered', since: 'answered', on: 'Marked as answered', off: 'The question is open again' },
+    dead_end: { label: 'No longer holds', since: 'no longer holds since', on: 'Marked as no longer holding',
+        off: 'The dead end holds again' },
+};
+
+function outdatedWords(kind) {
+    return OUTDATED_WORDS[kind] ?? null;
+}
+
+/** The message once a mark was said to no longer hold ({@code outdated}), or to hold again. */
+function outdatedText(kind, outdated) {
+    return outdatedWords(kind)?.[outdated ? 'on' : 'off'] ?? '';
+}
+
+/** Whether a marked passage still holds: plain highlights always do. */
+function stillHolds(mark) {
+    return !mark.outdatedAt;
+}
+
 /** "12 highlights for “retry” in alpha", "3 decisions in shop" */
 function highlightStats({ total, q = '', workspace = '', kind = '' }) {
     return kindCount(total, kind) + (q ? ` for “${q}”` : '') + (workspace ? ` in ${workspace}` : '');
@@ -3844,8 +3872,10 @@ function highlightsNoteText(items, { q = '', workspace = '', kind = '', on = new
                 h.conversationTitle ? `in “${h.conversationTitle}”` : '', `[Open the chat](${chatLink(h.promptId, h.id)})`];
             blocks.push(`## ${question}`, where.filter(Boolean).join(' · '));
         }
-        // what each passage is, unless the note holds one kind only
-        const label = h.kind && h.kind !== kind ? kindName(h.kind) : '';
+        // what each passage is, unless the note holds one kind only, and whether it no longer holds
+        const kindLabel = h.kind && h.kind !== kind ? kindName(h.kind) : '';
+        const ended = h.outdatedAt ? outdatedWords(h.kind)?.label : '';
+        const label = kindLabel && ended ? `${kindLabel}, ${ended.toLowerCase()}` : kindLabel || ended;
         if (label) blocks.push(h.field === 'prompt' ? `**${label}**, from the question:` : `**${label}:**`);
         else if (h.field === 'prompt') blocks.push('From the question:');
         blocks.push(quoteLines(h.quote));
@@ -3943,10 +3973,10 @@ async function openGatherForm() {
 }
 
 /**
- * "Continue in new chat" over the Highlights list: every highlight it finds (not only this page), each passage word
- * for word with the question it came from, as one message to carry on in a new chat in any AI tool. Kept to a
- * workspace's decisions, open questions and dead ends, that is the project's record, for an AI that cannot read it
- * itself.
+ * "Continue in new chat" over the Highlights list: every highlight it finds (not only this page) that still holds,
+ * each passage word for word with the question it came from, as one message to carry on in a new chat in any AI tool.
+ * Kept to a workspace's decisions, open questions and dead ends, that is the project's record, for an AI that cannot
+ * read it itself.
  */
 async function continueHighlights() {
     let gathered;
@@ -3956,7 +3986,9 @@ async function continueHighlights() {
         return toast(e.message, 'error');
     }
     if (!gathered.items.length) return toast(`There are no ${kindWords(state.kind).none} here to copy`);
-    openHandoff([], { marks: gathered.items });
+    const holding = gathered.items.filter(stillHolds);
+    if (!holding.length) return toast('Everything here no longer holds (answered or replaced): nothing to carry on');
+    openHandoff([], { marks: holding });
 }
 
 // ---------------------------------------------------------------- a conversation's best parts, kept as a note
@@ -4305,12 +4337,16 @@ function copyWithTex(event) {
     event.preventDefault();
 }
 
-/** What a screen reader says about a highlight besides its words: what it is, its note, what Enter does. */
-function describeMark(mark, note, kind = null) {
-    const name = kindName(kind);
+/**
+ * What a screen reader says about a highlight besides its words: what it is (and that it no longer holds), its note,
+ * what Enter does.
+ */
+function describeMark(mark, note, kind = null, outdated = false) {
+    const ended = outdated ? outdatedWords(kind) : null;
+    const name = `${kindName(kind)}${ended ? `, ${ended.label.toLowerCase()}` : ''}`;
     const others = [...HIGHLIGHT_KINDS.filter(k => k !== kind).map(k => KIND_WORDS[k].one),
         ...kind ? ['plain highlight'] : []].map(what => `${/^[aeiou]/.test(what) ? 'an' : 'a'} ${what}`);
-    mark.setAttribute('aria-description', note ? `${name} with a note: ${cutAtWord(note, 160)}`
+    mark.setAttribute('aria-description', note ? `${name}${ended ? ',' : ''} with a note: ${cutAtWord(note, 160)}`
         : `${name}. Press Enter to add a note, mark it as ${wordList(others, 'or')}, or remove it.`);
 }
 
@@ -4324,13 +4360,14 @@ function paintHighlights(box, highlights) {
         markText(box, r.start, r.end, first => {
             const mark = document.createElement('mark');
             mark.className = `hl${r.kind ? ` kind-${r.kind}` : ''}${r.note ? ' has-note' : ''}`;
+            if (r.outdated) mark.classList.add('outdated');
             mark.dataset.hl = r.id;
             if (first) {
                 mark.tabIndex = 0;
                 mark.setAttribute('role', 'button');
                 mark.setAttribute('aria-haspopup', 'dialog');
                 mark.setAttribute('aria-expanded', 'false');
-                describeMark(mark, r.note, r.kind);
+                describeMark(mark, r.note, r.kind, r.outdated);
             }
             return mark;
         });
@@ -4466,6 +4503,9 @@ function openHighlightNote(chat, id) {
             `<label class="hl-kind-choice"><input type="radio" name="hl-kind" value="${value}"${
                 (h.kind ?? '') === value ? ' checked' : ''}><span class="hl-swatch${value ? ` kind-${value}` : ''}"
                 aria-hidden="true"></span>${label}</label>`).join('')}</fieldset>
+        <label class="hl-kind-choice hl-ended-choice"${h.kind ? '' : ' hidden'}><input type="checkbox"
+            name="hl-outdated"${h.outdatedAt ? ' checked' : ''}><span>${
+            outdatedWords(h.kind)?.label ?? 'No longer holds'}</span></label>
         <label class="hl-pop-label" for="hl-note">Note</label>
         <textarea id="hl-note" rows="3" placeholder="Why it matters, when to use it…"></textarea>
         <div class="hl-pop-actions">
@@ -4484,6 +4524,7 @@ function openHighlightNote(chat, id) {
     });
     pop.addEventListener('change', e => {
         if (e.target.name === 'hl-kind') setHighlightKind(chat, h, e.target.value || null);
+        if (e.target.name === 'hl-outdated') setHighlightOutdated(chat, h, e.target.checked);
     });
     area.addEventListener('keydown', e => {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -4520,7 +4561,7 @@ async function saveHighlightNote(chat, h, value) {
     hlUi.changed = true;
     marksOf(h.id).forEach(m => m.classList.toggle('has-note', Boolean(saved.note)));
     const mark = firstMark(h.id);
-    if (mark) describeMark(mark, saved.note, saved.kind);
+    if (mark) describeMark(mark, saved.note, saved.kind, Boolean(saved.outdatedAt));
     closeHighlightNote({ focusMark: true });
     toast(saved.note ? 'Note saved' : 'Note removed');
 }
@@ -4539,13 +4580,49 @@ async function setHighlightKind(chat, h, kind) {
         return toast(e.message, 'error');
     }
     h.kind = saved.kind;
+    h.outdatedAt = saved.outdatedAt;
     h.updatedAt = saved.updatedAt;
     hlUi.changed = true;
-    marksOf(h.id).forEach(m => HIGHLIGHT_KINDS.forEach(k => m.classList.toggle(`kind-${k}`, saved.kind === k)));
+    marksOf(h.id).forEach(m => {
+        HIGHLIGHT_KINDS.forEach(k => m.classList.toggle(`kind-${k}`, saved.kind === k));
+        m.classList.toggle('outdated', Boolean(saved.outdatedAt));
+    });
     const mark = firstMark(h.id);
-    if (mark) describeMark(mark, saved.note, saved.kind);
+    if (mark) describeMark(mark, saved.note, saved.kind, Boolean(saved.outdatedAt));
     hlUi.pop?.node.setAttribute('aria-label', kindName(saved.kind));
+    syncEndedChoice(saved);
     toast(kindChangedText(saved.kind));
+}
+
+/** The open highlight's "Answered" or "No longer holds" box, as the mark now is (none for a plain highlight). */
+function syncEndedChoice(saved) {
+    const choice = hlUi.pop?.node.querySelector('.hl-ended-choice');
+    if (!choice) return;
+    choice.hidden = !saved.kind;
+    choice.querySelector('input').checked = Boolean(saved.outdatedAt);
+    choice.querySelector('span').textContent = outdatedWords(saved.kind)?.label ?? 'No longer holds';
+}
+
+/**
+ * Says an open chat's decision, open question or dead end no longer holds, or holds again: saved at once, painted
+ * at once; the mark and its note stay.
+ */
+async function setHighlightOutdated(chat, h, outdated) {
+    let saved;
+    try {
+        saved = await api.markHighlightOutdated(h.id, outdated);
+    } catch (e) {
+        const box = hlUi.pop?.node.querySelector('input[name="hl-outdated"]');
+        if (box) box.checked = Boolean(h.outdatedAt); // as it still is
+        return toast(e.message, 'error');
+    }
+    h.outdatedAt = saved.outdatedAt;
+    h.updatedAt = saved.updatedAt;
+    hlUi.changed = true;
+    marksOf(h.id).forEach(m => m.classList.toggle('outdated', Boolean(saved.outdatedAt)));
+    const mark = firstMark(h.id);
+    if (mark) describeMark(mark, saved.note, saved.kind, Boolean(saved.outdatedAt));
+    toast(outdatedText(saved.kind, Boolean(saved.outdatedAt)));
 }
 
 /** Removes a highlight from the open chat; one with a note asks first. */
@@ -5353,15 +5430,31 @@ function highlightsEmptyHtml({ q = '', kind = '', inWorkspace = false, anywhere 
 function highlightCard(h) {
     const card = document.createElement('article');
     card.className = `card hl-card${h.kind ? ` kind-${h.kind}` : ''}`;
+    if (h.kind && h.outdatedAt) card.classList.add('outdated');
     card.dataset.hl = h.id; // not data-id: that names an answer
-    card.innerHTML = `
+    card.innerHTML = highlightCardHtml(h);
+    return card;
+}
+
+/**
+ * What a card of the Highlights list holds: what the passage is (and whether it still holds), where and when it was
+ * marked, the passage, its note and the chat it is in; a decision, open question or dead end has a box to tick when it
+ * no longer holds (an open question: Answered), as in the highlight's own box in the chat.
+ */
+function highlightCardHtml(h) {
+    const ended = outdatedWords(h.kind);
+    const since = ended && h.outdatedAt ? `${ended.since} ${formatDate(h.outdatedAt)}` : '';
+    return `
         <div class="card-head">
             ${h.kind ? `<span class="hl-kind-tag">${kindName(h.kind)}</span>` : ''}
+            ${since ? `<span class="hl-ended-tag">${ended.label}</span>` : ''}
             <span class="card-ws">${escapeHtml(h.workspace)}</span>
-            <span class="card-meta">${meta(`highlighted ${formatDate(h.createdAt)}`,
+            <span class="card-meta">${meta(`highlighted ${formatDate(h.createdAt)}`, since,
                 h.field === 'prompt' ? 'in the question' : 'in the answer', h.model)}</span>
             <span class="card-actions">
                 <button type="button" class="text-btn" data-act="open-hl" aria-describedby="hl-from-${h.id}">Open chat</button>
+                ${ended ? `<label class="hl-kind-choice hl-ended-check"><input type="checkbox" data-act="outdated-hl"
+                    aria-describedby="hl-from-${h.id}"${since ? ' checked' : ''}>${ended.label}</label>` : ''}
                 <button type="button" class="btn btn-outline btn-sm" data-act="note-hl"
                     aria-describedby="hl-from-${h.id}">${h.note ? 'Edit note' : 'Add note'}</button>
                 <button type="button" class="btn btn-outline btn-sm" data-act="remove-hl"
@@ -5372,7 +5465,6 @@ function highlightCard(h) {
         ${h.note ? `<p class="hl-note"><span class="hl-note-label">Note</span> ${escapeHtml(h.note)}</p>` : ''}
         <div class="hl-from" id="hl-from-${h.id}" data-act="open-hl">From: ${
             escapeHtml(h.promptPreview || 'Untitled question')}</div>`;
-    return card;
 }
 
 function onHighlightCardClick(event, card) {
@@ -5383,8 +5475,32 @@ function onHighlightCardClick(event, card) {
         if (!event.target.closest('button') && String(window.getSelection() ?? '')) return; // selecting its text
         openPrompt(item.promptId, { highlightId: item.id });
     }
+    if (act === 'outdated-hl') toggleOutdatedCard(item, card);
     if (act === 'note-hl') openHighlightNoteForm(item);
     if (act === 'remove-hl') removeHighlightCard(item, card);
+}
+
+/**
+ * A decision, open question or dead end of the list said to no longer hold, or to hold again: its card changes where
+ * it is (the list puts what still holds first only when it is shown again), the keys staying on its box.
+ */
+async function toggleOutdatedCard(item, card) {
+    const outdated = !item.outdatedAt;
+    let saved;
+    try {
+        saved = await api.markHighlightOutdated(item.id, outdated);
+    } catch (e) {
+        const box = card.querySelector('[data-act="outdated-hl"]');
+        if (box) box.checked = !outdated; // as it still is
+        return toast(e.message, 'error');
+    }
+    Object.assign(item, { outdatedAt: saved.outdatedAt, updatedAt: saved.updatedAt });
+    const fresh = highlightCard(item);
+    const pattern = codePattern(state.q); // the words the search looked for, marked again
+    if (pattern) fresh.querySelectorAll('.hl-quote, .hl-note').forEach(n => highlight(n, pattern));
+    card.replaceWith(fresh);
+    fresh.querySelector('[data-act="outdated-hl"]')?.focus();
+    toast(outdatedText(item.kind, outdated));
 }
 
 /** The note of a highlight in the list, in a small dialog of its own. */
@@ -10659,12 +10775,12 @@ async function conversationInFull(entry) {
 }
 
 /**
- * The decisions, open questions and dead ends marked anywhere in a chat's conversation, in its order; none when they
- * can't be loaded (the conversation still carries on without them).
+ * The decisions, open questions and dead ends marked anywhere in a chat's conversation that still hold, in its order;
+ * none when they can't be loaded (the conversation still carries on without them).
  */
 async function conversationMarks(id) {
     try {
-        return (await api.conversationHighlights(id, RECORD_KINDS)).items;
+        return (await api.conversationHighlights(id, RECORD_KINDS)).items.filter(stillHolds);
     } catch {
         return [];
     }
@@ -12951,7 +13067,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     remindersStats, remindFormHtml, remindMessage,
     gatheredMessage, gatherSummary, gatherWorkspace, highlightsNoteText, highlightsNoteTitle,
     describeMark, highlightsEmptyHtml, HL_KIND_FILTERS, kindChangedText, kindCount, kindName,
-    HIGHLIGHT_KINDS, RECORD_KINDS,
+    HIGHLIGHT_KINDS, RECORD_KINDS, outdatedWords, outdatedText, stillHolds, highlightCardHtml,
     linkedPlace, placeParams, samePlace, placeEntry, closeSteps, chatLinkPlace, trail, trailStart, trailOpen,
     trailClosed, trailPush, trailReplace, trailHeard, trailStay, trailMoved, trailGuard,
     nextThemeChoice, themeFor, THEME_KEY,

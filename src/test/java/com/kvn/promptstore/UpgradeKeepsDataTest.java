@@ -156,4 +156,36 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
         assertThat(db.sql(select).query().listOfRows().toString()).isEqualTo(before);
         assertThat(db.sql("select marks::text from ai_read").query(String.class).single()).isEqualTo("{}");
     }
+
+    /** The last schema version before a mark could stop holding (a decision replaced, an open question answered). */
+    private static final String BEFORE_NO_LONGER_HOLDS = "29";
+
+    @Test
+    void marksMadeBeforeAllStillHoldWhenUpdated() {
+        DataSource ds = freshDatabase("upgrade29");
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_NO_LONGER_HOLDS).load()
+                .migrate();
+        JdbcClient db = JdbcClient.create(ds);
+        long ws = db.sql("insert into workspace(name) values ('shop') returning id").query(Long.class).single();
+        long chat = db.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, model, source, content_hash)
+                values (?, 'Which database?', 'Go with Postgres 17. Retry forever. Is a replica needed?', 'gpt-5.1',
+                        'manual', 'h1') returning id""").param(ws).query(Long.class).single();
+        for (Object[] mark : new Object[][] {{"Go with Postgres 17.", 0, "decision"},
+                {"Retry forever.", 21, "dead_end"}, {"Is a replica needed?", 36, "question"}, {"Postgres", 8, null}}) {
+            db.sql("""
+                    insert into highlight(prompt_id, field, quote, position, note, kind)
+                    values (?, 'response', ?, ?, ?, ?)""").params(chat, mark[0], mark[1], "kept", mark[2]).update();
+        }
+        String select = "select id, prompt_id, field, quote, prefix, suffix, position, note, kind, created_at, "
+                + "updated_at from highlight order by id";
+        String before = db.sql(select).query().listOfRows().toString();
+
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+
+        assertThat(db.sql(select).query().listOfRows().toString()).isEqualTo(before);
+        assertThat(db.sql("select count(*) from highlight where outdated_at is not null").query(Long.class).single())
+                .isZero(); // every mark made before still holds
+        assertThat(db.sql("update highlight set outdated_at = now() where kind = 'decision'").update()).isEqualTo(1);
+    }
 }

@@ -1228,8 +1228,8 @@ test('Highlights: the marks of one text come in order, and passages no longer th
         { id: 1, quote: 'alpha', prefix: '', suffix: ' beta', position: 0, note: null },
         { id: 2, quote: 'omega', prefix: '', suffix: '', position: 6, note: null },
     ]);
-    assert.deepEqual(ranges, [{ id: 1, start: 0, end: 5, note: null, kind: null },
-        { id: 3, start: 11, end: 16, note: 'third', kind: null }]);
+    assert.deepEqual(ranges, [{ id: 1, start: 0, end: 5, note: null, kind: null, outdated: false },
+        { id: 3, start: 11, end: 16, note: 'third', kind: null, outdated: false }]);
 });
 
 test('Highlights: a passage over a list and a table reads with one blank line between its parts', () => {
@@ -5071,7 +5071,7 @@ test('Decisions and open questions: painted in their own colours with a sign, an
     assert.equal(said['aria-description'], 'Highlight with a note: why');
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
     assert.match(app, /mark\.className = `hl\$\{r\.kind \? ` kind-\$\{r\.kind\}` : ''\}\$\{r\.note \? ' has-note' : ''\}`;/);
-    assert.match(app, /describeMark\(mark, r\.note, r\.kind\);/);
+    assert.match(app, /describeMark\(mark, r\.note, r\.kind, r\.outdated\);/);
     const STYLES = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
     assert.match(STYLES, /mark\.hl\.kind-decision\s*\{[^}]*background:\s*var\(--hl-decision\)/);
     assert.match(STYLES, /mark\.hl\.kind-question\s*\{[^}]*background:\s*var\(--hl-question\)/);
@@ -5099,8 +5099,8 @@ test('Decisions and open questions: marked from the selection bar or with D and 
     assert.match(app, /name="hl-kind" value="\$\{value\}"\$\{\s*\(h\.kind \?\? ''\) === value \? ' checked' : ''\}>/);
     assert.match(app, /pop\.addEventListener\('change', e => \{\s*if \(e\.target\.name === 'hl-kind'\) setHighlightKind\(chat, h, e\.target\.value \|\| null\);/);
     assert.match(app, /saved = await api\.changeHighlightKind\(h\.id, kind\);/);
-    assert.match(app, /marksOf\(h\.id\)\.forEach\(m => HIGHLIGHT_KINDS\.forEach\(k => m\.classList\.toggle\(`kind-\$\{k\}`, saved\.kind === k\)\)\);/);
-    assert.match(app, /describeMark\(mark, saved\.note, saved\.kind\);/);
+    assert.match(app, /HIGHLIGHT_KINDS\.forEach\(k => m\.classList\.toggle\(`kind-\$\{k\}`, saved\.kind === k\)\);/);
+    assert.match(app, /describeMark\(mark, saved\.note, saved\.kind, Boolean\(saved\.outdatedAt\)\);/);
 });
 
 test('Decisions and open questions: the Highlights list keeps to them, in the address too, and a note gathers them', () => {
@@ -5261,7 +5261,7 @@ test('Continue with what was marked: wired up in an open chat and in the Highlig
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
     const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
     assert.match(app, /conversationHighlights: \(id, kind\) => request\('GET', `\/api\/prompts\/\$\{id\}\/thread\/highlights\?\$\{query\(\{ kind \}\)\}`\),/);
-    assert.match(app, /return \(await api\.conversationHighlights\(id, RECORD_KINDS\)\)\.items;/);
+    assert.match(app, /return \(await api\.conversationHighlights\(id, RECORD_KINDS\)\)\.items\.filter\(stillHolds\);/);
     assert.match(app, /const RECORD_KINDS = HIGHLIGHT_KINDS\.join\(','\);/, 'the record: every kind, dead ends too');
     assert.match(app, /const \[\{ items, missing \}, marks\] = await Promise\.all\(\[conversationInFull\(entry\), conversationMarks\(entry\.id\)\]\);\s*openHandoff\(items, \{ conversation: true, currentId: entry\.id, missing, marks,/);
     const from = app.indexOf('function openHandoff(');
@@ -5284,7 +5284,7 @@ test('Continue with what was marked: wired up in an open chat and in the Highlig
     assert.ok(start > 0);
     const list = app.slice(start, app.indexOf('\n}\n', start));
     assert.match(list, /api\.gatherHighlights\(\{ q: state\.q, workspaceId: state\.workspaceId \?\? '', kind: state\.kind \}\)/);
-    assert.match(list, /openHandoff\(\[\], \{ marks: gathered\.items \}\);/);
+    assert.match(list, /openHandoff\(\[\], \{ marks: holding \}\);/); // what still holds: see No longer holds
 });
 
 test('Dead ends: a third kind with its own words; several kinds read as one list, in the kinds\' order', () => {
@@ -5751,6 +5751,156 @@ test('Read by AI tools: a view of its own, in the sidebar once there is somethin
     assert.match(css, /\.ai-read-item\[hidden\] \{ display: none; \}/);
     // found in the browser: the app's soft ring around a focused button hardly shows on the white card
     assert.match(css, /\.ai-read-open:focus-visible, \.ai-read-more:focus-visible \{\s+box-shadow: none; outline: 2px solid var\(--teal-700\); outline-offset: 1px;/);
+});
+
+// No longer holds: a decision replaced or reversed, an open question answered, a dead end worth trying again
+/** The source of one function of app.js, up to its own closing brace (app.js has CRLF lines). */
+function functionSource(app, head) {
+    const start = app.indexOf(head);
+    assert.ok(start >= 0, head);
+    return app.slice(start, start + app.slice(start).search(/\r?\n\}\r?\n/));
+}
+test('No longer holds: an open question is answered, a decision or a dead end no longer holds, in plain words', () => {
+    const { outdatedWords, outdatedText, stillHolds } = render;
+    assert.equal(outdatedWords('decision').label, 'No longer holds');
+    assert.equal(outdatedWords('question').label, 'Answered');
+    assert.equal(outdatedWords('dead_end').label, 'No longer holds');
+    assert.equal(outdatedWords(null), null, 'a plain highlight has nothing to stop holding');
+    assert.equal(outdatedText('decision', true), 'Marked as no longer holding');
+    assert.equal(outdatedText('question', true), 'Marked as answered');
+    assert.equal(outdatedText('dead_end', true), 'Marked as no longer holding');
+    assert.equal(outdatedText('decision', false), 'The decision holds again');
+    assert.equal(outdatedText('question', false), 'The question is open again');
+    assert.equal(outdatedText('dead_end', false), 'The dead end holds again');
+    assert.equal(stillHolds({ kind: 'decision', outdatedAt: null }), true);
+    assert.equal(stillHolds({ kind: 'decision', outdatedAt: '2026-12-09T09:00:00Z' }), false);
+    assert.equal(stillHolds({ kind: null }), true);
+});
+
+test('No longer holds: painted faded, its sign struck through, and said to screen readers', () => {
+    const { highlightRanges, describeMark } = render;
+    const ranges = highlightRanges('Go with Postgres 17. Is a replica needed? Keep it.', [
+        { id: 1, quote: 'Go with Postgres 17.', prefix: '', suffix: ' Is', position: 0, note: null, kind: 'decision',
+            outdatedAt: '2026-12-09T09:00:00Z' },
+        { id: 2, quote: 'Is a replica needed?', prefix: '17. ', suffix: '', position: 21, note: null, kind: 'question',
+            outdatedAt: null },
+        { id: 3, quote: 'Keep it.', prefix: '? ', suffix: '', position: 42, note: null, kind: null,
+            outdatedAt: '2026-12-09T09:00:00Z' },
+    ]);
+    assert.deepEqual(ranges.map(r => [r.id, r.outdated]), [[1, true], [2, false], [3, false]]);
+    const said = {};
+    const mark = { setAttribute: (name, value) => { said[name] = value; } };
+    describeMark(mark, null, 'decision', true);
+    assert.equal(said['aria-description'], 'Decision, no longer holds. Press Enter to add a note, mark it as an open '
+        + 'question, a dead end or a plain highlight, or remove it.');
+    describeMark(mark, 'Use the replica', 'question', true);
+    assert.equal(said['aria-description'], 'Open question, answered, with a note: Use the replica');
+    describeMark(mark, null, 'question', false);
+    assert.equal(said['aria-description'], 'Open question. Press Enter to add a note, mark it as a decision, a dead '
+        + 'end or a plain highlight, or remove it.');
+    describeMark(mark, null, null, true);
+    assert.match(said['aria-description'], /^Highlight\. /);
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /if \(r\.outdated\) mark\.classList\.add\('outdated'\);/);
+    assert.match(app, /describeMark\(mark, r\.note, r\.kind, r\.outdated\);/);
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.match(css, /mark\.hl\.outdated\s*\{[^}]*background:\s*var\(--hl-outdated\)/);
+    assert.match(css, /mark\.hl\.outdated\[tabindex\]::before\s*\{[^}]*text-decoration:\s*line-through/,
+        'not by colour alone');
+    assert.equal((css.match(/--hl-outdated:\s*#[0-9a-f]{6};/g) ?? []).length, 2, 'the dark theme has its own');
+    for (const dark of [false, true]) {
+        const colour = themeColours(dark);
+        const theme = dark ? 'dark' : 'light';
+        assert.ok(contrast(colour('--text'), colour('--hl-outdated')) >= 4.5, `${theme}: the words on it`);
+        assert.ok(contrast(colour('--text'), colour('--hl-outdated-soft')) >= 4.5, `${theme}: the words quoted`);
+        assert.ok(contrast(colour('--hl-outdated-edge'), colour('--hl-outdated')) >= 3, `${theme}: the sign on it`);
+        assert.ok(contrast(colour('--hl-outdated-edge'), colour('--white')) >= 3, `${theme}: the card's edge`);
+    }
+});
+
+test('No longer holds: a box to tick in the highlight\'s own box and on each card of the Highlights list', () => {
+    const { highlightCardHtml } = render;
+    const item = { id: 7, promptId: 4, field: 'response', quote: 'Use Redis <for> the queue.', note: null,
+        kind: 'decision', outdatedAt: '2026-12-09T09:00:00Z', createdAt: '2026-12-01T09:00:00Z', workspace: 'shop',
+        promptPreview: 'Which queue?', model: 'gpt-5.1' };
+    const ended = highlightCardHtml(item);
+    assert.match(ended, /<span class="hl-kind-tag">Decision<\/span>\s*<span class="hl-ended-tag">No longer holds<\/span>/);
+    // a box, not a button named like a state: "No longer holds" on a decision that holds would read as a fact
+    assert.match(ended, /<label class="hl-kind-choice hl-ended-check"><input type="checkbox" data-act="outdated-hl"\s+aria-describedby="hl-from-7" checked>No longer holds<\/label>/);
+    assert.match(ended, /class="card-meta">highlighted [^<]* · no longer holds since [^<]* · in the answer · gpt-5\.1</);
+    assert.match(ended, /Use Redis &lt;for&gt; the queue\./);
+    const open = highlightCardHtml({ ...item, kind: 'question', outdatedAt: null });
+    assert.doesNotMatch(open, /hl-ended-tag/);
+    assert.match(open, /<input type="checkbox" data-act="outdated-hl"\s+aria-describedby="hl-from-7">Answered<\/label>/);
+    assert.match(highlightCardHtml({ ...item, kind: 'question' }), /<span class="hl-ended-tag">Answered<\/span>/);
+    assert.match(highlightCardHtml({ ...item, kind: 'question' }), / · answered [^<]* · in the answer/);
+    const plain = highlightCardHtml({ ...item, kind: null });
+    assert.doesNotMatch(plain, /hl-ended|holds/, 'a plain highlight has nothing to stop holding');
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /markHighlightOutdated: \(id, outdated\) => request\('PUT', `\/api\/highlights\/\$\{id\}\/outdated`, \{ outdated \}\),/);
+    assert.match(app, /card\.innerHTML = highlightCardHtml\(h\);/);
+    assert.match(app, /if \(h\.kind && h\.outdatedAt\) card\.classList\.add\('outdated'\);/);
+    assert.match(app, /if \(act === 'outdated-hl'\) toggleOutdatedCard\(item, card\);/);
+    // changed in place, where it is, the keys staying on its box
+    const toggle = functionSource(app, 'async function toggleOutdatedCard(');
+    assert.match(toggle, /const outdated = !item\.outdatedAt;/, 'ticked again, it holds again');
+    assert.match(toggle, /saved = await api\.markHighlightOutdated\(item\.id, outdated\);/);
+    assert.match(toggle, /if \(box\) box\.checked = !outdated; \/\/ as it still is/, 'a change that failed shows so');
+    assert.match(toggle, /card\.replaceWith\(fresh\);\s+fresh\.querySelector\('\[data-act="outdated-hl"\]'\)\?\.focus\(\);/);
+    assert.match(toggle, /toast\(outdatedText\(item\.kind, outdated\)\);/);
+    // in the open chat: a checkbox under "Mark as", only for a decision, open question or dead end, saved at once
+    assert.match(app, /<label class="hl-kind-choice hl-ended-choice"\$\{h\.kind \? '' : ' hidden'\}><input type="checkbox"\s+name="hl-outdated"\$\{h\.outdatedAt \? ' checked' : ''\}>/);
+    assert.match(app, /if \(e\.target\.name === 'hl-outdated'\) setHighlightOutdated\(chat, h, e\.target\.checked\);/);
+    const set = functionSource(app, 'async function setHighlightOutdated(');
+    assert.match(set, /saved = await api\.markHighlightOutdated\(h\.id, outdated\);/);
+    assert.match(set, /marksOf\(h\.id\)\.forEach\(m => m\.classList\.toggle\('outdated', Boolean\(saved\.outdatedAt\)\)\);/);
+    assert.match(set, /if \(box\) box\.checked = Boolean\(h\.outdatedAt\); \/\/ as it still is/);
+    // another kind starts the mark afresh: the box follows what the server says
+    const kind = functionSource(app, 'async function setHighlightKind(');
+    assert.match(kind, /h\.outdatedAt = saved\.outdatedAt;/);
+    assert.match(kind, /syncEndedChoice\(saved\);/);
+    const sync = functionSource(app, 'function syncEndedChoice(');
+    assert.match(sync, /choice\.hidden = !saved\.kind;/, 'a plain highlight has no box');
+    assert.match(sync, /choice\.querySelector\('input'\)\.checked = Boolean\(saved\.outdatedAt\);/);
+    assert.match(sync, /choice\.querySelector\('span'\)\.textContent = outdatedWords\(saved\.kind\)\?\.label \?\? 'No longer holds';/);
+    assert.match(kind, /describeMark\(mark, saved\.note, saved\.kind, Boolean\(saved\.outdatedAt\)\);/);
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.match(css, /\.card\.hl-card\.outdated\s*\{[^}]*border-left-color:\s*var\(--hl-outdated-edge\)/);
+    assert.match(css, /\.hl-card\.outdated \.hl-quote\s*\{[^}]*background:\s*var\(--hl-outdated-soft\)/);
+    assert.match(css, /\.hl-ended-tag\s*\{[^}]*border:\s*1px dashed var\(--hl-outdated-edge\)/);
+    assert.match(css, /\.hl-ended-check\s*\{[^}]*white-space:\s*nowrap/);
+    // found in the browser: the app's pale ring (teal-100 on white, 1.1:1) hid which box had the keys
+    assert.match(css, /\.hl-kind-choice input:focus-visible \{\s*box-shadow: none; outline: 2px solid var\(--teal-700\); outline-offset: 2px;/);
+    assert.ok(css.indexOf('.hl-card.outdated .hl-quote') > css.indexOf('.hl-card.kind-dead_end .hl-quote'),
+        'after the kinds\' colours, so it wins over them');
+});
+
+test('No longer holds: Continue in a new chat carries only what holds; a note of them says which no longer hold', () => {
+    const { highlightsNoteText } = render;
+    const chat = { promptPreview: 'Which queue?', promptCreatedAt: '2026-12-01T09:00:00Z', source: 'claude-code-mcp',
+        conversationTitle: null, workspaceId: 1, workspace: 'shop' };
+    const items = [
+        { id: 1, promptId: 4, field: 'prompt', quote: 'Shard by tenant?', note: null, kind: 'question',
+            outdatedAt: '2026-12-09T09:00:00Z', ...chat },
+        { id: 2, promptId: 4, field: 'response', quote: 'Use Redis.', note: 'Too much to run', kind: 'decision',
+            outdatedAt: '2026-12-09T09:00:00Z', ...chat },
+        { id: 3, promptId: 4, field: 'response', quote: 'Use Postgres.', note: null, kind: 'decision', outdatedAt: null,
+            ...chat },
+    ];
+    const on = new Date('2026-12-09T10:00:00Z');
+    const both = highlightsNoteText(items, { kind: 'decision,question', on, timeZone: 'UTC' });
+    assert.match(both, /\*\*Open question, answered\*\*, from the question:\n\n> Shard by tenant\?\n\n/);
+    assert.match(both, /\*\*Decision, no longer holds:\*\*\n\n> Use Redis\.\n\n\*\*Note:\*\* Too much to run\n\n/);
+    assert.match(both, /\*\*Decision:\*\*\n\n> Use Postgres\.\n$/);
+    const decisions = highlightsNoteText(items.slice(1), { kind: 'decision', on, timeZone: 'UTC' });
+    assert.match(decisions, /\*\*No longer holds:\*\*\n\n> Use Redis\./, 'one kind: only the state is said');
+    assert.match(decisions, /\*\*Note:\*\* Too much to run\n\n> Use Postgres\.\n$/, 'what holds needs no word');
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /return \(await api\.conversationHighlights\(id, RECORD_KINDS\)\)\.items\.filter\(stillHolds\);/);
+    const go = functionSource(app, 'async function continueHighlights(');
+    assert.match(go, /const holding = gathered\.items\.filter\(stillHolds\);/);
+    assert.match(go, /if \(!holding\.length\) return toast\(/);
+    assert.match(go, /openHandoff\(\[\], \{ marks: holding \}\);/);
 });
 
 console.log(`\n${passed} passed`);
