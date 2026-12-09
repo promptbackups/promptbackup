@@ -220,7 +220,7 @@ class HighlightRepository {
             sql.append(" and p.workspace_id = :ws");
         }
         if (aiTools) {
-            sql.append(" and ").append(com.kvn.promptstore.workspace.AiHidden.readable("p"));
+            sql.append(" and ").append(com.kvn.promptstore.workspace.AiHidden.readableChat("p"));
         }
         if (!kinds.isEmpty()) {
             sql.append(" and h.kind in (:kinds)");

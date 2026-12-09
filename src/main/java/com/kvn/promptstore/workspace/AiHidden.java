@@ -34,10 +34,33 @@ public class AiHidden {
                 + ".workspace_id and aiw.ai_hidden_at is not null)";
     }
 
-    /** Whether this chat is in a workspace hidden from AI tools (false for one that doesn't exist). */
+    /**
+     * The SQL condition that keeps the chats an AI tool may read: {@link #readable} for their workspace, and not
+     * hidden themselves (their conversation hidden from AI tools: {@code prompt_entry.ai_hidden_at}). {@code alias}
+     * is the query's alias of {@code prompt_entry}.
+     */
+    public static String readableChat(String alias) {
+        return readable(alias) + " and " + alias + ".ai_hidden_at is null";
+    }
+
+    /**
+     * Whether this chat is hidden from AI tools: its conversation, or its workspace (false for one that doesn't
+     * exist).
+     */
     public boolean chat(long id) {
         return jdbc.sql("select exists (select 1 from prompt_entry p join workspace w on w.id = p.workspace_id"
-                + " where p.id = ? and w.ai_hidden_at is not null)").param(id).query(Boolean.class).single();
+                + " where p.id = ? and (p.ai_hidden_at is not null or w.ai_hidden_at is not null))").param(id)
+                .query(Boolean.class).single();
+    }
+
+    /** Of these chats, the ones hidden from AI tools (their conversation, or their workspace). */
+    public Set<Long> chats(java.util.Collection<Long> ids) {
+        if (ids.isEmpty()) {
+            return Set.of();
+        }
+        return Set.copyOf(jdbc.sql("select p.id from prompt_entry p join workspace w on w.id = p.workspace_id"
+                + " where p.id = any(?::bigint[]) and (p.ai_hidden_at is not null or w.ai_hidden_at is not null)")
+                .param(ids.toArray(Long[]::new)).query(Long.class).list());
     }
 
     /** Whether this note is in a workspace hidden from AI tools (false for one that doesn't exist). */

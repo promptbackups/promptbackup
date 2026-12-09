@@ -61,7 +61,7 @@ class SuggestionRepository {
     List<Long> missing(List<Long> ids, boolean aiTools) {
         Set<Long> there = new HashSet<>(aiTools
                 ? jdbc.sql("select p.id from prompt_entry p where p.id = any(?::bigint[]) and "
-                        + AiHidden.readable("p"))
+                        + AiHidden.readableChat("p"))
                         .param(ids.toArray(Long[]::new)).query(Long.class).list()
                 : existing(ids));
         return ids.stream().filter(id -> !there.contains(id)).toList();
@@ -108,7 +108,7 @@ class SuggestionRepository {
         Map<Long, MarkState> found = new LinkedHashMap<>();
         jdbc.sql("select h.id, h.prompt_id, h.kind, h.outdated_at is null as holds from highlight h"
                 + " join prompt_entry p on p.id = h.prompt_id where h.id = any(?::bigint[])"
-                + (aiTools ? " and " + AiHidden.readable("p") : "") + " order by h.id")
+                + (aiTools ? " and " + AiHidden.readableChat("p") : "") + " order by h.id")
                 .param(ids.toArray(Long[]::new))
                 .query((ResultSet rs) -> {
                     found.put(rs.getLong(1), new MarkState(rs.getLong(1), rs.getLong(2), rs.getString(3),

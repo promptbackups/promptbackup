@@ -314,7 +314,8 @@ public class PromptService {
                     ? repository.conversationTitle(seed.workspaceId(), seed.conversationId()).orElse(null) : null;
             String kind = conversation ? "conversation" : total < 2 ? "single" : "session";
             return new ConversationPart(kind, seed.conversationId(), title, summary.workspace(), summary.source(),
-                    total, summary.startedAt(), summary.lastAt(), start, to, to < total ? to + 1 : null, turns);
+                    total, summary.startedAt(), summary.lastAt(), start, to, to < total ? to + 1 : null, turns,
+                    repository.aiHiddenAt(id).isPresent());
         });
     }
 
@@ -457,6 +458,36 @@ public class PromptService {
             throw notFound(id);
         }
         return name;
+    }
+
+    /** What hiding a conversation from AI tools did: the chat asked from, since when (null: shown), how many chats. */
+    public record AiHiding(long id, Instant aiHiddenAt, int chats) {
+    }
+
+    /**
+     * Hides this chat's conversation from AI tools: every chat of it (its session as it reads, or the chat alone)
+     * takes the time the first was hidden, else now. The AI tools connected over MCP don't find or read them; a chat
+     * saved into the conversation later is hidden too. Not an edit.
+     */
+    @Transactional
+    public AiHiding hideFromAi(long id) {
+        List<Long> ids = repository.threadIds(id);
+        if (ids.isEmpty()) {
+            throw notFound(id);
+        }
+        repository.hideFromAi(ids, true);
+        return new AiHiding(id, repository.aiHiddenAt(id).orElseThrow(), ids.size());
+    }
+
+    /** Shows this chat's conversation to AI tools again (all of it, as {@link #hideFromAi} took it); again is fine. */
+    @Transactional
+    public AiHiding showToAi(long id) {
+        List<Long> ids = repository.threadIds(id);
+        if (ids.isEmpty()) {
+            throw notFound(id);
+        }
+        repository.hideFromAi(ids, false);
+        return new AiHiding(id, null, ids.size());
     }
 
     /** Removes the chapter that starts at this question; removing it again is fine. Not an edit. */

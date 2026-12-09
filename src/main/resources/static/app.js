@@ -664,6 +664,8 @@ const api = {
     restoreWorkspace: id => request('DELETE', `/api/workspaces/${id}/archive`),
     hideWorkspaceFromAi: id => request('PUT', `/api/workspaces/${id}/ai-hidden`),
     showWorkspaceToAi: id => request('DELETE', `/api/workspaces/${id}/ai-hidden`),
+    hideChatFromAi: id => request('PUT', `/api/prompts/${id}/ai-hidden`),
+    showChatToAi: id => request('DELETE', `/api/prompts/${id}/ai-hidden`),
     setWorkspaceColor: (id, color) => request('PUT', `/api/workspaces/${id}/color`, { color }),
     clearWorkspaceColor: id => request('DELETE', `/api/workspaces/${id}/color`),
     deleteWorkspace: id => request('DELETE', `/api/workspaces/${id}`),
@@ -2045,6 +2047,58 @@ function aiHiddenToastText(name) {
 
 function aiShownToastText(name) {
     return `AI tools can read "${name}" again`;
+}
+
+/** What is said once a chat's conversation ({@code chats}: how many chats it has) is hidden from AI tools, or shown. */
+function conversationHiddenText(chats, on) {
+    const what = chats > 1 ? 'this conversation' : 'this chat';
+    if (!on) return `AI tools can read ${what} again`;
+    return chats > 1 ? `This conversation is hidden from AI tools: they can't find or read its ${chats} chats`
+        : 'This chat is hidden from AI tools: they can\'t find or read it';
+}
+
+/** The words of the button that hides a conversation from AI tools, or lets them read it again (pressed). */
+function aiHideButtonState(on) {
+    return on ? { label: 'Hidden from AI tools',
+        title: 'AI tools can\'t find or read this conversation: press to let them read it again' }
+        : { label: 'Hide from AI tools', title: 'Hide this conversation from AI tools: Claude Code, GitHub Copilot '
+            + 'and the others connected to PromptBackup won\'t find or read it. Here you still see it' };
+}
+
+/** The button that hides the conversation of chat {@code id} from AI tools; aria-pressed while it is hidden. */
+function aiHideButton(id, on, className = 'btn btn-outline') {
+    const words = aiHideButtonState(on);
+    return button(words.label, `${className} ai-hide-btn`,
+        e => setConversationAiHidden(id, e.currentTarget.getAttribute('aria-pressed') !== 'true'),
+        { 'aria-pressed': String(on), 'data-id': id, title: words.title }, 'aiHidden');
+}
+
+/** Every button for chat {@code id}'s conversation on the page shows whether it is hidden from AI tools. */
+function syncAiHideButtons(id, on) {
+    const words = aiHideButtonState(on);
+    document.querySelectorAll(`.ai-hide-btn[data-id="${id}"]`).forEach(b => {
+        b.setAttribute('aria-pressed', String(on));
+        b.title = words.title;
+        b.querySelector('.label').textContent = words.label;
+    });
+}
+
+/**
+ * Hides the conversation of chat {@code id} from AI tools (nothing asked: Undo) or lets them read it again; the buttons
+ * and the cards follow.
+ */
+async function setConversationAiHidden(id, on) {
+    let done;
+    try {
+        done = await (on ? api.hideChatFromAi(id) : api.showChatToAi(id));
+    } catch (e) {
+        toast(e.message, 'error');
+        return;
+    }
+    syncAiHideButtons(id, on);
+    runSearch({ keepSelection: true });
+    if (on) undoToast(conversationHiddenText(done.chats, true), () => setConversationAiHidden(id, false));
+    else toast(conversationHiddenText(done.chats, false));
 }
 
 /** What the workspace form says it did: made it (hidden from AI tools or not), hid it, let AI tools read it, or saved. */
@@ -3479,7 +3533,7 @@ function promptCard(p, at = null, total = 0) {
             state.selected.has(p.id) ? 'checked' : ''}>`}
         <div class="card-head">
             ${starButton(p.id, p.starredAt != null)}
-            ${wsChipHtml(p.workspace)}
+            ${wsChipHtml(p.workspace)}${p.aiHiddenAt ? aiHiddenMark() : ''}
             <span class="card-meta">${meta(formatDate(p.createdAt), p.model, toolName(p.source))}</span>
             ${remindChipHtml(p.id, p.remindOn, localDay())}
             <span class="card-tags">${chips(p.tags)}</span>
@@ -7912,6 +7966,8 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
     }
     const questionsOnly = storedQuestionsOnly();
     const root = fragment(readerShellHtml(part, { questionsOnly })).firstElementChild;
+    const aiHide = aiHideButton(id, part.aiHidden, 'btn btn-outline btn-sm read-ai-hide');
+    root.querySelector('.read-top-btns').prepend(aiHide);
     const reader = { from: part.from, to: part.to, next: part.next, total: part.questions, current: 0, busy: false,
         shownAt: -1, questionsOnly, flipped: new Set(), starts: readerChapterStarts(outline.items),
         chaptersOnly: false, turns: new Map(), asideBusy: false, splitting: false };
@@ -8704,6 +8760,9 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
             <div class="section-label">Related answers</div>
             <ul class="related-list"></ul>
         </section>`);
+    // whether AI tools may read this chat's conversation: a button at the end of the line over it, filled while hidden
+    const aiHide = aiHideButton(entry.id, Boolean(entry.aiHiddenAt), 'btn btn-outline btn-sm');
+    body.querySelector('.detail-meta').append(aiHide);
     const chat = { entry, highlights, raw: false, find: find?.result ? { q: find.q, result: find.result } : null,
         boxes: { prompt: body.querySelector('.prompt-full'), response: body.querySelector('.response-full') } };
     const responseBox = chat.boxes.response;
@@ -13797,7 +13856,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     answerPeek, foldAllTitle, readerFolded, readerPeekText, readerShellHtml, READ_QUESTIONS_ONLY, storedQuestionsOnly,
     storeQuestionsOnly,
     chapterAt, chapterMessage, outlineHead, readerChapterFormHtml, readerChapterHtml, readerChapterStarts,
-    CHAPTER_SPLIT_MIN, chapterSplitMessage, chapterSplitUndone,
+    CHAPTER_SPLIT_MIN, chapterSplitMessage, chapterSplitUndone, aiHideButtonState, conversationHiddenText,
     isDue, localDay, remindButtonLabel, remindChipHtml, remindChoices, remindDayText, reminderSideCount,
     remindersStats, remindFormHtml, remindMessage,
     gatheredMessage, gatherSummary, gatherWorkspace, highlightsNoteText, highlightsNoteTitle,

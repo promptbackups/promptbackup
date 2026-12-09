@@ -366,6 +366,12 @@ select {
 .side-item.active .ai-hidden-mark { color: inherit; }
 /* under the switch in the workspace form: what hiding it from AI tools does */
 .ai-hidden-what { margin: 4px 0 0 22px; max-width: 52ch; line-height: 1.45; }
+/* a chat whose conversation is hidden from AI tools: the sign beside its workspace on the card, and the button that
+   hides it (at the end of the line over the open chat), filled while it is hidden */
+.card-head .ai-hidden-mark { margin-right: 0; }
+.detail-meta .ai-hide-btn { margin-left: auto; }
+.ai-hide-btn[aria-pressed="true"] { border-color: var(--fill); background: var(--fill); color: var(--on-fill); }
+.ai-hide-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--fill-hover); }
 
 /* "Templates" while there are none: what they are and where they come from */
 .side-hint { margin: 0 8px; font-size: 12px; line-height: 1.45; color: var(--muted); }

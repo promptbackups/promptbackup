@@ -145,6 +145,21 @@ class PromptController {
         service.removeChapter(id);
     }
 
+    /**
+     * Hides this chat's conversation from AI tools (its session as it reads, or the chat alone): the AI tools
+     * connected over MCP don't find or read its chats; the app shows them as always. Again keeps the first time.
+     */
+    @PutMapping("/{id}/ai-hidden")
+    PromptService.AiHiding hideFromAi(@PathVariable long id) {
+        return service.hideFromAi(id);
+    }
+
+    /** Shows this chat's conversation to AI tools again. */
+    @DeleteMapping("/{id}/ai-hidden")
+    PromptService.AiHiding showToAi(@PathVariable long id) {
+        return service.showToAi(id);
+    }
+
     /** The chapter that starts at a question: its name. */
     record ChapterState(long id, String chapter) {
     }

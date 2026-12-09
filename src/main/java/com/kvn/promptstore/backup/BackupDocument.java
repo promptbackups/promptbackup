@@ -38,7 +38,7 @@ public record BackupDocument(String format, Integer version, Instant exportedAt,
     public record PromptRow(long id, long workspaceId, String prompt, String response, String model, String source,
             String conversationId, List<String> tags, Instant createdAt, Instant updatedAt, List<String> autoTags,
             Short taggedVersion, Instant starredAt, String conversationTitle, String chapter,
-            java.time.LocalDate remindOn, Long starRank, Instant setAsideAt) {
+            java.time.LocalDate remindOn, Long starRank, Instant setAsideAt, Instant aiHiddenAt) {
     }
 
     public record NoteRow(long id, long workspaceId, long notebookId, String title, String content, List<String> tags,

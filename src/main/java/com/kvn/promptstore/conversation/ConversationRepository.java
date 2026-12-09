@@ -83,7 +83,7 @@ class ConversationRepository {
                     .append(" or strpos(lower(f.prompt), lower(:t").append(i).append(")) > 0)");
         }
         String scope = (workspaceId == null ? "" : " and p.workspace_id = :ws")
-                + (aiTools ? " and " + com.kvn.promptstore.workspace.AiHidden.readable("p") : "");
+                + (aiTools ? " and " + com.kvn.promptstore.workspace.AiHidden.readableChat("p") : "");
         String sql = GROUPED.formatted(scope) + """
 
                 select g.*, w.name as workspace, left(f.prompt, %d) as question, count(*) over () as total,

@@ -285,4 +285,32 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
         assertThat(db.sql("select pb_natural_key('Week 2') < pb_natural_key('Week 10')").query(Boolean.class).single())
                 .as("numbers in names in number order").isTrue();
     }
+
+    /** The last migration before a conversation could be hidden from AI tools. */
+    private static final String BEFORE_CONVERSATIONS_HIDDEN = "33";
+
+    @Test
+    void chatsSavedBeforeConversationsCouldBeHiddenStayAsTheyWereAndInSightWhenUpdated() {
+        DataSource ds = freshDatabase("upgrade33");
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_CONVERSATIONS_HIDDEN)
+                .load().migrate();
+        JdbcClient db = JdbcClient.create(ds);
+        db.sql("insert into workspace(name) values ('research')").update();
+        db.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, conversation_id, content_hash)
+                select id, 'Why is there inflation in my game?', 'Too much gold.', 'c-game', 'h1' from workspace
+                union all
+                select id, 'How does inflation change wages?', 'Real wages fall.', null, 'h2' from workspace""")
+                .update();
+        String select = "select id, workspace_id, prompt, response, model, source, conversation_id, tags, created_at, "
+                + "updated_at, starred_at, conversation_title, chapter, remind_on, set_aside_at from prompt_entry "
+                + "order by id";
+        String before = db.sql(select).query().listOfRows().toString();
+
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+
+        assertThat(db.sql(select).query().listOfRows().toString()).as("no chat changes").isEqualTo(before);
+        assertThat(db.sql("select count(*) from prompt_entry where ai_hidden_at is null").query(Long.class).single())
+                .as("every chat stays in sight of AI tools").isEqualTo(2);
+    }
 }

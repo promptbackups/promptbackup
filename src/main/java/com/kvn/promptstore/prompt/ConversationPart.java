@@ -9,10 +9,11 @@ import java.util.List;
  * AI tool, less than an hour between one question and the next) or "single"; {@code title} its newest name (only a
  * conversation has one); {@code source} the AI tool of its first question; {@code questions} how many it has. The part
  * holds the questions {@code from} to {@code to} (1-based) and {@code next} is where the next part starts (null at
- * the end).
+ * the end). {@code aiHidden}: the chat it was read from is hidden from AI tools (with its conversation).
  */
 public record ConversationPart(String kind, String conversationId, String title, String workspace, String source,
-        int questions, Instant startedAt, Instant lastAt, int from, int to, Integer next, List<Turn> items) {
+        int questions, Instant startedAt, Instant lastAt, int from, int to, Integer next, List<Turn> items,
+        boolean aiHidden) {
 
     /**
      * A question and its answer, whole unless they alone are longer than a part: {@code promptCut} and

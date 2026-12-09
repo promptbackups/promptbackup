@@ -96,8 +96,9 @@ public final class TextSearchSql {
             where.add(a + ".workspace_id = :workspaceId");
             params.put("workspaceId", c.workspaceId());
         }
-        if (c.aiTools()) { // chats and notes alike
-            where.add(com.kvn.promptstore.workspace.AiHidden.readable(a));
+        if (c.aiTools()) { // chats and notes alike; a chat also by its conversation
+            where.add(t == SearchTarget.PROMPTS ? com.kvn.promptstore.workspace.AiHidden.readableChat(a)
+                    : com.kvn.promptstore.workspace.AiHidden.readable(a));
         }
         if (t.hasModel() && c.model() != null) {
             where.add(a + ".model = :model");

@@ -591,7 +591,10 @@ public class PromptBackupTools {
         return ToolErrors.plain("getConversation", () -> {
             readableChat(id); // a conversation is in one workspace: the one of any of its chats
             ConversationPart part = prompts.readConversation(id, from, maxChars);
-            List<Long> ids = part.items().stream().map(t -> t.id()).toList();
+            // a session can hold chats hidden from AI tools besides this one: they are left out
+            java.util.Set<Long> hidden = aiHidden.chats(part.items().stream().map(t -> t.id()).toList());
+            List<ConversationPart.Turn> turns = part.items().stream().filter(t -> !hidden.contains(t.id())).toList();
+            List<Long> ids = turns.stream().map(t -> t.id()).toList();
             Map<Long, List<ChatMark>> marks = highlights.marksOf(ids, MARKS_IN_CHAT, MARK_QUOTE);
             read(context, "get_conversation", compact("id", id, "from", from, "maxChars", maxChars), part.questions(),
                     ids, marks);
@@ -599,7 +602,7 @@ public class PromptBackupTools {
                     "workspace", part.workspace(), "source", part.source(), "questions", part.questions(),
                     "startedAt", part.startedAt().toString(), "lastAt", part.lastAt().toString(),
                     "from", part.from(), "to", part.to(), "next", part.next(),
-                    "items", part.items().stream().map(t -> compact("position", t.position(), "id", t.id(),
+                    "items", turns.stream().map(t -> compact("position", t.position(), "id", t.id(),
                             "chapter", t.chapter(), "createdAt", t.createdAt().toString(), "model", t.model(),
                             "starred", t.starredAt() != null ? Boolean.TRUE : null,
                             "setAside", t.setAsideAt() != null ? Boolean.TRUE : null, "prompt", t.prompt(),

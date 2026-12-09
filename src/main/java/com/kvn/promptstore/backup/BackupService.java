@@ -119,7 +119,7 @@ public class BackupService {
         TagState s = tagState(p.tags(), auto, version);
         return new PromptRow(p.id(), p.workspaceId(), p.prompt(), p.response(), p.model(), p.source(), p.conversationId(),
                 p.tags(), p.createdAt(), p.updatedAt(), s.auto(), s.version(), p.starredAt(), p.conversationTitle(),
-                p.chapter(), p.remindOn(), p.starRank(), p.setAsideAt());
+                p.chapter(), p.remindOn(), p.starRank(), p.setAsideAt(), p.aiHiddenAt());
     }
 
     static NoteRow withTagState(NoteRow n, List<String> auto, Short version) {
@@ -234,7 +234,7 @@ public class BackupService {
                     conversation == null ? null : PromptService.cutConversationTitle(p.conversationTitle()),
                     PromptService.cutChapter(p.chapter()), p.remindOn(),
                     p.starredAt() == null ? null : p.starRank(), // a place means something only with a star
-                    p.setAsideAt());
+                    p.setAsideAt(), p.aiHiddenAt());
             clean = withTagState(clean, p.autoTags(), p.taggedVersion());
             var inserted = repository.insertPrompt(ws.id(), clean, hash);
             if (inserted.isPresent()) {
@@ -256,6 +256,9 @@ public class BackupService {
                     }
                     if (p.setAsideAt() != null) {
                         repository.addAside(id, p.setAsideAt());
+                    }
+                    if (p.aiHiddenAt() != null) {
+                        repository.addAiHidden(id, p.aiHiddenAt());
                     }
                 });
             }

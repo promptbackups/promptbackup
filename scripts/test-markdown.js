@@ -3077,6 +3077,58 @@ test('Toasts: in the popup on top while one is open, so they are seen, heard, an
         'moved as a popup opens or closes');
 });
 
+test('Hide a conversation from AI tools: what the button and the toasts say', () => {
+    const { conversationHiddenText, aiHideButtonState } = render;
+    assert.equal(conversationHiddenText(2, true),
+        'This conversation is hidden from AI tools: they can\'t find or read its 2 chats');
+    assert.equal(conversationHiddenText(1, true), 'This chat is hidden from AI tools: they can\'t find or read it');
+    assert.equal(conversationHiddenText(3, false), 'AI tools can read this conversation again');
+    assert.equal(conversationHiddenText(1, false), 'AI tools can read this chat again');
+    assert.deepEqual(aiHideButtonState(false), { label: 'Hide from AI tools', title: 'Hide this conversation from AI '
+        + 'tools: Claude Code, GitHub Copilot and the others connected to PromptBackup won\'t find or read it. Here '
+        + 'you still see it' });
+    assert.deepEqual(aiHideButtonState(true), { label: 'Hidden from AI tools', title: 'AI tools can\'t find or read '
+        + 'this conversation: press to let them read it again' });
+});
+
+test('Hide a conversation from AI tools: in the open chat, in the reader and on the cards, with Undo', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.ok(app.includes("hideChatFromAi: id => request('PUT', `/api/prompts/${id}/ai-hidden`),"));
+    assert.ok(app.includes("showChatToAi: id => request('DELETE', `/api/prompts/${id}/ai-hidden`),"));
+    const set = functionSource(app, 'async function setConversationAiHidden(');
+    assert.match(set, /done = await \(on \? api\.hideChatFromAi\(id\) : api\.showChatToAi\(id\)\);/);
+    assert.match(set, /syncAiHideButtons\(id, on\);/);
+    assert.match(set, /runSearch\(\{ keepSelection: true \}\);/, 'the cards follow');
+    assert.ok(set.includes('if (on) undoToast(conversationHiddenText(done.chats, true), '
+        + '() => setConversationAiHidden(id, false));'), 'Undo shows it again');
+    assert.match(set, /else toast\(conversationHiddenText\(done\.chats, false\)\);/);
+    const make = functionSource(app, 'function aiHideButton(');
+    assert.match(make, /`\$\{className\} ai-hide-btn`/, 'every copy found again by its class');
+    assert.ok(make.includes("e => setConversationAiHidden(id, e.currentTarget.getAttribute('aria-pressed') "
+        + "!== 'true')"), 'pressed: shown again; else hidden');
+    assert.match(make, /\{ 'aria-pressed': String\(on\), 'data-id': id, title: words\.title \}, 'aiHidden'\)/);
+    const sync = functionSource(app, 'function syncAiHideButtons(');
+    assert.match(sync, /document\.querySelectorAll\(`\.ai-hide-btn\[data-id="\$\{id\}"\]`\)/);
+    assert.match(sync, /b\.setAttribute\('aria-pressed', String\(on\)\);/);
+    assert.match(sync, /b\.title = words\.title;/);
+    assert.match(sync, /b\.querySelector\('\.label'\)\.textContent = words\.label;/);
+    assert.ok(STYLES.includes('.ai-hide-btn[aria-pressed="true"] { border-color: var(--fill); '
+        + 'background: var(--fill);'), 'filled while hidden');
+    // found in the browser: one more button in the open chat's footer pushed Close onto a row of its own; the line
+    // over the chat (its workspace, day, model) has room, and the button, filled while hidden, is the sign as well
+    const open = functionSource(app, 'async function openPrompt(');
+    assert.ok(open.includes('const aiHide = aiHideButton(entry.id, Boolean(entry.aiHiddenAt), '
+        + "'btn btn-outline btn-sm');"), 'its button');
+    assert.ok(open.includes("body.querySelector('.detail-meta').append(aiHide);"), 'on the line over the open chat');
+    assert.ok(!/foot: \[[^\]]*aiHideButton/.test(open), 'not among the footer\'s buttons');
+    assert.match(STYLES, /\.detail-meta \.ai-hide-btn \{ margin-left: auto; \}/);
+    const reader = functionSource(app, 'async function openReader(');
+    assert.match(reader, /aiHideButton\(id, part\.aiHidden, 'btn btn-outline btn-sm read-ai-hide'\)/, 'in the reader');
+    assert.ok(reader.includes("root.querySelector('.read-top-btns').prepend(aiHide);"), 'first of its top buttons');
+    assert.match(functionSource(app, 'function promptCard('), /\$\{p\.aiHiddenAt \? aiHiddenMark\(\) : ''\}/);
+    assert.match(STYLES, /\.card-head \.ai-hidden-mark \{ margin-right: 0; \}/);
+});
+
 // ---------------------------------------------------------------- reminders: come back to a chat on a day
 
 test('Reminders: the choices say their day, counted on the calendar of this PC', () => {

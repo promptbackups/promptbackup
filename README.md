@@ -86,7 +86,11 @@ privately ([SECURITY.md](SECURITY.md)).
   they send to their model: their searches leave it out, it isn't in their list of workspaces, and a chat of it asked
   for by its number is "not there"; saving new chats to it still works; here you see everything as before, with an
   eye struck through beside its name and a note over its list; **Let AI tools read it** undoes it; backups keep it,
-  and a restore never lets AI tools read what was hidden),
+  and a restore never lets AI tools read what was hidden), and one conversation alone: **Hide from AI tools** in an
+  open chat or while reading its conversation on one page hides all of its chats (or the chat alone, or the session
+  as it reads) the same way, while the rest of the workspace stays readable, for the game research kept apart from the
+  economics work; a chat saved into it later is hidden too, its cards carry the struck-through eye, and Undo or the
+  button pressed again lets AI tools read it,
   **Workspace colours** (**Blue**, **Yellow** or **Red** under **Colour** in a workspace's **Edit**, ✎ beside its
   name: a dot before its name in the sidebar and wherever a card names it, and the edge of its chats, notes, code and
   conversations in every list, so the chats of several projects stand apart at a glance; three, because any two of
@@ -380,6 +384,7 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | GET | `/api/conversations` | `q` (words or "phrases" that must all be in the name or the first question, ignoring case), `workspaceId`, `sort` (`recent` the last used first, `started` the newest first, `questions` the most first, `name`), `page, size` (≤100) → `{items, total, page, size}`: every conversation once, each `{kind (conversation, session or single), workspaceId, workspace, conversationId, title, question, firstId, lastId, questions, starred, source, startedAt, lastAt, tags}` (`tags`: the tags of its chats, the most used first, at most 5); chats without a conversation id go in sessions as the thread bar groups them |
 | PUT | `/api/prompts/{id}/conversation-title` | `{title}` → `{title, chats}`: names every chat of that chat's conversation in its workspace (blank: no name; at most 200 characters); 400 for a chat saved without a conversation; not an edit (the chats' times stay) |
 | PUT / DELETE | `/api/prompts/{id}/chapter` | `{title}` → `{id, chapter}`: starts a chapter of that name at this question, or renames the one there (at most 200 characters; blank → 400) / removes it → 204; the questions from here to the next chapter are that chapter's (the conversation's parts and outline carry `chapter`); not an edit |
+| PUT / DELETE | `/api/prompts/{id}/ai-hidden` | → `{id, aiHiddenAt, chats}`: hides that chat's conversation from AI tools (all its chats; a session as it reads; a chat of neither alone; again keeps the first time) / lets AI tools read it again (`aiHiddenAt` null); the MCP tools then find and read none of its chats, and one asked for by its id is missing; a chat saved into a hidden conversation later is hidden too; chats carry `aiHiddenAt`, a conversation's parts `aiHidden`; not an edit; backups keep it |
 | POST | `/api/prompts/bulk` | `{items:[…]}` — all validated first, atomic → `{received, created, duplicates, results}` |
 | GET | `/api/prompts` | `workspaceId, page, size` → Spring-Page JSON, newest first |
 | GET / PUT / DELETE | `/api/prompts/{id}` | PUT is partial (null = keep); DELETE moves the chat to Recently deleted (`/api/trash`) |

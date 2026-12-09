@@ -116,7 +116,7 @@ class CodeRepository {
             params.add(q.workspaceId());
         }
         if (q.aiTools()) {
-            conditions.add(com.kvn.promptstore.workspace.AiHidden.readable("p"));
+            conditions.add(com.kvn.promptstore.workspace.AiHidden.readableChat("p"));
         }
         if (q.starred()) {
             conditions.add("p.starred_at is not null");
