@@ -11,6 +11,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import com.kvn.promptstore.search.SearchCriteria;
 import com.kvn.promptstore.support.SearchTerms;
@@ -40,6 +41,8 @@ public class AiReadService {
     static final int PREVIEW = 300;
     static final int DEFAULT_SIZE = 20;
     static final int MAX_SIZE = 100;
+    /** The kinds of marks, as a read counts them, in the order the page names them: plain highlights last. */
+    static final List<String> MARK_KINDS = List.of("decision", "question", "dead_end", "highlight");
 
     public record Page(List<AiRead> items, long total, int page, int size, int keepDays) {
     }
@@ -60,20 +63,35 @@ public class AiReadService {
 
     /**
      * Notes down that an AI tool read something: how it called itself, the MCP tool, what it asked, how many there
-     * were and the chats and notes it was given (each once, in that order). It never fails the AI tool's call: a read
-     * that can't be noted down is logged and goes unlisted.
+     * were, the chats and notes it was given (each once, in that order) and how many of their marks went along, by
+     * kind ({@code "highlight"} for a plain one). It never fails the AI tool's call: a read that can't be noted down is
+     * logged and goes unlisted.
      */
     public void record(String userAgent, String tool, Map<String, Object> asked, long found, List<Long> chats,
-            List<Long> notes) {
+            List<Long> notes, Map<String, Integer> marks) {
         try {
             String agent = userAgent == null || userAgent.isBlank() ? null : cut(userAgent.strip(), MAX_USER_AGENT);
             Map<String, Object> kept = new LinkedHashMap<>();
             asked.forEach((key, value) -> kept.put(key, shorten(value)));
             repository.insert(tool, AiClients.name(agent), agent, json.writeValueAsString(kept),
-                    (int) Math.min(found, Integer.MAX_VALUE), once(chats), once(notes));
+                    (int) Math.min(found, Integer.MAX_VALUE), once(chats), once(notes),
+                    json.writeValueAsString(marks == null ? Map.of() : marks));
         } catch (RuntimeException e) {
             log.warn("Could not note down that an AI tool used {}: {}", tool, e.getMessage());
         }
+    }
+
+    /** How many marks of each kind went along with a read, in the order the page names them (none: left out). */
+    private Map<String, Integer> marks(String stored) {
+        JsonNode counts = json.readTree(stored);
+        Map<String, Integer> marks = new LinkedHashMap<>();
+        for (String kind : MARK_KINDS) {
+            int given = counts.path(kind).asInt(0);
+            if (given > 0) {
+                marks.put(kind, given);
+            }
+        }
+        return marks;
     }
 
     private static List<Long> once(List<Long> ids) {
@@ -122,7 +140,7 @@ public class AiReadService {
             List<AiRead.Note> kept = r.noteIds().stream().map(notes::get).filter(Objects::nonNull).toList();
             int given = r.chatIds().size() + r.noteIds().size();
             items.add(new AiRead(r.id(), r.readAt(), r.tool(), r.client(), r.userAgent(), json.readTree(r.asked()),
-                    r.found(), given, given - here.size() - kept.size(), here, kept));
+                    r.found(), given, given - here.size() - kept.size(), here, kept, marks(r.marks())));
         }
         return new Page(items, total, number, pageSize, KEEP_DAYS);
     }

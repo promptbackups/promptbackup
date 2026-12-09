@@ -9,12 +9,14 @@ import org.springframework.ai.mcp.annotation.McpToolParam;
 import org.springframework.stereotype.Component;
 import org.springframework.core.env.Environment;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 import com.kvn.promptstore.airead.AiReadService;
 import com.kvn.promptstore.code.CodePage;
 import com.kvn.promptstore.code.CodeQuery;
 import com.kvn.promptstore.code.CodeService;
 import com.kvn.promptstore.conversation.ConversationPage;
 import com.kvn.promptstore.conversation.ConversationService;
+import com.kvn.promptstore.highlight.ChatMark;
 import com.kvn.promptstore.highlight.HighlightPage;
 import com.kvn.promptstore.highlight.HighlightService;
 import com.kvn.promptstore.note.NoteInput;
@@ -46,7 +48,9 @@ import com.kvn.promptstore.workspace.WorkspaceService;
  * for these tools ({@link AiHidden}): every search and list leaves it out, a chat or note of it asked for by its id is
  * missing, with the words a missing one gets, and only saving to it (backup_prompt, save_note) works. Each search or
  * read is noted down for the user's list of what AI tools read ({@link AiReadService}): which tool, by the name it
- * gives when it connects, what it asked and which chats and notes it was given.
+ * gives when it connects, what it asked and which chats and notes it was given. A chat they find or read comes with
+ * the passages its user marked in it ({@link HighlightService#marksOf}), so an AI tool tells the idea that was settled
+ * on from the one that was ruled out, also where the chat's own words still argue for it.
  */
 @Component
 public class PromptBackupTools {
@@ -55,6 +59,17 @@ public class PromptBackupTools {
     private static final int MAX_LIMIT = 200;
     /** The most of one highlighted passage search_highlights gives; get_prompt has the whole chat. */
     static final int MAX_PASSAGE = 2_000;
+    /** The most marks of one chat a search result carries: its decisions, open questions and dead ends first. */
+    static final int MARKS_IN_RESULTS = 5;
+    /** The most marks of one chat get_prompt and get_conversation give (decisions, open questions, dead ends first). */
+    static final int MARKS_IN_CHAT = 50;
+    /** The most characters of a marked passage that go with its chat: enough to find it in the chat's text. */
+    static final int MARK_QUOTE = 300;
+    /** What the marks a chat carries are and what to do with them, in the words of each tool that gives them. */
+    private static final String MARKS = "Each mark is a decision (settled), question (still open), dead_end (tried or "
+            + "considered and ruled out) or highlight, in the question or the answer, word for word (quoteCut: "
+            + "characters left out) with the user's note. Go by the marks over the chat's own words: build on a "
+            + "decision, and don't suggest a dead end again, even where the chat argues for it, unless the user asks.";
 
     private final PromptService prompts;
     private final NoteService notes;
@@ -90,7 +105,33 @@ public class PromptBackupTools {
     /** Notes down what the AI tool read, for its user's list: never fails the call. */
     private void read(McpTransportContext context, String tool, Map<String, Object> asked, long found, List<Long> chats,
             List<Long> notesGiven) {
-        reads.record(McpRequestHeaders.userAgent(context), tool, asked, found, chats, notesGiven);
+        reads.record(McpRequestHeaders.userAgent(context), tool, asked, found, chats, notesGiven, Map.of());
+    }
+
+    /** The same, for chats that went with their marks: how many of each kind went along. */
+    private void read(McpTransportContext context, String tool, Map<String, Object> asked, long found, List<Long> chats,
+            Map<Long, List<ChatMark>> marks) {
+        Map<String, Integer> kinds = new java.util.TreeMap<>();
+        marks.values().forEach(of -> of.forEach(m -> kinds.merge(kindOf(m), 1, Integer::sum)));
+        reads.record(McpRequestHeaders.userAgent(context), tool, asked, found, chats, List.of(), kinds);
+    }
+
+    /** A chat's marks as an AI tool gets them (null for none): what each is, where, its words and the user's note. */
+    private static List<Map<String, Object>> marks(List<ChatMark> of) {
+        return of == null ? null : of.stream().map(m -> compact("kind", kindOf(m),
+                "in", "prompt".equals(m.field()) ? "question" : "answer", "quote", m.quote(),
+                "quoteCut", m.quoteCut() > 0 ? m.quoteCut() : null, "note", m.note(),
+                "markedAt", m.markedAt().toString())).toList();
+    }
+
+    /** How many marks of a chat were left out because it has more than go with it; null when none were. */
+    private static Integer marksMore(List<ChatMark> of) {
+        return of == null || of.getFirst().ofChat() <= of.size() ? null : of.getFirst().ofChat() - of.size();
+    }
+
+    /** A mark's kind as AI tools read it: a plain one is a highlight. */
+    private static String kindOf(ChatMark mark) {
+        return mark.kind() == null ? "highlight" : mark.kind();
     }
 
     /** A search in a workspace that isn't there for AI tools: noted down as finding nothing. */
@@ -147,7 +188,8 @@ public class PromptBackupTools {
             description = """
                     Search earlier backed-up prompts and responses. Full-text syntax: words, "exact phrase", -exclude, \
                     OR, ^literal for verbatim code tokens (e.g. ^@Transactional). Returns previews; use get_prompt for \
-                    the full text.""",
+                    the full text. A chat its user marked passages in carries `marks`, the first few (marksMore: how \
+                    many more; decisions, open questions and dead ends come before plain highlights).\s""" + MARKS,
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
                     openWorldHint = false))
     public String searchPrompts(
@@ -171,14 +213,16 @@ public class PromptBackupTools {
             PageResult<PromptSummary> page = prompts.search(new SearchCriteria(query, SearchMode.from(mode),
                     SearchScope.from(scope), SortOrder.AUTO, workspaceId.get() < 0 ? null : workspaceId.get(), null, null,
                     null, null, 0, limit(limit), Boolean.TRUE.equals(starred)).withSource(source).forAiTools());
-            read(context, "search_prompts", asked, page.total(), page.items().stream().map(PromptSummary::id).toList(),
-                    List.of());
+            List<Long> ids = page.items().stream().map(PromptSummary::id).toList();
+            Map<Long, List<ChatMark>> marks = highlights.marksOf(ids, MARKS_IN_RESULTS, MARK_QUOTE);
+            read(context, "search_prompts", asked, page.total(), ids, marks);
             return json.writeValueAsString(Map.of("total", page.total(), "items", page.items().stream().map(p -> compact(
                     "id", p.id(), "workspace", p.workspace(), "createdAt", p.createdAt().toString(), "model", p.model(),
                     "source", p.source(),
                     "prompt", p.promptSnippet() != null ? p.promptSnippet() : p.promptPreview(),
                     "response", p.responseSnippet() != null ? p.responseSnippet() : p.responsePreview(),
-                    "tags", p.tags(), "starred", p.starredAt() != null ? Boolean.TRUE : null)).toList()));
+                    "tags", p.tags(), "starred", p.starredAt() != null ? Boolean.TRUE : null,
+                    "marks", marks(marks.get(p.id())), "marksMore", marksMore(marks.get(p.id())))).toList()));
         });
     }
 
@@ -403,16 +447,26 @@ public class PromptBackupTools {
     }
 
     @McpTool(name = "get_prompt", title = "Get a backed-up exchange",
-            description = "Return the full, verbatim prompt and response of a backed-up exchange by id.",
+            description = "Return the full, verbatim prompt and response of a backed-up exchange by id, with `marks`: "
+                    + "the passages its user marked in it, in the order of its text (marksMore: how many more). "
+                    + MARKS,
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
                     openWorldHint = false))
     public String getPrompt(@McpToolParam(description = "Prompt entry id (from search_prompts)") long id,
             McpTransportContext context) {
         return ToolErrors.plain("getPrompt", () -> {
             readableChat(id);
-            String chat = json.writeValueAsString(prompts.get(id));
-            read(context, "get_prompt", compact("id", id), 1, List.of(id), List.of());
-            return chat;
+            ObjectNode chat = json.valueToTree(prompts.get(id));
+            Map<Long, List<ChatMark>> marks = highlights.marksOf(List.of(id), MARKS_IN_CHAT, MARK_QUOTE);
+            if (marks.containsKey(id)) {
+                chat.set("marks", json.valueToTree(marks(marks.get(id))));
+                Integer more = marksMore(marks.get(id));
+                if (more != null) {
+                    chat.put("marksMore", more);
+                }
+            }
+            read(context, "get_prompt", compact("id", id), 1, List.of(id), marks);
+            return json.writeValueAsString(chat);
         });
     }
 
@@ -463,7 +517,8 @@ public class PromptBackupTools {
                     responseCut say how many characters were left out (get_prompt has it whole). A question where \
                     its user started a chapter has `chapter`, the name of the topic that begins there; one its user \
                     set aside has `setAside: true`: a detour (a side question, or one needed only once), not the \
-                    conversation's main line.""",
+                    conversation's main line. A question its user marked passages in has `marks`, in the order of its \
+                    text (marksMore: how many more).\s""" + MARKS,
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
                     openWorldHint = false))
     public String getConversation(
@@ -478,8 +533,10 @@ public class PromptBackupTools {
         return ToolErrors.plain("getConversation", () -> {
             readableChat(id); // a conversation is in one workspace: the one of any of its chats
             ConversationPart part = prompts.readConversation(id, from, maxChars);
+            List<Long> ids = part.items().stream().map(t -> t.id()).toList();
+            Map<Long, List<ChatMark>> marks = highlights.marksOf(ids, MARKS_IN_CHAT, MARK_QUOTE);
             read(context, "get_conversation", compact("id", id, "from", from, "maxChars", maxChars), part.questions(),
-                    part.items().stream().map(t -> t.id()).toList(), List.of());
+                    ids, marks);
             return json.writeValueAsString(compact("kind", part.kind(), "name", part.title(),
                     "workspace", part.workspace(), "source", part.source(), "questions", part.questions(),
                     "startedAt", part.startedAt().toString(), "lastAt", part.lastAt().toString(),
@@ -489,7 +546,8 @@ public class PromptBackupTools {
                             "starred", t.starredAt() != null ? Boolean.TRUE : null,
                             "setAside", t.setAsideAt() != null ? Boolean.TRUE : null, "prompt", t.prompt(),
                             "response", t.response(), "promptCut", t.promptCut() > 0 ? t.promptCut() : null,
-                            "responseCut", t.responseCut() > 0 ? t.responseCut() : null)).toList()));
+                            "responseCut", t.responseCut() > 0 ? t.responseCut() : null,
+                            "marks", marks(marks.get(t.id())), "marksMore", marksMore(marks.get(t.id())))).toList()));
         });
     }
 

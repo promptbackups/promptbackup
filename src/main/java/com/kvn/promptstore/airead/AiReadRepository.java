@@ -17,9 +17,12 @@ import org.springframework.stereotype.Repository;
 @Repository
 class AiReadRepository {
 
-    /** A read as stored: what it asked as JSON text, the chats and notes it was given by id, in that order. */
+    /**
+     * A read as stored: what it asked as JSON text, the chats and notes it was given by id, in that order, and how many
+     * marks of each kind went along (JSON text).
+     */
     record Row(long id, OffsetDateTime readAt, String tool, String client, String userAgent, String asked, int found,
-            List<Long> chatIds, List<Long> noteIds) {
+            List<Long> chatIds, List<Long> noteIds, String marks) {
     }
 
     /**
@@ -40,12 +43,12 @@ class AiReadRepository {
     }
 
     void insert(String tool, String client, String userAgent, String asked, int found, List<Long> chatIds,
-            List<Long> noteIds) {
+            List<Long> noteIds, String marks) {
         jdbc.sql("""
-                insert into ai_read (tool, client, user_agent, asked, found, chat_ids, note_ids)
-                values (?, ?, ?, ?::jsonb, ?, ?::bigint[], ?::bigint[])""")
+                insert into ai_read (tool, client, user_agent, asked, found, chat_ids, note_ids, marks)
+                values (?, ?, ?, ?::jsonb, ?, ?::bigint[], ?::bigint[], ?::jsonb)""")
                 .params(tool, client, userAgent, asked, found, chatIds.toArray(Long[]::new),
-                        noteIds.toArray(Long[]::new))
+                        noteIds.toArray(Long[]::new), marks)
                 .update();
     }
 
@@ -64,7 +67,8 @@ class AiReadRepository {
         params.add(size);
         params.add(offset);
         return jdbc.sql("select r.id, r.read_at, r.tool, r.client, r.user_agent, r.asked::text as asked, r.found,"
-                + " r.chat_ids, r.note_ids" + (terms.isEmpty() ? " from ai_read r" : READS + where(terms))
+                + " r.chat_ids, r.note_ids, r.marks::text as marks"
+                + (terms.isEmpty() ? " from ai_read r" : READS + where(terms))
                 + " order by r.read_at desc, r.id desc limit ? offset ?")
                 .params(params).query(AiReadRepository::row).list();
     }
@@ -128,7 +132,7 @@ class AiReadRepository {
     private static Row row(ResultSet rs, int n) throws SQLException {
         return new Row(rs.getLong("id"), rs.getObject("read_at", OffsetDateTime.class), rs.getString("tool"),
                 rs.getString("client"), rs.getString("user_agent"), rs.getString("asked"), rs.getInt("found"),
-                ids(rs, "chat_ids"), ids(rs, "note_ids"));
+                ids(rs, "chat_ids"), ids(rs, "note_ids"), rs.getString("marks"));
     }
 
     private static List<Long> ids(ResultSet rs, String column) throws SQLException {

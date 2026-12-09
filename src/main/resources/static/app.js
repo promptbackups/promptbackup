@@ -6013,6 +6013,19 @@ function aiReadGiven(read) {
     }
 }
 
+/**
+ * What you marked in those chats that went along with them, in words: "With what you marked: 1 decision and 1 dead
+ * end" (the AI tool saw each passage's kind and your note); nothing when none did.
+ */
+function aiReadMarks(read) {
+    const marks = read.marks ?? {};
+    const said = [...HIGHLIGHT_KINDS, 'highlight'].filter(kind => marks[kind] > 0).map(kind => {
+        const words = KIND_WORDS[kind === 'highlight' ? '' : kind];
+        return plural(marks[kind], words.one, words.many);
+    });
+    return said.length ? `With what you marked: ${wordList(said, 'and')}` : '';
+}
+
 /** "14 reads by AI tools in the last 30 days"; with words looked for: "3 reads for “kafka”". */
 function aiReadsStats(total, q = '', keepDays = 30) {
     if (q) return `${plural(total, 'read')} for “${q}”`;
@@ -6069,9 +6082,11 @@ function aiReadHtml(read, timeZone = undefined) {
             all}">${all}</button>` : '';
     const gone = read.gone > 0 ? `<p class="ai-read-gone">${read.gone === 1 ? '1 of them was'
         : `${read.gone.toLocaleString('en-US')} of them were`} deleted since</p>` : '';
+    const marks = aiReadMarks(read);
     return `<li class="ai-read" data-read="${read.id}"><p class="ai-read-what"><time class="ai-read-time" datetime="${
         escapeHtml(read.readAt)}">${clockTime(read.readAt, timeZone)}</time> <span><b>${escapeHtml(aiReaderName(read))
         }</b> ${escapeHtml(aiReadWhat(read))}</span></p><p class="ai-read-given">${escapeHtml(aiReadGiven(read))}</p>${
+        marks ? `<p class="ai-read-marks">${escapeHtml(marks)}</p>` : ''}${
         items.length ? `<ul class="ai-read-items">${list}</ul>` : ''}${more}${gone}</li>`;
 }
 
@@ -12917,8 +12932,8 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     closesSidebar, sidebarButton, sidebarHiddenFor, SIDEBAR_KEY, SIDEBAR_NARROW,
     agoText, suggestApplyLabel, suggestionCardHtml, suggestionMeta, suggestionsEmptyHtml, suggestionsStats,
     suggestionTitleHtml,
-    AI_READ_SHOWN, aiReadDays, aiReaderName, aiReadGiven, aiReadHtml, aiReadsClearText, aiReadsEmptyHtml, aiReadsStats,
-    aiReadWhat,
+    AI_READ_SHOWN, aiReadDays, aiReaderName, aiReadGiven, aiReadHtml, aiReadMarks, aiReadsClearText, aiReadsEmptyHtml,
+    aiReadsStats, aiReadWhat,
     deleteAllPlan, inChunks, mergeResults, selectAllLine, selectionKey,
     barShare, daysSoFar, hourText, recapChange, recapPeak, recapSearch, recapSummary, recapYear,
     fitText, recapPicture, recapPictureAlt, recapPictureName, recapPictureText, yearCells,

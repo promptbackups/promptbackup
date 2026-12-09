@@ -133,4 +133,27 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> db.sql("update highlight set kind = 'todo'").update())
                 .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
     }
+
+    /** The last schema version before the list of what AI tools read named the marks that went along with a read. */
+    private static final String BEFORE_MARKS_GIVEN = "28";
+
+    @Test
+    void readsListedBeforeMarksWentAlongStayAsTheyWereWhenUpdated() {
+        DataSource ds = freshDatabase("upgrade28");
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_MARKS_GIVEN).load()
+                .migrate();
+        JdbcClient db = JdbcClient.create(ds);
+        db.sql("""
+                insert into ai_read(read_at, tool, client, user_agent, asked, found, chat_ids, note_ids)
+                values ('2026-12-09T10:00:00Z', 'search_prompts', 'Claude Code', 'claude-cli/2.1.331',
+                        '{"query": "kafka retry"}', 3, '{1,2}', '{}')""").update();
+        String select = "select id, read_at, tool, client, user_agent, asked::text, found, chat_ids::text, "
+                + "note_ids::text from ai_read order by id";
+        String before = db.sql(select).query().listOfRows().toString();
+
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+
+        assertThat(db.sql(select).query().listOfRows().toString()).isEqualTo(before);
+        assertThat(db.sql("select marks::text from ai_read").query(String.class).single()).isEqualTo("{}");
+    }
 }

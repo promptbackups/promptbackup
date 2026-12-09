@@ -2,6 +2,7 @@ package com.kvn.promptstore.highlight;
 
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -56,6 +57,15 @@ public class HighlightService {
     public List<Highlight> ofChat(long promptId) {
         requireChat(promptId);
         return repository.ofChat(promptId);
+    }
+
+    /**
+     * What goes with these chats to an AI tool that finds or reads them: their marks, by chat (a chat with none isn't
+     * there), each chat's in the order of its text; at most {@code most} of one chat, its decisions, open questions and
+     * dead ends before its plain highlights; each passage cut to {@code cut} characters.
+     */
+    public Map<Long, List<ChatMark>> marksOf(Collection<Long> promptIds, int most, int cut) {
+        return promptIds.isEmpty() ? Map.of() : repository.marksOf(promptIds, most, cut);
     }
 
     @Transactional

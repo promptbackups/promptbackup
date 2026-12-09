@@ -80,7 +80,8 @@ it with `list_conversations` (by the words of its name or first question) and re
 of about 30,000 characters; `from: -5` for its last five questions).
 When you start work on a project, or the user asks what was decided, what is still open or what didn't work, read the
 decisions, open questions and dead ends they marked with `search_highlights` (`kind: "decision,question,dead_end"`,
-`workspace` = the project) and build on them; don't suggest a dead end again unless the user asks.
+`workspace` = the project) and build on them; don't suggest a dead end again unless the user asks. A chat you find or
+read carries its `marks` (what the user marked in it, with their note): go by them over the chat's own words.
 To look up saved knowledge, use `search_notes` (no query lists the newest notes; filter by `notebook` and `tags`) /
 `get_note` / `list_notebooks`; pass `workspace` to keep results scoped to the current project — omit it to search
 all workspaces.

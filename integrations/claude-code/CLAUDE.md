@@ -30,6 +30,7 @@ The `prompt-backup` MCP server keeps every chat turn verbatim, per workspace, pl
   it with `get_conversation` (`from: -5` for its last five questions). When you start work on a project, or the user
   asks what was decided, what is still open or what didn't work, read the decisions, open questions and dead ends they
   marked with `search_highlights` (`kind: "decision,question,dead_end"`, `workspace` = the project) and build on them;
-  don't suggest a dead end again unless the user asks.
+  don't suggest a dead end again unless the user asks. A chat you find or read carries its `marks` (what the user
+  marked in it, with their note): go by them over the chat's own words.
 - If the tools are unavailable, say once that PromptBackup is offline (the Windows service `PromptBackup`, or
   `mvn spring-boot:run` in prompt-store), then carry on normally. Never mention the backup otherwise.

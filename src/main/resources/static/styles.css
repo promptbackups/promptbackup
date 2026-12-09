@@ -1615,7 +1615,7 @@ mark.find-hit { box-shadow: inset 0 -2px 0 var(--teal-600); }
 .ai-read-time {
     flex: none; min-width: 64px; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums;
 }
-.ai-read-given, .ai-read-gone { margin: 2px 0 0 76px; font-size: 13px; color: var(--muted); }
+.ai-read-given, .ai-read-marks, .ai-read-gone { margin: 2px 0 0 76px; font-size: 13px; color: var(--muted); }
 .ai-read-items { margin: 4px 0 0 76px; padding: 0; list-style: none; }
 .ai-read-item { display: flex; align-items: baseline; gap: 2px 8px; min-width: 0; }
 .ai-read-item[hidden] { display: none; }
@@ -1633,7 +1633,7 @@ mark.find-hit { box-shadow: inset 0 -2px 0 var(--teal-600); }
 @media (max-width: 760px) {
     /* the time over its line; what it was given under it, from the card's edge */
     .ai-read-what { flex-direction: column; }
-    .ai-read-given, .ai-read-gone, .ai-read-items, .ai-read-more { margin-left: 0; }
+    .ai-read-given, .ai-read-marks, .ai-read-gone, .ai-read-items, .ai-read-more { margin-left: 0; }
 }
 
 /* ---------- the sidebar: the button at the start of the top bar hides it in a wide window; in a narrow one (beside

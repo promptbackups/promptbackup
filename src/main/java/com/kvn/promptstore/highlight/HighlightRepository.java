@@ -5,7 +5,11 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -50,6 +54,34 @@ class HighlightRepository {
     List<Highlight> ofChat(long promptId) {
         return jdbc.sql("select " + COLUMNS + " from highlight where prompt_id = ? "
                 + "order by field = 'response', position, id").param(promptId).query(HighlightRepository::map).list();
+    }
+
+    /**
+     * The marks of these chats, by chat, each chat's in the order of its text (the question's first): at most
+     * {@code most} of one chat, its decisions, open questions and dead ends before its plain highlights, each passage
+     * cut to {@code cut} characters (whole ones: never half of one).
+     */
+    Map<Long, List<ChatMark>> marksOf(Collection<Long> promptIds, int most, int cut) {
+        Map<Long, List<ChatMark>> byChat = new LinkedHashMap<>();
+        jdbc.sql("""
+                select prompt_id, kind, field, left(quote, :cut) as quote,
+                       greatest(char_length(quote) - :cut, 0) as cut, note, created_at, of_chat
+                from (select h.id, h.prompt_id, h.kind, h.field, h.quote, h.position, h.note, h.created_at,
+                             row_number() over (partition by h.prompt_id
+                                 order by h.kind is null, h.field = 'response', h.position, h.id) as pick,
+                             count(*) over (partition by h.prompt_id) as of_chat
+                      from highlight h
+                      where h.prompt_id = any(:ids::bigint[])) m
+                where pick <= :most
+                order by prompt_id, field = 'response', position, id""")
+                .param("cut", cut).param("most", most).param("ids", promptIds.toArray(Long[]::new))
+                .query((ResultSet rs) -> {
+                    ChatMark mark = new ChatMark(rs.getLong("prompt_id"), rs.getString("kind"), rs.getString("field"),
+                            rs.getString("quote"), rs.getInt("cut"), rs.getString("note"), instant(rs, "created_at"),
+                            rs.getInt("of_chat"));
+                    byChat.computeIfAbsent(mark.promptId(), id -> new ArrayList<>()).add(mark);
+                });
+        return byChat;
     }
 
     Optional<Highlight> find(long id) {

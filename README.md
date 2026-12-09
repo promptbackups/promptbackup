@@ -30,7 +30,9 @@ privately ([SECURITY.md](SECURITY.md)).
   project's dated record with the chat each came from, in the address too; **Save as note** turns it into one note,
   each passage saying which it is; AI tools read it with `search_highlights` to build on what was decided instead of
   asking again and to stay out of the dead ends, and **Continue in new chat** over the list copies it as one message
-  for any other AI tool, each passage word for word with the question it came from),
+  for any other AI tool, each passage word for word with the question it came from; a chat an AI tool finds or reads
+  carries what you marked in it, with your notes, so the AI tells the idea you settled on from the one you ruled out,
+  even where the chat's own words still argue for it),
   **Listen** (**Listen** by an open answer, or `K`: the answer read aloud with a voice on this PC, never an online one,
   so the words never leave it; sentence by sentence, the one being read marked; `K` pauses, a sentence back or on, a
   slider to any place, the speed (0.75× to 2×) and the voice; select words and choose **Listen from here**; code blocks
@@ -76,8 +78,9 @@ privately ([SECURITY.md](SECURITY.md)).
   and a restore never lets AI tools read what was hidden),
   **Read by AI tools** (every time an AI tool connected to PromptBackup searches or reads your chats, notes, marks or
   workspaces, it is listed: when, which tool by the name it gives (Claude Code, GitHub Copilot, Claude Desktop through
-  PromptBackup's bridge, …), what it asked, in plain words, and which chats and notes it was given, each a click away;
-  by day, the newest first; the box over it finds a read by what was asked or the tool's name; saving and changing
+  PromptBackup's bridge, …), what it asked, in plain words, which chats and notes it was given, each a click away,
+  and which of your marks went along with them ("With what you marked: 1 decision and 1 dead end"); by day, the
+  newest first; the box over it finds a read by what was asked or the tool's name; saving and changing
   aren't reads, and a read that was refused gave nothing, so it isn't there; the list stays on this computer, is never
   in a backup, keeps 30 days and can be cleared; in the sidebar once an AI tool read something, and in Quick actions),
   **Tag selected** (tick chats, or **Select all** the results of a search, then **Tag selected**: add tags, several at
@@ -291,8 +294,12 @@ from any AI tool, found by its name or first question and read word for word, ol
 30,000 characters, with the chapters its user named; `from: -5` reads its last five questions, so an agent can pick up
 where it left off) and `suggest_change` (a change to the user's chats for them to approve: move chats to a
 workspace, name a conversation or delete chats, with why; it changes nothing until the user applies it under
-Suggestions) — no tools that move or delete chats (that is the user's to do, in the app or its API). Every prompt
-template is also an MCP prompt, which AI tools offer as a slash command
+Suggestions) — no tools that move or delete chats (that is the user's to do, in the app or its API). A chat that
+`search_prompts`, `get_prompt` or `get_conversation` gives carries `marks`: the passages its user marked in it, each
+a `decision`, `question`, `dead_end` or `highlight`, word for word (cut to 300 characters) with the user's note, in
+the order of its text (a search result carries up to five, its decisions, open questions and dead ends before plain
+highlights; a chat read whole up to 50; `marksMore` says how many more), so an agent goes by them over the chat's own words. Every
+prompt template is also an MCP prompt, which AI tools offer as a slash command
 (Claude Code: `/mcp__prompt-backup__<name>`, e.g. `/mcp__prompt-backup__security-review src/App.java`); its
 `{{fields}}` are the prompt's arguments, and a field left out keeps its placeholder. `/sse` clients hear when the list
 changes; `/mcp` clients see changes when they next connect.

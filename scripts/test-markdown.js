@@ -5532,7 +5532,7 @@ test('Hide from AI tools: wired up: the sidebar\'s mark, the note and its button
 });
 
 const { aiReaderName, aiReadWhat, aiReadGiven, aiReadsStats, aiReadDays, aiReadHtml, aiReadsEmptyHtml, aiReadsClearText,
-    AI_READ_SHOWN } = render;
+    AI_READ_SHOWN, aiReadMarks } = render;
 
 test('Read by AI tools: who read, by the name the AI tool gives, or as an AI tool', () => {
     assert.equal(aiReaderName({ client: 'Claude Code', userAgent: 'claude-cli/2.1.331 (external, cli)' }), 'Claude Code');
@@ -5596,6 +5596,30 @@ test('Read by AI tools: what each tool was given', () => {
     assert.equal(given('list_workspaces', 0, 0), 'Nothing found');
     assert.equal(given('list_notebooks', 3, 0), 'Given the names of 3 notebooks and how many notes each holds');
     assert.equal(given('list_notebooks', 1, 0), 'Given the name of 1 notebook and how many notes it holds');
+});
+
+test('Read by AI tools: what you marked in what it was given went along, said by kind', () => {
+    assert.equal(aiReadMarks({ marks: {} }), '', 'nothing marked: nothing to say');
+    assert.equal(aiReadMarks({}), '');
+    assert.equal(aiReadMarks({ marks: { dead_end: 1 } }), 'With what you marked: 1 dead end');
+    assert.equal(aiReadMarks({ marks: { highlight: 2, dead_end: 1, decision: 3 } }),
+        'With what you marked: 3 decisions, 1 dead end and 2 highlights', 'in the order the page names the kinds');
+    assert.equal(aiReadMarks({ marks: { question: 1, decision: 1 } }),
+        'With what you marked: 1 decision and 1 open question');
+    assert.equal(aiReadMarks({ marks: { highlight: 1 } }), 'With what you marked: 1 highlight');
+    assert.equal(aiReadMarks({ marks: { todo: 4, decision: 0 } }), '', 'a kind the page doesn\'t know, or none: unsaid');
+    assert.equal(aiReadMarks({ marks: { decision: 1200 } }), 'With what you marked: 1,200 decisions');
+
+    const read = { id: 3, readAt: '2026-12-09T04:40:00Z', tool: 'get_prompt', client: 'Claude Code', userAgent: 'claude',
+        asked: { id: 5 }, found: 1, given: 1, gone: 0, notes: [],
+        chats: [{ id: 5, workspace: 'shop-api', title: null, question: 'How should payments retry?' }],
+        marks: { dead_end: 1, decision: 1 } };
+    assert.match(aiReadHtml(read, 'UTC'), /<p class="ai-read-given">Given the whole chat: its question and its answer<\/p><p class="ai-read-marks">With what you marked: 1 decision and 1 dead end<\/p><ul class="ai-read-items">/,
+        'under what it was given, over the chats to open');
+    assert.ok(!aiReadHtml({ ...read, marks: {} }, 'UTC').includes('ai-read-marks'), 'none went along: no line');
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.match(css, /\.ai-read-given, \.ai-read-marks, \.ai-read-gone \{ margin: 2px 0 0 76px;/, 'lined up with the rest');
+    assert.match(css, /\.ai-read-given, \.ai-read-marks, \.ai-read-gone, \.ai-read-items, \.ai-read-more \{ margin-left: 0; \}/);
 });
 
 test('Read by AI tools: the count over the list', () => {
