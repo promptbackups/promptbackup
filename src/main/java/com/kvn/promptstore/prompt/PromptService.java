@@ -10,11 +10,14 @@ import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -62,6 +65,12 @@ public class PromptService {
      */
     public static final int CONVERSATION_PART = 30_000;
     public static final int CONVERSATION_PART_MIN = 1_000;
+    /** The most conversations pinned for AI tools that they list. */
+    public static final int PINNED_MOST = 100;
+    /** The most chats pinned for AI tools read to find those conversations. */
+    static final int PINNED_CHATS_MOST = 5_000;
+    /** The longest name of a pinned conversation, as AI tools list it. */
+    public static final int PINNED_NAME = 80;
     public static final int CONVERSATION_PART_MAX = 60_000;
     /** The most questions one part holds, however short they are. */
     static final int CONVERSATION_PART_MOST = 50;
@@ -96,10 +105,11 @@ public class PromptService {
     private final SecretService secrets;
     private final TrashService trash;
     private final TransactionTemplate readOnly;
+    private final ApplicationEventPublisher events;
 
     PromptService(PromptRepository repository, WorkspaceService workspaces, AdvisoryLocks locks,
             PlatformTransactionManager transactionManager, Tagging tagging, CodeService code, SecretService secrets,
-            TrashService trash) {
+            TrashService trash, ApplicationEventPublisher events) {
         this.repository = repository;
         this.workspaces = workspaces;
         this.locks = locks;
@@ -109,6 +119,7 @@ public class PromptService {
         this.trash = trash;
         this.readOnly = new TransactionTemplate(transactionManager);
         this.readOnly.setReadOnly(true);
+        this.events = events;
     }
 
     @Transactional
@@ -315,7 +326,7 @@ public class PromptService {
             String kind = conversation ? "conversation" : total < 2 ? "single" : "session";
             return new ConversationPart(kind, seed.conversationId(), title, summary.workspace(), summary.source(),
                     total, summary.startedAt(), summary.lastAt(), start, to, to < total ? to + 1 : null, turns,
-                    repository.aiHiddenAt(id).isPresent());
+                    repository.aiHiddenAt(id).isPresent(), repository.aiPinnedAt(id).isPresent());
         });
     }
 
@@ -476,6 +487,7 @@ public class PromptService {
             throw notFound(id);
         }
         repository.hideFromAi(ids, true);
+        events.publishEvent(new AiPinsChanged()); // no longer listed
         return new AiHiding(id, repository.aiHiddenAt(id).orElseThrow(), ids.size());
     }
 
@@ -487,7 +499,90 @@ public class PromptService {
             throw notFound(id);
         }
         repository.hideFromAi(ids, false);
+        events.publishEvent(new AiPinsChanged()); // listed again
         return new AiHiding(id, null, ids.size());
+    }
+
+    /** What pinning a conversation for AI tools did: the chat asked from, since when (null: unpinned), how many. */
+    public record AiPinning(long id, Instant aiPinnedAt, int chats) {
+    }
+
+    /**
+     * Pins this chat's conversation for AI tools: every chat of it (its session as it reads, or the chat alone)
+     * takes the time the first was pinned, else now. The AI tools connected over MCP list it as a resource, to
+     * bring it into a new session in one pick; a chat saved into the conversation later is pinned too. Not an
+     * edit.
+     */
+    @Transactional
+    public AiPinning pinForAi(long id) {
+        List<Long> ids = repository.threadIds(id);
+        if (ids.isEmpty()) {
+            throw notFound(id);
+        }
+        repository.pinForAi(ids, true);
+        events.publishEvent(new AiPinsChanged());
+        return new AiPinning(id, repository.aiPinnedAt(id).orElseThrow(), ids.size());
+    }
+
+    /** Unpins this chat's conversation for AI tools (all of it, as {@link #pinForAi} took it); again is fine. */
+    @Transactional
+    public AiPinning unpinForAi(long id) {
+        List<Long> ids = repository.threadIds(id);
+        if (ids.isEmpty()) {
+            throw notFound(id);
+        }
+        repository.pinForAi(ids, false);
+        events.publishEvent(new AiPinsChanged());
+        return new AiPinning(id, null, ids.size());
+    }
+
+    /** Whether this chat is pinned for AI tools (with its conversation). */
+    public boolean pinnedForAi(long id) {
+        return repository.aiPinnedAt(id).isPresent();
+    }
+
+    /**
+     * A conversation pinned for AI tools as they list it: its first chat, its name (the conversation's, else its
+     * first question's first line, cut to {@value #PINNED_NAME} characters), how many questions, its workspace.
+     */
+    public record Pinned(long id, String name, int questions, String workspace) {
+    }
+
+    /**
+     * The conversations pinned for AI tools that AI tools may read, oldest first, at most {@value #PINNED_MOST}
+     * (of the first {@value #PINNED_CHATS_MOST} chats pinned): each once, by its first chat pinned.
+     */
+    public List<Pinned> pinnedConversations() {
+        List<Pinned> pinned = new ArrayList<>();
+        Set<Long> seen = new HashSet<>();
+        for (long id : repository.pinnedForAi(PINNED_CHATS_MOST)) {
+            if (pinned.size() == PINNED_MOST) {
+                break;
+            }
+            if (seen.contains(id)) {
+                continue;
+            }
+            seen.addAll(repository.threadIds(id));
+            ConversationPart part;
+            try {
+                part = readConversation(id, 1, CONVERSATION_PART_MIN);
+            } catch (NotFoundException | BadRequestException gone) { // deleted in the meantime
+                continue;
+            }
+            String first = part.items().isEmpty() ? "" : part.items().getFirst().prompt();
+            pinned.add(new Pinned(id, pinnedName(part.title(), first, id), part.questions(), part.workspace()));
+        }
+        return pinned;
+    }
+
+    /** The name AI tools list a pinned conversation by: its own, else its first question's first line. */
+    static String pinnedName(String title, String firstQuestion, long id) {
+        String name = title != null && !title.isBlank() ? title.strip()
+                : firstQuestion.strip().lines().findFirst().orElse("").strip();
+        if (name.isEmpty()) {
+            return "Conversation " + id;
+        }
+        return name.length() <= PINNED_NAME ? name : name.substring(0, PINNED_NAME - 1).stripTrailing() + "\u2026";
     }
 
     /** Removes the chapter that starts at this question; removing it again is fine. Not an edit. */

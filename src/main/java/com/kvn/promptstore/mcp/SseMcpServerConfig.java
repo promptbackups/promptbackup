@@ -52,7 +52,8 @@ class SseMcpServerConfig {
         return McpServer.sync(transport)
                 .serverInfo(properties.getName(), properties.getVersion())
                 .instructions(properties.getInstructions())
-                .capabilities(McpSchema.ServerCapabilities.builder().tools(false).prompts(true).build())
+                .capabilities(McpSchema.ServerCapabilities.builder().tools(false).prompts(true).resources(false, true)
+                        .build())
                 .tools(new SyncMcpToolProvider(List.of(tools)).getToolSpecifications())
                 .build();
     }

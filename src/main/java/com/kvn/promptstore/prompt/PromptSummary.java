@@ -14,7 +14,8 @@ import java.util.List;
 public record PromptSummary(long id, long workspaceId, String workspace, String promptPreview, String responsePreview,
         int promptLength, int responseLength, String model, String source, List<String> tags, Instant createdAt,
         Instant updatedAt, Double score, String promptSnippet, String responseSnippet, Instant starredAt,
-        Contents contents, String conversationTitle, LocalDate remindOn, Instant aiHiddenAt) {
+        Contents contents, String conversationTitle, LocalDate remindOn, Instant aiHiddenAt,
+        Instant aiPinnedAt) {
 
     /**
      * What's inside a chat, for the line on its card: its code blocks and their most used languages (at most
@@ -30,12 +31,12 @@ public record PromptSummary(long id, long workspaceId, String workspace, String 
     public PromptSummary withSnippets(String prompt, String response) {
         return new PromptSummary(id, workspaceId, workspace, promptPreview, responsePreview, promptLength,
                 responseLength, model, source, tags, createdAt, updatedAt, score, prompt, response, starredAt, contents,
-                conversationTitle, remindOn, aiHiddenAt);
+                conversationTitle, remindOn, aiHiddenAt, aiPinnedAt);
     }
 
     public PromptSummary withContents(Contents inside) {
         return new PromptSummary(id, workspaceId, workspace, promptPreview, responsePreview, promptLength,
                 responseLength, model, source, tags, createdAt, updatedAt, score, promptSnippet, responseSnippet,
-                starredAt, inside, conversationTitle, remindOn, aiHiddenAt);
+                starredAt, inside, conversationTitle, remindOn, aiHiddenAt, aiPinnedAt);
     }
 }

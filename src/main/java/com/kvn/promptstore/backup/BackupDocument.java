@@ -34,11 +34,15 @@ public record BackupDocument(String format, Integer version, Instant exportedAt,
     public record NotebookRow(long id, long workspaceId, String name, Instant createdAt, String noteOrder) {
     }
 
-    /** {@code setAsideAt}: when its user set the question aside, a detour of its conversation (absent in older files). */
+    /**
+     * {@code setAsideAt}: when its user set the question aside, a detour of its conversation; {@code aiPinnedAt}:
+     * when its conversation was pinned for AI tools (both absent in older files).
+     */
     public record PromptRow(long id, long workspaceId, String prompt, String response, String model, String source,
             String conversationId, List<String> tags, Instant createdAt, Instant updatedAt, List<String> autoTags,
             Short taggedVersion, Instant starredAt, String conversationTitle, String chapter,
-            java.time.LocalDate remindOn, Long starRank, Instant setAsideAt, Instant aiHiddenAt) {
+            java.time.LocalDate remindOn, Long starRank, Instant setAsideAt, Instant aiHiddenAt,
+            Instant aiPinnedAt) {
     }
 
     public record NoteRow(long id, long workspaceId, long notebookId, String title, String content, List<String> tags,

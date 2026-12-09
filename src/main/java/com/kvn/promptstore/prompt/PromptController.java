@@ -160,6 +160,22 @@ class PromptController {
         return service.showToAi(id);
     }
 
+    /**
+     * Pins this chat's conversation for AI tools (its session as it reads, or the chat alone): the AI tools
+     * connected over MCP list it as a resource, to bring it into a new session in one pick. Again keeps the
+     * first time.
+     */
+    @PutMapping("/{id}/ai-pinned")
+    PromptService.AiPinning pinForAi(@PathVariable long id) {
+        return service.pinForAi(id);
+    }
+
+    /** Unpins this chat's conversation for AI tools. */
+    @DeleteMapping("/{id}/ai-pinned")
+    PromptService.AiPinning unpinForAi(@PathVariable long id) {
+        return service.unpinForAi(id);
+    }
+
     /** The chapter that starts at a question: its name. */
     record ChapterState(long id, String chapter) {
     }

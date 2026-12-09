@@ -313,4 +313,33 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
         assertThat(db.sql("select count(*) from prompt_entry where ai_hidden_at is null").query(Long.class).single())
                 .as("every chat stays in sight of AI tools").isEqualTo(2);
     }
+
+    /** The last migration before a conversation could be pinned for AI tools. */
+    private static final String BEFORE_CONVERSATIONS_PINNED = "34";
+
+    @Test
+    void chatsSavedBeforeConversationsCouldBePinnedStayAsTheyWereAndUnpinnedWhenUpdated() {
+        DataSource ds = freshDatabase("upgrade34");
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_CONVERSATIONS_PINNED)
+                .load().migrate();
+        JdbcClient db = JdbcClient.create(ds);
+        db.sql("insert into workspace(name) values ('research')").update();
+        db.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, conversation_id, content_hash, ai_hidden_at)
+                select id, 'How long should the cache keep an entry?', 'Ten minutes.', 'c-cache', 'h1', null
+                from workspace
+                union all
+                select id, 'Why is there inflation in my game?', 'Too much gold.', 'c-game', 'h2', now()
+                from workspace""").update();
+        String select = "select id, workspace_id, prompt, response, model, source, conversation_id, tags, created_at, "
+                + "updated_at, starred_at, conversation_title, chapter, remind_on, set_aside_at, ai_hidden_at "
+                + "from prompt_entry order by id";
+        String before = db.sql(select).query().listOfRows().toString();
+
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+
+        assertThat(db.sql(select).query().listOfRows().toString()).as("no chat changes").isEqualTo(before);
+        assertThat(db.sql("select count(*) from prompt_entry where ai_pinned_at is null").query(Long.class).single())
+                .as("nothing is pinned for AI tools until the user pins it").isEqualTo(2);
+    }
 }

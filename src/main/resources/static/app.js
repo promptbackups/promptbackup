@@ -334,6 +334,11 @@ const ICONS = {
         + '<path d="M3 12s3.4-6 9-6 9 6 9 6-3.4 6-9 6-9-6-9-6Z" fill="none" stroke="currentColor" stroke-width="2" '
         + 'stroke-linejoin="round"/><circle cx="12" cy="12" r="2.6" fill="none" stroke="currentColor" '
         + 'stroke-width="2"/></svg>',
+    // a conversation pinned for AI tools, to pick in a new session (a push pin)
+    pinned: '<svg class="icon pinned-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<path d="M8.5 3.5h7l-1.2 5.6 3.7 3.4v1.8H6v-1.8l3.7-3.4-1.2-5.6Z" fill="none" stroke="currentColor" '
+        + 'stroke-width="2" stroke-linejoin="round"/><path d="M12 14.3v6.2" stroke="currentColor" '
+        + 'stroke-width="2.2" stroke-linecap="round"/></svg>',
     // the sidebar's button: a window with its side panel
     sidebar: '<svg class="icon sidebar-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">'
         + '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/>'
@@ -666,6 +671,8 @@ const api = {
     showWorkspaceToAi: id => request('DELETE', `/api/workspaces/${id}/ai-hidden`),
     hideChatFromAi: id => request('PUT', `/api/prompts/${id}/ai-hidden`),
     showChatToAi: id => request('DELETE', `/api/prompts/${id}/ai-hidden`),
+    pinChatForAi: id => request('PUT', `/api/prompts/${id}/ai-pinned`),
+    unpinChatForAi: id => request('DELETE', `/api/prompts/${id}/ai-pinned`),
     setWorkspaceColor: (id, color) => request('PUT', `/api/workspaces/${id}/color`, { color }),
     clearWorkspaceColor: id => request('DELETE', `/api/workspaces/${id}/color`),
     deleteWorkspace: id => request('DELETE', `/api/workspaces/${id}`),
@@ -2101,6 +2108,68 @@ async function setConversationAiHidden(id, on) {
     else toast(conversationHiddenText(done.chats, false));
 }
 
+/** On a chat's card: its conversation is pinned for AI tools, with the same words for a screen reader. */
+function aiPinnedMark() {
+    return `<span class="ai-pinned-mark" title="Pinned for AI tools">${ICONS.pinned}`
+        + '<span class="sr-only">, pinned for AI tools</span></span>';
+}
+
+/**
+ * What is said once a chat's conversation ({@code chats}: how many chats it has) is pinned for AI tools, or unpinned;
+ * {@code hidden}: it is hidden from AI tools, so they don't list it yet.
+ */
+function conversationPinnedText(chats, on, hidden = false) {
+    const what = chats > 1 ? 'This conversation' : 'This chat';
+    if (!on) return `${what} is no longer pinned for AI tools`;
+    if (hidden) return `${what} is pinned for AI tools, but hidden from them: they list it once you let them read it`;
+    return `${what} is pinned for AI tools: in a new session, type @ in Claude Code and pick it`;
+}
+
+/** The words of the button that pins a conversation for AI tools, or unpins it (pressed). */
+function aiPinButtonState(on) {
+    return on ? { label: 'Pinned for AI tools',
+        title: 'AI tools list this conversation, to bring it into a new session: press to unpin it' }
+        : { label: 'Pin for AI tools', title: 'Pin this conversation for AI tools, to bring it into a new session in '
+            + 'one pick: type @ in Claude Code, or use Add Context in VS Code, and choose it' };
+}
+
+/** The button that pins the conversation of chat {@code id} for AI tools; aria-pressed while it is pinned. */
+function aiPinButton(id, on, className = 'btn btn-outline') {
+    const words = aiPinButtonState(on);
+    return button(words.label, `${className} ai-pin-btn`,
+        e => setConversationAiPinned(id, e.currentTarget.getAttribute('aria-pressed') !== 'true'),
+        { 'aria-pressed': String(on), 'data-id': id, title: words.title }, 'pinned');
+}
+
+/** Every button for chat {@code id}'s conversation on the page shows whether it is pinned for AI tools. */
+function syncAiPinButtons(id, on) {
+    const words = aiPinButtonState(on);
+    document.querySelectorAll(`.ai-pin-btn[data-id="${id}"]`).forEach(b => {
+        b.setAttribute('aria-pressed', String(on));
+        b.title = words.title;
+        b.querySelector('.label').textContent = words.label;
+    });
+}
+
+/**
+ * Pins the conversation of chat {@code id} for AI tools (nothing asked: Undo) or unpins it; the buttons and the cards
+ * follow. The AI tools connected over MCP list it as a resource from their next session on.
+ */
+async function setConversationAiPinned(id, on) {
+    let done;
+    try {
+        done = await (on ? api.pinChatForAi(id) : api.unpinChatForAi(id));
+    } catch (e) {
+        toast(e.message, 'error');
+        return;
+    }
+    syncAiPinButtons(id, on);
+    runSearch({ keepSelection: true });
+    const hidden = document.querySelector(`.ai-hide-btn[data-id="${id}"]`)?.getAttribute('aria-pressed') === 'true';
+    if (on) undoToast(conversationPinnedText(done.chats, true, hidden), () => setConversationAiPinned(id, false));
+    else toast(conversationPinnedText(done.chats, false));
+}
+
 /** What the workspace form says it did: made it (hidden from AI tools or not), hid it, let AI tools read it, or saved. */
 function workspaceSavedText({ isNew = false, name, hid = false, shown = false }) {
     if (isNew) return `Workspace "${name}" created${hid ? ', hidden from AI tools' : ''}`;
@@ -3533,7 +3602,7 @@ function promptCard(p, at = null, total = 0) {
             state.selected.has(p.id) ? 'checked' : ''}>`}
         <div class="card-head">
             ${starButton(p.id, p.starredAt != null)}
-            ${wsChipHtml(p.workspace)}${p.aiHiddenAt ? aiHiddenMark() : ''}
+            ${wsChipHtml(p.workspace)}${p.aiHiddenAt ? aiHiddenMark() : ''}${p.aiPinnedAt ? aiPinnedMark() : ''}
             <span class="card-meta">${meta(formatDate(p.createdAt), p.model, toolName(p.source))}</span>
             ${remindChipHtml(p.id, p.remindOn, localDay())}
             <span class="card-tags">${chips(p.tags)}</span>
@@ -7966,8 +8035,9 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
     }
     const questionsOnly = storedQuestionsOnly();
     const root = fragment(readerShellHtml(part, { questionsOnly })).firstElementChild;
+    const aiPin = aiPinButton(id, part.aiPinned, 'btn btn-outline btn-sm read-ai-pin');
     const aiHide = aiHideButton(id, part.aiHidden, 'btn btn-outline btn-sm read-ai-hide');
-    root.querySelector('.read-top-btns').prepend(aiHide);
+    root.querySelector('.read-top-btns').prepend(aiPin, aiHide);
     const reader = { from: part.from, to: part.to, next: part.next, total: part.questions, current: 0, busy: false,
         shownAt: -1, questionsOnly, flipped: new Set(), starts: readerChapterStarts(outline.items),
         chaptersOnly: false, turns: new Map(), asideBusy: false, splitting: false };
@@ -8760,9 +8830,11 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
             <div class="section-label">Related answers</div>
             <ul class="related-list"></ul>
         </section>`);
-    // whether AI tools may read this chat's conversation: a button at the end of the line over it, filled while hidden
+    // whether AI tools list this chat's conversation to pick in a new session, and whether they may read it: two
+    // buttons at the end of the line over it, each filled while on
+    const aiPin = aiPinButton(entry.id, Boolean(entry.aiPinnedAt), 'btn btn-outline btn-sm');
     const aiHide = aiHideButton(entry.id, Boolean(entry.aiHiddenAt), 'btn btn-outline btn-sm');
-    body.querySelector('.detail-meta').append(aiHide);
+    body.querySelector('.detail-meta').append(aiPin, aiHide);
     const chat = { entry, highlights, raw: false, find: find?.result ? { q: find.q, result: find.result } : null,
         boxes: { prompt: body.querySelector('.prompt-full'), response: body.querySelector('.response-full') } };
     const responseBox = chat.boxes.response;
@@ -13857,6 +13929,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     storeQuestionsOnly,
     chapterAt, chapterMessage, outlineHead, readerChapterFormHtml, readerChapterHtml, readerChapterStarts,
     CHAPTER_SPLIT_MIN, chapterSplitMessage, chapterSplitUndone, aiHideButtonState, conversationHiddenText,
+    aiPinButtonState, conversationPinnedText,
     isDue, localDay, remindButtonLabel, remindChipHtml, remindChoices, remindDayText, reminderSideCount,
     remindersStats, remindFormHtml, remindMessage,
     gatheredMessage, gatherSummary, gatherWorkspace, highlightsNoteText, highlightsNoteTitle,

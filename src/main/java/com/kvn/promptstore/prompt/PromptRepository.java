@@ -29,7 +29,7 @@ class PromptRepository {
     static final String SELECT_FULL = """
             select p.id, p.workspace_id, w.name as workspace, p.prompt, p.response, p.model, p.source,
                    p.conversation_id, p.tags, p.created_at, p.updated_at, p.starred_at, p.conversation_title,
-                   p.chapter, p.remind_on, p.set_aside_at, p.ai_hidden_at
+                   p.chapter, p.remind_on, p.set_aside_at, p.ai_hidden_at, p.ai_pinned_at
             from prompt_entry p join workspace w on w.id = p.workspace_id
             """;
 
@@ -47,16 +47,18 @@ class PromptRepository {
         return jdbc.sql("""
                 insert into prompt_entry(workspace_id, prompt, response, model, source, conversation_id,
                                          conversation_title, tags, auto_tags, tagged_version, content_hash, created_at,
-                                         updated_at, ai_hidden_at)
+                                         updated_at, ai_hidden_at, ai_pinned_at)
                 values (?, ?, ?, ?, ?, ?, ?, ?::text[], ?::text[], ?, ?, coalesce(cast(? as timestamptz), now()),
                         coalesce(cast(? as timestamptz), now()),
                         (select min(h.ai_hidden_at) from prompt_entry h where h.workspace_id = ?
-                                and h.conversation_id = ? and h.ai_hidden_at is not null))
+                                and h.conversation_id = ? and h.ai_hidden_at is not null),
+                        (select min(h.ai_pinned_at) from prompt_entry h where h.workspace_id = ?
+                                and h.conversation_id = ? and h.ai_pinned_at is not null))
                 on conflict (workspace_id, content_hash) do nothing
                 returning id""")
                 .params(workspaceId, prompt, response, model, source, conversationId, conversationTitle,
                         array(tags.all()), array(tags.auto()), tags.version(), hash, created, created, workspaceId,
-                        conversationId)
+                        conversationId, workspaceId, conversationId)
                 .query(Long.class).optional();
     }
 
@@ -193,8 +195,8 @@ class PromptRepository {
                        left(p.prompt, %d) as prompt_head, length(p.prompt) as prompt_len,
                        left(p.response, %d) as response_head, length(p.response) as response_len,
                        p.model, p.source, p.tags, p.created_at, p.updated_at, p.starred_at, p.conversation_title,
-                       p.remind_on, p.ai_hidden_at, s.shared::float8 / q.n as score, null as prompt_snippet,
-                       null as response_snippet
+                       p.remind_on, p.ai_hidden_at, p.ai_pinned_at, s.shared::float8 / q.n as score,
+                       null as prompt_snippet, null as response_snippet
                 from scored s join prompt_entry p on p.id = s.id join workspace w on w.id = p.workspace_id cross join q
                 where s.shared >= least(2, q.n)
                 order by s.shared desc, s.rank desc, p.created_at desc
@@ -475,6 +477,33 @@ class PromptRepository {
     }
 
     /**
+     * Pins these chats for AI tools ({@code pin} false: unpins them): all of them take the time the first of them
+     * was pinned, else now. How many there were.
+     */
+    int pinForAi(List<Long> ids, boolean pin) {
+        String at = pin ? "coalesce((select min(ai_pinned_at) from prompt_entry where id = any(:ids)), now())"
+                : "null";
+        return jdbc.sql("update prompt_entry set ai_pinned_at = " + at + " where id = any(:ids)")
+                .param("ids", ids.toArray(Long[]::new)).update();
+    }
+
+    /** When this chat was pinned for AI tools (its conversation), or empty. */
+    Optional<java.time.Instant> aiPinnedAt(long id) {
+        return jdbc.sql("select ai_pinned_at from prompt_entry where id = ? and ai_pinned_at is not null").param(id)
+                .query((rs, n) -> instant(rs, "ai_pinned_at")).optional();
+    }
+
+    /**
+     * The chats pinned for AI tools that AI tools may read (neither they nor their workspace hidden from them),
+     * oldest first, at most {@code most}.
+     */
+    List<Long> pinnedForAi(int most) {
+        return jdbc.sql("select p.id from prompt_entry p where p.ai_pinned_at is not null and "
+                + com.kvn.promptstore.workspace.AiHidden.readableChat("p") + " order by p.created_at, p.id limit ?")
+                .param(most).query(Long.class).list();
+    }
+
+    /**
      * An exchange of a thread as its words are read to split it into chapters: its 1-based position, how many the
      * thread has, the chapter that starts at it (null for most), and the start of its question and answer.
      */
@@ -631,7 +660,8 @@ class PromptRepository {
                        left(p.prompt, %d) as prompt_head, length(p.prompt) as prompt_len,
                        left(p.response, %d) as response_head, length(p.response) as response_len,
                        p.model, p.source, p.tags, p.created_at, p.updated_at, p.starred_at, p.conversation_title,
-                       p.remind_on, p.ai_hidden_at, null as score, null as prompt_snippet, null as response_snippet
+                       p.remind_on, p.ai_hidden_at, p.ai_pinned_at, null as score, null as prompt_snippet,
+                       null as response_snippet
                 from prompt_entry p join workspace w on w.id = p.workspace_id
                 where p.remind_on is not null%s
                 order by p.remind_on, p.created_at desc, p.id desc
@@ -844,7 +874,7 @@ class PromptRepository {
                        left(p.prompt, %d) as prompt_head, length(p.prompt) as prompt_len,
                        left(p.response, %d) as response_head, length(p.response) as response_len,
                        p.model, p.source, p.tags, p.created_at, p.updated_at, p.starred_at, p.conversation_title,
-                       p.remind_on, p.ai_hidden_at, page.score as score,
+                       p.remind_on, p.ai_hidden_at, p.ai_pinned_at, page.score as score,
                        %s as prompt_snippet, %s as response_snippet
                 from page join prompt_entry p on p.id = page.id join workspace w on w.id = p.workspace_id
                 order by %s""".formatted(parts.scoreExpression(), parts.where(), parts.orderBy(sort),
@@ -871,7 +901,8 @@ class PromptRepository {
                 rs.getInt("prompt_len"), rs.getInt("response_len"), rs.getString("model"), rs.getString("source"),
                 tags(rs), instant(rs, "created_at"), instant(rs, "updated_at"), score, promptSnippet, responseSnippet,
                 optionalInstant(rs, "starred_at"), null, rs.getString("conversation_title"),
-                rs.getObject("remind_on", java.time.LocalDate.class), optionalInstant(rs, "ai_hidden_at"));
+                rs.getObject("remind_on", java.time.LocalDate.class), optionalInstant(rs, "ai_hidden_at"),
+                optionalInstant(rs, "ai_pinned_at"));
     }
 
     /**
@@ -935,7 +966,7 @@ class PromptRepository {
                 rs.getString("conversation_id"), tags(rs), instant(rs, "created_at"), instant(rs, "updated_at"),
                 optionalInstant(rs, "starred_at"), rs.getString("conversation_title"), rs.getString("chapter"),
                 rs.getObject("remind_on", java.time.LocalDate.class), optionalInstant(rs, "set_aside_at"),
-                optionalInstant(rs, "ai_hidden_at"));
+                optionalInstant(rs, "ai_hidden_at"), optionalInstant(rs, "ai_pinned_at"));
     }
 
     static List<String> tags(ResultSet rs) throws SQLException {

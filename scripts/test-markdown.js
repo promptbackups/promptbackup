@@ -3119,14 +3119,73 @@ test('Hide a conversation from AI tools: in the open chat, in the reader and on 
     const open = functionSource(app, 'async function openPrompt(');
     assert.ok(open.includes('const aiHide = aiHideButton(entry.id, Boolean(entry.aiHiddenAt), '
         + "'btn btn-outline btn-sm');"), 'its button');
-    assert.ok(open.includes("body.querySelector('.detail-meta').append(aiHide);"), 'on the line over the open chat');
+    assert.ok(open.includes("body.querySelector('.detail-meta').append(aiPin, aiHide);"),
+        'on the line over the open chat, after Pin for AI tools');
     assert.ok(!/foot: \[[^\]]*aiHideButton/.test(open), 'not among the footer\'s buttons');
-    assert.match(STYLES, /\.detail-meta \.ai-hide-btn \{ margin-left: auto; \}/);
+    assert.match(STYLES, /\.detail-meta \.ai-pin-btn \{ margin-left: auto; \}/, 'the pair at the end of the line');
+    assert.ok(!/\.detail-meta \.ai-hide-btn \{ margin-left: auto; \}/.test(STYLES), 'no gap between the two');
     const reader = functionSource(app, 'async function openReader(');
     assert.match(reader, /aiHideButton\(id, part\.aiHidden, 'btn btn-outline btn-sm read-ai-hide'\)/, 'in the reader');
-    assert.ok(reader.includes("root.querySelector('.read-top-btns').prepend(aiHide);"), 'first of its top buttons');
+    assert.ok(reader.includes("root.querySelector('.read-top-btns').prepend(aiPin, aiHide);"),
+        'first of its top buttons, after Pin for AI tools');
     assert.match(functionSource(app, 'function promptCard('), /\$\{p\.aiHiddenAt \? aiHiddenMark\(\) : ''\}/);
     assert.match(STYLES, /\.card-head \.ai-hidden-mark \{ margin-right: 0; \}/);
+});
+
+test('Pin for AI tools: what the button and the toasts say', () => {
+    const { conversationPinnedText, aiPinButtonState } = render;
+    assert.equal(conversationPinnedText(2, true),
+        'This conversation is pinned for AI tools: in a new session, type @ in Claude Code and pick it');
+    assert.equal(conversationPinnedText(1, true),
+        'This chat is pinned for AI tools: in a new session, type @ in Claude Code and pick it');
+    assert.equal(conversationPinnedText(2, true, true), 'This conversation is pinned for AI tools, but hidden from '
+        + 'them: they list it once you let them read it');
+    assert.equal(conversationPinnedText(3, false), 'This conversation is no longer pinned for AI tools');
+    assert.equal(conversationPinnedText(1, false), 'This chat is no longer pinned for AI tools');
+    assert.deepEqual(aiPinButtonState(false), { label: 'Pin for AI tools', title: 'Pin this conversation for AI '
+        + 'tools, to bring it into a new session in one pick: type @ in Claude Code, or use Add Context in VS Code, '
+        + 'and choose it' });
+    assert.deepEqual(aiPinButtonState(true), { label: 'Pinned for AI tools', title: 'AI tools list this '
+        + 'conversation, to bring it into a new session: press to unpin it' });
+});
+
+test('Pin for AI tools: in the open chat, in the reader and on the cards, with Undo', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.ok(app.includes("pinChatForAi: id => request('PUT', `/api/prompts/${id}/ai-pinned`),"));
+    assert.ok(app.includes("unpinChatForAi: id => request('DELETE', `/api/prompts/${id}/ai-pinned`),"));
+    const set = functionSource(app, 'async function setConversationAiPinned(');
+    assert.match(set, /done = await \(on \? api\.pinChatForAi\(id\) : api\.unpinChatForAi\(id\)\);/);
+    assert.match(set, /syncAiPinButtons\(id, on\);/);
+    assert.match(set, /runSearch\(\{ keepSelection: true \}\);/, 'the cards follow');
+    assert.ok(set.includes('const hidden = document.querySelector(`.ai-hide-btn[data-id="${id}"]`)'
+        + "?.getAttribute('aria-pressed') === 'true';"), 'one hidden from AI tools: said so');
+    assert.ok(set.includes('if (on) undoToast(conversationPinnedText(done.chats, true, hidden), '
+        + '() => setConversationAiPinned(id, false));'), 'Undo unpins it');
+    assert.match(set, /else toast\(conversationPinnedText\(done\.chats, false\)\);/);
+    const make = functionSource(app, 'function aiPinButton(');
+    assert.match(make, /`\$\{className\} ai-pin-btn`/, 'every copy found again by its class');
+    assert.ok(make.includes("e => setConversationAiPinned(id, e.currentTarget.getAttribute('aria-pressed') "
+        + "!== 'true')"), 'pressed: unpinned; else pinned');
+    assert.match(make, /\{ 'aria-pressed': String\(on\), 'data-id': id, title: words\.title \}, 'pinned'\)/);
+    const sync = functionSource(app, 'function syncAiPinButtons(');
+    assert.match(sync, /document\.querySelectorAll\(`\.ai-pin-btn\[data-id="\$\{id\}"\]`\)/);
+    assert.match(sync, /b\.setAttribute\('aria-pressed', String\(on\)\);/);
+    assert.match(sync, /b\.title = words\.title;/);
+    assert.match(sync, /b\.querySelector\('\.label'\)\.textContent = words\.label;/);
+    assert.ok(STYLES.includes('.ai-pin-btn[aria-pressed="true"] { border-color: var(--fill); '
+        + 'background: var(--fill);'), 'filled while pinned');
+    const open = functionSource(app, 'async function openPrompt(');
+    assert.ok(open.includes('const aiPin = aiPinButton(entry.id, Boolean(entry.aiPinnedAt), '
+        + "'btn btn-outline btn-sm');"), 'its button');
+    const reader = functionSource(app, 'async function openReader(');
+    assert.match(reader, /aiPinButton\(id, part\.aiPinned, 'btn btn-outline btn-sm read-ai-pin'\)/, 'in the reader');
+    assert.match(functionSource(app, 'function promptCard('),
+        /\$\{p\.aiHiddenAt \? aiHiddenMark\(\) : ''\}\$\{p\.aiPinnedAt \? aiPinnedMark\(\) : ''\}/);
+    const mark = functionSource(app, 'function aiPinnedMark(');
+    assert.match(mark, /title="Pinned for AI tools">\$\{ICONS\.pinned\}/);
+    assert.match(mark, /<span class="sr-only">, pinned for AI tools<\/span>/, 'said to a screen reader too');
+    assert.match(app, /^    pinned: '<svg class="icon pinned-icon" viewBox="0 0 24 24"/m, 'its icon: a push pin');
+    assert.match(STYLES, /\.ai-pinned-mark \{ display: inline-flex; flex: none; color: var\(--teal-700\); \}/);
 });
 
 // ---------------------------------------------------------------- reminders: come back to a chat on a day
