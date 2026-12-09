@@ -6011,4 +6011,168 @@ test('Suggested marks: applying one marks its words where the chat shows them, w
     assert.match(STYLES, /\.suggest-label input:not\(:checked\) ~ \.suggest-q/);
 });
 
+test('Continue reading: where you stopped is kept in this browser, the newest 50, one place per chat or conversation', () => {
+    const { keepReading, readingKey, READING_KEY } = render;
+    assert.equal(READING_KEY, 'pb.reading');
+    const chat = { kind: 'chat', id: 7, field: 'response', block: 3 };
+    const read = { kind: 'read', id: 12, conv: 10, n: 4, total: 12, field: 'response', block: 2 };
+    assert.equal(readingKey(chat), 'chat:7');
+    assert.equal(readingKey(read), 'read:10', 'a conversation is one place, whatever question is read');
+    assert.equal(readingKey({ ...read, conv: undefined }), 'read:12');
+    let saved = keepReading(undefined, chat, 1000);
+    assert.deepEqual(saved, { places: { 'chat:7': { ...chat, t: 1000 } }, last: 'chat:7' });
+    saved = keepReading(saved, read, 2000);
+    assert.equal(saved.last, 'read:10');
+    assert.deepEqual(saved.places['read:10'], { ...read, t: 2000 });
+    const next = keepReading(saved, { ...read, id: 13, n: 5, block: 0 }, 3000);
+    assert.deepEqual(Object.keys(next.places).sort(), ['chat:7', 'read:10']);
+    assert.equal(next.places['read:10'].n, 5, 'the conversation moved on to question 5');
+    assert.equal(saved.places['read:10'].n, 4, 'the places given stay as they are');
+    // the very start (the first words of a chat, or of a conversation's first question): nothing to carry on from
+    assert.equal(keepReading(saved, { ...chat, field: 'prompt', block: 0 }, 4000), saved);
+    assert.equal(keepReading(saved, { ...read, n: 1, field: 'prompt', block: 0 }, 4000), saved);
+    assert.equal(keepReading(saved, { ...chat, field: 'prompt', block: 1 }, 4000).places['chat:7'].block, 1,
+        "a long question's second paragraph is a place to come back to");
+    const atFour = keepReading(saved, { ...read, field: 'prompt', block: 0 }, 4000);
+    assert.equal(atFour.places['read:10'].block, 0, 'the start of question 4 is a place to come back to');
+    // read to the end: nothing left to carry on from, and nothing offered
+    const done = keepReading(saved, { ...read, done: true }, 5000);
+    assert.deepEqual(Object.keys(done.places), ['chat:7']);
+    assert.equal(done.last, null);
+    assert.equal(keepReading(saved, { ...chat, done: true }, 5000).last, 'read:10', 'another one finished: no change');
+    assert.ok(!('done' in keepReading(undefined, { ...chat, done: false }, 1).places['chat:7']), 'only what is needed');
+    assert.deepEqual(keepReading(undefined, { ...read, conv: undefined }, 1).places['read:12'].conv, 12);
+    let many;
+    for (let i = 1; i <= 52; i++) many = keepReading(many, { kind: 'chat', id: i, field: 'response', block: 1 }, i);
+    assert.equal(Object.keys(many.places).length, 50);
+    assert.ok(!many.places['chat:1'] && !many.places['chat:2'] && many.places['chat:52'], 'the oldest go');
+    assert.deepEqual(Object.keys(keepReading(many, chat, 99, 3).places).sort(), ['chat:51', 'chat:52', 'chat:7']);
+});
+
+test('Continue reading: odd storage reads as nothing kept, and each odd place is left out', () => {
+    const { storedReading, storeReading, lastReading, dismissReading, forgetReading, placeToResume } = render;
+    const store = text => ({ getItem: () => text });
+    const empty = { places: {}, last: null };
+    assert.deepEqual(storedReading(store(null)), empty);
+    assert.deepEqual(storedReading(store('not json')), empty);
+    assert.deepEqual(storedReading(store('[1,2]')), empty);
+    assert.deepEqual(storedReading(store('{"places":[1],"last":"chat:1"}')), empty);
+    assert.deepEqual(storedReading({ getItem: () => { throw new Error('off'); } }), empty);
+    assert.deepEqual(storedReading(null), empty);
+    const good = { kind: 'chat', id: 7, field: 'response', block: 3, t: 1000 };
+    const read = { kind: 'read', id: 12, conv: 10, n: 4, total: 12, field: 'prompt', block: 0, t: 2000 };
+    // each under its own key, so that only what is odd about it leaves it out
+    const oddPlaces = [{ ...good, id: -1 }, { ...good, id: 2, field: 'other' }, { ...good, id: 3, block: 1.5 },
+        { ...good, id: 4, kind: 'note' }, { ...good, id: 5, t: 'yesterday' }, { ...read, conv: 6, n: 0 },
+        { ...read, conv: 11, total: 3 }, { ...read, conv: 13, total: 0 }, { ...read, conv: undefined, id: 14 }];
+    const odd = Object.fromEntries(oddPlaces.map(place => [render.readingKey(place), place]));
+    assert.equal(Object.keys(odd).length, oddPlaces.length);
+    odd['chat:9'] = { ...good, id: 8 }; // under another key
+    const saved = storedReading(store(JSON.stringify({ places: { 'chat:7': good, 'read:10': read, ...odd },
+        last: 'chat:7' })));
+    assert.deepEqual(Object.keys(saved.places).sort(), ['chat:7', 'read:10'], 'under another key, or past the end');
+    assert.deepEqual(lastReading(saved), good);
+    assert.equal(lastReading({ places: {}, last: 'chat:7' }), null);
+    assert.equal(storedReading(store(JSON.stringify({ places: { 'chat:7': good }, last: 'chat:3' }))).last, null);
+    const writes = [];
+    storeReading(saved, { setItem: (key, value) => writes.push([key, JSON.parse(value)]) });
+    assert.deepEqual(writes, [['pb.reading', saved]]);
+    storeReading(saved, { setItem: () => { throw new Error('full'); } }); // storage switched off: nothing breaks
+    assert.equal(dismissReading(saved).last, null);
+    assert.deepEqual(dismissReading(saved).places, saved.places, 'dismissed, each place is still kept');
+    assert.equal(saved.last, 'chat:7');
+    const forgot = forgetReading(saved, 'chat:7');
+    assert.deepEqual(Object.keys(forgot.places), ['read:10']);
+    assert.equal(forgot.last, null);
+    assert.equal(forgetReading(saved, 'read:10').last, 'chat:7');
+    // a reload (or Back) to a chat or a conversation read before: the paragraph it was at
+    assert.deepEqual(placeToResume(saved, { kind: 'chat', id: 7 }), good);
+    assert.deepEqual(placeToResume(saved, { kind: 'read', id: 12 }), read);
+    assert.equal(placeToResume(saved, { kind: 'read', id: 10 }), null, 'the question being read is in the address');
+    assert.equal(placeToResume(saved, { kind: 'chat', id: 12 }), null);
+    assert.equal(placeToResume(saved, { kind: 'note', id: 7 }), null);
+    assert.equal(placeToResume(saved, null), null);
+});
+
+test('Continue reading: the offer names the chat, the question and when, its words as text', () => {
+    const { continueBarHtml } = render;
+    const now = Date.parse('2026-12-09T12:00:00Z');
+    const read = { kind: 'read', id: 12, conv: 10, n: 4, total: 12, field: 'response', block: 2,
+        t: now - 2 * 3600_000 };
+    const entry = { id: 12, prompt: 'How do I add <jitter> to the retries?', conversationTitle: 'Payment retries',
+        workspace: 'shop-api' };
+    const html = continueBarHtml(read, entry, now);
+    assert.ok(html.includes('Pick up where you left off'), html);
+    assert.ok(html.includes('“Payment retries”</b> <span'), 'the conversation by its name, a space before the rest');
+    assert.ok(html.includes('Question 4 of 12 · shop-api · stopped 2 hours ago'), html);
+    assert.match(html,
+        /<button type="button" class="btn btn-primary btn-sm" data-act="continue-reading">Continue reading<\/button>/);
+    assert.match(html, /<button type="button" class="text-btn" data-act="continue-dismiss"[^>]*>Dismiss<\/button>/);
+    const chat = { kind: 'chat', id: 12, field: 'response', block: 5, t: now - 60_000 };
+    const plain = continueBarHtml(chat, { ...entry, conversationTitle: null }, now);
+    assert.ok(plain.includes('“How do I add &lt;jitter&gt; to the retries?”'), 'no name: the question, as text');
+    assert.ok(plain.includes('In the answer · shop-api · stopped 1 minute ago'), plain);
+    assert.ok(continueBarHtml({ ...chat, field: 'prompt' }, entry, now).includes('In the question · '));
+    const long = continueBarHtml(chat, { ...entry, conversationTitle: ' ', prompt: `${'word '.repeat(40)}\nend` }, now);
+    assert.ok(long.includes('word…”'), long);
+    assert.ok(continueBarHtml({ ...read, total: 1200, n: 1100 }, entry, now).includes('Question 1,100 of 1,200'));
+});
+
+test('Continue reading: the app keeps the paragraph as you read, offers it at the start and goes back to it', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const html = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    assert.match(html, /<section class="continue-bar" id="continue-bar" aria-label="Continue reading" hidden><\/section>/);
+    // the paragraph at the reading line, as the page shows it: one that holds no other, and shows (not folded away)
+    assert.match(app, /const READ_SPOTS = `\$\{READ_BLOCKS\}, pre`;/, 'paragraphs, list items, headings, rows, code');
+    const spots = functionSource(app, 'function readingSpots(');
+    assert.match(spots, /querySelectorAll\(READ_SPOTS\)/);
+    assert.match(spots, /!node\.querySelector\(READ_SPOTS\)/);
+    assert.match(spots, /getClientRects\(\)\.length/);
+    // the paragraph being read: the first whose end is under the top of what shows; going back puts its top just there
+    assert.match(functionSource(app, 'function spotAtLine('), /spots\.find\(spot => spot\.bottom > edge\) \?\? spots\.at\(-1\)/);
+    assert.match(app, /const SPOT_LINE = 16;/);
+    const land = functionSource(app, 'function landOnSpot(');
+    assert.match(land, /scroller\.scrollTop \+= top\(node\) - top\(scroller\) - 12;/);
+    assert.match(land, /if \(scrollsAlone\(box\)\)/);
+    assert.match(land, /if \(!seen\(box\)\) scroller\.scrollTop \+= top\(box\) - top\(scroller\) - 12;/,
+        'the popup moves only when the box is out of sight');
+    assert.match(STYLES, /@keyframes spot-here\s*\{[^}]*outline: 2px solid var\(--teal-500\)/);
+    assert.match(STYLES, /\.md \[tabindex="-1"\]:focus:not\(\.spot-here\) \{ outline: none; \}/);
+    // a chat's answer (or question) scrolls in a box of its own, unless full screen: kept from where it was scrolled
+    assert.match(functionSource(app, 'function scrollsAlone('), /box\.scrollHeight > box\.clientHeight \+ 1/);
+    assert.match(functionSource(app, 'function chatSpot('), /scrollsAlone\(box\) && box\.scrollTop >= 2/);
+    assert.match(functionSource(app, 'function keepChatSpot('), /chatSpot\(el\.modalBody, chat\.boxes\)/);
+    assert.match(app, /el\.modalBody\.addEventListener\('scroll', keepChatSpot, true\);/);
+    // the chat in the popup: kept as it scrolls; a reload or Continue reading goes back to the paragraph
+    const open = functionSource(app, 'async function openPrompt(');
+    assert.match(open, /resume = null/);
+    assert.match(open, /if \(resume\) above\.then\(\(\) => landOnSpot\(el\.modalBody, chat\.boxes, resume\)\);/);
+    assert.match(open, /reading\.chat = chat;/);
+    const reader = functionSource(app, 'async function openReader(');
+    assert.match(reader, /resume = null/);
+    assert.match(reader, /keepReaderSpot/);
+    assert.match(reader, /conv: Number\(outline\.items\[0\]\?\.id\) \|\| id/);
+    assert.match(reader, /if \(resume\) resumeAt\(resume\);/);
+    assert.match(reader, /querySelectorAll\(place\.field === 'response' \? 'details' : 'details\.read-aside-fold'\)/,
+        'a folded answer (or a question set aside) opens to show the paragraph');
+    assert.match(reader, /reader\.next == null && reader\.current === reader\.total/, 'read to the end: forgotten');
+    // the offer goes once something else opens; taken, the keys come back to the search box when the chat closes
+    assert.match(functionSource(app, 'function openModal('), /hideContinue\(\);/);
+    assert.match(functionSource(app, 'function trailPush('), /hideContinue\(\);/);
+    assert.match(functionSource(app, 'async function reopenPlace('), /placeToResume\(storedReading\(\), place\)/);
+    // offered at the start only: an address that names a place opens it instead
+    assert.match(app, /if \(linked\) reopenPlace\(linked\);\s*else offerContinue\(\);/);
+    const offer = functionSource(app, 'async function offerContinue(');
+    assert.match(offer, /api\.getPrompt\(place\.id\)/);
+    assert.match(offer, /if \(e\.status === 404\) storeReading\(forgetReading\(storedReading\(\), readingKey\(place\)\)\);/);
+    assert.match(offer, /if \(el\.modal\.open \|\| trail\.n !== at\) return;/);
+    assert.match(offer, /el\.q\.focus\(\);/);
+    assert.match(offer, /if \(act === 'continue-dismiss'\) storeReading\(dismissReading\(storedReading\(\)\)\);/);
+    assert.match(offer, /else if \(place\.kind === 'read'\) openReader\(place\.id, \{ resume: place \}\);/);
+    assert.match(offer, /else openPrompt\(place\.id, \{ resume: place, focusTitle: true \}\);/);
+    assert.match(STYLES, /\.continue-bar\s*\{/);
+    assert.match(STYLES, /\.spot-here\s*\{/);
+    assert.match(STYLES, /@media \(prefers-reduced-motion: reduce\)\s*\{[^}]*\.spot-here/);
+});
+
 console.log(`\n${passed} passed`);

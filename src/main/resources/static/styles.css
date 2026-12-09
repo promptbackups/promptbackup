@@ -322,6 +322,37 @@ select {
 .archived-note[hidden] { display: none; }
 .archived-note > span { flex: 1 1 320px; }
 .archived-note .icon { width: 15px; height: 15px; margin-right: 6px; vertical-align: -3px; color: var(--teal-700); }
+/* when PromptBackup opens: back to the paragraph read last (Continue reading), or Dismiss */
+.continue-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin: 0 0 10px;
+    padding: 8px 12px;
+    border: 1px solid var(--teal-200);
+    border-left: 4px solid var(--teal-500);
+    border-radius: 8px;
+    background: var(--teal-50);
+    font-size: 13px;
+}
+.continue-bar[hidden] { display: none; }
+.continue-text { flex: 1 1 320px; margin: 0; }
+.continue-text .icon { width: 15px; height: 15px; margin-right: 6px; vertical-align: -3px; color: var(--teal-700); }
+.continue-title { font-weight: 600; overflow-wrap: anywhere; }
+.continue-text .card-meta { display: block; margin: 2px 0 0 21px; }
+.continue-actions { display: flex; flex: none; align-items: center; gap: 12px; } /* they wrap together */
+/* the paragraph Continue reading went back to: ringed in teal and tinted for a moment */
+.spot-here { border-radius: 4px; animation: spot-here 2.4s ease-out; }
+@keyframes spot-here {
+    0%, 45% { background: var(--teal-50); outline: 2px solid var(--teal-500); outline-offset: 4px; }
+    100% { background: transparent; outline: 2px solid transparent; outline-offset: 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .spot-here { animation: none; background: var(--teal-50); outline: 2px solid var(--teal-500); outline-offset: 4px; }
+}
+/* a paragraph given the keys to read on from: no ring of its own once the mark has gone */
+.md [tabindex="-1"]:focus:not(.spot-here) { outline: none; }
 .side-item.active .side-actions .icon-btn:hover { background: rgba(255, 255, 255, .2); }
 /* a workspace hidden from AI tools: an eye struck through after its name (said to screen readers too) */
 .ai-hidden-mark { display: inline-flex; flex: none; margin-right: auto; color: var(--teal-700); }

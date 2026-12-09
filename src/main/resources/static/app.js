@@ -307,6 +307,10 @@ const ICONS = {
     bell: '<svg class="icon bell-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
         + '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 21.5h4" fill="none" stroke="currentColor" '
         + 'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    // Continue reading: a bookmark where you stopped
+    bookmark: '<svg class="icon bookmark-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<path d="M6.5 3.5h11v17L12 16.5l-5.5 4z" fill="none" stroke="currentColor" stroke-width="2.2" '
+        + 'stroke-linejoin="round"/></svg>',
     // a suggestion from an AI tool: a light bulb
     idea: '<svg class="icon idea-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
         + '<path d="M9.5 18h5M10.5 21.5h3M12 2.5a6.5 6.5 0 0 0-3.8 11.8c.5.4.8 1 .8 1.6v.6h6v-.6c0-.6.3-1.2.8-1.6A6.5 '
@@ -1240,6 +1244,7 @@ const el = typeof document === 'undefined' ? {} : {
     modalFoot: $('#modal-foot'), modalClose: $('#modal-close'), modalBack: $('#modal-back'),
     modalFull: $('#modal-full'), toasts: $('#toasts'), listenBar: $('#listen-bar'), archivedNote: $('#archived-note'),
     aiHiddenNote: $('#ai-hidden-note'),
+    continueBar: $('#continue-bar'),
     datalist: $('#workspace-names'),
     banner: $('#db-banner'),
     sideFooter: $('#side-footer'),
@@ -1507,6 +1512,7 @@ function trailReplace() {
 
 /** A new entry for a place of the list (a view, a workspace, a saved search): Back comes back to the one before. */
 function trailPush() {
+    hideContinue(); // gone somewhere else: the offer to go back to where you stopped is not needed
     trailLater(() => {
         trail.place = null;
         trail.n += 1;
@@ -1643,13 +1649,18 @@ function topLayer() {
     return null;
 }
 
-/** A place shown again (Back, Forward, a reload, a link): its entry is there already. Gone meanwhile: the list. */
+/**
+ * A place shown again (Back, Forward, a reload, a link): its entry is there already, and a chat or a conversation read
+ * before goes back to the paragraph it was at (a link to a highlight shows the highlight). Gone meanwhile: the list.
+ */
 async function reopenPlace(place) {
     let shown;
+    const resume = placeToResume(storedReading(), place);
     if (place.kind === 'chat') {
-        shown = await openPrompt(place.id, { highlightId: place.hl, focusTitle: true, travel: true });
+        shown = await openPrompt(place.id, { highlightId: place.hl, focusTitle: true, travel: true,
+            resume: place.hl ? null : resume });
     } else if (place.kind === 'read') {
-        shown = await openReader(place.id, { travel: true });
+        shown = await openReader(place.id, { travel: true, resume });
     } else {
         shown = await openNote(place.id, { travel: true });
     }
@@ -7011,6 +7022,255 @@ function onConversationCardClick(event, card) {
     else openPrompt(id);
 }
 
+// ---------------------------------------------------------------- continue reading
+
+/**
+ * Where each chat and each conversation read on one page was being read, kept in this browser (on this PC, like the
+ * places Listen keeps): {places: {key: place}, last: the key of the one read last}. A place is {kind: chat, id, field,
+ * block, t} or {kind: read, id (the question's chat), conv (the conversation's first chat), n, total, field, block, t}:
+ * the paragraph (block) of the question or the answer (field) at the top of the page.
+ */
+const READING_KEY = 'pb.reading';
+/** The most places kept: the newest. */
+const READING_KEEP = 50;
+/** The parts of a question or an answer a place can be at: one that holds none of the others is a paragraph. */
+const READ_SPOTS = `${READ_BLOCKS}, pre`;
+
+/** A place's key: a chat by its id, a conversation read on one page by its first chat (whatever question is read). */
+function readingKey(place) {
+    return place.kind === 'read' ? `read:${place.conv ?? place.id}` : `chat:${place.id}`;
+}
+
+/** The very start (the first words of a chat, or of a conversation's first question): nothing to carry on from. */
+function readingStart(place) {
+    return place.field === 'prompt' && place.block === 0 && (place.kind !== 'read' || place.n <= 1);
+}
+
+/**
+ * The places kept with this one now read last: one per chat or conversation, the newest {@code cap}. The very start
+ * leaves them as they are; read to the end ({@code done}), its place goes. The places given stay as they are.
+ */
+function keepReading(saved, place, now = Date.now(), cap = READING_KEEP) {
+    const was = saved ?? { places: {}, last: null };
+    if (readingStart(place)) return was;
+    const key = readingKey(place);
+    const places = { ...was.places };
+    delete places[key];
+    if (place.done) return { places, last: was.last === key ? null : was.last };
+    const { kind, id, field, block } = place;
+    places[key] = kind === 'read'
+        ? { kind, id, conv: place.conv ?? id, n: place.n, total: place.total, field, block, t: now }
+        : { kind, id, field, block, t: now };
+    Object.keys(places).sort((a, b) => places[b].t - places[a].t).slice(cap).forEach(k => delete places[k]);
+    return { places, last: key };
+}
+
+/** A place as kept under {@code key}, with nothing else; null when anything about it is odd. */
+function readingPlace(key, place) {
+    const count = (value, least) => Number.isSafeInteger(value) && value >= least;
+    if (!place || typeof place !== 'object' || !['chat', 'read'].includes(place.kind) || !count(place.id, 1)
+        || !['prompt', 'response'].includes(place.field) || !count(place.block, 0) || !Number.isFinite(place.t)) {
+        return null;
+    }
+    const { kind, id, field, block, t } = place;
+    if (kind === 'chat') return readingKey(place) === key ? { kind, id, field, block, t } : null;
+    const { conv, n, total } = place;
+    const fits = count(conv, 1) && count(n, 1) && count(total, 1) && n <= total && readingKey(place) === key;
+    return fits ? { kind, id, conv, n, total, field, block, t } : null;
+}
+
+/** The places kept in this browser; anything odd there reads as not kept. */
+function storedReading(storage = globalThis.localStorage) {
+    const plain = { places: {}, last: null };
+    try {
+        const saved = JSON.parse(storage?.getItem(READING_KEY) ?? 'null');
+        const places = {};
+        if (!saved || typeof saved !== 'object' || !saved.places || typeof saved.places !== 'object'
+            || Array.isArray(saved.places)) {
+            return plain;
+        }
+        for (const [key, place] of Object.entries(saved.places)) {
+            const kept = readingPlace(key, place);
+            if (kept) places[key] = kept;
+        }
+        const last = typeof saved.last === 'string' && Object.hasOwn(places, saved.last) ? saved.last : null;
+        return { places, last };
+    } catch {
+        return plain; // storage switched off, or not JSON
+    }
+}
+
+function storeReading(saved, storage = globalThis.localStorage) {
+    try {
+        storage?.setItem(READING_KEY, JSON.stringify(saved));
+    } catch {
+        // storage switched off: where you are holds for this visit only
+    }
+}
+
+/** The place read last, to offer at the start; null when there is none, or it was dismissed. */
+function lastReading(saved) {
+    return saved?.last && saved.places?.[saved.last] ? saved.places[saved.last] : null;
+}
+
+/** Not offered at the start again: every place is still kept, for a reload or Back to come back to. */
+function dismissReading(saved) {
+    return { places: saved.places, last: null };
+}
+
+/** A place forgotten: its chat was deleted. */
+function forgetReading(saved, key) {
+    const places = { ...saved.places };
+    delete places[key];
+    return { places, last: saved.last === key ? null : saved.last };
+}
+
+/** The paragraph a place in the address goes back to (a chat, or the question read on one page); null: none kept. */
+function placeToResume(saved, place) {
+    if (place?.kind === 'chat') return saved.places[`chat:${place.id}`] ?? null;
+    if (place?.kind !== 'read') return null;
+    return Object.values(saved.places).find(kept => kept.kind === 'read' && kept.id === place.id) ?? null;
+}
+
+/** The offer at the start: the chat or conversation by its name, where in it, its workspace, when; Continue reading. */
+function continueBarHtml(place, entry, now = Date.now()) {
+    const name = String(entry.conversationTitle ?? '').trim();
+    const title = name || cutAtWord(oneLine(entry.prompt), 90) || `Prompt #${entry.id}`;
+    const number = value => Number(value).toLocaleString('en-US');
+    const where = place.kind === 'read' ? `Question ${number(place.n)} of ${number(place.total)}`
+        : place.field === 'prompt' ? 'In the question' : 'In the answer';
+    return `<p class="continue-text">${ICONS.bookmark}Pick up where you left off: <b class="continue-title">“${
+        escapeHtml(title)}”</b> <span class="card-meta">${meta(where, entry.workspace,
+        `stopped ${agoText(Math.max(0, now - place.t))}`)}</span></p>
+        <span class="continue-actions">
+            <button type="button" class="btn btn-primary btn-sm" data-act="continue-reading">Continue reading</button>
+            <button type="button" class="text-btn" data-act="continue-dismiss"
+                title="Don't offer to go back there when PromptBackup opens">Dismiss</button>
+        </span>`;
+}
+
+/** The paragraphs of a question or an answer as the page shows them: each that holds none of the others, and shows. */
+function readingSpots(box) {
+    if (!box) return [];
+    return [...box.querySelectorAll(READ_SPOTS)]
+        .filter(node => !node.querySelector(READ_SPOTS) && node.getClientRects().length);
+}
+
+/** How far under the top of what shows a paragraph must still reach to be the one being read (px). */
+const SPOT_LINE = 16;
+
+/**
+ * The paragraph being read in a question and its answer ({@code boxes}: {prompt, response}) shown in {@code scroller}:
+ * the first that still reaches under the top of what shows, as {field, block} (past them all: the last). Going back
+ * puts a paragraph's top just under the top, so it is the one found again: a return never drifts on.
+ */
+function spotAtLine(scroller, boxes, line = SPOT_LINE) {
+    const edge = scroller.getBoundingClientRect().top + line;
+    const spots = ['prompt', 'response'].flatMap(field => readingSpots(boxes[field])
+        .map((node, block) => ({ field, block, bottom: node.getBoundingClientRect().bottom })));
+    const spot = spots.find(spot => spot.bottom > edge) ?? spots.at(-1);
+    return spot ? { field: spot.field, block: spot.block } : { field: 'prompt', block: 0 };
+}
+
+/** Whether a box scrolls by itself (a chat's answer or question in the popup, unless full screen). */
+function scrollsAlone(box) {
+    return Boolean(box) && box.scrollHeight > box.clientHeight + 1;
+}
+
+/**
+ * Where a chat in the popup is being read: its answer (else its question) scrolled in a box of its own, at the top of
+ * that box; else (full screen: the popup scrolls as one) at the top of the popup. {@code done}: read to the end.
+ */
+function chatSpot(body, boxes) {
+    const atEnd = box => box.scrollTop + box.clientHeight >= box.scrollHeight - 4;
+    for (const field of ['response', 'prompt']) {
+        const box = boxes[field];
+        if (scrollsAlone(box) && box.scrollTop >= 2) {
+            return { ...spotAtLine(box, { [field]: box }), done: field === 'response' && atEnd(box) };
+        }
+    }
+    return { ...spotAtLine(body, boxes), done: !scrollsAlone(boxes.response) && atEnd(body) };
+}
+
+/**
+ * Back to a kept paragraph (the nearest one the chat has now, else its question): at the top of {@code scroller} (in
+ * a box that scrolls by itself, at the top of the box, and the box at the top), marked a moment, with the keys there,
+ * so a screen reader reads on from it.
+ */
+function landOnSpot(scroller, boxes, place) {
+    const spots = readingSpots(boxes[place.field]);
+    const node = spots[Math.min(place.block, spots.length - 1)] ?? readingSpots(boxes.prompt)[0];
+    if (!node || !scroller.isConnected) return false;
+    const top = element => element.getBoundingClientRect().top;
+    const box = Object.values(boxes).find(holder => holder?.contains(node));
+    // the top of the box in sight, with room under it to read
+    const seen = holder => top(holder) >= top(scroller) && top(holder) + 80 <= scroller.getBoundingClientRect().bottom;
+    if (scrollsAlone(box)) {
+        box.scrollTop += top(node) - top(box) - 12;
+        if (!seen(box)) scroller.scrollTop += top(box) - top(scroller) - 12;
+    } else {
+        scroller.scrollTop += top(node) - top(scroller) - 12;
+    }
+    node.classList.remove('spot-here');
+    void node.offsetWidth; // marked again when it was a moment ago
+    node.classList.add('spot-here');
+    setTimeout(() => node.classList.remove('spot-here'), 2600);
+    if (!node.hasAttribute('tabindex')) node.tabIndex = -1;
+    node.focus({ preventScroll: true });
+    return true;
+}
+
+/** The chat open in the popup, kept as it is read (see keepChatSpot), and the wait before it is. */
+const reading = { chat: null, timer: null };
+
+/** The popup scrolled over a chat: the paragraph being read is kept a moment after it stops; read to the end, gone. */
+function keepChatSpot() {
+    clearTimeout(reading.timer);
+    reading.timer = setTimeout(() => {
+        const chat = reading.chat;
+        if (!chat || chat.raw || !chat.boxes.prompt.isConnected || modal.place?.kind !== 'chat') return;
+        storeReading(keepReading(storedReading(), { kind: 'chat', id: chat.entry.id,
+            ...chatSpot(el.modalBody, chat.boxes) }));
+    }, 600);
+}
+
+/**
+ * At the start (the address names no place): the place read last, offered over the list. A chat deleted since is
+ * forgotten; PromptBackup not answering: nothing is offered.
+ */
+async function offerContinue() {
+    const saved = storedReading();
+    const place = lastReading(saved);
+    if (!place || !el.continueBar) return;
+    const at = trail.n;
+    let entry;
+    try {
+        entry = await api.getPrompt(place.id);
+    } catch (e) {
+        if (e.status === 404) storeReading(forgetReading(storedReading(), readingKey(place)));
+        return;
+    }
+    if (el.modal.open || trail.n !== at) return; // already reading, or gone on elsewhere meanwhile
+    el.continueBar.innerHTML = continueBarHtml(place, entry);
+    el.continueBar.hidden = false;
+    el.continueBar.onclick = e => {
+        const act = e.target.closest('[data-act]')?.dataset.act;
+        if (!act) return;
+        el.q.focus(); // where the keys come back to once the bar is gone (and the chat closes)
+        hideContinue();
+        if (act === 'continue-dismiss') storeReading(dismissReading(storedReading()));
+        else if (place.kind === 'read') openReader(place.id, { resume: place });
+        else openPrompt(place.id, { resume: place, focusTitle: true });
+    };
+}
+
+/** The offer goes: taken, dismissed, or something else opened. */
+function hideContinue() {
+    if (!el.continueBar || el.continueBar.hidden) return;
+    el.continueBar.hidden = true;
+    el.continueBar.replaceChildren();
+}
+
 // ---------------------------------------------------------------- reading a conversation on one page
 
 /** Characters a part of a conversation holds while it is read on one page (the most the server gives at once). */
@@ -7438,9 +7698,10 @@ function readerShellHtml(part, { questionsOnly = false } = {}) {
  * scrolls. Parts of about {@link READ_PART} characters load as they are needed: the next when the end comes near,
  * earlier ones on request, any other from the outline. Questions only (Q) folds every answer away, remembered for the
  * next time; an answer opened or folded by hand stays so while parts come and go. {@code id}: any chat of it, read from
- * where it sits; {@code last}: read from the end instead.
+ * where it sits; {@code last}: read from the end instead; {@code resume}: a place kept in this browser, gone back to
+ * (Continue reading, a reload, Back). The paragraph being read is kept as the page scrolls.
  */
-async function openReader(id, { last = false, travel = false } = {}) {
+async function openReader(id, { last = false, travel = false, resume = null } = {}) {
     let outline;
     let part;
     try {
@@ -7461,6 +7722,8 @@ async function openReader(id, { last = false, travel = false } = {}) {
         '.read-main', '.read-turns', '.read-toc-list', '.read-filter', '.read-toc-note', '.read-earlier', '.read-later',
         '.read-end', '.read-status', '.read-toc-toggle', '.read-fold-all', '.read-chapters-only'].map(find);
     const turnAt = pos => turnsBox.querySelector(`.read-turn[data-pos="${Number(pos)}"]`);
+    const turnBoxes = turn => ({ prompt: turn.querySelector('.read-prompt'),
+        response: turn.querySelector('.read-answer.md') });
     // the question being read goes into the address: Back from a chat opened here, or a reload, comes back to it
     let rememberTimer = null;
     const rememberNow = () => {
@@ -7622,6 +7885,29 @@ async function openReader(id, { last = false, travel = false } = {}) {
         });
     };
     main.addEventListener('scroll', trackSoon);
+    // the paragraph being read, kept in this browser a moment after the page stops: Continue reading goes back to it
+    let keepTimer = null;
+    const keepReaderSpot = () => {
+        clearTimeout(keepTimer);
+        keepTimer = setTimeout(() => {
+            const turn = turnAt(reader.current);
+            if (!turn || !root.isConnected) return;
+            const done = reader.next == null && reader.current === reader.total
+                && main.scrollTop + main.clientHeight >= main.scrollHeight - 4;
+            storeReading(keepReading(storedReading(), { kind: 'read', id: Number(turn.dataset.id),
+                conv: Number(outline.items[0]?.id) || id, n: reader.current, total: reader.total,
+                ...spotAtLine(main, turnBoxes(turn)), done }));
+        }, 600);
+    };
+    main.addEventListener('scroll', keepReaderSpot);
+    /** Back to a kept paragraph, its question (set aside: opened) and answer unfolded; gone since: its question. */
+    const resumeAt = place => {
+        const turn = turnsBox.querySelector(`.read-turn[data-id="${Number(place.id)}"]`);
+        if (!turn) return;
+        turn.querySelectorAll(place.field === 'response' ? 'details' : 'details.read-aside-fold')
+            .forEach(fold => { fold.open = true; });
+        landOnSpot(main, turnBoxes(turn), place);
+    };
     earlier.addEventListener('click', async () => {
         const first = reader.from;
         if (await loadEarlier()) show(first - 1); // the question just before where the page began
@@ -7955,6 +8241,7 @@ async function openReader(id, { last = false, travel = false } = {}) {
             button('Close', 'btn btn-primary', closeModal)] });
     hlUi.chat = null; // the keys of an open chat (K, H, A) have no chat here
     show(last ? part.to : part.from);
+    if (resume) resumeAt(resume);
     requestAnimationFrame(track);
     return true;
 }
@@ -8017,6 +8304,7 @@ function cardButtonSelector(cardData, act) {
 function openModal({ title, body, foot = [], narrow = false, form = false, reader = false, place = null, step = false,
     travel = false }) {
     stopListening();
+    hideContinue(); // reading something now: the offer to go back to where you stopped is not needed
     el.modalTitle.textContent = title;
     el.modalBody.replaceChildren(...(Array.isArray(body) ? body : [body]));
     el.modalFoot.replaceChildren(...foot);
@@ -8136,7 +8424,7 @@ function errorSpan() {
  * this conversation" looked for, carried to this question of the same conversation, with where the focus goes.
  */
 async function openPrompt(id, { focusTitle = false, code = null, highlightId = null, find = null, step = false,
-    travel = false, passage = null } = {}) {
+    travel = false, passage = null, resume = null } = {}) {
     let entry;
     let highlights;
     try {
@@ -8209,6 +8497,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
     chat.repaint = field => show(field, false);
     render(false);
     hlUi.chat = chat;
+    reading.chat = chat;
     // highlights: select text to get "Highlight" over it; a click or Enter on a highlight opens its note
     body.addEventListener('mouseup', () => setTimeout(() => offerHighlight(chat), 0));
     body.addEventListener('keyup', e => {
@@ -8280,6 +8569,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
         showAsked(entry, body.querySelector('.asked'))]);
     showRelated(entry.id, body.querySelector('.related'));
     if (passage) above.then(() => revealPassage(chat, passage)); // once what shows above it is in place
+    if (resume) above.then(() => landOnSpot(el.modalBody, chat.boxes, resume));
     return true;
 }
 
@@ -11452,6 +11742,7 @@ function bind() {
         const marks = hlUi.pop ? marksOf(hlUi.pop.id) : [];
         if (marks.length) placeNear(hlUi.pop.node, unionRect(marks));
     }, true);
+    el.modalBody.addEventListener('scroll', keepChatSpot, true); // a chat read (its answer scrolls in its own box)
     // a click elsewhere closes the note, unless it holds unsaved words
     el.modalBody.addEventListener('mousedown', e => {
         const pop = hlUi.pop;
@@ -13202,6 +13493,7 @@ if (typeof document !== 'undefined') {
     refreshAll();
     loadTemplates();
     if (linked) reopenPlace(linked);
+    else offerContinue(); // the place read last, offered over the list
     // back from the AI tool (a terminal, an editor): the suggestions it made meanwhile show at once, and what it read
     window.addEventListener('focus', () => {
         if (state.suggestions) refreshSuggestions();
@@ -13262,4 +13554,6 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     handoffCopiedText, marksChoiceText, marksKind,
     codeCue, keepSpot, listenBarHtml, listenLeft, listenView, LISTEN_RATES, localVoices, noVoiceText, pickVoice,
     rangeElement, READ_BOXES, READ_CUES, readerListenParts, runSentences, sentenceSpans, spokenTex, spotAt, storedListen,
-    storeListen, voiceLabel };
+    storeListen, voiceLabel,
+    continueBarHtml, dismissReading, forgetReading, keepReading, lastReading, placeToResume, READING_KEY, readingKey,
+    storedReading, storeReading };

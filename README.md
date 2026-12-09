@@ -173,6 +173,12 @@ privately ([SECURITY.md](SECURITY.md)).
   a conversation is not one more step back; Back first closes a form or a box over the page, asking before unsaved
   words go; the address names the open chat, so a reload or a bookmark opens it again, and a link to a chat in a note
   opens it in place),
+  **Continue reading** (where you stopped is kept on this PC as you read: the paragraph at the top of the page in each
+  chat and each conversation read on one page, the newest 50; when PromptBackup opens, **Pick up where you left off**
+  over the list names the one read last, the question it was at, its workspace and when, and **Continue reading** goes
+  back to that paragraph, in the chat or on one page, its answer unfolded, marked a moment and with the keys there so a
+  screen reader reads on from it; a reload or Back goes back to it too; **Dismiss** stops offering it, and a chat read
+  to the end or deleted since is not offered),
   **Starred in your own order** (the Starred list keeps the order you give it: a new star goes on top, and each chat's
   Move up and Move down, or Alt+↑ and Alt+↓, move it, with Shift to the top or the bottom, in the Starred list of a
   workspace or of every workspace; a star taken off by mistake and given back returns to its place; the order stays
