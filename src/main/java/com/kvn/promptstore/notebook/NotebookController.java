@@ -51,6 +51,15 @@ class NotebookController {
         service.delete(id);
     }
 
+    /** How it lists its notes: {"order": "edited" | "newest" | "oldest" | "title"}. */
+    @PutMapping("/{id}/note-order")
+    Notebook noteOrder(@PathVariable long id, @RequestBody NoteOrderRequest request) {
+        return service.noteOrder(id, request.order());
+    }
+
     record NotebookRequest(Long workspaceId, String workspace, String name) {
+    }
+
+    record NoteOrderRequest(String order) {
     }
 }

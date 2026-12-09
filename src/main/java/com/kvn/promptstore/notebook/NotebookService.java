@@ -86,6 +86,15 @@ public class NotebookService {
         return get(id);
     }
 
+    /** How the notebook lists its notes; the usual order (the last edited first) is kept as none. */
+    @Transactional
+    public Notebook noteOrder(long id, String order) {
+        get(id); // a notebook that isn't there is a 404, whatever the order
+        NoteOrder chosen = NoteOrder.fromChoice(order);
+        repository.noteOrder(id, chosen == NoteOrder.EDITED ? null : chosen.value());
+        return get(id);
+    }
+
     /** Cascades to the notebook's notes. */
     @Transactional
     public void delete(long id) {

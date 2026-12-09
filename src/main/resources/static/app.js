@@ -747,6 +747,7 @@ const api = {
     notebooks: workspaceId => request('GET', `/api/notebooks?${query({ workspaceId })}`),
     createNotebook: body => request('POST', '/api/notebooks', body),
     renameNotebook: (id, name) => request('PUT', `/api/notebooks/${id}`, { name }),
+    setNoteOrder: (id, order) => request('PUT', `/api/notebooks/${id}/note-order`, { order }),
     deleteNotebook: id => request('DELETE', `/api/notebooks/${id}`),
 
     searchNotes: params => request('GET', `/api/notes/search?${query(params)}`),
@@ -1191,6 +1192,7 @@ const state = {
                             // come back to) | 'suggestions' (changes AI tools suggested, to apply or dismiss)
                             // | 'ai-reads' (what the AI tools connected to PromptBackup searched and read)
     order: 'recent',        // conversations view: one of CONVERSATION_ORDERS
+    noteOrder: '',          // notes view: the order of a list of several notebooks (a notebook keeps its own)
     language: '',           // code view: one language, '' for any
     kind: '',               // highlights view: '' every highlight, the project's record or one kind (HL_KIND_FILTERS)
     workspaceId: null,      // selected workspace id or null for all
@@ -1222,6 +1224,7 @@ const el = typeof document === 'undefined' ? {} : {
     form: $('#search-form'), q: $('#q'), mode: $('#mode'), scope: $('#scope'), sort: $('#sort'),
     addBtn: $('#add-btn'), workspaceList: $('#workspace-list'), notesList: $('#notes-list'),
     order: $('#order'), hlKind: $('#hl-kind'), sortCustom: $('#sort-custom'), listStatus: $('#list-status'),
+    noteOrder: $('#note-order'),
     savedSection: $('#saved-section'), savedList: $('#saved-list'), saveSearch: $('#save-search'),
     gather: $('#gather-highlights'),
     continueHighlights: $('#continue-highlights'),
@@ -1346,6 +1349,7 @@ function readUrl() {
         : 'prompts';
     state.order = state.view === 'conversations' && CONVERSATION_ORDERS.includes(p.get('order')) ? p.get('order')
         : CONVERSATION_ORDERS[0];
+    state.noteOrder = state.view === 'notes' && NOTE_ORDERS.includes(p.get('order')) ? p.get('order') : '';
     state.language = state.view === 'code' ? p.get('lang') ?? '' : '';
     state.kind = state.view === 'highlights' && HL_KIND_FILTERS.includes(p.get('kind')) ? p.get('kind') : '';
     state.workspaceId = p.get('ws') && state.view !== 'trash' ? Number(p.get('ws')) : null; // the bin has every workspace
@@ -1373,6 +1377,8 @@ function listParams() {
     const plain = code || marked;
     if (state.view !== 'prompts') p.set('view', state.view);
     if (state.view === 'conversations' && state.order !== CONVERSATION_ORDERS[0]) p.set('order', state.order);
+    // a notebook keeps its own order; a list of several notebooks has it in its address
+    if (state.view === 'notes' && !state.notebookId && state.noteOrder) p.set('order', state.noteOrder);
     if (state.workspaceId) p.set('ws', state.workspaceId);
     if (state.view === 'notes' && state.notebookId) p.set('nb', state.notebookId);
     if (state.q) p.set('q', state.q);
@@ -1749,6 +1755,7 @@ function syncControls() {
     el.hlKind.value = state.kind;
     el.hlKind.hidden = state.view !== 'highlights';
     const notes = state.view === 'notes';
+    el.noteOrder.hidden = !notes;
     const code = state.view === 'code';
     // the conversations list, like the highlights and the bin: words only, no filters, nothing to select
     const marked = LIST_VIEWS.includes(state.view);
@@ -1832,6 +1839,12 @@ async function runSearch({ keepSelection = false } = {}) {
         params.contains = state.contains;
     } else if (state.notebookId) {
         params.notebookId = state.notebookId;
+    }
+    if (state.view === 'notes') {
+        syncNoteOrder();
+        params.sort = 'auto'; // the order picked for the chats (a choice hidden here) never orders the notes
+        const order = noteOrderOf(state);
+        if (order) params.order = order;
     }
     writeUrl();
     refreshCalendar();
@@ -3491,6 +3504,88 @@ function starButton(id, starred) {
         aria-label="Star answer #${id}" title="${starred ? STAR_TITLE.on : STAR_TITLE.off}">${ICONS.star}</button>`;
 }
 
+// ---------------------------------------------------------------- the order of the notes
+
+/**
+ * The orders of a list of notes, as the select offers them: '' the usual one (the last edited first, the best match
+ * first when searching for words), the newest or the oldest written first, or by title with the numbers in a title in
+ * number order. A notebook keeps its own on the server ('edited' for the usual one); a list of several notebooks
+ * takes one for the moment, in its address.
+ */
+const NOTE_ORDERS = ['', 'newest', 'oldest', 'title'];
+const NOTE_ORDER_WORDS = { '': 'the last edited first', newest: 'the newest first', oldest: 'the oldest first',
+    title: 'by title' };
+
+/** The order of the notes on screen: the open notebook's own, else the one picked for this list ('' the usual). */
+function noteOrderOf(s) {
+    const order = s.notebookId ? s.notebooks?.find(n => n.id === s.notebookId)?.noteOrder : s.noteOrder;
+    return NOTE_ORDERS.includes(order) ? order : '';
+}
+
+/** The first choice's name: what the usual order does with the words searched for now. */
+function noteOrderFirstLabel(q) {
+    return (q ?? '').trim() ? 'Best match first' : 'Last edited first';
+}
+
+/** The select's name (and tooltip): in a notebook, the order picked is kept for it. */
+function noteOrderLabel(notebook) {
+    return notebook ? `Order of the notes in “${notebook}”, kept for this notebook` : 'Order of the notes';
+}
+
+/** What a toast says of a notebook's new order: for the usual one, what it does with the words searched for now. */
+function noteOrderToast(notebook, order, q = '') {
+    const words = order === 'newest' || order === 'oldest' || order === 'title' ? NOTE_ORDER_WORDS[order]
+        : (q ?? '').trim() ? 'the best match first' : NOTE_ORDER_WORDS[''];
+    return `Notes in “${notebook}” now show ${words}`;
+}
+
+/** The date a note card shows: the day it was written in an order by that day, else its last edit (as before). */
+function noteDateOf(n, order) {
+    return order === 'newest' || order === 'oldest' ? n.createdAt : n.updatedAt;
+}
+
+/** The select as the list on screen has it: its value, the name of its first choice and its own name. */
+function syncNoteOrder() {
+    el.noteOrder.options[0].textContent = noteOrderFirstLabel(state.q);
+    el.noteOrder.value = noteOrderOf(state);
+    const notebook = state.notebookId ? state.notebooks.find(n => n.id === state.notebookId)?.name : '';
+    const label = noteOrderLabel(notebook);
+    el.noteOrder.setAttribute('aria-label', label);
+    el.noteOrder.title = label;
+}
+
+/** How long a choice rests before a notebook keeps it: the arrow keys step through the choices one by one. */
+const NOTE_ORDER_REST_MS = 500;
+let noteOrderSave = null;
+
+/**
+ * A choice in the select: kept for the open notebook, or for this list of several notebooks while it is shown. The
+ * list follows at once; a notebook's order is saved once the choice rests, with one toast.
+ */
+function chooseNoteOrder(order) {
+    const nb = state.notebookId ? state.notebooks.find(n => n.id === state.notebookId) : null;
+    if (!nb) {
+        state.noteOrder = order;
+        search();
+        return;
+    }
+    state.notebooks = state.notebooks.map(n => n.id === nb.id ? { ...n, noteOrder: order || 'edited' } : n);
+    search();
+    clearTimeout(noteOrderSave);
+    noteOrderSave = setTimeout(() => saveNoteOrder(nb.id, order), NOTE_ORDER_REST_MS);
+}
+
+async function saveNoteOrder(id, order) {
+    try {
+        const saved = await api.setNoteOrder(id, order || 'edited');
+        state.notebooks = state.notebooks.map(n => n.id === saved.id ? saved : n);
+        toast(noteOrderToast(saved.name, order, state.q));
+    } catch (e) {
+        toast(e.message, 'error');
+        refreshAll(); // the orders as the server keeps them; a notebook deleted meanwhile leaves the list
+    }
+}
+
 function noteCard(n) {
     const card = document.createElement('article');
     card.className = `card note${state.selected.has(n.id) ? ' selected' : ''}${wsEdgeClass(wsColorOf(n.workspace))}`;
@@ -3499,7 +3594,7 @@ function noteCard(n) {
         <input type="checkbox" class="sel" aria-label="Select note ${n.id}" ${state.selected.has(n.id) ? 'checked' : ''}>
         <div class="card-head">
             ${wsChipHtml(n.workspace, ` › ${escapeHtml(n.notebook)}`)}
-            <span class="card-meta">${meta(formatDate(n.updatedAt), toolName(n.source))}</span>
+            <span class="card-meta">${meta(formatDate(noteDateOf(n, noteOrderOf(state))), toolName(n.source))}</span>
             <span class="card-tags">${chips(n.tags)}</span>
             <span class="card-actions">
                 <button type="button" class="text-btn" data-act="open">Open</button>
@@ -11642,6 +11737,7 @@ function bind() {
             search();
         });
     }
+    el.noteOrder.addEventListener('change', () => chooseNoteOrder(el.noteOrder.value));
     el.calGrid.addEventListener('click', e => {
         const cell = e.target.closest('.cal-day');
         if (cell) pickDay(cell.dataset.date, e.shiftKey);
@@ -13620,4 +13716,5 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     storeListen, voiceLabel,
     continueBarHtml, dismissReading, forgetReading, keepReading, lastReading, placeToResume, READING_KEY, readingKey,
     storedReading, storeReading,
-    WS_COLORS, wsChipHtml, wsColorFieldHtml, wsColorOf, wsDotHtml, wsEdgeClass };
+    WS_COLORS, wsChipHtml, wsColorFieldHtml, wsColorOf, wsDotHtml, wsEdgeClass,
+    NOTE_ORDER_REST_MS, NOTE_ORDERS, noteDateOf, noteOrderFirstLabel, noteOrderLabel, noteOrderOf, noteOrderToast };

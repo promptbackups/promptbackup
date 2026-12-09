@@ -57,10 +57,16 @@ class BackupRepository {
     }
 
     List<NotebookRow> notebooks() {
-        return jdbc.sql("select id, workspace_id, name, created_at from notebook order by id")
+        return jdbc.sql("select id, workspace_id, name, created_at, note_order from notebook order by id")
                 .query((rs, n) -> new NotebookRow(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("name"),
-                        instant(rs, "created_at")))
+                        instant(rs, "created_at"), rs.getString("note_order")))
                 .list();
+    }
+
+    /** Its order of notes as it was in the file, unless it has one here: an order chosen here is never changed. */
+    void orderNotebook(long id, String order) {
+        jdbc.sql("update notebook set note_order = coalesce(note_order, ?) where id = ?").param(order).param(id)
+                .update();
     }
 
     List<PromptRow> prompts() {

@@ -26,6 +26,7 @@ import com.kvn.promptstore.backup.BackupDocument.SavedSearchRow;
 import com.kvn.promptstore.backup.BackupDocument.HighlightRow;
 import com.kvn.promptstore.backup.BackupDocument.TemplateRow;
 import com.kvn.promptstore.backup.BackupDocument.WorkspaceRow;
+import com.kvn.promptstore.notebook.NoteOrder;
 import com.kvn.promptstore.notebook.Notebook;
 import com.kvn.promptstore.notebook.NotebookService;
 import com.kvn.promptstore.prompt.PromptService;
@@ -205,7 +206,13 @@ public class BackupService {
         for (NotebookRow nb : nullSafe(doc.notebooks())) {
             Workspace ws = workspace(wsById, nb.workspaceId(), "notebook " + nb.id());
             boolean existed = notebooks.findInWorkspace(ws.id(), nb.name()).isPresent();
-            nbById.put(nb.id(), notebooks.resolveInWorkspace(ws, nb.name()));
+            Notebook here = notebooks.resolveInWorkspace(ws, nb.name());
+            nbById.put(nb.id(), here);
+            String order = NoteOrder.kept(nb.noteOrder());
+            if (order != null) {
+                // its order, where it has none here; one this version doesn't know (a newer file) is left out
+                repository.orderNotebook(here.id(), order);
+            }
             notebooksCreated += existed ? 0 : 1;
         }
 

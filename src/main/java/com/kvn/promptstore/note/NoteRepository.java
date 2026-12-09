@@ -149,7 +149,8 @@ class NoteRepository {
         }
     }
 
-    List<NoteSummary> search(TextSearchSql.Parts parts, SortOrder sort, int limit, long offset) {
+    /** {@code order}: an ORDER BY that holds while searching too, or null for the search's own sort. */
+    List<NoteSummary> search(TextSearchSql.Parts parts, SortOrder sort, String order, int limit, long offset) {
         String sql = """
                 select n.id, n.workspace_id, w.name as workspace, n.notebook_id, nb.name as notebook, n.title,
                        left(n.content, %d) as content_head, length(n.content) as content_len,
@@ -158,7 +159,7 @@ class NoteRepository {
                 where %s
                 order by %s
                 limit :limit offset :offset""".formatted(NoteService.CONTENT_PREVIEW + 1, parts.scoreExpression(),
-                parts.where(), parts.orderBy(sort));
+                parts.where(), order != null ? order : parts.orderBy(sort));
         Map<String, Object> params = new HashMap<>(parts.params());
         params.put("limit", limit);
         params.put("offset", offset);

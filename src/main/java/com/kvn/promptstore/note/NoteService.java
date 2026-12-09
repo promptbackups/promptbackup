@@ -6,6 +6,7 @@ import java.util.Objects;
 import java.util.Optional;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import com.kvn.promptstore.notebook.NoteOrder;
 import com.kvn.promptstore.notebook.Notebook;
 import com.kvn.promptstore.notebook.NotebookService;
 import com.kvn.promptstore.prompt.Facets;
@@ -171,6 +172,12 @@ public class NoteService {
      */
     @Transactional(readOnly = true)
     public PageResult<NoteSummary> search(SearchCriteria c, Long notebookId, String notebookName) {
+        return search(c, notebookId, notebookName, NoteOrder.EDITED);
+    }
+
+    /** As above, in the given order: any but the usual one holds while searching for words too. */
+    @Transactional(readOnly = true)
+    public PageResult<NoteSummary> search(SearchCriteria c, Long notebookId, String notebookName, NoteOrder order) {
         long start = System.nanoTime();
         SearchCriteria notesOnly = new SearchCriteria(c.q(), c.mode(), SearchScope.ALL, c.sort(), c.workspaceId(), null,
                 c.tags(), c.from(), c.to(), c.page(), c.size());
@@ -187,7 +194,7 @@ public class NoteService {
         }
         long total = repository.count(parts);
         List<NoteSummary> items = total == 0 || criteria.offset() >= total ? List.of()
-                : repository.search(parts, criteria.sort(), criteria.size(), criteria.offset());
+                : repository.search(parts, criteria.sort(), order.sql(), criteria.size(), criteria.offset());
         return new PageResult<>(items, total, criteria.page(), criteria.size(), (System.nanoTime() - start) / 1_000_000);
     }
 

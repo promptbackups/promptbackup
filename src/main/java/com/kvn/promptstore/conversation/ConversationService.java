@@ -27,8 +27,11 @@ public class ConversationService {
         STARTED("g.started_at desc, g.first_id desc"),
         /** The most questions first. */
         QUESTIONS("g.questions desc, g.last_at desc, g.last_id desc"),
-        /** By name in any case; one without a name by its first question. */
-        NAME("lower(coalesce(g.title, f.prompt)), g.last_at desc, g.last_id desc");
+        /**
+         * By name in any case, the numbers in it in number order ("part 2" before "part 10"); one without a name by
+         * its first question (its first 200 characters).
+         */
+        NAME("pb_natural_key(left(coalesce(g.title, f.prompt), 200)), g.last_at desc, g.last_id desc");
 
         final String sql;
 

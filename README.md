@@ -92,6 +92,12 @@ privately ([SECURITY.md](SECURITY.md)).
   conversations in every list, so the chats of several projects stand apart at a glance; three, because any two of
   them, and each next to the teal of a workspace without one, stay easy to tell apart in both themes; the name always
   stays beside the colour; backups keep it, and a restore never repaints a colour chosen since),
+  **Order of notes** (the select beside the search mode in My Notes: **Last edited first** as before (the best match
+  first while searching for words), **Newest first** or **Oldest first** by when a note was written, so editing a
+  note no longer moves it, or **By title** with the numbers in titles in number order, Chapter 2 before Chapter 10;
+  a notebook keeps the order picked for it, a list of several notebooks has it in its address; notebooks, workspaces
+  and conversations by name put the numbers in their names in number order too; backups keep each notebook's order,
+  and a restore never changes one chosen since),
   **Read by AI tools** (every time an AI tool connected to PromptBackup searches or reads your chats, notes, marks or
   workspaces, it is listed: when, which tool by the name it gives (Claude Code, GitHub Copilot, Claude Desktop through
   PromptBackup's bridge, …), what it asked, in plain words, which chats and notes it was given, each a click away,
@@ -426,10 +432,11 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | PUT / DELETE | `/api/saved-searches/{id}` | `{name}` renames (the search stays as saved) / delete → 204. A saved search goes away with its workspace or notebook |
 | GET / POST | `/api/notebooks` | `?workspaceId` (with `noteCount`) / `{workspaceId or workspace, name}` |
 | GET / PUT / DELETE | `/api/notebooks/{id}` | rename keeps the workspace; delete cascades notes |
+| PUT | `/api/notebooks/{id}/note-order` | `{order}`: `edited` (the usual: the last edited first), `newest`, `oldest` or `title`; each notebook has `noteOrder` |
 | POST | `/api/notes` | `{notebookId or notebook (+ workspace/workspaceId), title, content, tags, sourcePromptId, sourcePrompt}` — blank title is derived |
 | GET / PUT / DELETE | `/api/notes/{id}` | PUT is partial; move with `notebookId` or `notebook` (+ `workspaceId`) |
 | POST | `/api/notes/bulk-delete` | `{ids:[…]}` → `{deleted}` |
-| GET | `/api/notes/search` | prompt-search params + `notebookId`, `notebook`; full-text OR substring over title/content/tags |
+| GET | `/api/notes/search` | prompt-search params + `notebookId`, `notebook`, `order` (`newest`, `oldest` or `title` hold while searching too); full-text OR substring over title/content/tags |
 | GET | `/api/notes/facets` | `workspaceId` → tag counts (≤100) |
 | POST | `/api/attachments` | raw image/video/audio body, its type as `Content-Type`, `?filename=&sourceUrl=` → 201 (200 if already stored) `{id, url, contentType, filename, size, sourceUrl, createdAt}`; `id` = SHA-256 of the bytes; ≤100 MB (`promptstore.attachments.max-bytes`), other types `415` |
 | GET | `/api/attachments/{id}[/{name}]` | the file (range requests for video), served sandboxed (`Content-Security-Policy: sandbox`, `nosniff`). Notes show it with `![alt](/api/attachments/{id}/{name})`; files no note or prompt mentions are deleted nightly at 03:15 once 24 h old |

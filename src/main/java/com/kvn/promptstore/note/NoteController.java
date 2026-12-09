@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import com.kvn.promptstore.notebook.NoteOrder;
 import com.kvn.promptstore.prompt.Facets;
 import com.kvn.promptstore.search.PageResult;
 import com.kvn.promptstore.search.SearchCriteria;
@@ -64,7 +65,10 @@ class NoteController {
         return service.facets(workspaceId);
     }
 
-    /** Same query parameters as prompt search plus {@code notebookId} / {@code notebook} (name). */
+    /**
+     * Same query parameters as prompt search plus {@code notebookId} / {@code notebook} (name) and {@code order}
+     * (edited, the usual; newest, oldest or title hold while searching too and come before {@code sort}).
+     */
     @GetMapping("/api/notes/search")
     PageResult<NoteSummary> search(@RequestParam(required = false) String q,
             @RequestParam(required = false) String mode, @RequestParam(required = false) String sort,
@@ -72,9 +76,10 @@ class NoteController {
             @RequestParam(required = false) String notebook, @RequestParam(required = false) List<String> tags,
             @RequestParam(required = false) List<String> tag, @RequestParam(required = false) String from,
             @RequestParam(required = false) String to, @RequestParam(required = false) Integer page,
-            @RequestParam(required = false) Integer size) {
+            @RequestParam(required = false) Integer size, @RequestParam(required = false) String order) {
+        NoteOrder noteOrder = NoteOrder.fromSearch(order);
         return service.search(SearchCriteria.fromRequest(q, mode, null, sort, workspaceId, null, merge(tags, tag), from,
-                to, page, size, null), notebookId, notebook);
+                to, page, size, null), notebookId, notebook, noteOrder);
     }
 
     static List<String> merge(List<String> a, List<String> b) {

@@ -30,7 +30,8 @@ public record BackupDocument(String format, Integer version, Instant exportedAt,
             Instant archivedAt, Instant aiHiddenAt, String color) {
     }
 
-    public record NotebookRow(long id, long workspaceId, String name, Instant createdAt) {
+    /** {@code noteOrder}: how it lists its notes, null for the usual order (absent in older files). */
+    public record NotebookRow(long id, long workspaceId, String name, Instant createdAt, String noteOrder) {
     }
 
     /** {@code setAsideAt}: when its user set the question aside, a detour of its conversation (absent in older files). */

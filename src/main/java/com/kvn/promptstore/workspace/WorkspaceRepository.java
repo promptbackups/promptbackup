@@ -45,7 +45,9 @@ class WorkspaceRepository {
     }
 
     List<Workspace> findAll() {
-        return jdbc.sql(LIST + " order by lower(w.name), w.id").query(WorkspaceRepository::map).list();
+        // by name in any case, the numbers in a name in number order ("course 9" before "course 10")
+        return jdbc.sql(LIST + " order by pb_natural_key(w.name), lower(w.name), w.id").query(WorkspaceRepository::map)
+                .list();
     }
 
     Optional<Workspace> findById(long id) {

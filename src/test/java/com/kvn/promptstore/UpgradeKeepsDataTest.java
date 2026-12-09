@@ -245,4 +245,44 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 .assertThatThrownBy(() -> db.sql("update workspace set color = 'green'").update())
                 .as("only the colours the page draws").isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
+
+    /** The last schema version before a notebook could keep an order for its notes. */
+    private static final String BEFORE_NOTE_ORDER = "32";
+
+    @Test
+    void notebooksMadeBeforeNoteOrdersStayAsTheyWereWhenUpdated() {
+        DataSource ds = freshDatabase("upgrade32");
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_NOTE_ORDER).load()
+                .migrate();
+        JdbcClient db = JdbcClient.create(ds);
+        db.sql("insert into workspace(name) values ('study')").update();
+        db.sql("""
+                insert into notebook(workspace_id, name)
+                select id, 'Story' from workspace union all select id, 'Week 10' from workspace""").update();
+        db.sql("""
+                insert into note(workspace_id, notebook_id, title, content)
+                select workspace_id, id, 'Chapter 10', 'the end' from notebook where name = 'Story'
+                union all select workspace_id, id, 'chapter 2', 'the middle' from notebook where name = 'Story'""")
+                .update();
+        String select = "select id, workspace_id, name, created_at, updated_at from notebook order by id";
+        String notes = "select id, workspace_id, notebook_id, title, content, tags, source, created_at, updated_at, "
+                + "auto_tags, tagged_version from note order by id";
+        String before = db.sql(select).query().listOfRows().toString();
+        String notesBefore = db.sql(notes).query().listOfRows().toString();
+
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+
+        assertThat(db.sql(select).query().listOfRows().toString()).isEqualTo(before);
+        assertThat(db.sql(notes).query().listOfRows().toString()).as("no note changes").isEqualTo(notesBefore);
+        assertThat(db.sql("select count(*) from notebook where note_order is null").query(Long.class).single())
+                .isEqualTo(2); // every notebook keeps the usual order: the last edited first
+        assertThat(db.sql("select title from note order by title_key").query(String.class).list())
+                .as("the notes there already get their title's key").containsExactly("chapter 2", "Chapter 10");
+        assertThat(db.sql("update notebook set note_order = 'title' where name = 'Story'").update()).isEqualTo(1);
+        org.assertj.core.api.Assertions
+                .assertThatThrownBy(() -> db.sql("update notebook set note_order = 'random'").update())
+                .as("only the orders the page offers").isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThat(db.sql("select pb_natural_key('Week 2') < pb_natural_key('Week 10')").query(Boolean.class).single())
+                .as("numbers in names in number order").isTrue();
+    }
 }

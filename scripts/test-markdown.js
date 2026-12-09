@@ -6262,4 +6262,85 @@ test('Workspace colours: wired up in the sidebar, the lists, the open chat and n
     assert.match(STYLES, /\.card\.ws-edge \{ border-left-color: var\(--ws\); \}/);
 });
 
+test('Note order: a notebook keeps its own, a list of several notebooks takes one for the moment', () => {
+    const { NOTE_ORDERS, noteOrderOf } = render;
+    assert.deepEqual(NOTE_ORDERS, ['', 'newest', 'oldest', 'title'], 'the usual order first, as the select offers them');
+    const notebooks = [{ id: 1, name: 'Story', noteOrder: 'title' }, { id: 2, name: 'Log', noteOrder: 'edited' },
+        { id: 3, name: 'Newer', noteOrder: 'shuffle' }];
+    assert.equal(noteOrderOf({ notebookId: 1, notebooks, noteOrder: 'oldest' }), 'title', "the notebook's own wins");
+    assert.equal(noteOrderOf({ notebookId: 2, notebooks, noteOrder: 'oldest' }), '', 'edited is the usual order');
+    assert.equal(noteOrderOf({ notebookId: 3, notebooks, noteOrder: '' }), '', 'one this page does not know: the usual');
+    assert.equal(noteOrderOf({ notebookId: 9, notebooks, noteOrder: 'newest' }), '', 'a notebook not loaded: the usual');
+    assert.equal(noteOrderOf({ notebookId: null, notebooks, noteOrder: 'newest' }), 'newest');
+    assert.equal(noteOrderOf({ notebookId: null, notebooks: [], noteOrder: 'random' }), '');
+    assert.equal(noteOrderOf({ notebookId: null, notebooks: [], noteOrder: undefined }), '');
+});
+
+test('Note order: the first choice says what it does now, the dates on the cards follow the order', () => {
+    const { noteOrderFirstLabel, noteOrderLabel, noteOrderToast, noteDateOf } = render;
+    assert.equal(noteOrderFirstLabel(''), 'Last edited first');
+    assert.equal(noteOrderFirstLabel('   '), 'Last edited first');
+    assert.equal(noteOrderFirstLabel('kafka'), 'Best match first', 'words searched: the best match first, as before');
+    assert.equal(noteOrderLabel('Story'), 'Order of the notes in “Story”, kept for this notebook');
+    assert.equal(noteOrderLabel(''), 'Order of the notes');
+    assert.equal(noteOrderLabel(undefined), 'Order of the notes');
+    assert.equal(noteOrderToast('Story', 'title'), 'Notes in “Story” now show by title');
+    assert.equal(noteOrderToast('Log', 'newest'), 'Notes in “Log” now show the newest first');
+    assert.equal(noteOrderToast('Log', 'oldest'), 'Notes in “Log” now show the oldest first');
+    assert.equal(noteOrderToast('Log', ''), 'Notes in “Log” now show the last edited first');
+    assert.equal(noteOrderToast('Log', '', 'kafka'), 'Notes in “Log” now show the best match first',
+        'found in the browser: the toast says what the first choice said while words are searched');
+    assert.equal(noteOrderToast('Log', 'title', 'kafka'), 'Notes in “Log” now show by title');
+    const n = { createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-09T10:00:00Z' };
+    assert.equal(noteDateOf(n, 'newest'), n.createdAt, 'by when written: the day it was written');
+    assert.equal(noteDateOf(n, 'oldest'), n.createdAt);
+    assert.equal(noteDateOf(n, ''), n.updatedAt, 'as before: the last edit');
+    assert.equal(noteDateOf(n, 'title'), n.updatedAt);
+});
+
+test('Note order: the select in My Notes, saved for the notebook, in the address for other lists', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    const select = page.match(/<select id="note-order"[^>]*>([\s\S]*?)<\/select>/);
+    assert.ok(select, 'the select is on the page');
+    assert.match(select[0], /aria-label="Order of the notes" title="Order of the notes" hidden>/);
+    assert.deepEqual([...select[1].matchAll(/<option value="([a-z]*)"[^>]*>([^<]*)<\/option>/g)]
+        .map(m => [m[1], m[2]]),
+    [['', 'Last edited first'], ['newest', 'Newest first'], ['oldest', 'Oldest first'], ['title', 'By title']]);
+    assert.ok(page.indexOf('id="note-order"') > page.indexOf('id="order"'), 'beside the order of the conversations');
+    // shown in My Notes only; the order picked for the chats no longer orders the notes behind the scenes
+    assert.match(functionSource(app, 'function syncControls('), /el\.noteOrder\.hidden = !notes;/);
+    const run = functionSource(app, 'async function runSearch(');
+    assert.match(run, /if \(state\.view === 'notes'\) \{\s*syncNoteOrder\(\);\s*params\.sort = 'auto';/);
+    assert.match(run, /const order = noteOrderOf\(state\);\s*if \(order\) params\.order = order;/);
+    // a list of several notebooks: in the address; a notebook's own order: kept with the notebook
+    assert.match(app, new RegExp("state\\.noteOrder = state\\.view === 'notes' && NOTE_ORDERS\\.includes\\(p\\.get"
+        + "\\('order'\\)\\) \\? p\\.get\\('order'\\) : '';"));
+    assert.match(functionSource(app, 'function listParams('),
+        /if \(state\.view === 'notes' && !state\.notebookId && state\.noteOrder\) p\.set\('order', state\.noteOrder\);/);
+    // in a notebook the list follows at once; the order is saved once the choice rests (found in the browser: the
+    // arrow keys step through the choices, and each step saved and toasted on its own)
+    // the select shows the order in force, its first choice named for the words searched, its name for the notebook
+    const sync = functionSource(app, 'function syncNoteOrder(');
+    assert.match(sync, /el\.noteOrder\.options\[0\]\.textContent = noteOrderFirstLabel\(state\.q\);/);
+    assert.match(sync, /el\.noteOrder\.value = noteOrderOf\(state\);/);
+    assert.match(sync, /const notebook = state\.notebookId \? state\.notebooks\.find\(n => n\.id === state\.notebookId\)\?\.name : '';/);
+    assert.match(sync, /const label = noteOrderLabel\(notebook\);\s*el\.noteOrder\.setAttribute\('aria-label', label\);\s*el\.noteOrder\.title = label;/);
+    const choose = functionSource(app, 'function chooseNoteOrder(');
+    // a list of several notebooks: the order of this list only, no save
+    assert.match(choose, /const nb = state\.notebookId \? state\.notebooks\.find\(n => n\.id === state\.notebookId\) : null;\s*if \(!nb\) \{\s*state\.noteOrder = order;\s*search\(\);\s*return;\s*\}/);
+    assert.match(choose, /state\.notebooks = state\.notebooks\.map\(n => n\.id === nb\.id \? \{ \.\.\.n, noteOrder: order \|\| 'edited' \} : n\);\s*search\(\);/);
+    assert.match(choose, /clearTimeout\(noteOrderSave\);\s*noteOrderSave = setTimeout\(\(\) => saveNoteOrder\(nb\.id, order\), NOTE_ORDER_REST_MS\);/);
+    assert.ok(render.NOTE_ORDER_REST_MS >= 300 && render.NOTE_ORDER_REST_MS <= 800, 'long enough for a few arrow steps');
+    const save = functionSource(app, 'async function saveNoteOrder(');
+    assert.match(save, /const saved = await api\.setNoteOrder\(id, order \|\| 'edited'\);/);
+    assert.match(save, /state\.notebooks = state\.notebooks\.map\(n => n\.id === saved\.id \? saved : n\);/);
+    assert.match(save, /toast\(noteOrderToast\(saved\.name, order, state\.q\)\);/);
+    assert.match(save, /toast\(e\.message, 'error'\);\s*refreshAll\(\);/, 'refused: the orders as the server keeps them');
+    assert.match(app,
+        /setNoteOrder: \(id, order\) => request\('PUT', `\/api\/notebooks\/\$\{id\}\/note-order`, \{ order \}\)/);
+    assert.match(app, /el\.noteOrder\.addEventListener\('change', \(\) => chooseNoteOrder\(el\.noteOrder\.value\)\);/);
+    assert.match(functionSource(app, 'function noteCard('), /formatDate\(noteDateOf\(n, noteOrderOf\(state\)\)\)/);
+});
+
 console.log(`\n${passed} passed`);
