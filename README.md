@@ -6,6 +6,11 @@ Automatic, verbatim backup of AI-chat prompts and responses (GitHub Copilot Chat
 stored in PostgreSQL with powerful search, curated notes in notebooks, and a web UI. Everything stays on your own
 computer. The Windows setup is at https://promptbackups.com.
 
+> [!TIP]
+> **Quick start: run it from source in three steps.** Start PostgreSQL in Docker, put its password in `.env`, then run
+> `./mvnw spring-boot:run` and open http://localhost:18080. Step by step, with the tests and fixes for common problems:
+> **[QUICKSTART.md](QUICKSTART.md)**
+
 PromptBackup is free software under the [GNU General Public License, version 3 or later](LICENSE). Contributions are
 welcome ([CONTRIBUTING.md](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md)); report security problems
 privately ([SECURITY.md](SECURITY.md)).

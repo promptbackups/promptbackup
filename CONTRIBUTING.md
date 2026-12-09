@@ -9,7 +9,8 @@ Thanks for helping. A few rules keep PromptBackup what it is:
   are stored byte for byte: never trim or normalise them.
 - **Plain words.** Buttons, messages and documentation say what happens in everyday language.
 
-To run PromptBackup from the code, see the [quick start](QUICKSTART.md).
+> [!TIP]
+> **Run PromptBackup from the code in three steps: see the [quick start](QUICKSTART.md).**
 
 ## Before you open a pull request
 
