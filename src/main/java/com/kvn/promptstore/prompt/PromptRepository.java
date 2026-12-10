@@ -29,7 +29,7 @@ class PromptRepository {
     static final String SELECT_FULL = """
             select p.id, p.workspace_id, w.name as workspace, p.prompt, p.response, p.model, p.source,
                    p.conversation_id, p.tags, p.created_at, p.updated_at, p.starred_at, p.conversation_title,
-                   p.chapter, p.remind_on, p.set_aside_at, p.ai_hidden_at, p.ai_pinned_at
+                   p.chapter, p.remind_on, p.set_aside_at, p.ai_hidden_at, p.ai_pinned_at, p.question_name
             from prompt_entry p join workspace w on w.id = p.workspace_id
             """;
 
@@ -294,7 +294,8 @@ class PromptRepository {
 
     /** The exchanges with the same conversation id in the workspace. */
     private static final String CONVERSATION_ROWS = """
-            select p.id, p.created_at, left(p.prompt, 400) as head, p.model, p.starred_at, p.chapter, p.set_aside_at
+            select p.id, p.created_at, left(p.prompt, 400) as head, p.model, p.starred_at, p.chapter, p.set_aside_at,
+                   p.question_name
             from prompt_entry p
             where p.workspace_id = :ws and p.conversation_id = :conversation""";
 
@@ -305,7 +306,7 @@ class PromptRepository {
     private static final String SESSION_ROWS = """
             with nearby as (
                 select p.id, p.created_at, left(p.prompt, 400) as head, p.model, p.starred_at, p.chapter,
-                       p.set_aside_at
+                       p.set_aside_at, p.question_name
                 from prompt_entry p
                 where p.workspace_id = :ws and p.conversation_id is null
                   and coalesce(p.source, '') = coalesce(cast(:source as text), '')
@@ -317,7 +318,7 @@ class PromptRepository {
             ), numbered as (
                 select m.*, sum(m.starts) over (order by m.created_at, m.id) as session from marked m
             )
-            select id, created_at, head, model, starred_at, chapter, set_aside_at from numbered
+            select id, created_at, head, model, starred_at, chapter, set_aside_at, question_name from numbered
             where session = (select session from numbered where id = :self)""";
 
     List<ThreadRow> conversation(long id, long workspaceId, String conversationId) {
@@ -381,7 +382,8 @@ class PromptRepository {
      * characters asked for, with how many characters each has in all.
      */
     record TurnRow(int position, long id, Instant createdAt, String model, Instant starredAt, String prompt,
-            int promptLength, String response, int responseLength, String chapter, Instant setAsideAt) {
+            int promptLength, String response, int responseLength, String chapter, Instant setAsideAt,
+            String questionName) {
     }
 
     /**
@@ -411,7 +413,7 @@ class PromptRepository {
                 ), ordered as (
                     select t.id, row_number() over (order by t.created_at, t.id) as pos from thread t
                 )
-                select o.pos, p.id, p.created_at, p.model, p.starred_at, p.chapter, p.set_aside_at,
+                select o.pos, p.id, p.created_at, p.model, p.starred_at, p.chapter, p.set_aside_at, p.question_name,
                        left(p.prompt, :cap) as prompt, length(p.prompt) as prompt_length,
                        left(p.response, :cap) as response, length(p.response) as response_length
                 from ordered o join prompt_entry p on p.id = o.id
@@ -421,7 +423,7 @@ class PromptRepository {
                 .query((rs, n) -> new TurnRow(rs.getInt("pos"), rs.getLong("id"), instant(rs, "created_at"),
                         rs.getString("model"), optionalInstant(rs, "starred_at"), rs.getString("prompt"),
                         rs.getInt("prompt_length"), rs.getString("response"), rs.getInt("response_length"),
-                        rs.getString("chapter"), optionalInstant(rs, "set_aside_at")))
+                        rs.getString("chapter"), optionalInstant(rs, "set_aside_at"), rs.getString("question_name")))
                 .list();
     }
 
@@ -436,7 +438,7 @@ class PromptRepository {
                 with thread as (
                     %s
                 ), ordered as (
-                    select t.id, t.created_at, t.head, t.starred_at, t.chapter, t.set_aside_at,
+                    select t.id, t.created_at, t.head, t.starred_at, t.chapter, t.set_aside_at, t.question_name,
                            row_number() over (order by t.created_at, t.id) as pos, count(*) over () as total
                     from thread t
                 )
@@ -448,7 +450,8 @@ class PromptRepository {
                 .query((rs, n) -> new OutlineRow(new ConversationOutline.Entry(rs.getInt("pos"), rs.getLong("id"),
                         instant(rs, "created_at"), Text.preview(rs.getString("head"), THREAD_PREVIEW),
                         optionalInstant(rs, "starred_at"), rs.getString("chapter"),
-                        optionalInstant(rs, "set_aside_at")), rs.getInt("total"), rs.getInt("self")))
+                        optionalInstant(rs, "set_aside_at"), rs.getString("question_name")), rs.getInt("total"),
+                        rs.getInt("self")))
                 .list();
         return rows.isEmpty() ? new ConversationOutline(0, 0, List.of()) // deleted in the meantime
                 : new ConversationOutline(rows.getFirst().total(), rows.getFirst().self(),
@@ -598,7 +601,8 @@ class PromptRepository {
         return jdbc.sql(sql).params(all)
                 .query((rs, n) -> new ThreadRow(new ThreadView.Item(rs.getLong("id"), instant(rs, "created_at"),
                         Text.preview(rs.getString("head"), THREAD_PREVIEW), rs.getString("model"),
-                        optionalInstant(rs, "starred_at")), rs.getInt("pos"), rs.getInt("total")))
+                        optionalInstant(rs, "starred_at"), rs.getString("question_name")), rs.getInt("pos"),
+                        rs.getInt("total")))
                 .list();
     }
 
@@ -632,6 +636,14 @@ class PromptRepository {
      */
     boolean setChapter(long id, String name) {
         return jdbc.sql("update prompt_entry set chapter = ? where id = ?").params(name, id).update() == 1;
+    }
+
+    /**
+     * Gives the question of the exchange its short name (null: takes it away); false when the exchange doesn't exist.
+     * Not an edit of the chat.
+     */
+    boolean setQuestionName(long id, String name) {
+        return jdbc.sql("update prompt_entry set question_name = ? where id = ?").params(name, id).update() == 1;
     }
 
     /** Sets the day to come back to the chat, or with null removes it; false when it doesn't exist. Not an edit. */
@@ -966,7 +978,8 @@ class PromptRepository {
                 rs.getString("conversation_id"), tags(rs), instant(rs, "created_at"), instant(rs, "updated_at"),
                 optionalInstant(rs, "starred_at"), rs.getString("conversation_title"), rs.getString("chapter"),
                 rs.getObject("remind_on", java.time.LocalDate.class), optionalInstant(rs, "set_aside_at"),
-                optionalInstant(rs, "ai_hidden_at"), optionalInstant(rs, "ai_pinned_at"));
+                optionalInstant(rs, "ai_hidden_at"), optionalInstant(rs, "ai_pinned_at"),
+                rs.getString("question_name"));
     }
 
     static List<String> tags(ResultSet rs) throws SQLException {

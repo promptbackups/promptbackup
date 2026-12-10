@@ -979,6 +979,10 @@ dialog.modal.reading .modal-body { flex: 1; min-height: 0; overflow: hidden; }
 .read-n { margin: 0; color: var(--teal-800); font-size: 13px; }
 .read-n:focus { outline: none; }
 .read-n:focus-visible { outline: 2px solid var(--teal-500); outline-offset: 2px; border-radius: 4px; }
+.read-qname { color: var(--teal-900); font-weight: 600; overflow-wrap: anywhere; }
+.qname-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0 4px; }
+.qname-input { flex: 1 1 16em; min-width: 0; max-width: 32em; padding: 5px 9px; font: inherit; font-size: 14px; }
+.qname-input:focus { border-color: var(--teal-600); box-shadow: 0 0 0 2px var(--teal-200); }
 .read-star .star-icon { width: 14px; height: 14px; vertical-align: -2px; }
 .read-star .star-icon path { fill: var(--star); stroke: var(--star-edge); }
 .read-open, .read-chapter-new, .read-aside-btn { margin-left: auto; }
@@ -1044,6 +1048,7 @@ p.read-answer { margin: 0; }
 .read-aside-fold[open] { display: flex; flex-direction: column; gap: 8px; }
 .read-aside-q { flex: 1; min-width: 0; overflow: hidden; font-style: italic; text-overflow: ellipsis; white-space: nowrap; }
 .read-toc-aside .thread-q { color: var(--muted); font-style: italic; }
+.read-toc-named .thread-q { color: var(--teal-900); font-weight: 600; }
 .read-cut { margin: 0; padding: 6px 10px; border-left: 3px solid var(--teal-500); background: var(--teal-50); color: var(--teal-800); font-size: 13px; }
 .read-earlier, .read-later { align-self: center; }
 .read-end { align-self: center; margin: 6px 0 18px; font-size: 13px; }

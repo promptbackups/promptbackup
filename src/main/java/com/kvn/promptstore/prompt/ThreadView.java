@@ -11,7 +11,11 @@ import java.util.List;
  */
 public record ThreadView(String kind, String conversationId, int position, int total, List<Item> items) {
 
-    /** One exchange of the thread: its question (a preview), when it was asked, and its star. */
-    public record Item(long id, Instant createdAt, String prompt, String model, Instant starredAt) {
+    /**
+     * One exchange of the thread: its question (a preview), when it was asked, its star, and the short name its user
+     * gave the question (null for most).
+     */
+    public record Item(long id, Instant createdAt, String prompt, String model, Instant starredAt,
+            String questionName) {
     }
 }

@@ -55,6 +55,8 @@ public class PromptService {
     public static final int MAX_CONVERSATION_TITLE = 200;
     /** The longest name of a chapter, in characters as people count them. */
     public static final int MAX_CHAPTER = 200;
+    /** The longest name of a question, in characters as people count them: as long as a chapter's. */
+    public static final int MAX_QUESTION_NAME = MAX_CHAPTER;
     /** How far ahead a reminder may be set, in years. */
     public static final int REMIND_YEARS = 10;
     /** The most chats the reminders list shows (it counts them all): people set reminders one at a time. */
@@ -387,7 +389,7 @@ public class PromptService {
         return new ConversationPart.Turn(row.position(), row.id(), row.createdAt(), row.model(), row.starredAt(),
                 firstCharacters(row.prompt(), promptKeep), firstCharacters(row.response(), responseKeep),
                 row.promptLength() - promptKeep, row.responseLength() - responseKeep, row.chapter(),
-                row.setAsideAt());
+                row.setAsideAt(), row.questionName());
     }
 
     /** The first {@code count} characters as people count them (an emoji is one, never cut in two). */
@@ -439,6 +441,33 @@ public class PromptService {
     /** A chapter's name as a restore keeps it: stripped, cut to {@value #MAX_CHAPTER} characters; null when blank. */
     public static String cutChapter(String name) {
         return cut(name, MAX_CHAPTER);
+    }
+
+    /**
+     * A question's name as a restore keeps it: stripped, cut to {@value #MAX_QUESTION_NAME} characters; null when
+     * blank.
+     */
+    public static String cutQuestionName(String name) {
+        return cut(name, MAX_QUESTION_NAME);
+    }
+
+    /**
+     * Gives this question a short name of its own, listed in place of its first words wherever the questions of its
+     * conversation are: the name stripped, at most {@value #MAX_QUESTION_NAME} characters; blank takes the name away
+     * (null). Not an edit: the chat's times stay.
+     */
+    @Transactional
+    public String nameQuestion(long id, String title) {
+        String name = title == null || title.isBlank() ? null : title.strip();
+        int length = name == null ? 0 : name.codePointCount(0, name.length());
+        if (length > MAX_QUESTION_NAME) {
+            throw new BadRequestException("The question's name is too long (" + length + " characters): use at most "
+                    + MAX_QUESTION_NAME);
+        }
+        if (!repository.setQuestionName(id, name)) {
+            throw notFound(id);
+        }
+        return name;
     }
 
     private static String cut(String text, int most) {

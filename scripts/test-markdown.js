@@ -6703,4 +6703,151 @@ test('Sections in the page: over the answer of the open chat, and in the outline
     assert.match(STYLES, /\.read-toc-sections \{[^}]*border-left: 2px solid var\(--teal-100\)/);
 });
 
+// ---------------------------------------------------------------- name a question
+
+test('Name a question: a list shows its name in place of its first words, an open chat its name as the title', () => {
+    const { listedQuestion, chatTitle, QUESTION_NAME_MAX } = render;
+    assert.equal(listedQuestion({ prompt: 'How do I retry?', questionName: '  Retries ' }), 'Retries');
+    assert.equal(listedQuestion({ prompt: 'How do I retry?', questionName: null }), 'How do I retry?');
+    assert.equal(listedQuestion({ prompt: 'How do I retry?', questionName: '   ' }), 'How do I retry?');
+    assert.equal(listedQuestion({ prompt: 'How do I retry?' }), 'How do I retry?');
+    assert.equal(chatTitle({ id: 42, questionName: 'Retries' }), 'Retries');
+    assert.equal(chatTitle({ id: 42, questionName: null }), 'Prompt #42');
+    assert.equal(chatTitle({ id: 42, questionName: ' ' }), 'Prompt #42');
+    const java = readFileSync(resolve(STATIC, '../../java/com/kvn/promptstore/prompt/PromptService.java'), 'utf8');
+    assert.match(java, /static final int MAX_QUESTION_NAME = MAX_CHAPTER;/);
+    assert.match(java, /static final int MAX_CHAPTER = 200;/);
+    assert.equal(QUESTION_NAME_MAX, 200, 'as the server');
+});
+
+test('Name a question: the outline lists a named question by its name, marked as one, its words still filtered', () => {
+    const { readerOutlineHtml, readerFilter } = render;
+    const items = [{ ...CHAPTERED[0] }, { ...CHAPTERED[1], questionName: 'T1 <i>' }, { ...CHAPTERED[2] }];
+    const html = readerOutlineHtml(items, 2, 'UTC').replace(/\s+/g, ' ');
+    const named = /<button type="button" class="thread-item read-toc-item read-toc-named" data-read-go="2" aria-current="true">([\s\S]*?)<\/button>/
+        .exec(html);
+    assert.ok(named, html);
+    assert.ok(named[1].includes('<span class="thread-q">T1 &lt;i&gt;</span>') && !html.includes('<i>'), named[1]);
+    assert.ok(!named[1].includes('What is T1?'), 'its name in place of its words');
+    assert.ok(html.includes('class="thread-item read-toc-item" data-read-go="1">'), html);
+    assert.ok(html.includes('<span class="thread-q">How does MRI work?</span>'), html);
+    const aside = readerOutlineHtml([{ ...items[1], setAsideAt: '2026-12-02T00:00:00Z' }], 2, 'UTC');
+    assert.ok(aside.includes('class="thread-item read-toc-item read-toc-aside read-toc-named"'), aside);
+    const relaxed = [{ ...CHAPTERED[0] }, { ...CHAPTERED[1], questionName: 'Relaxation times' }, { ...CHAPTERED[2] }];
+    assert.deepEqual(readerFilter(relaxed, 'relaxation').map(i => i.position), [2]);
+    assert.deepEqual(readerFilter(relaxed, 'T1').map(i => i.position), [2], 'its own words still count');
+    assert.deepEqual(readerFilter(relaxed, 'relaxation what').map(i => i.position), [2], 'words of both count');
+});
+
+test('Name a question: on one page its heading says its name, with Rename; an unnamed one offers Name it', () => {
+    const { readerTurnHtml, questionHeadingHtml, QUESTION_NAME_TITLE } = render;
+    assert.equal(questionHeadingHtml(3, null), 'Question 3');
+    assert.equal(questionHeadingHtml(3, ' '), 'Question 3');
+    assert.equal(questionHeadingHtml(3, ' Retries <b> '), 'Question 3: <span class="read-qname">Retries &lt;b&gt;</span>');
+    const named = readerTurnHtml({ ...READ_TURN, questionName: 'Retries <b>' }, 'UTC').replace(/\s+/g, ' ');
+    assert.ok(named.includes('id="read-q-3" tabindex="-1">Question 3: <span class="read-qname">Retries &lt;b&gt;</span></h4>'),
+        named);
+    assert.ok(!named.includes('<b>'), named);
+    const tag = html => /<button type="button" class="text-btn read-name-btn"[^>]*>[^<]*<\/button>/.exec(html)?.[0] ?? '';
+    assert.ok(tag(named).endsWith('>Rename</button>'), named);
+    const plain = readerTurnHtml(READ_TURN, 'UTC').replace(/\s+/g, ' ');
+    assert.ok(plain.includes('id="read-q-3" tabindex="-1">Question 3</h4>'), plain);
+    const offer = tag(plain);
+    assert.ok(offer.endsWith('>Name it</button>'), plain);
+    assert.ok(offer.includes('data-read-name="3"') && offer.includes('aria-describedby="read-q-3"'), offer);
+    assert.ok(offer.includes('aria-keyshortcuts="F2"') && offer.includes(`title="${QUESTION_NAME_TITLE}"`), offer);
+    assert.equal(QUESTION_NAME_TITLE, 'Give this question a short name of its own, listed in place of its first words (F2)');
+    assert.ok(plain.indexOf('read-name-btn') < plain.indexOf('read-chapter-new'), 'before New chapter');
+    assert.ok(plain.indexOf('id="read-q-3"') < plain.indexOf('read-name-btn'), 'after its heading');
+});
+
+test('Name a question: the box to name it, what is said after, and F2 in an open chat and while reading', () => {
+    const { questionNameFormHtml, renamedMessage, SHORTCUTS } = render;
+    const form = questionNameFormHtml(3).replace(/\s+/g, ' ');
+    assert.ok(form.startsWith('<form class="qname-form">'), form);
+    assert.ok(form.includes('name="question-name"') && form.includes('maxlength="200"'), form);
+    assert.ok(!form.includes('required'), 'an empty box takes the name away');
+    assert.ok(form.includes('aria-label="Name of question 3"'), form);
+    assert.ok(form.includes('placeholder="A short name, e.g. Report of December 1"'), form);
+    assert.ok(form.includes('<button type="submit" class="btn btn-primary btn-sm">Save</button>'), form);
+    assert.ok(form.includes('<button type="button" class="btn btn-outline btn-sm" data-name-cancel>Cancel</button>'), form);
+    assert.ok(questionNameFormHtml().includes('aria-label="Name of this question"'), 'the open chat\'s');
+    assert.equal(renamedMessage('Retries'), 'Named “Retries”');
+    assert.equal(renamedMessage(null), 'Name removed');
+    const open = SHORTCUTS.find(group => group.where === 'In an open chat');
+    assert.ok(open.keys.some(k => k.keys.join() === 'F2' && /^Name the question/.test(k.what)), JSON.stringify(open));
+    const reading = SHORTCUTS.find(group => group.where === 'Reading a conversation');
+    assert.ok(reading.keys.some(k => k.keys.join() === 'F2' && /^Name the question you are reading/.test(k.what)
+        && /outline/.test(k.what)), JSON.stringify(reading));
+});
+
+test('Name a question: read aloud, its heading says its name too', () => {
+    const { readerListenParts } = render;
+    assert.deepEqual(readerListenParts({ n: 3, questionName: 'Retries' }).slice(0, 2),
+        [{ cue: 'Question 3: Retries.', at: 'number' }, { read: 'question' }]);
+    assert.equal(readerListenParts({ n: 3, questionName: 'Why retry?' })[0].cue, 'Question 3: Why retry?');
+    assert.equal(readerListenParts({ n: 3, questionName: '  ' })[0].cue, 'Question 3.');
+    assert.deepEqual(readerListenParts({ n: 3, chapter: 'Basics', questionName: 'Retries' }).slice(0, 2),
+        [{ cue: 'Chapter: Basics.', at: 'chapter' }, { cue: 'Question 3: Retries.', at: 'number' }]);
+});
+
+test('Name a question: the open chat, the outline and F2 name it, and every list shows the name at once', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /nameQuestion: \(id, title\) => request\('PUT', `\/api\/prompts\/\$\{id\}\/question-name`, \{ title \}\),/);
+    // an open chat: its title, Name it first in the Prompt line, its box under that line
+    const open = functionSource(app, 'async function openPrompt(');
+    assert.match(open, /title: chatTitle\(entry\),/);
+    assert.match(open, /<div class="section-label">Prompt <span><button class="text-btn" data-qname aria-keyshortcuts="F2"\s+title="\$\{QUESTION_NAME_TITLE\}">\$\{entry\.questionName \? 'Rename' : 'Name it'\}<\/button>/);
+    assert.match(open, /bindQuestionName\(body\.querySelector\('\[data-qname\]'\), chat\);/);
+    const bind = functionSource(app, 'function bindQuestionName(');
+    assert.match(bind, /if \(!box\.value\.trim\(\) && !was\) return close\(\); \/\/ nothing to take away/);
+    assert.match(bind, /saved = await api\.nameQuestion\(entry\.id, box\.value\);/);
+    assert.match(bind, /entry\.questionName = saved\.questionName;\s*el\.modalTitle\.textContent = chatTitle\(entry\);/);
+    assert.match(bind, /button\.textContent = saved\.questionName \? 'Rename' : 'Name it';/);
+    assert.match(bind, /const item = chat\.thread\?\.items\.find\(i => i\.id === entry\.id\);\s*if \(item\) item\.questionName = saved\.questionName;/,
+        'the list of questions draws the new name');
+    assert.match(bind, /const was = String\(entry\.questionName \?\? ''\)\.trim\(\);\s*box\.value = was;/,
+        'Rename starts from the name; emptied, it takes the name away');
+    assert.match(bind, /if \(listed && item\) listed\.textContent = listedQuestion\(item\);/);
+    assert.match(bind, /toast\(renamedMessage\(saved\.questionName\)\);/);
+    assert.match(bind, /label\.after\(form\);/);
+    assert.match(bind, /if \(e\.key === 'Escape'\) \{\s*e\.preventDefault\(\); \/\/ [^\n]*\s*close\(\);/);
+    const thread = functionSource(app, 'async function showThread(');
+    assert.match(thread, /if \(chat\) chat\.thread = thread;/);
+    assert.match(thread, /<span class="thread-q">\$\{\s*escapeHtml\(listedQuestion\(item\)\)\}<\/span>/);
+    // one page: the button, F2 (the question picked in the outline, the one with the keys, the one being read)
+    const reader = functionSource(app, 'async function openReader(');
+    assert.match(reader, /const naming = e\.target\.closest\('\[data-read-name\]'\);\s*if \(naming\) return openNameForm\(Number\(naming\.dataset\.readName\), \{ opener: naming \}\);/);
+    assert.match(reader, /root\.addEventListener\('reader-name', async e => \{/);
+    assert.match(reader, /const picked = e\.detail\?\.closest\?\.\('\.read-toc-item\[data-read-go\]'\);/);
+    assert.match(reader, /await go\(pos\);\s*return openNameForm\(pos, \{ outline: !small\(\) \}\);/);
+    assert.match(reader, /saved = await api\.nameQuestion\(Number\(turn\.dataset\.id\), box\.value\);/);
+    assert.match(reader, /closeNameForm\(\);\s*nameChanged\(pos, saved\.questionName\);\s*back\(\)\.focus\(\{ preventScroll: true \}\);\s*toast\(renamedMessage\(saved\.questionName\)\);/,
+        'the keys go back, and the page says what it did');
+    assert.match(reader, /if \(!box\.value\.trim\(\) && !was\) return closeNameForm\(back\(\)\); \/\/ nothing to take away/);
+    assert.match(reader, /const was = turn\.querySelector\('\.read-qname'\)\?\.textContent \?\? '';\s*box\.value = was;/,
+        'Rename starts from the name; emptied, it takes the name away');
+    assert.match(reader, /turn\.querySelector\('\.read-name-btn'\)\.hidden = true; \/\/ the box is its Name it/);
+    assert.match(reader, /nameForm\.closest\('\.read-turn'\)\?\.querySelector\('\.read-name-btn'\)\?\.removeAttribute\('hidden'\);/,
+        'the button is back once the box closes');
+    assert.match(reader, /if \(e\.key === 'Escape'\) \{\s*e\.preventDefault\(\); \/\/ the name stays as it was; the page stays open\s*closeNameForm\(back\(\)\);/);
+    assert.match(reader, /renderOutline\(\);\s*\};\s*let nameForm = null;/, 'the outline drawn again with the name');
+    assert.match(reader, /if \(picked && list\.contains\(picked\)\) \{/, 'a line still in the outline');
+    assert.match(reader, /if \(item\) item\.questionName = name;/, 'the outline');
+    assert.match(reader, /if \(data\) data\.questionName = name;/, 'the page drawn again');
+    assert.match(reader, /turn\.querySelector\('\.read-n'\)\.innerHTML = questionHeadingHtml\(pos, name\);/);
+    assert.match(reader, /turn\.querySelector\('\.read-name-btn'\)\.textContent = name \? 'Rename' : 'Name it';/);
+    assert.match(reader, /\(fromOutline \? list\.querySelector\(`\.read-toc-item\[data-read-go="\$\{pos\}"\]`\) : null\)/,
+        'named from the outline: back to its line there');
+    // F2 anywhere: the reader first, else the open chat's Name it
+    assert.match(app, /if \(e\.key === 'F2' && !typing && !e\.ctrlKey && !e\.metaKey && !e\.altKey && !e\.shiftKey/);
+    assert.match(app, /reading\.dispatchEvent\(new CustomEvent\('reader-name', \{ detail: document\.activeElement \}\)\);/);
+    assert.match(app, /const naming = document\.querySelector\('dialog\[open\] \[data-qname\]:not\(\[hidden\]\)'\);/);
+    // read aloud: the heading's name
+    assert.match(app, /questionName: turn\.querySelector\('\.read-qname'\)\?\.textContent \?\? '',/);
+    assert.match(STYLES, /\.read-toc-named \.thread-q \{[^}]*font-weight: 600/);
+    assert.match(STYLES, /\.read-qname \{[^}]*font-weight: 600/);
+    assert.match(STYLES, /\.qname-form \{[^}]*display: flex/);
+});
+
 console.log(`\n${passed} passed`);

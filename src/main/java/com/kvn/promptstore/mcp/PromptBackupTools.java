@@ -574,6 +574,7 @@ public class PromptBackupTools {
                     pick up where it left off. A question or answer longer than a whole part is cut: promptCut and \
                     responseCut say how many characters were left out (get_prompt has it whole). A question where \
                     its user started a chapter has `chapter`, the name of the topic that begins there; one its user \
+                    gave a name of its own has `questionName`, the short name they know it by; one its user \
                     set aside has `setAside: true`: a detour (a side question, or one needed only once), not the \
                     conversation's main line. A question its user marked passages in has `marks`, in the order of its \
                     text (marksMore: how many more).\s""" + MARKS,
@@ -603,7 +604,8 @@ public class PromptBackupTools {
                     "startedAt", part.startedAt().toString(), "lastAt", part.lastAt().toString(),
                     "from", part.from(), "to", part.to(), "next", part.next(),
                     "items", turns.stream().map(t -> compact("position", t.position(), "id", t.id(),
-                            "chapter", t.chapter(), "createdAt", t.createdAt().toString(), "model", t.model(),
+                            "chapter", t.chapter(), "questionName", t.questionName(),
+                            "createdAt", t.createdAt().toString(), "model", t.model(),
                             "starred", t.starredAt() != null ? Boolean.TRUE : null,
                             "setAside", t.setAsideAt() != null ? Boolean.TRUE : null, "prompt", t.prompt(),
                             "response", t.response(), "promptCut", t.promptCut() > 0 ? t.promptCut() : null,

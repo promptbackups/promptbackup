@@ -369,4 +369,33 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
         assertThat(db.sql("select count(*) from note where ai_pinned_at is null").query(Long.class).single())
                 .as("no note is pinned for AI tools until the user pins it").isEqualTo(2);
     }
+
+    /** The last migration before a question could be given a name. */
+    private static final String BEFORE_QUESTION_NAMES = "36";
+
+    @Test
+    void chatsSavedBeforeQuestionsCouldBeNamedStayAsTheyWereAndUnnamedWhenUpdated() {
+        DataSource ds = freshDatabase("upgrade36");
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_QUESTION_NAMES).load()
+                .migrate();
+        JdbcClient db = JdbcClient.create(ds);
+        db.sql("insert into workspace(name) values ('research')").update();
+        db.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, conversation_id, content_hash, chapter)
+                select id, 'Daily report, December 1', 'All green.', 'c-daily', 'h1', 'Reports'
+                from workspace
+                union all
+                select id, 'Daily report, December 2', 'One alert.', 'c-daily', 'h2', null
+                from workspace""").update();
+        String select = "select id, workspace_id, prompt, response, model, source, conversation_id, tags, created_at, "
+                + "updated_at, starred_at, conversation_title, chapter, remind_on, set_aside_at, ai_hidden_at, "
+                + "ai_pinned_at from prompt_entry order by id";
+        String before = db.sql(select).query().listOfRows().toString();
+
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+
+        assertThat(db.sql(select).query().listOfRows().toString()).as("no chat changes").isEqualTo(before);
+        assertThat(db.sql("select count(*) from prompt_entry where question_name is null").query(Long.class).single())
+                .as("no question has a name until its user gives it one").isEqualTo(2);
+    }
 }

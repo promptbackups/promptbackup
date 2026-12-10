@@ -383,6 +383,23 @@ class McpServerTest extends ApiTestSupport {
     }
 
     @Test
+    void getConversationGivesTheNamesItsUserGaveQuestions() {
+        long mri = chat("alpha", "How does MRI work?", "Magnets.", "chatgpt-export", "c1", null, "2026-12-01T10:00:00Z");
+        long agents = chat("alpha", "Which contrast agent?", "Gadolinium.", "chatgpt-export", "c1", null,
+                "2026-12-01T10:05:00Z");
+        assertThat(putJson("/api/prompts/" + agents + "/question-name", Map.of("title", "Contrast agents compared")))
+                .hasStatusOk();
+
+        String read = call("get_conversation", Map.of("id", mri));
+        assertThat(JsonPath.<List<String>>read(read, "$.items[*].questionName"))
+                .containsExactly("Contrast agents compared");
+        assertThat(JsonPath.<String>read(read, "$.items[1].questionName")).isEqualTo("Contrast agents compared");
+        assertThat(JsonPath.<String>read(read, "$.items[1].prompt")).isEqualTo("Which contrast agent?");
+        assertThat(client.listTools().tools().stream().filter(t -> t.name().equals("get_conversation")).findFirst()
+                .orElseThrow().description()).contains("`questionName`");
+    }
+
+    @Test
     void getConversationSaysWhichQuestionsItsUserSetAside() {
         long mri = chat("alpha", "How does MRI work?", "Magnets.", "chatgpt-export", "c1", null, "2026-12-01T10:00:00Z");
         long cost = chat("alpha", "By the way, what does it cost?", "It depends.", "chatgpt-export", "c1", null,

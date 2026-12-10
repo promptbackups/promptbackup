@@ -692,6 +692,7 @@ const api = {
     renameConversation: (id, title) => request('PUT', `/api/prompts/${id}/conversation-title`, { title }),
     nameChapter: (id, title) => request('PUT', `/api/prompts/${id}/chapter`, { title }),
     removeChapter: id => request('DELETE', `/api/prompts/${id}/chapter`),
+    nameQuestion: (id, title) => request('PUT', `/api/prompts/${id}/question-name`, { title }),
     setAside: id => request('PUT', `/api/prompts/${id}/aside`),
     bringBack: id => request('DELETE', `/api/prompts/${id}/aside`),
     sameQuestion: id => request('GET', `/api/prompts/${id}/answers`),
@@ -5370,18 +5371,20 @@ function planIndexAt(plan, node, offset) {
 
 /**
  * What is read aloud of a question of a conversation on one page, in order, as the page shows it: the chapter that
- * starts there, "Question n.", its words, then "Answer." and the answer, and the line saying it goes on in its chat.
- * An answer folded away is passed over (Questions only and Listen read the questions alone), and so is a question set
- * aside while it stays folded: a detour. Each part is a cue said over a heading ({@code at}) or a box read
- * ({@code read}).
+ * starts there, "Question n." (with the name its user gave it: "Question n: name."), its words, then "Answer." and the
+ * answer, and the line saying it goes on in its chat. An answer folded away is passed over (Questions only and Listen
+ * read the questions alone), and so is a question set aside while it stays folded: a detour. Each part is a cue said
+ * over a heading ({@code at}) or a box read ({@code read}).
  */
-function readerListenParts({ n, chapter = '', folded = false, answer = true, aside = false, asideOpen = false,
-    cut = false }) {
+function readerListenParts({ n, chapter = '', questionName = '', folded = false, answer = true, aside = false,
+    asideOpen = false, cut = false }) {
     if (aside && !asideOpen) return [];
     const parts = [];
-    const name = String(chapter ?? '').trim();
-    if (name) parts.push({ cue: `Chapter: ${name}${/[.!?…]$/u.test(name) ? '' : '.'}`, at: 'chapter' });
-    parts.push({ cue: `Question ${n}.`, at: 'number' }, { read: 'question' });
+    const said = words => `${words}${/[.!?…]$/u.test(words) ? '' : '.'}`; // one sentence, its own mark kept
+    const chapterName = String(chapter ?? '').trim();
+    if (chapterName) parts.push({ cue: said(`Chapter: ${chapterName}`), at: 'chapter' });
+    const name = String(questionName ?? '').trim();
+    parts.push({ cue: said(name ? `Question ${n}: ${name}` : `Question ${n}`), at: 'number' }, { read: 'question' });
     if (answer && !folded) parts.push({ cue: 'Answer.', at: 'answer' }, { read: 'answer' });
     if (cut && !folded) parts.push({ read: 'cut' });
     return parts;
@@ -5397,7 +5400,8 @@ function turnPlan(turn, locale = LOCALE) {
     const fold = turn.querySelector('details.read-fold');
     const aside = turn.querySelector('details.read-aside-fold');
     const parts = readerListenParts({ n: Number(turn.dataset.pos),
-        chapter: turn.querySelector(READ_CUES.chapter)?.textContent ?? '', folded: Boolean(fold && !fold.open),
+        chapter: turn.querySelector(READ_CUES.chapter)?.textContent ?? '',
+        questionName: turn.querySelector('.read-qname')?.textContent ?? '', folded: Boolean(fold && !fold.open),
         answer: Boolean(fold), aside: Boolean(aside), asideOpen: Boolean(aside?.open),
         cut: Boolean(turn.querySelector(READ_BOXES.cut)) });
     return parts.flatMap(part => {
@@ -7883,10 +7887,13 @@ function readerTurnHtml(turn, timeZone = undefined, { folded = false } = {}) {
         <h3 class="read-day">${escapeHtml(readerDayLabel(turn.createdAt, timeZone))}</h3>
         ${turn.chapter ? readerChapterHtml(n, turn.chapter) : ''}
         <div class="read-head">
-            <h4 class="read-n" id="read-q-${n}" tabindex="-1">Question ${n}</h4>${aside
+            <h4 class="read-n" id="read-q-${n}" tabindex="-1">${questionHeadingHtml(n, turn.questionName)}</h4>${aside
                 ? '<span class="read-aside-tag">Set aside</span>' : ''}
             <span class="card-meta">${meta(clockTime(turn.createdAt, timeZone), turn.model)}</span>${turn.starredAt
                 ? `<span class="read-star">${ICONS.star}<span class="sr-only">Starred</span></span>` : ''}
+            <button type="button" class="text-btn read-name-btn" data-read-name="${n}" aria-describedby="read-q-${n
+                }" aria-keyshortcuts="F2" title="${QUESTION_NAME_TITLE}">${String(turn.questionName ?? '').trim()
+                ? 'Rename' : 'Name it'}</button>
             <button type="button" class="text-btn read-chapter-new" data-chapter-new="${n}" aria-describedby="read-q-${n
                 }" title="Start a chapter here: name the topic that begins with this question"${turn.chapter ? ' hidden'
                 : ''}>New chapter</button>
@@ -7917,6 +7924,42 @@ function readerChapterFormHtml(n) {
 /** What is said once a chapter is named ("Chapter “Physics” starts at question 2"), or removed. */
 function chapterMessage(name, n, what = 'starts') {
     return what === 'removed' ? `Chapter “${name}” removed` : `Chapter “${name}” starts at question ${n}`;
+}
+
+/** The longest name of a question, as the server allows (PromptService.MAX_QUESTION_NAME, as long as a chapter's). */
+const QUESTION_NAME_MAX = 200;
+
+/** What a question's Name it (or Rename) does. */
+const QUESTION_NAME_TITLE = 'Give this question a short name of its own, listed in place of its first words (F2)';
+
+/** What a list of a conversation's questions shows of one: the name its user gave it, else its first words. */
+function listedQuestion(item) {
+    return String(item?.questionName ?? '').trim() || item?.prompt || '';
+}
+
+/** The title of an open chat: the name its user gave its question, else its number. */
+function chatTitle(entry) {
+    return String(entry?.questionName ?? '').trim() || `Prompt #${entry.id}`;
+}
+
+/** A question's heading on one page: its number, and the name its user gave it. */
+function questionHeadingHtml(n, name) {
+    const own = String(name ?? '').trim();
+    return `Question ${Number(n)}${own ? `: <span class="read-qname">${escapeHtml(own)}</span>` : ''}`;
+}
+
+/**
+ * The box to name a question, or to rename it ({@code n}: its number on one page; none: the open chat's question);
+ * saved empty, it takes the name away.
+ */
+function questionNameFormHtml(n = null) {
+    return `<form class="qname-form">
+        <input type="text" class="form-field qname-input" name="question-name" maxlength="${QUESTION_NAME_MAX}"
+            autocomplete="off" aria-label="${n ? `Name of question ${Number(n)}` : 'Name of this question'}"
+            placeholder="A short name, e.g. Report of December 1">
+        <button type="submit" class="btn btn-primary btn-sm">Save</button>
+        <button type="button" class="btn btn-outline btn-sm" data-name-cancel>Cancel</button>
+    </form>`;
 }
 
 /** Questions a conversation needs for Split into chapters: two chapters of three (as ChapterSplit on the server). */
@@ -8008,23 +8051,26 @@ function readerOutlineHtml(items, current, timeZone = undefined, { starts = [], 
             ? `<li class="read-toc-day">${escapeHtml(day.format(new Date(item.createdAt)))}</li>` : '';
         const starred = item.starredAt ? '<span class="sr-only">, starred</span>' : '';
         const aside = item.setAsideAt ? '<span class="sr-only">, set aside</span>' : '';
-        return `${dayLine}${chapterLine}<li><button type="button" class="thread-item read-toc-item${item.setAsideAt
-            ? ' read-toc-aside' : ''}" data-read-go="${n}"${item.position === current ? ' aria-current="true"' : ''
+        const named = String(item.questionName ?? '').trim() ? ' read-toc-named' : '';
+        const kind = `${item.setAsideAt ? ' read-toc-aside' : ''}${named}`;
+        return `${dayLine}${chapterLine}<li><button type="button" class="thread-item read-toc-item${kind
+            }" data-read-go="${n}"${item.position === current ? ' aria-current="true"' : ''
             }><span class="thread-n">${n}</span><span class="related-star">${item.starredAt ? ICONS.star : ''
-            }</span><span class="thread-q">${escapeHtml(item.prompt)}</span>${starred}${aside}</button></li>`;
+            }</span><span class="thread-q">${escapeHtml(listedQuestion(item))}</span>${starred}${aside}</button></li>`;
     }).join('');
 }
 
 /**
- * The questions of the outline that have every word typed, in their own words or in the name of the chapter they are
- * in, in any case and without accents; all of them for none.
+ * The questions of the outline that have every word typed, in their own words, the name their user gave them or the
+ * name of the chapter they are in, in any case and without accents; all of them for none.
  */
 function readerFilter(items, text) {
     const words = finderFold(text).folded.split(/\s+/).filter(Boolean);
     if (!words.length) return items;
     const starts = readerChapterStarts(items);
     return items.filter(item => {
-        const folded = finderFold(`${item.prompt} ${chapterAt(starts, Number(item.position))?.name ?? ''}`).folded;
+        const folded = finderFold(`${item.prompt} ${item.questionName ?? ''} ${
+            chapterAt(starts, Number(item.position))?.name ?? ''}`).folded;
         return words.every(word => folded.includes(word));
     });
 }
@@ -8511,6 +8557,71 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
             }
         });
     };
+    /** The question at {@code pos} now has the name {@code name} (null: none): its heading, its button, the outline. */
+    const nameChanged = (pos, name) => {
+        const item = outline.items.find(entry => Number(entry.position) === pos);
+        if (item) item.questionName = name;
+        const data = reader.turns.get(pos);
+        if (data) data.questionName = name;
+        const turn = turnAt(pos);
+        if (turn) {
+            turn.querySelector('.read-n').innerHTML = questionHeadingHtml(pos, name);
+            turn.querySelector('.read-name-btn').textContent = name ? 'Rename' : 'Name it';
+        }
+        renderOutline();
+    };
+    let nameForm = null; // the box naming a question, while one is open
+    const closeNameForm = focusTo => {
+        if (!nameForm) return;
+        nameForm.closest('.read-turn')?.querySelector('.read-name-btn')?.removeAttribute('hidden');
+        nameForm.remove();
+        nameForm = null;
+        focusTo?.focus({ preventScroll: true });
+    };
+    /**
+     * The box to name the question at {@code pos}, or to rename it, under its heading; saved empty, it takes the name
+     * away. {@code opener}: the button it came from; {@code outline}: F2 on its line of the outline, the keys go back
+     * there.
+     */
+    const openNameForm = (pos, { opener = null, outline: fromOutline = false } = {}) => {
+        const turn = turnAt(pos);
+        if (!turn) return;
+        closeNameForm();
+        const form = fragment(questionNameFormHtml(pos)).firstElementChild;
+        const box = form.querySelector('input');
+        const was = turn.querySelector('.read-qname')?.textContent ?? '';
+        box.value = was;
+        turn.querySelector('.read-name-btn').hidden = true; // the box is its Name it
+        turn.querySelector('.read-head').after(form);
+        nameForm = form;
+        box.focus();
+        box.select();
+        const back = () => (fromOutline ? list.querySelector(`.read-toc-item[data-read-go="${pos}"]`) : null)
+            ?? (opener?.isConnected ? opener : turn.querySelector('.read-n'));
+        form.addEventListener('submit', async e => {
+            e.preventDefault();
+            if (!box.value.trim() && !was) return closeNameForm(back()); // nothing to take away
+            let saved;
+            try {
+                saved = await api.nameQuestion(Number(turn.dataset.id), box.value);
+            } catch (err) {
+                toast(err.message, 'error');
+                box.focus();
+                return;
+            }
+            closeNameForm();
+            nameChanged(pos, saved.questionName);
+            back().focus({ preventScroll: true });
+            toast(renamedMessage(saved.questionName));
+        });
+        form.querySelector('[data-name-cancel]').addEventListener('click', () => closeNameForm(back()));
+        box.addEventListener('keydown', e => {
+            if (e.key === 'Escape') {
+                e.preventDefault(); // the name stays as it was; the page stays open
+                closeNameForm(back());
+            }
+        });
+    };
     /**
      * Split into chapters: where the conversation turns to a new topic (the server works it out from its words), a
      * chapter starts at each, named after it, and the outline lists the chapters; Undo takes them away again. None
@@ -8708,6 +8819,8 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
             rememberNow(); // Back comes back to this question
             return openPrompt(Number(open.dataset.readOpen), { focusTitle: true });
         }
+        const naming = e.target.closest('[data-read-name]');
+        if (naming) return openNameForm(Number(naming.dataset.readName), { opener: naming });
         const name = e.target.closest('[data-chapter-new], [data-chapter-rename]');
         if (name) return openChapterForm(Number(name.dataset.chapterNew ?? name.dataset.chapterRename), name);
         const remove = e.target.closest('[data-chapter-remove]');
@@ -8753,6 +8866,19 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
     }, true); // 'toggle' doesn't bubble
     root.addEventListener('reader-step', e => go((reader.current || reader.from) + e.detail));
     root.addEventListener('reader-chapter', () => openChapterForm(reader.current || reader.from));
+    // F2: the question picked in the outline, else the one that has the keys, else the one being read
+    root.addEventListener('reader-name', async e => {
+        const picked = e.detail?.closest?.('.read-toc-item[data-read-go]');
+        if (picked && list.contains(picked)) {
+            const pos = Number(picked.dataset.readGo);
+            if (small()) setOutline(false); // as a pick there: the outline would leave little room for the box
+            await go(pos);
+            return openNameForm(pos, { outline: !small() });
+        }
+        const focused = turnsBox.contains(document.activeElement)
+            ? document.activeElement.closest('.read-turn') : null;
+        openNameForm(focused ? Number(focused.dataset.pos) : reader.current || reader.from);
+    });
     // A: the question that has the keys, else the one being read
     root.addEventListener('reader-aside', () => {
         const focused = turnsBox.contains(document.activeElement)
@@ -8976,7 +9102,9 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
             <b>Highlights</b>.</p>
         <nav class="thread" aria-label="Conversation" hidden></nav>
         <p class="asked" hidden></p>
-        <div class="section-label">Prompt <span><button class="text-btn" data-raw>Raw</button>
+        <div class="section-label">Prompt <span><button class="text-btn" data-qname aria-keyshortcuts="F2"
+            title="${QUESTION_NAME_TITLE}">${entry.questionName ? 'Rename' : 'Name it'}</button>
+            <button class="text-btn" data-raw>Raw</button>
             <button class="text-btn" data-copy="prompt">Copy</button>
             <button class="text-btn" data-template title="Keep this prompt to reuse, with {{fields}} for the parts that change">Save as template</button></span></div>
         <div class="prompt-full md"></div>
@@ -9001,6 +9129,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
     body.querySelector('.detail-meta').append(aiPin, aiHide);
     const chat = { entry, highlights, raw: false, find: find?.result ? { q: find.q, result: find.result } : null,
         boxes: { prompt: body.querySelector('.prompt-full'), response: body.querySelector('.response-full') } };
+    bindQuestionName(body.querySelector('[data-qname]'), chat);
     const responseBox = chat.boxes.response;
     const sectionsButton = body.querySelector('[data-sections]');
     const sectionsList = body.querySelector('.section-list');
@@ -9103,7 +9232,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
     const spacer = document.createElement('span');
     spacer.className = 'spacer';
     openModal({
-        title: `Prompt #${entry.id}`,
+        title: chatTitle(entry),
         body,
         place: { kind: 'chat', id: entry.id, hl: highlightId ?? null },
         step,
@@ -9174,6 +9303,7 @@ async function showThread(id, bar, chat = null, findFocus = null) {
     }
     const nav = threadNav(thread, id);
     if (!nav || !bar.isConnected) return;
+    if (chat) chat.thread = thread; // naming the question shows in its list at once
     const at = thread.items.findIndex(item => item.id === id);
     const first = thread.position - at; // the number of the first question in the list
     const step = (to, label, key) => `<button type="button" class="btn btn-outline btn-sm" data-thread-go="${to ?? ''}"
@@ -9192,7 +9322,8 @@ async function showThread(id, bar, chat = null, findFocus = null) {
         <ol class="thread-list" hidden>${thread.items.map((item, i) => `<li><button type="button" class="thread-item"
             data-thread-go="${Number(item.id)}"${item.id === id ? ' aria-current="true"' : ''}><span class="thread-n">${first + i
             }</span><span class="related-star">${item.starredAt ? ICONS.star : ''}</span><span class="thread-q">${
-            escapeHtml(item.prompt)}</span><span class="thread-time">${escapeHtml(formatDate(item.createdAt))}</span></button></li>`)
+            escapeHtml(listedQuestion(item))}</span><span class="thread-time">${
+            escapeHtml(formatDate(item.createdAt))}</span></button></li>`)
             .join('')}</ol>
         ${chat ? threadFindHtml(thread.kind) : ''}`;
     bar.addEventListener('click', e => {
@@ -9466,6 +9597,60 @@ function bindRename(bar, thread, chat, label) {
                 e.preventDefault();
                 save();
             } else if (e.key === 'Escape') {
+                e.preventDefault(); // the name stays as it was; the chat stays open
+                close();
+            }
+        });
+    });
+}
+
+/**
+ * The open chat's Name it (Rename once it has a name; also F2): a box under the Prompt line, with Save and Cancel;
+ * Enter saves, Esc cancels and keeps the chat open, and saved empty it takes the name away. The popup's title and the
+ * list of the conversation's questions show the name at once.
+ */
+function bindQuestionName(button, chat) {
+    const { entry } = chat;
+    button.addEventListener('click', () => {
+        const label = button.closest('.section-label');
+        const form = fragment(questionNameFormHtml()).firstElementChild;
+        const box = form.querySelector('input');
+        const was = String(entry.questionName ?? '').trim();
+        box.value = was;
+        button.hidden = true; // the box is its Name it
+        label.after(form);
+        box.focus();
+        box.select();
+        const close = () => {
+            form.remove();
+            button.hidden = false;
+            button.focus();
+        };
+        form.addEventListener('submit', async e => {
+            e.preventDefault();
+            if (!box.value.trim() && !was) return close(); // nothing to take away
+            let saved;
+            try {
+                saved = await api.nameQuestion(entry.id, box.value);
+            } catch (err) {
+                toast(err.message, 'error');
+                box.focus();
+                return;
+            }
+            entry.questionName = saved.questionName;
+            el.modalTitle.textContent = chatTitle(entry);
+            button.textContent = saved.questionName ? 'Rename' : 'Name it';
+            const item = chat.thread?.items.find(i => i.id === entry.id);
+            if (item) item.questionName = saved.questionName;
+            const listed = el.modalBody.querySelector(
+                `.thread-list:not(.find-list) [data-thread-go="${Number(entry.id)}"] .thread-q`);
+            if (listed && item) listed.textContent = listedQuestion(item);
+            close();
+            toast(renamedMessage(saved.questionName));
+        });
+        form.querySelector('[data-name-cancel]').addEventListener('click', close);
+        box.addEventListener('keydown', e => {
+            if (e.key === 'Escape') {
                 e.preventDefault(); // the name stays as it was; the chat stays open
                 close();
             }
@@ -12458,6 +12643,19 @@ function bind() {
                 reading.dispatchEvent(new CustomEvent('reader-chapter'));
             }
         }
+        // F2: name the question read on one page (or the one picked in its outline), else the open chat's question
+        if (e.key === 'F2' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
+            && !document.querySelector('dialog[open][role="alertdialog"]')) {
+            const reading = document.querySelector('dialog[open] .reader');
+            const naming = document.querySelector('dialog[open] [data-qname]:not([hidden])');
+            if (reading) {
+                e.preventDefault();
+                reading.dispatchEvent(new CustomEvent('reader-name', { detail: document.activeElement }));
+            } else if (naming) {
+                e.preventDefault();
+                naming.click();
+            }
+        }
         // R: the open chat's whole conversation on one page
         if (e.key.toLowerCase() === 'r' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
             && !document.querySelector('dialog[open][role="alertdialog"]')) {
@@ -12797,6 +12995,7 @@ const SHORTCUTS = [
         { keys: ['/'], what: 'Find in this conversation: every question and answer of it' },
         { keys: ['R'], what: 'Read its whole conversation on one page' },
         { keys: ['L'], what: 'Remind me: pick the day to come back to this chat' },
+        { keys: ['F2'], what: 'Name the question, or rename it: a short name, listed in place of its first words' },
     ] },
     { where: 'Finding in a conversation', keys: [
         { keys: ['Enter'], what: 'The next question with the words' },
@@ -12807,6 +13006,7 @@ const SHORTCUTS = [
         { keys: ['N', 'P'], what: 'The next or the previous question' },
         { keys: ['Q'], what: 'Questions only: every answer folded away; again to show the answers' },
         { keys: ['C'], what: 'Start a chapter at the question you are reading, or rename its chapter' },
+        { keys: ['F2'], what: 'Name the question you are reading, or the one picked in the outline; or rename it' },
         { keys: ['A'], what: 'Set aside the question you are reading, folded away also next time, or bring it back' },
         { keys: ['K'], what: 'Read the conversation aloud from the question you are reading, or from the words you '
             + 'selected; again to pause' },
@@ -14145,4 +14345,5 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     storedReading, storeReading,
     WS_COLORS, wsChipHtml, wsColorFieldHtml, wsColorOf, wsDotHtml, wsEdgeClass,
     NOTE_ORDER_REST_MS, NOTE_ORDERS, noteDateOf, noteOrderFirstLabel, noteOrderLabel, noteOrderOf, noteOrderToast,
-    answerSections, readerSectionsHtml, SECTION_NAME, sectionAt, sectionItemsHtml, sectionsLabel };
+    answerSections, readerSectionsHtml, SECTION_NAME, sectionAt, sectionItemsHtml, sectionsLabel,
+    chatTitle, listedQuestion, questionHeadingHtml, questionNameFormHtml, QUESTION_NAME_MAX, QUESTION_NAME_TITLE };

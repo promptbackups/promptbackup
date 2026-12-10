@@ -125,7 +125,7 @@ class PromptController {
         return service.renameConversation(id, request == null ? null : request.title());
     }
 
-    /** The body of a rename: of a conversation, or of a chapter. */
+    /** The body of a rename: of a conversation, a chapter or a question. */
     record TitleRequest(String title) {
     }
 
@@ -143,6 +143,19 @@ class PromptController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void removeChapter(@PathVariable long id) {
         service.removeChapter(id);
+    }
+
+    /**
+     * Gives this question a short name of its own ({@code title} blank: takes it away), listed in place of its first
+     * words wherever the questions of its conversation are.
+     */
+    @PutMapping("/{id}/question-name")
+    QuestionName nameQuestion(@PathVariable long id, @RequestBody(required = false) TitleRequest request) {
+        return new QuestionName(id, service.nameQuestion(id, request == null ? null : request.title()));
+    }
+
+    /** A question's own name (null: none). */
+    record QuestionName(long id, String questionName) {
     }
 
     /**

@@ -120,7 +120,8 @@ public class BackupService {
         TagState s = tagState(p.tags(), auto, version);
         return new PromptRow(p.id(), p.workspaceId(), p.prompt(), p.response(), p.model(), p.source(), p.conversationId(),
                 p.tags(), p.createdAt(), p.updatedAt(), s.auto(), s.version(), p.starredAt(), p.conversationTitle(),
-                p.chapter(), p.remindOn(), p.starRank(), p.setAsideAt(), p.aiHiddenAt(), p.aiPinnedAt());
+                p.chapter(), p.remindOn(), p.starRank(), p.setAsideAt(), p.aiHiddenAt(), p.aiPinnedAt(),
+                p.questionName());
     }
 
     static NoteRow withTagState(NoteRow n, List<String> auto, Short version) {
@@ -236,7 +237,7 @@ public class BackupService {
                     conversation == null ? null : PromptService.cutConversationTitle(p.conversationTitle()),
                     PromptService.cutChapter(p.chapter()), p.remindOn(),
                     p.starredAt() == null ? null : p.starRank(), // a place means something only with a star
-                    p.setAsideAt(), p.aiHiddenAt(), p.aiPinnedAt());
+                    p.setAsideAt(), p.aiHiddenAt(), p.aiPinnedAt(), PromptService.cutQuestionName(p.questionName()));
             clean = withTagState(clean, p.autoTags(), p.taggedVersion());
             var inserted = repository.insertPrompt(ws.id(), clean, hash);
             if (inserted.isPresent()) {
@@ -245,6 +246,7 @@ public class BackupService {
             } else {
                 promptsSkipped++;
                 String chapter = clean.chapter();
+                String questionName = clean.questionName();
                 repository.findPrompt(ws.id(), hash).ifPresent(id -> {
                     promptIds.put(p.id(), id);
                     if (p.starredAt() != null) {
@@ -252,6 +254,9 @@ public class BackupService {
                     }
                     if (chapter != null) {
                         repository.addChapter(id, chapter);
+                    }
+                    if (questionName != null) {
+                        repository.addQuestionName(id, questionName);
                     }
                     if (p.remindOn() != null) {
                         repository.addReminder(id, p.remindOn());
