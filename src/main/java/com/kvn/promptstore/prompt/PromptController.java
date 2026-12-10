@@ -189,6 +189,21 @@ class PromptController {
         return service.unpinForAi(id);
     }
 
+    /**
+     * Pins this chat's conversation to the top (its session as it reads, or the chat alone): listed under Pinned in
+     * the sidebar and first among the conversations. Again keeps the first time.
+     */
+    @PutMapping("/{id}/pinned")
+    PromptService.Pinning pinToTop(@PathVariable long id) {
+        return service.pinToTop(id);
+    }
+
+    /** Unpins this chat's conversation from the top. */
+    @DeleteMapping("/{id}/pinned")
+    PromptService.Pinning unpinFromTop(@PathVariable long id) {
+        return service.unpinFromTop(id);
+    }
+
     /** The chapter that starts at a question: its name. */
     record ChapterState(long id, String chapter) {
     }

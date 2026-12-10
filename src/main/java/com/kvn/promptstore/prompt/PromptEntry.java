@@ -11,10 +11,11 @@ import java.util.List;
  * it (null for most); {@code setAsideAt} when its user set the question aside, a detour of its conversation (null for
  * most); {@code aiHiddenAt} when its user hid its conversation from AI tools (null for most); {@code aiPinnedAt}
  * when its user pinned its conversation for AI tools (null for most); {@code questionName} the short name its user
- * gave the question, listed in place of its first words (null for most).
+ * gave the question, listed in place of its first words (null for most); {@code pinnedAt} when its user pinned its
+ * conversation to the top (null for most).
  */
 public record PromptEntry(long id, long workspaceId, String workspace, String prompt, String response, String model,
         String source, String conversationId, List<String> tags, Instant createdAt, Instant updatedAt,
         Instant starredAt, String conversationTitle, String chapter, LocalDate remindOn, Instant setAsideAt,
-        Instant aiHiddenAt, Instant aiPinnedAt, String questionName) {
+        Instant aiHiddenAt, Instant aiPinnedAt, String questionName, Instant pinnedAt) {
 }

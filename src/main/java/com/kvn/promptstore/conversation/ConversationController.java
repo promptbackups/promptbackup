@@ -20,4 +20,10 @@ class ConversationController {
             @RequestParam(required = false) Integer size) {
         return service.list(q, workspaceId, sort, page, size);
     }
+
+    /** The conversations pinned to the top, for the sidebar's Pinned list: the newest pin first. */
+    @GetMapping("/api/conversations/pinned")
+    ConversationPage.Pinned pinned() {
+        return service.pinned();
+    }
 }

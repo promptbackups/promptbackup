@@ -377,6 +377,14 @@ select {
 .ai-hide-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--fill-hover); }
 .ai-pin-btn[aria-pressed="true"] { border-color: var(--fill); background: var(--fill); color: var(--on-fill); }
 .ai-pin-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--fill-hover); }
+/* Pin to top: first of the three at the end of the line over an open chat, filled while pinned; on a pinned
+   conversation's card, an arrow to the top before its name */
+.detail-meta .pin-btn { margin-left: auto; }
+.detail-meta .pin-btn + .ai-pin-btn { margin-left: 0; }
+.pin-btn[aria-pressed="true"] { border-color: var(--fill); background: var(--fill); color: var(--on-fill); }
+.pin-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--fill-hover); }
+.top-pinned-mark { display: inline-flex; flex: none; margin-right: 6px; color: var(--teal-700); }
+.top-pinned-mark .icon { width: 14px; height: 14px; }
 
 /* "Templates" while there are none: what they are and where they come from */
 .side-hint { margin: 0 8px; font-size: 12px; line-height: 1.45; color: var(--muted); }

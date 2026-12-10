@@ -29,7 +29,8 @@ class PromptRepository {
     static final String SELECT_FULL = """
             select p.id, p.workspace_id, w.name as workspace, p.prompt, p.response, p.model, p.source,
                    p.conversation_id, p.tags, p.created_at, p.updated_at, p.starred_at, p.conversation_title,
-                   p.chapter, p.remind_on, p.set_aside_at, p.ai_hidden_at, p.ai_pinned_at, p.question_name
+                   p.chapter, p.remind_on, p.set_aside_at, p.ai_hidden_at, p.ai_pinned_at, p.question_name,
+                   p.pinned_at
             from prompt_entry p join workspace w on w.id = p.workspace_id
             """;
 
@@ -47,18 +48,20 @@ class PromptRepository {
         return jdbc.sql("""
                 insert into prompt_entry(workspace_id, prompt, response, model, source, conversation_id,
                                          conversation_title, tags, auto_tags, tagged_version, content_hash, created_at,
-                                         updated_at, ai_hidden_at, ai_pinned_at)
+                                         updated_at, ai_hidden_at, ai_pinned_at, pinned_at)
                 values (?, ?, ?, ?, ?, ?, ?, ?::text[], ?::text[], ?, ?, coalesce(cast(? as timestamptz), now()),
                         coalesce(cast(? as timestamptz), now()),
                         (select min(h.ai_hidden_at) from prompt_entry h where h.workspace_id = ?
                                 and h.conversation_id = ? and h.ai_hidden_at is not null),
                         (select min(h.ai_pinned_at) from prompt_entry h where h.workspace_id = ?
-                                and h.conversation_id = ? and h.ai_pinned_at is not null))
+                                and h.conversation_id = ? and h.ai_pinned_at is not null),
+                        (select min(h.pinned_at) from prompt_entry h where h.workspace_id = ?
+                                and h.conversation_id = ? and h.pinned_at is not null))
                 on conflict (workspace_id, content_hash) do nothing
                 returning id""")
                 .params(workspaceId, prompt, response, model, source, conversationId, conversationTitle,
                         array(tags.all()), array(tags.auto()), tags.version(), hash, created, created, workspaceId,
-                        conversationId, workspaceId, conversationId)
+                        conversationId, workspaceId, conversationId, workspaceId, conversationId)
                 .query(Long.class).optional();
     }
 
@@ -488,6 +491,22 @@ class PromptRepository {
                 : "null";
         return jdbc.sql("update prompt_entry set ai_pinned_at = " + at + " where id = any(:ids)")
                 .param("ids", ids.toArray(Long[]::new)).update();
+    }
+
+    /**
+     * Pins these chats to the top ({@code pin} false: unpins them): all of them take the time the first of them was
+     * pinned, else now. How many there were.
+     */
+    int pinToTop(List<Long> ids, boolean pin) {
+        String at = pin ? "coalesce((select min(pinned_at) from prompt_entry where id = any(:ids)), now())" : "null";
+        return jdbc.sql("update prompt_entry set pinned_at = " + at + " where id = any(:ids)")
+                .param("ids", ids.toArray(Long[]::new)).update();
+    }
+
+    /** When this chat was pinned to the top (its conversation), or empty. */
+    Optional<java.time.Instant> pinnedAt(long id) {
+        return jdbc.sql("select pinned_at from prompt_entry where id = ? and pinned_at is not null").param(id)
+                .query((rs, n) -> instant(rs, "pinned_at")).optional();
     }
 
     /** When this chat was pinned for AI tools (its conversation), or empty. */
@@ -979,7 +998,7 @@ class PromptRepository {
                 optionalInstant(rs, "starred_at"), rs.getString("conversation_title"), rs.getString("chapter"),
                 rs.getObject("remind_on", java.time.LocalDate.class), optionalInstant(rs, "set_aside_at"),
                 optionalInstant(rs, "ai_hidden_at"), optionalInstant(rs, "ai_pinned_at"),
-                rs.getString("question_name"));
+                rs.getString("question_name"), optionalInstant(rs, "pinned_at"));
     }
 
     static List<String> tags(ResultSet rs) throws SQLException {

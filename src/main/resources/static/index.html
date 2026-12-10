@@ -75,10 +75,15 @@
 <div class="banner" id="db-banner" role="status" hidden></div>
 
 <div class="layout">
-    <aside class="sidebar" id="sidebar" aria-label="Workspaces, saved searches, templates, notes and filters">
+    <aside class="sidebar" id="sidebar"
+           aria-label="Pinned conversations, workspaces, saved searches, templates, notes and filters">
         <div class="side-head">
             <button type="button" class="btn btn-outline btn-sm" id="side-close" aria-label="Close the sidebar">Close</button>
         </div>
+        <section class="side-section" id="pinned-section" hidden>
+            <div class="side-title"><span>Pinned</span></div>
+            <ul class="side-list" id="pinned-list"></ul>
+        </section>
         <section class="side-section">
             <div class="side-title">
                 <span>Workspaces</span>

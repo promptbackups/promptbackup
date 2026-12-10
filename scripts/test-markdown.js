@@ -3119,15 +3119,15 @@ test('Hide a conversation from AI tools: in the open chat, in the reader and on 
     const open = functionSource(app, 'async function openPrompt(');
     assert.ok(open.includes('const aiHide = aiHideButton(entry.id, Boolean(entry.aiHiddenAt), '
         + "'btn btn-outline btn-sm');"), 'its button');
-    assert.ok(open.includes("body.querySelector('.detail-meta').append(aiPin, aiHide);"),
-        'on the line over the open chat, after Pin for AI tools');
+    assert.ok(open.includes("body.querySelector('.detail-meta').append(pin, aiPin, aiHide);"),
+        'on the line over the open chat, after Pin to top and Pin for AI tools');
     assert.ok(!/foot: \[[^\]]*aiHideButton/.test(open), 'not among the footer\'s buttons');
     assert.match(STYLES, /\.detail-meta \.ai-pin-btn \{ margin-left: auto; \}/, 'the pair at the end of the line');
     assert.ok(!/\.detail-meta \.ai-hide-btn \{ margin-left: auto; \}/.test(STYLES), 'no gap between the two');
     const reader = functionSource(app, 'async function openReader(');
     assert.match(reader, /aiHideButton\(id, part\.aiHidden, 'btn btn-outline btn-sm read-ai-hide'\)/, 'in the reader');
-    assert.ok(reader.includes("root.querySelector('.read-top-btns').prepend(aiPin, aiHide);"),
-        'first of its top buttons, after Pin for AI tools');
+    assert.ok(reader.includes("root.querySelector('.read-top-btns').prepend(pin, aiPin, aiHide);"),
+        'first of its top buttons, after Pin to top and Pin for AI tools');
     assert.match(functionSource(app, 'function promptCard('), /\$\{p\.aiHiddenAt \? aiHiddenMark\(\) : ''\}/);
     assert.match(STYLES, /\.card-head \.ai-hidden-mark \{ margin-right: 0; \}/);
 });
@@ -5745,7 +5745,7 @@ test('Hide from AI tools: wired up: the sidebar\'s mark, the note and its button
     assert.match(app, /hideWorkspaceFromAi: id => request\('PUT', `\/api\/workspaces\/\$\{id\}\/ai-hidden`\)/);
     assert.match(app, /showWorkspaceToAi: id => request\('DELETE', `\/api\/workspaces\/\$\{id\}\/ai-hidden`\)/);
     // the sidebar: the mark after the name of a hidden workspace, and its name's tooltip says so too
-    assert.match(app, /sub = false, addNotebook = false, icon = null, editLabel = 'Rename', archive = null, aiHidden = false,\s*color = '', room = false \}\)/);
+    assert.match(app, /sub = false, addNotebook = false, icon = null, editLabel = 'Rename', archive = null, aiHidden = false,\s*color = '', room = false, unpin = false \}\)/);
     assert.match(app, /<span class="name" title="\$\{escapeHtml\(title\)\}">\$\{escapeHtml\(name\)\}<\/span>\$\{aiHidden \? aiHiddenMark\(\) : ''\}`/);
     assert.match(app, /archive: isArchived \? 'restore' : 'archive', sub: isArchived, editLabel: 'Edit',\s*aiHidden: Boolean\(w\.aiHiddenAt\), color: w\.color, room: colored,/);
     assert.match(app, /\$\{isArchived \? ' \(archived\)' : ''\}\$\{w\.aiHiddenAt \? ' \(hidden from AI tools\)' : ''\}`/);
@@ -5990,7 +5990,7 @@ test('Read by AI tools: a view of its own, in the sidebar once there is somethin
     assert.match(app, /if \(state\.view === 'ai-reads'\) return onAiReadsClick\(event\);/);
     // the sidebar shows it once an AI tool read something, and while it is on screen
     assert.match(app, /\.\.\.\(state\.aiReads\?\.count > 0 \|\| state\.view === 'ai-reads' \? \[sideItem\(\{ name: 'Read by AI tools',/);
-    assert.match(app, /api\.suggestionSummary\(\)\.catch\(\(\) => state\.suggestions\),\s+api\.aiReadSummary\(\)\.catch\(\(\) => state\.aiReads\)\]\);/);
+    assert.match(app, /api\.suggestionSummary\(\)\.catch\(\(\) => state\.suggestions\),\s+api\.aiReadSummary\(\)\.catch\(\(\) => state\.aiReads\), api\.pinnedConversations\(\)\.catch\(\(\) => state\.pinned\)\]\);/);
     assert.match(app, /add\('Go to', 'Read by AI tools', \{ go: \{ view: 'ai-reads', ws: '' \} \}/);
     assert.match(app, /if \(state\.aiReads\) refreshAiReads\(\);/, 'back in the window: new reads show');
     // each entry opens what it is: a note as a note, a conversation on one page, a chat in its popup
@@ -6848,6 +6848,147 @@ test('Name a question: the open chat, the outline and F2 name it, and every list
     assert.match(STYLES, /\.read-toc-named \.thread-q \{[^}]*font-weight: 600/);
     assert.match(STYLES, /\.read-qname \{[^}]*font-weight: 600/);
     assert.match(STYLES, /\.qname-form \{[^}]*display: flex/);
+});
+
+// pin to top
+
+test('Pin to top: what the button, the messages and the sidebar say', () => {
+    const { pinButtonState, pinnedToTopText, pinnedName, pinnedSideTitle } = render;
+    assert.deepEqual(pinButtonState(false), { label: 'Pin to top', title: 'Pin this conversation to the top: listed '
+        + 'under Pinned in the sidebar, one click away, and first among the conversations of its workspace' });
+    assert.deepEqual(pinButtonState(true), { label: 'Pinned to top',
+        title: 'Listed under Pinned in the sidebar: press to unpin it' });
+    assert.equal(pinnedToTopText(3, true), 'This conversation is pinned to the top: it\'s under Pinned in the sidebar');
+    assert.equal(pinnedToTopText(1, true), 'This chat is pinned to the top: it\'s under Pinned in the sidebar');
+    assert.equal(pinnedToTopText(2, false), 'This conversation is no longer pinned to the top');
+    assert.equal(pinnedToTopText(1, false), 'This chat is no longer pinned to the top');
+    assert.equal(pinnedName({ title: ' Tomatoes ', question: 'When should tomatoes be cut back?' }), 'Tomatoes');
+    assert.equal(pinnedName({ title: null, question: '  Plan the beds\nfor spring' }), 'Plan the beds',
+        'a session or a chat alone: its first question\'s first line');
+    assert.equal(pinnedName({ title: '  ', question: ' \n ' }), 'Untitled question');
+    assert.equal(pinnedSideTitle({ title: 'Tomatoes', question: 'x', workspace: 'garden', questions: 12 }),
+        'Tomatoes\ngarden · 12 questions');
+    assert.equal(pinnedSideTitle({ title: null, question: 'Order seeds', workspace: 'allotment', questions: 1 }),
+        'Order seeds\nallotment · 1 question');
+});
+
+test('Pin to top: a pinned conversation opens where it was being read, else at its last question', () => {
+    const { pinnedOpening } = render;
+    const long = { firstId: 5, lastId: 9, questions: 3 };
+    assert.deepEqual(pinnedOpening(long, null), { reader: true, id: 9, last: true, resume: null });
+    const place = { kind: 'read', id: 7, conv: 5, n: 2, total: 3, field: 'response', block: 4, t: 1 };
+    assert.deepEqual(pinnedOpening(long, { places: { 'read:5': place }, last: 'read:5' }),
+        { reader: true, id: 7, last: false, resume: place });
+    assert.deepEqual(pinnedOpening(long, { places: { 'chat:5': { kind: 'chat', id: 5 } }, last: null }),
+        { reader: true, id: 9, last: true, resume: null }, 'a place in one chat of it is not the conversation\'s');
+    const alone = { firstId: 4, lastId: 4, questions: 1 };
+    const spot = { kind: 'chat', id: 4, field: 'response', block: 2, t: 1 };
+    assert.deepEqual(pinnedOpening(alone, { places: { 'chat:4': spot }, last: 'chat:4' }),
+        { reader: false, id: 4, last: false, resume: spot });
+    assert.deepEqual(pinnedOpening(alone, { places: {}, last: null }),
+        { reader: false, id: 4, last: false, resume: null });
+});
+
+test('Pin to top: a conversation card has the button, pressed while pinned', () => {
+    const { conversationCardHtml } = render;
+    const off = conversationCardHtml(CONVERSATION, 'UTC').replace(/\s+/g, ' ');
+    assert.ok(off.includes('<button type="button" class="text-btn pin-btn" data-act="pin-conv" data-id="12" '
+        + 'aria-pressed="false" aria-describedby="conv-12" title="Pin this conversation to the top: listed under '
+        + 'Pinned in the sidebar, one click away, and first among the conversations of its workspace">Pin to top'
+        + '</button>'), off);
+    const on = conversationCardHtml({ ...CONVERSATION, pinnedAt: '2026-12-10T07:00:00Z' }, 'UTC')
+        .replace(/\s+/g, ' ');
+    assert.ok(on.includes('data-act="pin-conv" data-id="12" aria-pressed="true"'), on);
+    assert.ok(on.includes('>Pinned to top</button>'), on);
+    assert.ok(on.includes('<span class="sr-only">Pinned to top. </span>'), 'said first to a screen reader');
+});
+
+test('Pin to top: the sidebar\'s Pinned list, the buttons, T and Quick actions', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    assert.ok(app.includes("pinChat: id => request('PUT', `/api/prompts/${id}/pinned`),"));
+    assert.ok(app.includes("unpinChat: id => request('DELETE', `/api/prompts/${id}/pinned`),"));
+    assert.ok(app.includes("pinnedConversations: () => request('GET', '/api/conversations/pinned'),"));
+    // the list loads with the workspaces, at the top of the sidebar, hidden while nothing is pinned
+    assert.match(functionSource(app, 'async function refreshWorkspaces('),
+        /api\.pinnedConversations\(\)\.catch\(\(\) => state\.pinned\)/);
+    assert.match(page, /<section class="side-section" id="pinned-section" hidden>\s*<div class="side-title"><span>Pinned<\/span><\/div>\s*<ul class="side-list" id="pinned-list"><\/ul>\s*<\/section>\s*<section class="side-section">\s*<div class="side-title">\s*<span>Workspaces<\/span>/);
+    const sidebar = functionSource(app, 'function renderSidebar(');
+    assert.match(sidebar, /el\.pinnedSection\.hidden = !state\.pinned\?\.items\?\.length;/);
+    assert.match(sidebar, /sideItem\(\{ name: pinnedName\(p\), count: null, unpin: true, color: wsColorOf\(p\.workspace\),/);
+    assert.match(sidebar, /title: pinnedSideTitle\(p\), active: false, data: \{ pinned: p\.firstId \} \}\)/);
+    assert.match(functionSource(app, 'function sideItem('), /<span class="side-actions">\$\{\s*unpin \? unpinButtonHtml\(name\) : ''\}/);
+    assert.equal(render.unpinButtonHtml('Beds <& paths>'), '<button class="icon-btn" data-action="unpin" '
+        + 'title="Unpin from the top: the conversation stays" aria-label="Unpin Beds &lt;&amp; paths&gt; from the '
+        + 'top">×</button>');
+    assert.match(app, /for \(const list of \[el\.pinnedList, el\.workspaceList, el\.savedList,/, 'Enter opens it');
+    assert.match(app, /el\.pinnedList\.addEventListener\('click', onPinnedClick\);/);
+    const click = functionSource(app, 'function onPinnedClick(');
+    assert.match(click, /const pinned = item && state\.pinned\?\.items\?\.find\(p => p\.firstId === Number\(item\.dataset\.pinned\)\);/,
+        'found again by its first chat, as the entry keeps it');
+    assert.match(click, /if \(event\.target\.closest\('\[data-action="unpin"\]'\)\) return unpinFromSidebar\(item, pinned\);/);
+    assert.match(click, /openPinned\(pinned\);/);
+    const unpin = functionSource(app, 'async function unpinFromSidebar(');
+    assert.match(unpin, /const next = item\.nextElementSibling \?\? item\.previousElementSibling;/);
+    assert.match(unpin, /await setConversationPinned\(pinned\.firstId, false\);/);
+    assert.match(unpin, /\(el\.pinnedList\.querySelector\(`\.side-item\[data-pinned="\$\{next\?\.dataset\.pinned\}"\]`\) \?\? el\.q\)\.focus\(\);/,
+        'the keys go on to the next one, else to the search box');
+    // renamed in an open chat: the sidebar's Pinned list says the new name
+    assert.match(functionSource(app, 'function bindRename('),
+        /runSearch\(\{ keepSelection: true \}\); \/\/ the cards behind show the new name\s*if \(state\.pinned\?\.items\?\.length\) refreshPinned\(\); \/\/ and so does the sidebar's Pinned list/);
+    const reload = functionSource(app, 'async function refreshPinned(');
+    assert.match(reload, /state\.pinned = await api\.pinnedConversations\(\)\.catch\(\(\) => state\.pinned\);\s*renderSidebar\(\);/);
+    const open = functionSource(app, 'function openPinned(');
+    assert.match(open, /const o = pinnedOpening\(pinned, storedReading\(\)\);/);
+    assert.match(open, /if \(o\.reader\) return openReader\(o\.id, \{ last: o\.last, resume: o\.resume \}\);/);
+    assert.match(open, /return openPrompt\(o\.id, \{ resume: o\.resume, focusTitle: true \}\);/);
+    // the button: in the open chat, on one page, on the cards
+    const make = functionSource(app, 'function pinButton(');
+    assert.match(make, /`\$\{className\} pin-btn`/);
+    assert.ok(make.includes("e => setConversationPinned(id, e.currentTarget.getAttribute('aria-pressed') !== 'true')"));
+    assert.match(make, /'aria-keyshortcuts': 'T'/);
+    assert.match(make, /, 'top'\);/, 'its icon');
+    const sync = functionSource(app, 'function syncPinButtons(');
+    assert.match(sync, /document\.querySelectorAll\(`\.pin-btn\[data-id="\$\{id\}"\]`\)/);
+    assert.match(sync, /b\.setAttribute\('aria-pressed', String\(on\)\);/);
+    assert.match(sync, /\(b\.querySelector\('\.label'\) \?\? b\)\.textContent = words\.label;/, 'a card\'s has no icon');
+    const set = functionSource(app, 'async function setConversationPinned(');
+    assert.match(set, /done = await \(on \? api\.pinChat\(id\) : api\.unpinChat\(id\)\);/);
+    assert.match(set, /syncPinButtons\(id, on\);/);
+    assert.match(set, /state\.pinned = await api\.pinnedConversations\(\)\.catch\(\(\) => state\.pinned\);/);
+    assert.match(set, /if \(state\.view === 'conversations'\) await runSearch\(\{ keepSelection: true \}\);\s*else renderSidebar\(\);/,
+        'the list puts it first, or the sidebar lists it');
+    assert.ok(set.includes('if (on) undoToast(pinnedToTopText(done.chats, true), () => setConversationPinned(id, '
+        + 'false));'), 'Undo unpins it');
+    assert.match(set, /else toast\(pinnedToTopText\(done\.chats, false\)\);/);
+    assert.match(set, /const card = document\.activeElement\?\.closest\?\.\('\.conv-card'\);/);
+    assert.match(set, /el\.results\.querySelector\(`\.conv-card\[data-first="\$\{card\.dataset\.first\}"\] \.pin-btn`\)\?\.focus\(\);/,
+        'a card moved to the top keeps the keys');
+    const reader = functionSource(app, 'async function openReader(');
+    assert.match(reader, /const pin = pinButton\(id, part\.pinned, 'btn btn-outline btn-sm read-pin'\);/);
+    assert.match(reader, /root\.querySelector\('\.read-top-btns'\)\.prepend\(pin, aiPin, aiHide\);/);
+    const chat = functionSource(app, 'async function openPrompt(');
+    assert.match(chat, /const pin = pinButton\(entry\.id, Boolean\(entry\.pinnedAt\), 'btn btn-outline btn-sm'\);/);
+    assert.match(chat, /body\.querySelector\('\.detail-meta'\)\.append\(pin, aiPin, aiHide\);/);
+    assert.match(functionSource(app, 'function onConversationCardClick('),
+        /if \(act === 'pin-conv'\) \{\s*const pin = event\.target\.closest\('\.pin-btn'\);\s*return setConversationPinned\(Number\(card\.dataset\.first\), pin\.getAttribute\('aria-pressed'\) !== 'true'\);/);
+    // T in an open chat and on one page; Quick actions lists the button by its key, and the pinned ones by name
+    assert.match(app, /if \(e\.key\.toLowerCase\(\) === 't' && !typing && !e\.ctrlKey && !e\.metaKey && !e\.altKey/);
+    assert.match(app, /const pin = document\.querySelector\('dialog\[open\] \.pin-btn\[aria-keyshortcuts="T"\]'\);/);
+    assert.match(app, /\{ keys: \['T'\], what: 'Pin its conversation to the top of the sidebar, or unpin it' \}/);
+    assert.match(app, /\{ keys: \['T'\], what: 'Pin the conversation to the top of the sidebar, or unpin it' \}/);
+    assert.match(functionSource(app, 'function finderSnapshot('), /pinned: state\.pinned\?\.items \?\? \[\],/);
+    const entries = functionSource(app, 'function finderEntries(');
+    assert.match(entries, /for \(const p of s\.pinned \?\? \[\]\) \{\s*add\('Pinned', pinnedName\(p\), \{ pinned: p\.firstId \}, \{ words: 'pinned top conversation',/);
+    assert.match(functionSource(app, 'function finderAction('),
+        /if \(a\.pinned !== undefined\) \{\s*const pinned = state\.pinned\?\.items\?\.find\(p => p\.firstId === a\.pinned\);\s*return pinned && openPinned\(pinned\);/);
+    assert.match(app, /^    top: '<svg class="icon top-icon" viewBox="0 0 24 24"/m, 'its icon: an arrow to the top');
+    assert.ok(STYLES.includes('.pin-btn[aria-pressed="true"] { border-color: var(--fill); background: var(--fill); '
+        + 'color: var(--on-fill); }'), 'filled while pinned');
+    assert.match(STYLES, /\.detail-meta \.pin-btn \{ margin-left: auto; \}/);
+    assert.match(STYLES, /\.detail-meta \.pin-btn \+ \.ai-pin-btn \{ margin-left: 0; \}/);
+    assert.match(STYLES, /\.top-pinned-mark \{[^}]*margin-right: 6px;[^}]*color: var\(--teal-700\); \}/,
+        'the mark on a card: apart from the conversation\'s icon, in the teal of the other marks');
 });
 
 console.log(`\n${passed} passed`);

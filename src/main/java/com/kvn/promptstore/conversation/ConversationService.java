@@ -18,6 +18,8 @@ public class ConversationService {
     public static final int MAX_SIZE = 100;
     /** How much of a conversation's first question the list shows (characters as people count them). */
     public static final int QUESTION_PREVIEW = 200;
+    /** The most conversations pinned to the top that the sidebar lists. */
+    public static final int PINNED_MOST = 100;
 
     /** The orders the list can be in; the first is the one used when none is asked for. */
     enum Order {
@@ -89,5 +91,16 @@ public class ConversationService {
                                 .mapToLong(ConversationRepository.Row::total).findFirst().orElse(0);
         return new ConversationPage(rows.stream().map(ConversationRepository.Row::item).toList(), total, pageNumber,
                 pageSize);
+    }
+
+    /**
+     * The conversations pinned to the top (each once: a conversation, a session as it reads, or a chat alone), the
+     * newest pin first, at most {@value #PINNED_MOST}.
+     */
+    @Transactional(readOnly = true)
+    public ConversationPage.Pinned pinned() {
+        List<ConversationRepository.Row> rows = repository.pinned(PINNED_MOST);
+        return new ConversationPage.Pinned(rows.stream().map(ConversationRepository.Row::item).toList(),
+                rows.isEmpty() ? 0 : rows.getFirst().total());
     }
 }

@@ -29,7 +29,7 @@ class ConversationRepository {
     private static final String GROUPED = """
             with scoped as (
                 select p.id, p.workspace_id, p.conversation_id, p.conversation_title, p.source, p.created_at,
-                       p.starred_at,
+                       p.starred_at, p.pinned_at,
                        case when p.conversation_id is null
                              and p.created_at - lag(p.created_at) over chats > interval '60 minutes'
                             then 1 else 0 end as starts
@@ -50,6 +50,7 @@ class ConversationRepository {
                        (array_agg(k.conversation_title order by k.created_at desc, k.id desc)
                             filter (where k.conversation_title is not null))[1] as title,
                        (array_agg(k.source order by k.created_at, k.id))[1] as source,
+                       max(k.pinned_at) as pinned_at,
                        array_agg(k.id) as ids
                 from keyed k
                 group by k.workspace_id, k.conversation_id,
@@ -65,8 +66,9 @@ class ConversationRepository {
 
     /**
      * One page of the conversations that have every term in their name or their first question, ignoring case
-     * (nothing in a term is special: "%" is a percent), in the order asked for. {@code aiTools}: the page an AI tool
-     * reads, without the chats of the workspaces hidden from it.
+     * (nothing in a term is special: "%" is a percent), in the order asked for, those pinned to the top first.
+     * {@code aiTools}: the page an AI tool reads, without the chats of the workspaces hidden from it, and in the
+     * order asked for only: the pins are this app's own.
      */
     List<Row> page(Long workspaceId, List<String> terms, ConversationService.Order order, int limit, long offset,
             boolean aiTools) {
@@ -84,7 +86,30 @@ class ConversationRepository {
         }
         String scope = (workspaceId == null ? "" : " and p.workspace_id = :ws")
                 + (aiTools ? " and " + com.kvn.promptstore.workspace.AiHidden.readableChat("p") : "");
-        String sql = GROUPED.formatted(scope) + """
+        String sql = select(scope, where.toString(), (aiTools ? "" : "g.pinned_at is null, ") + order.sql);
+        return jdbc.sql(sql).params(params).query(ConversationRepository::row).list();
+    }
+
+    /**
+     * The conversations pinned to the top, the newest pin first, at most {@code limit}. Only the chats that can be
+     * in one are grouped (the partial index finds the pinned ones): those of a pinned conversation id, and the chats
+     * without one of the workspace and AI tool of a pinned chat without one, all of them, so that a session reads as
+     * it does in the list.
+     */
+    List<Row> pinned(int limit) {
+        String scope = " and (p.conversation_id is not null and (p.workspace_id, p.conversation_id) in ("
+                + "select h.workspace_id, h.conversation_id from prompt_entry h"
+                + " where h.pinned_at is not null and h.conversation_id is not null)"
+                + " or p.conversation_id is null and (p.workspace_id, coalesce(p.source, '')) in ("
+                + "select h.workspace_id, coalesce(h.source, '') from prompt_entry h"
+                + " where h.pinned_at is not null and h.conversation_id is null))";
+        String sql = select(scope, "g.pinned_at is not null", "g.pinned_at desc, g.first_id desc");
+        return jdbc.sql(sql).params(Map.of("limit", limit, "offset", 0)).query(ConversationRepository::row).list();
+    }
+
+    /** The conversations of the chats in {@code scope}, those {@code where} holds, in {@code order}, one page. */
+    private static String select(String scope, String where, String order) {
+        return GROUPED.formatted(scope) + """
 
                 select g.*, w.name as workspace, left(f.prompt, %d) as question, count(*) over () as total,
                        -- its chats' tags, counted for the page shown only
@@ -97,8 +122,7 @@ class ConversationRepository {
                 where %s
                 order by %s
                 limit :limit offset :offset""".formatted(ConversationService.QUESTION_PREVIEW + 1, TAGS, where,
-                order.sql);
-        return jdbc.sql(sql).params(params).query(ConversationRepository::row).list();
+                order);
     }
 
     private static Row row(ResultSet rs, int n) throws SQLException {
@@ -109,7 +133,8 @@ class ConversationRepository {
                 conversationId, rs.getString("title"),
                 Text.preview(rs.getString("question"), ConversationService.QUESTION_PREVIEW), rs.getLong("first_id"),
                 rs.getLong("last_id"), questions, rs.getInt("starred"), rs.getString("source"),
-                instant(rs, "started_at"), instant(rs, "last_at"), tags(rs)), rs.getLong("total"));
+                instant(rs, "started_at"), instant(rs, "last_at"), tags(rs), optionalInstant(rs, "pinned_at")),
+                rs.getLong("total"));
     }
 
     private static List<String> tags(ResultSet rs) throws SQLException {
@@ -119,5 +144,10 @@ class ConversationRepository {
 
     private static Instant instant(ResultSet rs, String column) throws SQLException {
         return rs.getObject(column, OffsetDateTime.class).toInstant();
+    }
+
+    private static Instant optionalInstant(ResultSet rs, String column) throws SQLException {
+        OffsetDateTime at = rs.getObject(column, OffsetDateTime.class);
+        return at == null ? null : at.toInstant();
     }
 }

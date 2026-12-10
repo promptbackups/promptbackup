@@ -398,4 +398,34 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
         assertThat(db.sql("select count(*) from prompt_entry where question_name is null").query(Long.class).single())
                 .as("no question has a name until its user gives it one").isEqualTo(2);
     }
+
+    /** The last migration before a conversation could be pinned to the top. */
+    private static final String BEFORE_PINS_TO_TOP = "37";
+
+    @Test
+    void chatsSavedBeforeConversationsCouldBePinnedToTheTopStayAsTheyWereAndUnpinnedWhenUpdated() {
+        DataSource ds = freshDatabase("upgrade37");
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_PINS_TO_TOP).load()
+                .migrate();
+        JdbcClient db = JdbcClient.create(ds);
+        db.sql("insert into workspace(name) values ('garden')").update();
+        db.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, conversation_id, content_hash, ai_pinned_at,
+                                         question_name)
+                select id, 'Garden report, December 1', 'All green.', 'c-garden', 'h1', now(), 'Tomatoes cut back'
+                from workspace
+                union all
+                select id, 'Garden report, December 2', 'Aphids.', 'c-garden', 'h2', now(), null
+                from workspace""").update();
+        String select = "select id, workspace_id, prompt, response, model, source, conversation_id, tags, created_at, "
+                + "updated_at, starred_at, conversation_title, chapter, remind_on, set_aside_at, ai_hidden_at, "
+                + "ai_pinned_at, question_name from prompt_entry order by id";
+        String before = db.sql(select).query().listOfRows().toString();
+
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+
+        assertThat(db.sql(select).query().listOfRows().toString()).as("no chat changes").isEqualTo(before);
+        assertThat(db.sql("select count(*) from prompt_entry where pinned_at is null").query(Long.class).single())
+                .as("pinned for AI tools is not pinned to the top: nothing is, until its user pins it").isEqualTo(2);
+    }
 }

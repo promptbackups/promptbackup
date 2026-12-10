@@ -339,6 +339,11 @@ const ICONS = {
         + '<path d="M8.5 3.5h7l-1.2 5.6 3.7 3.4v1.8H6v-1.8l3.7-3.4-1.2-5.6Z" fill="none" stroke="currentColor" '
         + 'stroke-width="2" stroke-linejoin="round"/><path d="M12 14.3v6.2" stroke="currentColor" '
         + 'stroke-width="2.2" stroke-linecap="round"/></svg>',
+    // a conversation pinned to the top of the sidebar: an arrow up to a bar
+    top: '<svg class="icon top-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<path d="M5 4.5h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>'
+        + '<path d="M12 20V9.5M7 14l5-5 5 5" fill="none" stroke="currentColor" stroke-width="2.4" '
+        + 'stroke-linecap="round" stroke-linejoin="round"/></svg>',
     // the sidebar's button: a window with its side panel
     sidebar: '<svg class="icon sidebar-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">'
         + '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/>'
@@ -673,6 +678,9 @@ const api = {
     showChatToAi: id => request('DELETE', `/api/prompts/${id}/ai-hidden`),
     pinChatForAi: id => request('PUT', `/api/prompts/${id}/ai-pinned`),
     unpinChatForAi: id => request('DELETE', `/api/prompts/${id}/ai-pinned`),
+    pinChat: id => request('PUT', `/api/prompts/${id}/pinned`),
+    unpinChat: id => request('DELETE', `/api/prompts/${id}/pinned`),
+    pinnedConversations: () => request('GET', '/api/conversations/pinned'),
     setWorkspaceColor: (id, color) => request('PUT', `/api/workspaces/${id}/color`, { color }),
     clearWorkspaceColor: id => request('DELETE', `/api/workspaces/${id}/color`),
     deleteWorkspace: id => request('DELETE', `/api/workspaces/${id}`),
@@ -1225,6 +1233,7 @@ const state = {
     reminders: null,        // sidebar "Reminders": { count, due } or null before the first look
     suggestions: null,      // sidebar "Suggestions": { count } or null before the first look
     aiReads: null,          // sidebar "Read by AI tools": { count, keepDays } or null before the first look
+    pinned: null,           // sidebar "Pinned": { items, total }, the conversations pinned to the top, the newest first
     facets: { models: [], tags: [] },
     result: null,
     shown: null,            // the search on screen: { key, params } (its page aside)
@@ -1237,7 +1246,7 @@ const el = typeof document === 'undefined' ? {} : {
     form: $('#search-form'), q: $('#q'), mode: $('#mode'), scope: $('#scope'), sort: $('#sort'),
     addBtn: $('#add-btn'), workspaceList: $('#workspace-list'), notesList: $('#notes-list'),
     order: $('#order'), hlKind: $('#hl-kind'), sortCustom: $('#sort-custom'), listStatus: $('#list-status'),
-    noteOrder: $('#note-order'),
+    noteOrder: $('#note-order'), pinnedSection: $('#pinned-section'), pinnedList: $('#pinned-list'),
     savedSection: $('#saved-section'), savedList: $('#saved-list'), saveSearch: $('#save-search'),
     gather: $('#gather-highlights'),
     continueHighlights: $('#continue-highlights'),
@@ -1811,11 +1820,11 @@ function syncControls() {
 async function refreshWorkspaces() {
     // the keys-and-passwords and recently-deleted counts are extra: if one can't be read, the sidebar shows without it
     [state.workspaces, state.savedSearches, state.secrets, state.trash, state.reminders, state.suggestions,
-        state.aiReads] =
+        state.aiReads, state.pinned] =
         await Promise.all([api.workspaces(), api.savedSearches(), api.secretSummary().catch(() => state.secrets),
             api.trashSummary().catch(() => state.trash), api.reminderSummary(localDay()).catch(() => state.reminders),
             api.suggestionSummary().catch(() => state.suggestions),
-            api.aiReadSummary().catch(() => state.aiReads)]);
+            api.aiReadSummary().catch(() => state.aiReads), api.pinnedConversations().catch(() => state.pinned)]);
     if (state.workspaceId && !state.workspaces.some(w => w.id === state.workspaceId)) {
         state.workspaceId = null;
     }
@@ -1988,9 +1997,15 @@ function wsColorFieldHtml(current) {
 
 // ---------------------------------------------------------------- sidebar
 
+/** On a conversation pinned to the top, in the sidebar: the button that takes it off the list (it stays). */
+function unpinButtonHtml(name) {
+    return '<button class="icon-btn" data-action="unpin" title="Unpin from the top: the conversation stays" '
+        + `aria-label="Unpin ${escapeHtml(name)} from the top">×</button>`;
+}
+
 function sideItem({ name, count, active, data, folder = false, actions = false, kind = 'workspace', title = name,
     sub = false, addNotebook = false, icon = null, editLabel = 'Rename', archive = null, aiHidden = false,
-    color = '', room = false }) {
+    color = '', room = false, unpin = false }) {
     const li = document.createElement('li');
     li.className = `side-item${active ? ' active' : ''}${sub ? ' sub' : ''}${icon === 'star' ? ' starred-entry' : ''}`
         + (archive === 'restore' ? ' archived' : '')
@@ -2001,7 +2016,8 @@ function sideItem({ name, count, active, data, folder = false, actions = false, 
     Object.entries(data).forEach(([k, v]) => { li.dataset[k] = v; });
     li.innerHTML = `${icon ? ICONS[icon] : folder ? ICONS.folder : ''}${wsDotHtml(color, room)}`
         + `<span class="name" title="${escapeHtml(title)}">${escapeHtml(name)}</span>${aiHidden ? aiHiddenMark() : ''}`
-        + (actions || addNotebook ? `<span class="side-actions">${addNotebook
+        + (actions || addNotebook || unpin ? `<span class="side-actions">${
+            unpin ? unpinButtonHtml(name) : ''}${addNotebook
             ? `<button class="icon-btn" data-action="add-notebook" title="New notebook" aria-label="New notebook in ${escapeHtml(name)}">+</button>` : ''}${archive === 'archive' ? `
               <button class="icon-btn" data-action="archive" title="Archive: out of this list, nothing deleted" aria-label="Archive ${escapeHtml(name)}">${ICONS.archive}</button>` : ''}${archive === 'restore' ? `
               <button class="icon-btn" data-action="restore" title="Restore: back in the list" aria-label="Restore ${escapeHtml(name)} to the list">${ICONS.restore}</button>` : ''}${actions ? `
@@ -2400,6 +2416,14 @@ function renderSidebar() {
         ...listed.map(w => workspaceItem(w)),
         ...(archived.length ? [archivedToggle(archived.length, archivedOpen)] : []),
         ...(archivedOpen ? archived.map(w => workspaceItem(w, true)) : []));
+
+    // the conversations pinned to the top, the newest pin first: one click opens each where it was being read
+    const pinned = state.pinned?.items ?? [];
+    const pinnedRoom = pinned.some(p => wsColorOf(p.workspace));
+    el.pinnedSection.hidden = !state.pinned?.items?.length;
+    el.pinnedList.replaceChildren(...pinned.map(p =>
+        sideItem({ name: pinnedName(p), count: null, unpin: true, color: wsColorOf(p.workspace), room: pinnedRoom,
+            title: pinnedSideTitle(p), active: false, data: { pinned: p.firstId } })));
 
     el.savedSection.hidden = state.savedSearches.length === 0;
     el.savedList.replaceChildren(...state.savedSearches.map(s => sideItem({ name: s.name, count: null, icon: 'search',
@@ -7292,6 +7316,8 @@ function conversationCardHtml(c, timeZone = undefined) {
     const name = title || c.question || 'Untitled question';
     const nameId = `conv-${c.firstId}`;
     const starred = c.starred > 0 ? `${c.starred.toLocaleString('en-US')} starred` : '';
+    const pinned = Boolean(c.pinnedAt);
+    const pin = pinButtonState(pinned);
     return `
         <div class="card-head">
             ${wsChipHtml(c.workspace)}
@@ -7302,9 +7328,13 @@ function conversationCardHtml(c, timeZone = undefined) {
                 <button type="button" class="text-btn" data-act="open-first" aria-describedby="${nameId}">Open</button>
                 ${c.questions > 1 ? `<button type="button" class="btn btn-outline btn-sm" data-act="open-last" aria-describedby="${nameId}">Last question</button>` : ''}
                 <button type="button" class="text-btn" data-act="tag-conv" aria-describedby="${nameId}">Tag</button>
+                <button type="button" class="text-btn pin-btn" data-act="pin-conv" data-id="${c.firstId}"
+                    aria-pressed="${pinned}" aria-describedby="${nameId}" title="${escapeHtml(pin.title)}">${
+                    pin.label}</button>
             </span>
         </div>
-        <div class="card-title conv-name" id="${nameId}" data-act="open-first">${conversation
+        <div class="card-title conv-name" id="${nameId}" data-act="open-first">${
+            pinned ? topPinnedMark() : ''}${conversation
             ? `${ICONS.conversation}<span class="sr-only">Conversation: </span>` : ''}<span class="conv-name-text">${
             escapeHtml(name)}</span></div>
         ${title && c.question ? `<div class="conv-first" data-act="open-first"><span class="sr-only">First question: </span><span class="conv-first-text">${escapeHtml(c.question)}</span></div>` : ''}`;
@@ -7360,6 +7390,10 @@ function renderConversations() {
 function onConversationCardClick(event, card) {
     const act = event.target.closest('[data-act]')?.dataset.act;
     if (act === 'tag-conv') return tagConversation(card);
+    if (act === 'pin-conv') {
+        const pin = event.target.closest('.pin-btn');
+        return setConversationPinned(Number(card.dataset.first), pin.getAttribute('aria-pressed') !== 'true');
+    }
     if (act !== 'open-first' && act !== 'open-last') return;
     // a click on the name opens the conversation, but selecting some of its text doesn't
     if (!event.target.closest('button') && String(window.getSelection() ?? '')) return;
@@ -7367,6 +7401,123 @@ function onConversationCardClick(event, card) {
     const id = Number(last ? card.dataset.last : card.dataset.first);
     if (Number(card.dataset.questions) > 1) openReader(id, { last });
     else openPrompt(id);
+}
+
+// ---------------------------------------------------------------- pin to top
+
+/** The words of the button that pins a conversation to the top, or unpins it (pressed). */
+function pinButtonState(on) {
+    return on ? { label: 'Pinned to top', title: 'Listed under Pinned in the sidebar: press to unpin it' }
+        : { label: 'Pin to top', title: 'Pin this conversation to the top: listed under Pinned in the sidebar, one '
+            + 'click away, and first among the conversations of its workspace' };
+}
+
+/** What is said once a chat's conversation ({@code chats}: how many chats it has) is pinned to the top, or unpinned. */
+function pinnedToTopText(chats, on) {
+    const what = chats > 1 ? 'This conversation' : 'This chat';
+    return on ? `${what} is pinned to the top: it's under Pinned in the sidebar`
+        : `${what} is no longer pinned to the top`;
+}
+
+/** The name the sidebar lists a pinned conversation by: its own, else its first question's first line. */
+function pinnedName(item) {
+    const title = String(item.title ?? '').trim();
+    if (title) return title;
+    return String(item.question ?? '').trim().split('\n')[0].trim() || 'Untitled question';
+}
+
+/** A pinned conversation's tooltip in the sidebar: its whole name, then its workspace and how many questions. */
+function pinnedSideTitle(item) {
+    return `${pinnedName(item)}\n${[item.workspace, plural(item.questions, 'question')].join(' · ')}`;
+}
+
+/**
+ * Where a pinned conversation opens: where it was being read on this PC (the place Continue reading keeps, in
+ * {@code saved}), else on one page at its last question; a chat alone in the open chat.
+ */
+function pinnedOpening(item, saved) {
+    const reader = item.questions > 1;
+    const place = saved?.places?.[reader ? `read:${item.firstId}` : `chat:${item.firstId}`] ?? null;
+    if (!reader) return { reader, id: item.firstId, last: false, resume: place };
+    return place ? { reader, id: place.id, last: false, resume: place }
+        : { reader, id: item.lastId, last: true, resume: null };
+}
+
+/** On a conversation card: it is pinned to the top, with the same words for a screen reader. */
+function topPinnedMark() {
+    return `<span class="top-pinned-mark" title="Pinned to top">${ICONS.top}`
+        + '<span class="sr-only">Pinned to top. </span></span>';
+}
+
+/** The button that pins the conversation of chat {@code id} to the top (T), or unpins it; aria-pressed while it is. */
+function pinButton(id, on, className = 'btn btn-outline') {
+    const words = pinButtonState(on);
+    return button(words.label, `${className} pin-btn`,
+        e => setConversationPinned(id, e.currentTarget.getAttribute('aria-pressed') !== 'true'),
+        { 'aria-pressed': String(on), 'data-id': id, title: words.title, 'aria-keyshortcuts': 'T' }, 'top');
+}
+
+/** Every button for chat {@code id}'s conversation on the page shows whether it is pinned to the top. */
+function syncPinButtons(id, on) {
+    const words = pinButtonState(on);
+    document.querySelectorAll(`.pin-btn[data-id="${id}"]`).forEach(b => {
+        b.setAttribute('aria-pressed', String(on));
+        b.title = words.title;
+        (b.querySelector('.label') ?? b).textContent = words.label;
+    });
+}
+
+/**
+ * Pins the conversation of chat {@code id} to the top (nothing asked: Undo) or unpins it: the buttons, the sidebar's
+ * Pinned list and the conversations list follow, and a card that moved keeps the keys on its button.
+ */
+async function setConversationPinned(id, on) {
+    const card = document.activeElement?.closest?.('.conv-card');
+    let done;
+    try {
+        done = await (on ? api.pinChat(id) : api.unpinChat(id));
+    } catch (e) {
+        toast(e.message, 'error');
+        return;
+    }
+    syncPinButtons(id, on);
+    state.pinned = await api.pinnedConversations().catch(() => state.pinned);
+    if (state.view === 'conversations') await runSearch({ keepSelection: true });
+    else renderSidebar();
+    if (card && !card.isConnected) {
+        el.results.querySelector(`.conv-card[data-first="${card.dataset.first}"] .pin-btn`)?.focus();
+    }
+    if (on) undoToast(pinnedToTopText(done.chats, true), () => setConversationPinned(id, false));
+    else toast(pinnedToTopText(done.chats, false));
+}
+
+/** A conversation under Pinned in the sidebar: a click (or Enter) opens it, its × unpins it. */
+function onPinnedClick(event) {
+    const item = event.target.closest('.side-item');
+    const pinned = item && state.pinned?.items?.find(p => p.firstId === Number(item.dataset.pinned));
+    if (!pinned) return;
+    if (event.target.closest('[data-action="unpin"]')) return unpinFromSidebar(item, pinned);
+    openPinned(pinned);
+}
+
+/** Unpinned from the sidebar: the keys go on to the next pinned one (or the one before), else to the search box. */
+async function unpinFromSidebar(item, pinned) {
+    const next = item.nextElementSibling ?? item.previousElementSibling;
+    await setConversationPinned(pinned.firstId, false);
+    (el.pinnedList.querySelector(`.side-item[data-pinned="${next?.dataset.pinned}"]`) ?? el.q).focus();
+}
+
+/** The sidebar's Pinned list loaded again, as when a pinned conversation was renamed; the sidebar follows. */
+async function refreshPinned() {
+    state.pinned = await api.pinnedConversations().catch(() => state.pinned);
+    renderSidebar();
+}
+
+/** Opens a pinned conversation where it was being read, else at its last question (a chat alone: the chat). */
+function openPinned(pinned) {
+    const o = pinnedOpening(pinned, storedReading());
+    if (o.reader) return openReader(o.id, { last: o.last, resume: o.resume });
+    return openPrompt(o.id, { resume: o.resume, focusTitle: true });
 }
 
 // ---------------------------------------------------------------- continue reading
@@ -8192,9 +8343,10 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
     }
     const questionsOnly = storedQuestionsOnly();
     const root = fragment(readerShellHtml(part, { questionsOnly })).firstElementChild;
+    const pin = pinButton(id, part.pinned, 'btn btn-outline btn-sm read-pin');
     const aiPin = aiPinButton(id, part.aiPinned, 'btn btn-outline btn-sm read-ai-pin');
     const aiHide = aiHideButton(id, part.aiHidden, 'btn btn-outline btn-sm read-ai-hide');
-    root.querySelector('.read-top-btns').prepend(aiPin, aiHide);
+    root.querySelector('.read-top-btns').prepend(pin, aiPin, aiHide);
     const reader = { from: part.from, to: part.to, next: part.next, total: part.questions, current: 0, busy: false,
         shownAt: -1, questionsOnly, flipped: new Set(), starts: readerChapterStarts(outline.items),
         chaptersOnly: false, turns: new Map(), asideBusy: false, splitting: false, section: -1 };
@@ -9122,11 +9274,12 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
             <div class="section-label">Related answers</div>
             <ul class="related-list"></ul>
         </section>`);
-    // whether AI tools list this chat's conversation to pick in a new session, and whether they may read it: two
-    // buttons at the end of the line over it, each filled while on
+    // whether this chat's conversation is pinned to the top of the sidebar, whether AI tools list it to pick in a new
+    // session, and whether they may read it: three buttons at the end of the line over it, each filled while on
+    const pin = pinButton(entry.id, Boolean(entry.pinnedAt), 'btn btn-outline btn-sm');
     const aiPin = aiPinButton(entry.id, Boolean(entry.aiPinnedAt), 'btn btn-outline btn-sm');
     const aiHide = aiHideButton(entry.id, Boolean(entry.aiHiddenAt), 'btn btn-outline btn-sm');
-    body.querySelector('.detail-meta').append(aiPin, aiHide);
+    body.querySelector('.detail-meta').append(pin, aiPin, aiHide);
     const chat = { entry, highlights, raw: false, find: find?.result ? { q: find.q, result: find.result } : null,
         boxes: { prompt: body.querySelector('.prompt-full'), response: body.querySelector('.response-full') } };
     bindQuestionName(body.querySelector('[data-qname]'), chat);
@@ -9589,6 +9742,7 @@ function bindRename(bar, thread, chat, label) {
             close();
             toast(renamedMessage(result.title));
             runSearch({ keepSelection: true }); // the cards behind show the new name
+            if (state.pinned?.items?.length) refreshPinned(); // and so does the sidebar's Pinned list
         };
         form.querySelector('[data-name-save]').addEventListener('click', save);
         form.querySelector('[data-name-cancel]').addEventListener('click', close);
@@ -12376,6 +12530,7 @@ function bind() {
     el.workspaceList.addEventListener('click', onSidebarClick);
     el.notesList.addEventListener('click', onSidebarClick);
     el.savedList.addEventListener('click', onSavedClick);
+    el.pinnedList.addEventListener('click', onPinnedClick);
     el.templatesList.addEventListener('click', onTemplateClick);
     el.addTemplate.addEventListener('click', () => openTemplateForm());
     el.saveSearch.addEventListener('click', () => openSaveSearchForm());
@@ -12389,7 +12544,7 @@ function bind() {
         const id = Number(e.target.closest('[data-show-workspace]')?.dataset.showWorkspace);
         if (id) setAiHidden(state.workspaces.find(w => w.id === id), false);
     });
-    for (const list of [el.workspaceList, el.savedList, el.templatesList, el.notesList]) {
+    for (const list of [el.pinnedList, el.workspaceList, el.savedList, el.templatesList, el.notesList]) {
         list.addEventListener('keydown', e => {
             if (e.key !== 'Enter' || !e.target.classList.contains('side-item')) return;
             e.preventDefault(); // the Enter must not also land in a field of the popup the click opens
@@ -12663,6 +12818,16 @@ function bind() {
             if (read) {
                 e.preventDefault();
                 read.click();
+            }
+        }
+        // T: the conversation of the open chat, or the one read on one page, pinned to the top of the sidebar; again
+        // to unpin it
+        if (e.key.toLowerCase() === 't' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey
+            && !document.querySelector('dialog[open][role="alertdialog"]')) {
+            const pin = document.querySelector('dialog[open] .pin-btn[aria-keyshortcuts="T"]');
+            if (pin) {
+                e.preventDefault();
+                pin.click();
             }
         }
         // L: remind me later, on a day to pick, of the open chat
@@ -12995,6 +13160,7 @@ const SHORTCUTS = [
         { keys: ['/'], what: 'Find in this conversation: every question and answer of it' },
         { keys: ['R'], what: 'Read its whole conversation on one page' },
         { keys: ['L'], what: 'Remind me: pick the day to come back to this chat' },
+        { keys: ['T'], what: 'Pin its conversation to the top of the sidebar, or unpin it' },
         { keys: ['F2'], what: 'Name the question, or rename it: a short name, listed in place of its first words' },
     ] },
     { where: 'Finding in a conversation', keys: [
@@ -13008,6 +13174,7 @@ const SHORTCUTS = [
         { keys: ['C'], what: 'Start a chapter at the question you are reading, or rename its chapter' },
         { keys: ['F2'], what: 'Name the question you are reading, or the one picked in the outline; or rename it' },
         { keys: ['A'], what: 'Set aside the question you are reading, folded away also next time, or bring it back' },
+        { keys: ['T'], what: 'Pin the conversation to the top of the sidebar, or unpin it' },
         { keys: ['K'], what: 'Read the conversation aloud from the question you are reading, or from the words you '
             + 'selected; again to pause' },
         { keys: ['/'], what: 'Filter the questions of the outline' },
@@ -13211,6 +13378,11 @@ function finderEntries(s) {
     add('Go to', 'Recently deleted', { go: { view: 'trash', ws: '' } }, { words: 'trash bin deleted restore undelete',
         hint: s.trash ? plural(s.trash, 'chat') : '', icon: 'trash' });
     add('Go to', 'All notes', { go: { view: 'notes', ws: '' } }, { words: 'my notes notebooks' });
+    // the conversations pinned to the top, by name: each opens where it was being read
+    for (const p of s.pinned ?? []) {
+        add('Pinned', pinnedName(p), { pinned: p.firstId }, { words: 'pinned top conversation',
+            hint: [p.workspace, plural(p.questions, 'question')].join(' · '), icon: 'top' });
+    }
     for (const w of s.workspaces) {
         add('Workspaces', w.name, { go: { view: 'prompts', ws: String(w.id) } }, {
             words: `workspace project${w.archivedAt ? ' archived' : ''}${w.aiHiddenAt ? ' hidden private ai tools' : ''}`,
@@ -13338,6 +13510,7 @@ function finderSnapshot() {
         secrets: state.secrets?.count ?? 0, trash: state.trash?.count ?? 0, remindersDue: state.reminders?.due ?? 0,
         suggestions: state.suggestions?.count ?? 0, aiReads: state.aiReads?.count ?? 0, workspaceId: state.workspaceId,
         workspaces: state.workspaces, savedSearches: state.savedSearches, templates: state.templates,
+        pinned: state.pinned?.items ?? [],
         sources: state.facets.sources ?? [], models: state.facets.models ?? [], tags: state.facets.tags ?? [],
         windowTitle: el.modal.open ? el.modalTitle.textContent : '',
         windowActions: actions.filter(a => a.name && a.name !== 'Close' && a.name !== 'Cancel'),
@@ -13462,6 +13635,10 @@ function finderAction(a) {
     if (a.saved !== undefined) {
         const saved = state.savedSearches.find(s => s.id === a.saved);
         return saved && applySavedSearch(saved);
+    }
+    if (a.pinned !== undefined) {
+        const pinned = state.pinned?.items?.find(p => p.firstId === a.pinned);
+        return pinned && openPinned(pinned);
     }
     if (a.template !== undefined) {
         const template = state.templates.find(t => t.id === a.template);
@@ -14346,4 +14523,5 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     WS_COLORS, wsChipHtml, wsColorFieldHtml, wsColorOf, wsDotHtml, wsEdgeClass,
     NOTE_ORDER_REST_MS, NOTE_ORDERS, noteDateOf, noteOrderFirstLabel, noteOrderLabel, noteOrderOf, noteOrderToast,
     answerSections, readerSectionsHtml, SECTION_NAME, sectionAt, sectionItemsHtml, sectionsLabel,
-    chatTitle, listedQuestion, questionHeadingHtml, questionNameFormHtml, QUESTION_NAME_MAX, QUESTION_NAME_TITLE };
+    chatTitle, listedQuestion, questionHeadingHtml, questionNameFormHtml, QUESTION_NAME_MAX, QUESTION_NAME_TITLE,
+    pinButtonState, pinnedToTopText, pinnedName, pinnedSideTitle, pinnedOpening, unpinButtonHtml };

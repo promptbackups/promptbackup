@@ -328,7 +328,8 @@ public class PromptService {
             String kind = conversation ? "conversation" : total < 2 ? "single" : "session";
             return new ConversationPart(kind, seed.conversationId(), title, summary.workspace(), summary.source(),
                     total, summary.startedAt(), summary.lastAt(), start, to, to < total ? to + 1 : null, turns,
-                    repository.aiHiddenAt(id).isPresent(), repository.aiPinnedAt(id).isPresent());
+                    repository.aiHiddenAt(id).isPresent(), repository.aiPinnedAt(id).isPresent(),
+                    repository.pinnedAt(id).isPresent());
         });
     }
 
@@ -563,6 +564,36 @@ public class PromptService {
         repository.pinForAi(ids, false);
         events.publishEvent(new AiPinsChanged());
         return new AiPinning(id, null, ids.size());
+    }
+
+    /** What pinning a conversation to the top did: the chat asked from, since when (null: unpinned), how many chats. */
+    public record Pinning(long id, Instant pinnedAt, int chats) {
+    }
+
+    /**
+     * Pins this chat's conversation to the top: every chat of it (its session as it reads, or the chat alone) takes
+     * the time the first was pinned, else now. It is listed under Pinned in the sidebar and first among the
+     * conversations; a chat saved into the conversation later is pinned too. Not an edit.
+     */
+    @Transactional
+    public Pinning pinToTop(long id) {
+        List<Long> ids = repository.threadIds(id);
+        if (ids.isEmpty()) {
+            throw notFound(id);
+        }
+        repository.pinToTop(ids, true);
+        return new Pinning(id, repository.pinnedAt(id).orElseThrow(), ids.size());
+    }
+
+    /** Unpins this chat's conversation from the top (all of it, as {@link #pinToTop} took it); again is fine. */
+    @Transactional
+    public Pinning unpinFromTop(long id) {
+        List<Long> ids = repository.threadIds(id);
+        if (ids.isEmpty()) {
+            throw notFound(id);
+        }
+        repository.pinToTop(ids, false);
+        return new Pinning(id, null, ids.size());
     }
 
     /** Whether this chat is pinned for AI tools (with its conversation). */
