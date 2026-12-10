@@ -7544,8 +7544,16 @@ function landOnSpot(scroller, boxes, place) {
     const spots = readingSpots(boxes[place.field]);
     const node = spots[Math.min(place.block, spots.length - 1)] ?? readingSpots(boxes.prompt)[0];
     if (!node || !scroller.isConnected) return false;
+    landOn(scroller, Object.values(boxes).find(holder => holder?.contains(node)), node);
+    return true;
+}
+
+/**
+ * Puts {@code node} at the top of {@code scroller} (in {@code box}, a box that scrolls by itself: at the top of the
+ * box, and the box in sight), marked a moment, with the keys there, so a screen reader reads on from it.
+ */
+function landOn(scroller, box, node) {
     const top = element => element.getBoundingClientRect().top;
-    const box = Object.values(boxes).find(holder => holder?.contains(node));
     // the top of the box in sight, with room under it to read
     const seen = holder => top(holder) >= top(scroller) && top(holder) + 80 <= scroller.getBoundingClientRect().bottom;
     if (scrollsAlone(box)) {
@@ -7560,7 +7568,58 @@ function landOnSpot(scroller, boxes, place) {
     setTimeout(() => node.classList.remove('spot-here'), 2600);
     if (!node.hasAttribute('tabindex')) node.tabIndex = -1;
     node.focus({ preventScroll: true });
-    return true;
+}
+
+// ---------------------------------------------------------------- the sections of an answer, by its headings
+
+/** Headings with words an answer needs before its sections are offered: with one, there is nothing to go between. */
+const SECTIONS_MIN = 2;
+/** Characters of a heading that the name of its section keeps. */
+const SECTION_NAME = 100;
+
+/**
+ * The sections of an answer, from its headings in order ({level, text}): for each one with words, the index of its
+ * heading, how deep it sits under the top headings of the answer (0 to 2) and its words on one line. None for fewer
+ * than two.
+ */
+function answerSections(headings) {
+    const named = headings.map((h, index) => ({ index, level: Number(h.level),
+        name: String(h.text ?? '').replace(/\s+/g, ' ').trim() })).filter(h => h.name);
+    if (named.length < SECTIONS_MIN) return [];
+    const top = Math.min(...named.map(h => h.level));
+    return named.map(h => ({ index: h.index, depth: Math.min(h.level - top, 2),
+        name: cutAtWord(h.name, SECTION_NAME) }));
+}
+
+/** The headings an answer shows, in order ({@code box}: where it is drawn): their elements, and its sections. */
+function answerHeadings(box) {
+    const elements = box ? [...box.querySelectorAll('h1, h2, h3, h4, h5, h6')] : [];
+    return { elements,
+        sections: answerSections(elements.map(h => ({ level: Number(h.tagName[1]), text: h.textContent }))) };
+}
+
+/** "Sections (5)": the button over an answer that lists them. */
+function sectionsLabel(count) {
+    return `Sections (${count})`;
+}
+
+/** A button to the heading of each section, indented as deep as it sits. */
+function sectionItemsHtml(sections) {
+    return sections.map(s => `<li><button type="button" class="thread-item section-item${
+        s.depth ? ` section-d${s.depth}` : ''}" data-section="${Number(s.index)}"><span class="thread-q">${
+        escapeHtml(s.name)}</span></button></li>`).join('');
+}
+
+/** In the outline of Read on one page, under question {@code n} while it is being read: the sections of its answer. */
+function readerSectionsHtml(n, sections) {
+    return sections.length ? `<ol class="read-toc-sections" aria-label="Sections of the answer to question ${Number(n)
+        }">${sectionItemsHtml(sections)}</ol>` : '';
+}
+
+/** The section being read: the last whose heading's top is at or above the reading line; -1 above the first one. */
+function sectionAt(tops, line) {
+    const at = readerCurrent(tops, line);
+    return at >= 0 && tops[at] <= line ? at : -1;
 }
 
 /** The chat open in the popup, kept as it is read (see keepChatSpot), and the wait before it is. */
@@ -8092,7 +8151,7 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
     root.querySelector('.read-top-btns').prepend(aiPin, aiHide);
     const reader = { from: part.from, to: part.to, next: part.next, total: part.questions, current: 0, busy: false,
         shownAt: -1, questionsOnly, flipped: new Set(), starts: readerChapterStarts(outline.items),
-        chaptersOnly: false, turns: new Map(), asideBusy: false, splitting: false };
+        chaptersOnly: false, turns: new Map(), asideBusy: false, splitting: false, section: -1 };
     const find = selector => root.querySelector(selector);
     const [main, turnsBox, list, filter, note, earlier, later, end, status, toggle, foldAll, chaptersOnly,
         splitButton] = ['.read-main', '.read-turns', '.read-toc-list', '.read-filter', '.read-toc-note',
@@ -8101,6 +8160,49 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
     const turnAt = pos => turnsBox.querySelector(`.read-turn[data-pos="${Number(pos)}"]`);
     const turnBoxes = turn => ({ prompt: turn.querySelector('.read-prompt'),
         response: turn.querySelector('.read-answer.md') });
+    const answerBox = pos => turnAt(pos)?.querySelector('.read-answer.md');
+    /**
+     * The section of the answer being read, marked in the outline once it changes, and kept in view there; none while
+     * the page is over the answer's first heading, or the answer is folded away.
+     */
+    const markSection = () => {
+        const box = list.querySelector('.read-toc-sections');
+        if (!box) return;
+        const { elements, sections } = answerHeadings(answerBox(reader.current));
+        const heads = sections.map(s => elements[s.index]);
+        const tops = heads[0]?.getClientRects().length ? heads.map(h => h.getBoundingClientRect().top) : [];
+        const at = sectionAt(tops, main.getBoundingClientRect().top + READ_LINE);
+        if (at === reader.section) return;
+        reader.section = at;
+        box.querySelector('[aria-current]')?.removeAttribute('aria-current');
+        const button = box.querySelectorAll('[data-section]')[at];
+        if (!button) return;
+        button.setAttribute('aria-current', 'location');
+        const r = button.getBoundingClientRect();
+        const frame = list.getBoundingClientRect();
+        if (r.top < frame.top) list.scrollTop -= frame.top - r.top;
+        else if (r.bottom > frame.bottom) list.scrollTop += r.bottom - frame.bottom;
+    };
+    /** The sections of the answer being read, under its question in the outline (in Chapters only: none). */
+    const placeSections = () => {
+        list.querySelector('.read-toc-sections')?.remove();
+        reader.section = -1;
+        const item = reader.chaptersOnly ? null
+            : list.querySelector(`.read-toc-item[data-read-go="${reader.current}"]`);
+        const html = item ? readerSectionsHtml(reader.current, answerHeadings(answerBox(reader.current)).sections) : '';
+        if (!html) return;
+        item.insertAdjacentHTML('afterend', html);
+        markSection();
+    };
+    /** To a section of the answer at {@code pos}: its heading at the top, any fold around it opened. */
+    const goToSection = (pos, index) => {
+        const head = answerHeadings(answerBox(pos)).elements[index];
+        if (!head) return;
+        for (let fold = head.closest('details'); fold; fold = fold.parentElement?.closest('details')) {
+            fold.open = true;
+        }
+        landOn(main, null, head);
+    };
     // the question being read goes into the address: Back from a chat opened here, or a reload, comes back to it
     let rememberTimer = null;
     const rememberNow = () => {
@@ -8149,9 +8251,10 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
                 ? `The first ${plural(outline.items.length, 'question')} are listed.` : '';
         note.hidden = !note.textContent;
         chaptersOnly.hidden = !reader.starts.length; // offered once the conversation has a chapter
+        placeSections();
     };
     const revealCurrent = () => { // the question being read stays in view in the outline, nothing else moves
-        const item = list.querySelector('[aria-current]');
+        const item = list.querySelector('[aria-current="true"]');
         if (!item) return;
         const r = item.getBoundingClientRect();
         const top = outlineHead(item.closest('li')).getBoundingClientRect().top; // with its day and chapter
@@ -8163,11 +8266,12 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
         if (pos === reader.current) return;
         reader.current = pos;
         remember();
-        list.querySelector('[aria-current]')?.removeAttribute('aria-current');
+        list.querySelector('[aria-current="true"]')?.removeAttribute('aria-current');
         const chapter = chapterAt(reader.starts, pos); // Chapters only marks the chapter being read
         list.querySelector(!reader.chaptersOnly ? `.read-toc-item[data-read-go="${pos}"]`
             : chapter ? `.read-toc-chapter-btn[data-read-go="${chapter.position}"]`
                 : '.read-toc-lead .read-toc-chapter-btn')?.setAttribute('aria-current', 'true');
+        placeSections();
         revealCurrent();
     };
     const show = (pos, focus = true) => {
@@ -8248,6 +8352,7 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
             const heard = listen.reader === listening && !listen.done ? turnAt(listening.pos) : null;
             setCurrent(heard && shows(heard) ? listening.pos : Number(turns[at].dataset.pos));
         }
+        markSection();
         // the next part loads before the end of the page is reached
         if (!later.hidden && later.offsetTop - (main.scrollTop + main.clientHeight) < 800) loadLater();
     };
@@ -8300,10 +8405,12 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
     };
     const small = () => Boolean(window.matchMedia?.('(max-width: 760px)').matches);
     list.addEventListener('click', e => {
-        const item = e.target.closest('[data-read-go]');
+        const section = e.target.closest('[data-section]');
+        const item = section ?? e.target.closest('[data-read-go]');
         if (!item) return;
         if (small()) setOutline(false); // on a small window the outline would leave little room to read
-        go(Number(item.dataset.readGo));
+        if (section) goToSection(reader.current, Number(section.dataset.section));
+        else go(Number(item.dataset.readGo));
     });
     const setChaptersOnly = on => {
         reader.chaptersOnly = on;
@@ -8873,10 +8980,15 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
             <button class="text-btn" data-copy="prompt">Copy</button>
             <button class="text-btn" data-template title="Keep this prompt to reuse, with {{fields}} for the parts that change">Save as template</button></span></div>
         <div class="prompt-full md"></div>
-        <div class="section-label">Response <span><button class="text-btn" data-listen aria-pressed="false"
+        <div class="section-label">Response <span><button class="text-btn" data-sections aria-expanded="false"
+            aria-controls="sections-${entry.id}" title="Go to a part of this answer by its headings"
+            hidden>Sections</button>
+            <button class="text-btn" data-listen aria-pressed="false"
             aria-keyshortcuts="K" title="${LISTEN_TITLE}"${globalThis.speechSynthesis && entry.response ? '' : ' hidden'
             }>Listen</button>
             <button class="text-btn" data-copy="response">Copy</button></span></div>
+        <ol class="thread-list section-list" id="sections-${entry.id}" aria-label="Sections of the answer"
+            hidden></ol>
         <div class="response-full md"></div>
         <section class="related" aria-label="Related answers" hidden>
             <div class="section-label">Related answers</div>
@@ -8890,6 +9002,19 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
     const chat = { entry, highlights, raw: false, find: find?.result ? { q: find.q, result: find.result } : null,
         boxes: { prompt: body.querySelector('.prompt-full'), response: body.querySelector('.response-full') } };
     const responseBox = chat.boxes.response;
+    const sectionsButton = body.querySelector('[data-sections]');
+    const sectionsList = body.querySelector('.section-list');
+    /** The sections of the answer as it shows, over it: none in Raw, or for an answer with fewer than two headings. */
+    const showSections = () => {
+        const { sections } = answerHeadings(chat.raw ? null : responseBox);
+        sectionsButton.hidden = !sections.length;
+        sectionsButton.textContent = sectionsLabel(sections.length);
+        sectionsList.innerHTML = sectionItemsHtml(sections);
+        if (!sections.length) {
+            sectionsList.hidden = true;
+            sectionsButton.setAttribute('aria-expanded', 'false');
+        }
+    };
     const show = (field, raw) => {
         const box = chat.boxes[field];
         const text = entry[field];
@@ -8921,6 +9046,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
         closeHighlightNote();
         show('prompt', raw);
         show('response', raw);
+        showSections();
     };
     chat.repaint = field => show(field, false);
     render(false);
@@ -8952,6 +9078,23 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
     // Listen: pressed while the player is out; pressed again, the player goes away
     body.querySelector('[data-listen]').addEventListener('click', () => (listen.chat === chat ? stopListening()
         : toggleListening(chat)));
+    // Sections: the headings of a long answer, each a button to its part, at the top of the box, with the keys there
+    sectionsButton.addEventListener('click', () => {
+        sectionsList.hidden = !sectionsList.hidden;
+        sectionsButton.setAttribute('aria-expanded', String(!sectionsList.hidden));
+    });
+    sectionsList.addEventListener('click', e => {
+        const item = e.target.closest('[data-section]');
+        const head = item && answerHeadings(responseBox).elements[Number(item.dataset.section)];
+        if (!head) return;
+        sectionsList.hidden = true; // picked: the answer gets the room, with Sections right over it
+        sectionsButton.setAttribute('aria-expanded', 'false');
+        if (scrollsAlone(responseBox)) { // its box at the top of the popup, under its line
+            const label = sectionsButton.closest('.section-label');
+            el.modalBody.scrollTop += label.getBoundingClientRect().top - el.modalBody.getBoundingClientRect().top - 8;
+        }
+        landOn(el.modalBody, responseBox, head);
+    });
     body.querySelector('[data-template]').addEventListener('click', () => openTemplateForm(null,
         { body: entry.prompt, back: () => openPrompt(entry.id) }));
     body.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', () => {
@@ -14001,4 +14144,5 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     continueBarHtml, dismissReading, forgetReading, keepReading, lastReading, placeToResume, READING_KEY, readingKey,
     storedReading, storeReading,
     WS_COLORS, wsChipHtml, wsColorFieldHtml, wsColorOf, wsDotHtml, wsEdgeClass,
-    NOTE_ORDER_REST_MS, NOTE_ORDERS, noteDateOf, noteOrderFirstLabel, noteOrderLabel, noteOrderOf, noteOrderToast };
+    NOTE_ORDER_REST_MS, NOTE_ORDERS, noteDateOf, noteOrderFirstLabel, noteOrderLabel, noteOrderOf, noteOrderToast,
+    answerSections, readerSectionsHtml, SECTION_NAME, sectionAt, sectionItemsHtml, sectionsLabel };

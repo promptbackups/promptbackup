@@ -50,6 +50,11 @@ privately ([SECURITY.md](SECURITY.md)).
   following along and loading the rest as the reading gets there; what is folded away is passed over (questions set
   aside, and folded answers: with **Questions only** you hear just the questions); the player steps a question back or
   on, and **Play again** starts from the first question),
+  **Sections** (**Sections** by an open answer with two headings or more, how many beside it: the parts of a long
+  answer, a report or a guide, by its headings, the deeper ones indented; pick one and the answer opens there, its
+  heading marked a moment with the keys on it; in **Read on one page**, the outline lists the sections of the answer
+  being read under its question, the one being read marked as the page scrolls, and a folded answer opens at the one
+  picked),
   **Code blocks** (each one in an answer, a question or a note has a bar with its language, **Copy** and **Save**, which
   stays in view while you scroll through a long block; **Save** keeps the block as a file named as the answer names it,
   such as `docker-compose.yml`, else `code.py`, made on this PC; a copied block leaves out its last line break, so a

@@ -886,6 +886,31 @@ kbd { padding: 0 5px; border: 1px solid var(--teal-200); border-bottom-width: 2p
 .thread-item .star-icon path { fill: var(--star); stroke: var(--star-edge); }
 .thread-q { flex: 1; min-width: 0; overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .thread-time { flex: none; color: var(--muted); font-size: 12px; }
+/* the sections of an answer, by its headings: a list over the answer of the open chat, and in the outline of Read on
+   one page under the question being read (the one being read marked); a deeper heading is indented */
+.section-list {
+    max-height: 220px;
+    margin: 0;
+    padding: 4px;
+    border: 1px solid var(--teal-100);
+    border-radius: 8px;
+    background: var(--teal-50);
+}
+.section-d1 { padding-left: 22px; }
+.section-d2 { padding-left: 36px; }
+.section-item[aria-current="location"] { background: var(--white); box-shadow: inset 3px 0 0 var(--teal-300); }
+.section-item[aria-current="location"] .thread-q { color: var(--teal-900); font-weight: 600; }
+.read-toc-sections {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin: 2px 0 4px 20px;
+    padding: 0 0 0 4px;
+    border-left: 2px solid var(--teal-100);
+    list-style: none;
+}
+.read-toc-sections .section-item { padding-top: 4px; padding-bottom: 4px; }
+.read-toc-sections .thread-q { color: var(--teal-800); font-size: 12px; }
 
 /* ---------- a conversation on one page: its outline beside its questions and answers, each part scrolling on its own ---------- */
 dialog.modal.reading { height: 92vh; }

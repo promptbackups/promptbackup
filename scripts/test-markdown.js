@@ -4433,7 +4433,8 @@ test('Listen: wired up: the button by the answer, K, Listen from here, the playe
     const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
     assert.match(html, /<div class="modal-body" id="modal-body"><\/div>\s+<section class="listen-bar" id="listen-bar" aria-label="Reading aloud" hidden><\/section>\s+<footer class="modal-foot"/,
         'the player sits between the chat and its buttons: in view while the chat scrolls');
-    assert.match(app, /<div class="section-label">Response <span><button class="text-btn" data-listen aria-pressed="false"\s+aria-keyshortcuts="K"[^>]*>Listen<\/button>/);
+    // Sections (offered for an answer with headings) comes first: Listen and Copy keep their places at the end
+    assert.match(app, /<div class="section-label">Response <span><button class="text-btn" data-sections [^>]*>Sections<\/button>\s+<button class="text-btn" data-listen aria-pressed="false"\s+aria-keyshortcuts="K"[^>]*>Listen<\/button>/);
     assert.match(app, /if \(e\.key\.toLowerCase\(\) === 'k' && !typing && !e\.ctrlKey && !e\.metaKey && !e\.altKey && el\.modal\.open\s+&& hlUi\.chat && !hlUi\.chat\.raw\) \{\s+e\.preventDefault\(\);\s+toggleListening\(hlUi\.chat\);/);
     assert.match(app, /\{ keys: \['K'\],\s+what: 'Read the answer aloud, from the words you selected or where you stopped; again to pause' \},/);
     assert.match(app, /\+ \(found\.field === 'response'\s+\? '<button type="button" class="hl-bar-btn" data-listen-here>Listen from here<\/button>' : ''\)/,
@@ -6385,11 +6386,13 @@ test('Continue reading: the app keeps the paragraph as you read, offers it at th
     // the paragraph being read: the first whose end is under the top of what shows; going back puts its top just there
     assert.match(functionSource(app, 'function spotAtLine('), /spots\.find\(spot => spot\.bottom > edge\) \?\? spots\.at\(-1\)/);
     assert.match(app, /const SPOT_LINE = 16;/);
-    const land = functionSource(app, 'function landOnSpot(');
+    const land = functionSource(app, 'function landOn(');
     assert.match(land, /scroller\.scrollTop \+= top\(node\) - top\(scroller\) - 12;/);
     assert.match(land, /if \(scrollsAlone\(box\)\)/);
     assert.match(land, /if \(!seen\(box\)\) scroller\.scrollTop \+= top\(box\) - top\(scroller\) - 12;/,
         'the popup moves only when the box is out of sight');
+    assert.match(functionSource(app, 'function landOnSpot('),
+        /landOn\(scroller, Object\.values\(boxes\)\.find\(holder => holder\?\.contains\(node\)\), node\);/);
     assert.match(STYLES, /@keyframes spot-here\s*\{[^}]*outline: 2px solid var\(--teal-500\)/);
     assert.match(STYLES, /\.md \[tabindex="-1"\]:focus:not\(\.spot-here\) \{ outline: none; \}/);
     // a chat's answer (or question) scrolls in a box of its own, unless full screen: kept from where it was scrolled
@@ -6595,6 +6598,109 @@ test('Note order: the select in My Notes, saved for the notebook, in the address
         /setNoteOrder: \(id, order\) => request\('PUT', `\/api\/notebooks\/\$\{id\}\/note-order`, \{ order \}\)/);
     assert.match(app, /el\.noteOrder\.addEventListener\('change', \(\) => chooseNoteOrder\(el\.noteOrder\.value\)\);/);
     assert.match(functionSource(app, 'function noteCard('), /formatDate\(noteDateOf\(n, noteOrderOf\(state\)\)\)/);
+});
+
+// Sections of an answer: a long answer's parts, by its headings, to go to (the open chat; Read on one page's outline)
+test('Sections of an answer: its headings in order, on one line, as deep as they sit; none for fewer than two', () => {
+    const { answerSections, SECTION_NAME } = render;
+    assert.deepEqual(answerSections([]), []);
+    assert.deepEqual(answerSections([{ level: 2, text: 'Only one' }]), [], 'one heading: nothing to go between');
+    assert.deepEqual(answerSections([{ level: 2, text: 'Setup' }, { level: 2, text: ' \n ' }]), [],
+        'a heading without words is no section');
+    assert.deepEqual(answerSections([{ level: 2, text: 'Setup' }, { level: 3, text: 'Install\n  the   tools ' },
+        { level: 2, text: '' }, { level: 5, text: 'Deep' }, { level: 2, text: 'Results' }]), [
+        { index: 0, depth: 0, name: 'Setup' }, { index: 1, depth: 1, name: 'Install the tools' },
+        { index: 3, depth: 2, name: 'Deep' }, { index: 4, depth: 0, name: 'Results' }]);
+    assert.deepEqual(answerSections([{ level: 3, text: 'Intro' }, { level: 1, text: 'Main' }]).map(s => s.depth), [2, 0],
+        'as deep as it sits under the top headings of the answer');
+    const [long] = answerSections([{ level: 1, text: 'word '.repeat(40) }, { level: 1, text: 'B' }]);
+    assert.ok(long.name.length <= SECTION_NAME + 1 && long.name.endsWith('…'), long.name);
+});
+
+test('Sections come from the headings the answer shows: a "# comment" in its code is none', () => {
+    const { answerSections } = render;
+    const html = render.markdown('# Plan\n\nIntro.\n\n```bash\n# install it\napt install x\n```\n\n## Steps **now**\n\n'
+        + '> ### Quoted\n');
+    const headings = [...html.matchAll(/<h([1-6])>([\s\S]*?)<\/h\1>/g)]
+        .map(m => ({ level: Number(m[1]), text: m[2].replace(/<[^>]+>/g, '') }));
+    assert.deepEqual(answerSections(headings).map(s => [s.depth, s.name]),
+        [[0, 'Plan'], [1, 'Steps now'], [2, 'Quoted']]);
+});
+
+test('Sections: a button to each heading, its words as text, indented as deep as it sits', () => {
+    const { sectionItemsHtml, sectionsLabel, readerSectionsHtml } = render;
+    assert.equal(sectionItemsHtml([{ index: 0, depth: 0, name: 'Setup <script>' }, { index: 3, depth: 2, name: 'A & B' }]),
+        '<li><button type="button" class="thread-item section-item" data-section="0"><span class="thread-q">'
+        + 'Setup &lt;script&gt;</span></button></li><li><button type="button" class="thread-item section-item '
+        + 'section-d2" data-section="3"><span class="thread-q">A &amp; B</span></button></li>');
+    assert.equal(sectionItemsHtml([]), '');
+    assert.equal(sectionsLabel(5), 'Sections (5)');
+    // Read on one page: under the question being read in the outline, named for screen readers
+    const outline = readerSectionsHtml(3, [{ index: 0, depth: 0, name: 'Setup' }, { index: 1, depth: 1, name: 'Run' }]);
+    assert.match(outline, /^<ol class="read-toc-sections" aria-label="Sections of the answer to question 3"><li>/);
+    assert.match(outline, /data-section="1"><span class="thread-q">Run<\/span><\/button><\/li><\/ol>$/);
+    assert.equal(readerSectionsHtml(3, []), '', 'an answer without sections adds nothing');
+});
+
+test('The section being read: the last heading at or above the reading line; none above the first', () => {
+    const { sectionAt } = render;
+    assert.equal(sectionAt([], 50), -1);
+    assert.equal(sectionAt([100, 300, 500], 50), -1, 'still over the first heading: the answer before its sections');
+    assert.equal(sectionAt([100, 300, 500], 100), 0);
+    assert.equal(sectionAt([100, 300, 500], 299), 0);
+    assert.equal(sectionAt([100, 300, 500], 300), 1);
+    assert.equal(sectionAt([100, 300, 500], 9000), 2);
+});
+
+test('Sections in the page: over the answer of the open chat, and in the outline under the question being read', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const heads = functionSource(app, 'function answerHeadings(');
+    assert.match(heads, /box \? \[\.\.\.box\.querySelectorAll\('h1, h2, h3, h4, h5, h6'\)\] : \[\]/);
+    assert.match(heads, /level: Number\(h\.tagName\[1\]\), text: h\.textContent/);
+    // the open chat: "Sections (n)" beside Listen and Copy opens the list; a pick lands on the heading
+    const open = functionSource(app, 'async function openPrompt(');
+    assert.match(open, /<button class="text-btn" data-sections aria-expanded="false"\s+aria-controls="sections-\$\{entry\.id\}"/);
+    assert.match(open, /<ol class="thread-list section-list" id="sections-\$\{entry\.id\}" aria-label="Sections of the answer"\s+hidden><\/ol>\s*<div class="response-full md"><\/div>/);
+    assert.match(open, /const \{ sections \} = answerHeadings\(chat\.raw \? null : responseBox\);/, 'Raw: none');
+    assert.match(open, /sectionsButton\.hidden = !sections\.length;/);
+    assert.match(open, /show\('response', raw\);\s*showSections\(\);/);
+    assert.match(open, /sectionsList\.hidden = !sectionsList\.hidden;\s*sectionsButton\.setAttribute\('aria-expanded', String\(!sectionsList\.hidden\)\);/);
+    assert.match(open, /if \(!head\) return;\s*sectionsList\.hidden = true; \/\/ [^\n]*\s*sectionsButton\.setAttribute\('aria-expanded', 'false'\);/,
+        'picked: the list closes, the answer gets the room');
+    assert.match(open, /if \(scrollsAlone\(responseBox\)\) \{[^\n]*\s*const label = sectionsButton\.closest\('\.section-label'\);\s*el\.modalBody\.scrollTop \+= label\.getBoundingClientRect\(\)\.top - el\.modalBody\.getBoundingClientRect\(\)\.top - 8;/,
+        'its box at the top of the popup, the Sections button right over it');
+    assert.match(open, /\s+landOn\(el\.modalBody, responseBox, head\);/);
+    assert.match(open, /const head = item && answerHeadings\(responseBox\)\.elements\[Number\(item\.dataset\.section\)\];/,
+        'the heading of the section picked');
+    // Read on one page: the sections move with the question being read, the one being read marked as the page scrolls
+    const reader = functionSource(app, 'async function openReader(');
+    assert.match(reader, /const item = reader\.chaptersOnly \? null\s*: list\.querySelector\(`\.read-toc-item\[data-read-go="\$\{reader\.current\}"\]`\);/);
+    assert.match(reader, /item\.insertAdjacentHTML\('afterend', html\);/);
+    assert.match(reader, /chaptersOnly\.hidden = !reader\.starts\.length; \/\/ [^\n]*\s*placeSections\(\);/, 'drawn with the outline');
+    assert.match(reader, /\?\.setAttribute\('aria-current', 'true'\);\s*placeSections\(\);\s*revealCurrent\(\);/,
+        'moved with the question being read');
+    assert.match(reader, /list\.querySelector\('\[aria-current="true"\]'\)\?\.removeAttribute\('aria-current'\);/);
+    assert.match(reader, /const tops = heads\[0\]\?\.getClientRects\(\)\.length \? heads\.map\(h => h\.getBoundingClientRect\(\)\.top\) : \[\];/,
+        'a folded answer: no section is being read');
+    assert.match(reader, /button\.setAttribute\('aria-current', 'location'\);/);
+    assert.match(reader, /markSection\(\);\s*\/\/ the next part loads before the end of the page is reached/);
+    assert.match(reader, /for \(let fold = head\.closest\('details'\); fold; fold = fold\.parentElement\?\.closest\('details'\)\) \{\s*fold\.open = true;/,
+        'a folded answer, or a question set aside, opens');
+    assert.match(reader, /landOn\(main, null, head\);/);
+    assert.match(reader, /const section = e\.target\.closest\('\[data-section\]'\);/);
+    assert.match(reader, /if \(section\) goToSection\(reader\.current, Number\(section\.dataset\.section\)\);/,
+        'a section picked goes to its heading, not to the top of its question');
+    assert.match(reader, /const head = answerHeadings\(answerBox\(pos\)\)\.elements\[index\];/);
+    assert.match(reader, /const answerBox = pos => turnAt\(pos\)\?\.querySelector\('\.read-answer\.md'\);/,
+        'the headings of the answer, not of its question');
+    assert.match(reader, /list\.querySelector\('\.read-toc-sections'\)\?\.remove\(\);\s*reader\.section = -1;/,
+        'moved to another question, its section is marked even at the same number');
+    assert.match(reader, /if \(r\.top < frame\.top\) list\.scrollTop -= frame\.top - r\.top;\s*else if \(r\.bottom > frame\.bottom\) list\.scrollTop \+= r\.bottom - frame\.bottom;/,
+        'the section marked stays in view in the outline');
+    assert.match(STYLES, /\.section-d1 \{ padding-left: 22px; \}/);
+    assert.match(STYLES, /\.section-d2 \{ padding-left: 36px; \}/);
+    assert.match(STYLES, /\.section-item\[aria-current="location"\] \{[^}]*box-shadow: inset 3px 0 0 var\(--teal-300\)/);
+    assert.match(STYLES, /\.read-toc-sections \{[^}]*border-left: 2px solid var\(--teal-100\)/);
 });
 
 console.log(`\n${passed} passed`);
