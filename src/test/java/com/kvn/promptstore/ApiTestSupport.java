@@ -19,8 +19,10 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"promptstore.backup.dir=target/test-backups",
         "promptstore.tagging.backfill=false", "promptstore.code.backfill=false", "promptstore.secrets.backfill=false",
-        "promptstore.checklist.backfill=false", "promptstore.ai-reads.purge-initial-delay-ms=86400000"})
-        // tests call tagUntagged(), indexPending(), countPending() and AiReadService.prune() themselves
+        "promptstore.checklist.backfill=false", "promptstore.ai-reads.purge-initial-delay-ms=86400000",
+        "promptstore.pins.mcp-sync-ms=86400000"})
+        // tests call tagUntagged(), indexPending(), countPending(), AiReadService.prune() and PinnedResources.sync()
+        // themselves; a timed job's query (prompt_entry, then workspace) could deadlock with cleanDatabase's TRUNCATE
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)
 public abstract class ApiTestSupport {
