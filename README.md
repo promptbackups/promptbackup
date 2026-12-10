@@ -97,7 +97,10 @@ privately ([SECURITY.md](SECURITY.md)).
   they read it as it is then, word for word with what you marked in it, and can read on with get_conversation; for
   the conversation where something was worked out, kept as a standing reference for the project; a chat saved
   into it later is pinned too, its cards carry a pin, Undo or the button pressed again unpins it, a conversation
-  hidden from AI tools isn't listed while hidden, and backups and Recently deleted keep it),
+  hidden from AI tools isn't listed while hidden, and backups and Recently deleted keep it; and a note the same way,
+  with **Pin for AI tools** at the end of the line over an open note: a project brief, your team's conventions or how
+  you like answers, written once in My Notes and brought into any new session by its title, as it reads then; a note
+  in a workspace hidden from AI tools isn't listed while hidden, an edit keeps the pin, and backups keep it),
   **Workspace colours** (**Blue**, **Yellow** or **Red** under **Colour** in a workspace's **Edit**, ✎ beside its
   name: a dot before its name in the sidebar and wherever a card names it, and the edge of its chats, notes, code and
   conversations in every list, so the chats of several projects stand apart at a glance; three, because any two of
@@ -455,6 +458,7 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | POST | `/api/notes` | `{notebookId or notebook (+ workspace/workspaceId), title, content, tags, sourcePromptId, sourcePrompt}` — blank title is derived |
 | GET / PUT / DELETE | `/api/notes/{id}` | PUT is partial; move with `notebookId` or `notebook` (+ `workspaceId`) |
 | POST | `/api/notes/bulk-delete` | `{ids:[…]}` → `{deleted}` |
+| PUT / DELETE | `/api/notes/{id}/ai-pinned` | → `{id, aiPinnedAt}`: pins the note for AI tools (again keeps the first time) / unpins it (`aiPinnedAt` null); the MCP server then lists it as a resource `promptbackup://notes/{id}/{its title}` (at most 100, in the order pinned; one in a workspace hidden from AI tools is left out), and reading it gives the note as get_note does; notes carry `aiPinnedAt`; not an edit, and an edit keeps it; backups keep it |
 | GET | `/api/notes/search` | prompt-search params + `notebookId`, `notebook`, `order` (`newest`, `oldest` or `title` hold while searching too); full-text OR substring over title/content/tags |
 | GET | `/api/notes/facets` | `workspaceId` → tag counts (≤100) |
 | POST | `/api/attachments` | raw image/video/audio body, its type as `Content-Type`, `?filename=&sourceUrl=` → 201 (200 if already stored) `{id, url, contentType, filename, size, sourceUrl, createdAt}`; `id` = SHA-256 of the bytes; ≤100 MB (`promptstore.attachments.max-bytes`), other types `415` |

@@ -3188,6 +3188,55 @@ test('Pin for AI tools: in the open chat, in the reader and on the cards, with U
     assert.match(STYLES, /\.ai-pinned-mark \{ display: inline-flex; flex: none; color: var\(--teal-700\); \}/);
 });
 
+test('Pin a note for AI tools: what the button and the toasts say', () => {
+    const { notePinnedText, aiPinButtonState } = render;
+    assert.equal(notePinnedText(true),
+        'This note is pinned for AI tools: in a new session, type @ in Claude Code and pick it');
+    assert.equal(notePinnedText(true, true), 'This note is pinned for AI tools, but its workspace is hidden from '
+        + 'them: they list it once you let them read it');
+    assert.equal(notePinnedText(false), 'This note is no longer pinned for AI tools');
+    assert.deepEqual(aiPinButtonState(false, 'note'), { label: 'Pin for AI tools', title: 'Pin this note for AI '
+        + 'tools, to bring it into a new session in one pick: type @ in Claude Code, or use Add Context in VS Code, '
+        + 'and choose it' });
+    assert.deepEqual(aiPinButtonState(true, 'note'), { label: 'Pinned for AI tools', title: 'AI tools list this '
+        + 'note, to bring it into a new session: press to unpin it' });
+});
+
+test('Pin a note for AI tools: on the line over the open note and on its card, with Undo', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.ok(app.includes("pinNoteForAi: id => request('PUT', `/api/notes/${id}/ai-pinned`),"));
+    assert.ok(app.includes("unpinNoteForAi: id => request('DELETE', `/api/notes/${id}/ai-pinned`),"));
+    const set = functionSource(app, 'async function setNoteAiPinned(');
+    assert.match(set, /await \(on \? api\.pinNoteForAi\(id\) : api\.unpinNoteForAi\(id\)\);/);
+    assert.match(set, /syncNoteAiPinButtons\(id, on\);/);
+    assert.match(set, /runSearch\(\{ keepSelection: true \}\);/, 'the cards follow');
+    assert.ok(set.includes('const hidden = Boolean(state.workspaces.find(w => w.id === workspaceId)?.aiHiddenAt);'),
+        'one in a workspace hidden from AI tools: said so');
+    assert.ok(set.includes('if (on) undoToast(notePinnedText(true, hidden), '
+        + '() => setNoteAiPinned(id, workspaceId, false));'), 'Undo unpins it');
+    assert.match(set, /else toast\(notePinnedText\(false\)\);/);
+    const make = functionSource(app, 'function noteAiPinButton(');
+    assert.match(make, /const words = aiPinButtonState\(on, 'note'\);/, 'its words speak of a note');
+    assert.ok(make.includes("'btn btn-outline btn-sm ai-pin-btn'"), 'the open chat\'s look, at the end of the line');
+    assert.ok(make.includes("e => setNoteAiPinned(id, workspaceId, e.currentTarget.getAttribute('aria-pressed') "
+        + "!== 'true')"), 'pressed: unpinned; else pinned');
+    assert.match(make, /\{ 'aria-pressed': String\(on\), 'data-note-id': id, title: words\.title \}, 'pinned'\)/,
+        'a note\'s own attribute: never taken for the chat with the same number');
+    const sync = functionSource(app, 'function syncNoteAiPinButtons(');
+    assert.match(sync, /const words = aiPinButtonState\(on, 'note'\);/);
+    assert.match(sync, /document\.querySelectorAll\(`\.ai-pin-btn\[data-note-id="\$\{id\}"\]`\)/);
+    assert.match(sync, /b\.setAttribute\('aria-pressed', String\(on\)\);/);
+    assert.match(sync, /b\.title = words\.title;/);
+    assert.match(sync, /b\.querySelector\('\.label'\)\.textContent = words\.label;/);
+    const open = functionSource(app, 'async function openNote(');
+    assert.ok(open.includes("body.querySelector('.detail-meta').append(noteAiPinButton(note.id, note.workspaceId, "
+        + 'Boolean(note.aiPinnedAt)));'), 'on the line over the open note, like the open chat\'s');
+    assert.ok(!/foot: \[[^\]]*noteAiPinButton/.test(open), 'not among the footer\'s buttons');
+    const card = functionSource(app, 'function noteCard(');
+    assert.ok(card.includes("${wsChipHtml(n.workspace, ` › ${escapeHtml(n.notebook)}`)}${n.aiPinnedAt ? aiPinnedMark() "
+        + ": ''}"), 'its card: the pin after the workspace');
+});
+
 // ---------------------------------------------------------------- reminders: come back to a chat on a day
 
 test('Reminders: the choices say their day, counted on the calendar of this PC', () => {

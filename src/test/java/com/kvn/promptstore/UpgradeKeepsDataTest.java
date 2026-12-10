@@ -342,4 +342,31 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
         assertThat(db.sql("select count(*) from prompt_entry where ai_pinned_at is null").query(Long.class).single())
                 .as("nothing is pinned for AI tools until the user pins it").isEqualTo(2);
     }
+
+    /** The last migration before a note could be pinned for AI tools. */
+    private static final String BEFORE_NOTES_PINNED = "35";
+
+    @Test
+    void notesWrittenBeforeNotesCouldBePinnedStayAsTheyWereAndUnpinnedWhenUpdated() {
+        DataSource ds = freshDatabase("upgrade35");
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_NOTES_PINNED).load()
+                .migrate();
+        JdbcClient db = JdbcClient.create(ds);
+        db.sql("insert into workspace(name) values ('shop-api')").update();
+        db.sql("insert into notebook(workspace_id, name) select id, 'Project' from workspace").update();
+        db.sql("""
+                insert into note(workspace_id, notebook_id, title, content)
+                select workspace_id, id, 'Project brief', 'Java 21, PostgreSQL 17.' from notebook
+                union all select workspace_id, id, 'Release checklist', 'Tag, build, deploy.' from notebook""")
+                .update();
+        String select = "select id, workspace_id, notebook_id, title, content, tags, source, model, created_at, "
+                + "updated_at, auto_tags, tagged_version from note order by id";
+        String before = db.sql(select).query().listOfRows().toString();
+
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+
+        assertThat(db.sql(select).query().listOfRows().toString()).as("no note changes").isEqualTo(before);
+        assertThat(db.sql("select count(*) from note where ai_pinned_at is null").query(Long.class).single())
+                .as("no note is pinned for AI tools until the user pins it").isEqualTo(2);
+    }
 }

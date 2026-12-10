@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 import org.springframework.stereotype.Service;
@@ -125,7 +126,8 @@ public class BackupService {
     static NoteRow withTagState(NoteRow n, List<String> auto, Short version) {
         TagState s = tagState(n.tags(), auto, version);
         return new NoteRow(n.id(), n.workspaceId(), n.notebookId(), n.title(), n.content(), n.tags(), n.source(),
-                n.model(), n.sourcePromptId(), n.sourcePrompt(), n.createdAt(), n.updatedAt(), s.auto(), s.version());
+                n.model(), n.sourcePromptId(), n.sourcePrompt(), n.createdAt(), n.updatedAt(), s.auto(), s.version(),
+                n.aiPinnedAt());
     }
 
     private record TagState(List<String> auto, short version) {
@@ -278,14 +280,18 @@ public class BackupService {
             String title = n.title() == null || n.title().isBlank()
                     ? Text.deriveTitle(n.sourcePrompt(), n.content()) : Text.truncate(n.title(), MAX_NOTE_TITLE);
             String content = n.content() == null ? "" : n.content();
-            if (repository.noteExists(nb.id(), title, content)) {
+            Optional<Long> here = repository.findNote(nb.id(), title, content);
+            if (here.isPresent()) {
+                if (n.aiPinnedAt() != null) {
+                    repository.addNoteAiPinned(here.get(), n.aiPinnedAt()); // pinned in the file: pinned here too
+                }
                 notesSkipped++;
                 continue;
             }
             NoteRow clean = new NoteRow(n.id(), n.workspaceId(), n.notebookId(), title, content,
                     Text.normalizeTags(n.tags()), Text.meta(n.source(), PromptService.MAX_SOURCE),
                     Text.meta(n.model(), PromptService.MAX_MODEL), n.sourcePromptId(), n.sourcePrompt(), n.createdAt(),
-                    n.updatedAt(), null, null);
+                    n.updatedAt(), null, null, n.aiPinnedAt());
             clean = withTagState(clean, n.autoTags(), n.taggedVersion());
             repository.insertNote(ws.id(), nb.id(), clean,
                     n.sourcePromptId() == null ? null : promptIds.get(n.sourcePromptId()));

@@ -55,6 +55,17 @@ class NoteController {
         service.delete(id);
     }
 
+    /** Pin for AI tools: the AI tools connected over MCP list this note, to bring it into a new session in one pick. */
+    @PutMapping("/api/notes/{id}/ai-pinned")
+    NoteService.AiPinning pinForAi(@PathVariable long id) {
+        return service.pinForAi(id);
+    }
+
+    @DeleteMapping("/api/notes/{id}/ai-pinned")
+    NoteService.AiPinning unpinForAi(@PathVariable long id) {
+        return service.unpinForAi(id);
+    }
+
     @PostMapping("/api/notes/bulk-delete")
     Map<String, Integer> bulkDelete(@RequestBody BulkDeleteRequest request) {
         return Map.of("deleted", service.bulkDelete(request.ids()));

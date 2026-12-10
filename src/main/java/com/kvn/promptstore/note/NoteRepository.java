@@ -18,13 +18,15 @@ import com.kvn.promptstore.prompt.Facets;
 import com.kvn.promptstore.search.SortOrder;
 import com.kvn.promptstore.search.TextSearchSql;
 import com.kvn.promptstore.support.Text;
+import com.kvn.promptstore.workspace.AiHidden;
 
 @Repository
 class NoteRepository {
 
     private static final String SELECT_FULL = """
             select n.id, n.workspace_id, w.name as workspace, n.notebook_id, nb.name as notebook, n.title, n.content,
-                   n.tags, n.source, n.model, n.source_prompt_id, n.source_prompt, n.created_at, n.updated_at
+                   n.tags, n.source, n.model, n.source_prompt_id, n.source_prompt, n.created_at, n.updated_at,
+                   n.ai_pinned_at
             from note n join workspace w on w.id = n.workspace_id join notebook nb on nb.id = n.notebook_id
             """;
 
@@ -100,6 +102,31 @@ class NoteRepository {
         return array == null ? List.of() : List.of((String[]) array.getArray());
     }
 
+    /** Pins this note for AI tools, keeping the time it was first pinned, or unpins it. Not an edit. */
+    int pinForAi(long id, boolean pin) {
+        return jdbc.sql("update note set ai_pinned_at = " + (pin ? "coalesce(ai_pinned_at, now())" : "null")
+                + " where id = ?").param(id).update();
+    }
+
+    /** Since when this note is pinned for AI tools (empty: not pinned, or not there). */
+    Optional<Instant> aiPinnedAt(long id) {
+        return jdbc.sql("select ai_pinned_at from note where id = ? and ai_pinned_at is not null").param(id)
+                .query((rs, n) -> instant(rs, "ai_pinned_at")).optional();
+    }
+
+    /** The notes pinned for AI tools that AI tools may read, in the order they were pinned: at most {@code most}. */
+    List<NoteService.PinnedNote> pinnedForAi(int most) {
+        return jdbc.sql("""
+                select n.id, n.title, nb.name as notebook, w.name as workspace
+                from note n join notebook nb on nb.id = n.notebook_id join workspace w on w.id = n.workspace_id
+                where n.ai_pinned_at is not null and %s
+                order by n.ai_pinned_at, n.id limit ?""".formatted(AiHidden.readable("n"))).param(most)
+                .query((rs, row) -> new NoteService.PinnedNote(rs.getLong("id"),
+                        NoteService.pinnedName(rs.getString("title"), rs.getLong("id")), rs.getString("notebook"),
+                        rs.getString("workspace")))
+                .list();
+    }
+
     int delete(long id) {
         return jdbc.sql("delete from note where id = ?").param(id).update();
     }
@@ -154,7 +181,7 @@ class NoteRepository {
         String sql = """
                 select n.id, n.workspace_id, w.name as workspace, n.notebook_id, nb.name as notebook, n.title,
                        left(n.content, %d) as content_head, length(n.content) as content_len,
-                       n.tags, n.source, n.source_prompt_id, n.created_at, n.updated_at, %s as score
+                       n.tags, n.source, n.source_prompt_id, n.created_at, n.updated_at, n.ai_pinned_at, %s as score
                 from note n join workspace w on w.id = n.workspace_id join notebook nb on nb.id = n.notebook_id
                 where %s
                 order by %s
@@ -177,14 +204,19 @@ class NoteRepository {
                 rs.getLong("notebook_id"), rs.getString("notebook"), rs.getString("title"),
                 Text.preview(rs.getString("content_head"), NoteService.CONTENT_PREVIEW), rs.getInt("content_len"),
                 tags(rs), rs.getString("source"), nullableLong(rs, "source_prompt_id"), instant(rs, "created_at"),
-                instant(rs, "updated_at"), score);
+                instant(rs, "updated_at"), score, optionalInstant(rs, "ai_pinned_at"));
     }
 
     private static Note mapNote(ResultSet rs, int row) throws SQLException {
         return new Note(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("workspace"), rs.getLong("notebook_id"),
                 rs.getString("notebook"), rs.getString("title"), rs.getString("content"), tags(rs), rs.getString("source"),
                 rs.getString("model"), nullableLong(rs, "source_prompt_id"), rs.getString("source_prompt"),
-                instant(rs, "created_at"), instant(rs, "updated_at"));
+                instant(rs, "created_at"), instant(rs, "updated_at"), optionalInstant(rs, "ai_pinned_at"));
+    }
+
+    private static Instant optionalInstant(ResultSet rs, String column) throws SQLException {
+        OffsetDateTime at = rs.getObject(column, OffsetDateTime.class);
+        return at == null ? null : at.toInstant();
     }
 
     private static Long nullableLong(ResultSet rs, String column) throws SQLException {

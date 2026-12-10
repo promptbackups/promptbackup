@@ -21,11 +21,11 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import com.kvn.promptstore.ApiTestSupport;
 
 /**
- * Pin for AI tools, as the AI tools see it over MCP: each conversation the user pinned is a resource they list, to
- * bring into a new session in one pick (Claude Code: type @; VS Code: Add Context, MCP Resources), named after the
- * conversation; reading it gives the conversation word for word, as get_conversation does, and is noted down in Read
- * by AI tools. One hidden from AI tools (or in a workspace hidden from them) is neither listed nor read, and one
- * unpinned is gone.
+ * Pin for AI tools, as the AI tools see it over MCP: each conversation and note the user pinned is a resource they
+ * list, to bring into a new session in one pick (Claude Code: type @; VS Code: Add Context, MCP Resources), named
+ * after it; reading it gives it word for word, as get_conversation or get_note does, and is noted down in Read by AI
+ * tools. One hidden from AI tools (or in a workspace hidden from them) is neither listed nor read, and one unpinned is
+ * gone.
  */
 class PinnedForAiToolsTest extends ApiTestSupport {
 
@@ -45,7 +45,7 @@ class PinnedForAiToolsTest extends ApiTestSupport {
 
     @BeforeEach
     void connect() {
-        getBean(PinnedConversations.class).sync(); // the last test's pins went with its data
+        getBean(PinnedResources.class).sync(); // the last test's pins went with its data
         var transport = HttpClientStreamableHttpTransport.builder("http://localhost:" + port).endpoint("/mcp").build();
         client = McpClient.sync(transport).requestTimeout(Duration.ofSeconds(30)).build();
         init = client.initialize();
@@ -87,6 +87,19 @@ class PinnedForAiToolsTest extends ApiTestSupport {
         assertThat(mvc.put().uri("/api/prompts/{id}/ai-pinned", id).exchange()).hasStatusOk();
     }
 
+    private long note(String workspace, String title, String content) {
+        return readLong(postJson("/api/notes", Map.of("workspace", workspace, "notebook", "Project", "title", title,
+                "content", content)), "$.id");
+    }
+
+    private void pinNote(long id) {
+        assertThat(mvc.put().uri("/api/notes/{id}/ai-pinned", id).exchange()).hasStatusOk();
+    }
+
+    private static String noteUri(long id, String words) {
+        return "promptbackup://notes/" + id + "/" + words;
+    }
+
     private String cacheUri() {
         return "promptbackup://conversations/" + cacheFirst + "/cache-expiry-design";
     }
@@ -108,7 +121,7 @@ class PinnedForAiToolsTest extends ApiTestSupport {
     void aPinnedConversationIsAResourceToPickNamedAfterIt() {
         assertThat(init.capabilities().resources()).isNotNull();
         assertThat(init.instructions()).as("the AI tools are told")
-                .contains("The conversations the user pinned for AI tools are listed as resources");
+                .contains("The conversations and notes the user pinned for AI tools are listed as resources");
         assertThat(resources()).as("nothing pinned yet").isEmpty();
 
         pin(cacheSecond);
@@ -165,10 +178,10 @@ class PinnedForAiToolsTest extends ApiTestSupport {
         assertThat(mvc.put().uri("/api/workspaces/{id}/ai-hidden", workspace).exchange()).hasStatusOk();
         assertThatThrownBy(() -> readText(client, cacheUri())).as("its workspace hidden, listed a little while yet")
                 .isInstanceOf(McpError.class).hasMessage(NOT_FOUND);
-        getBean(PinnedConversations.class).sync(); // what the app does every little while
+        getBean(PinnedResources.class).sync(); // what the app does every little while
         assertThat(resources()).as("its workspace hidden").isEmpty();
         assertThat(mvc.delete().uri("/api/workspaces/{id}/ai-hidden", workspace).exchange()).hasStatusOk();
-        getBean(PinnedConversations.class).sync();
+        getBean(PinnedResources.class).sync();
         assertThat(resources()).extracting(McpSchema.Resource::uri).containsExactly(cacheUri());
 
         assertThat(mvc.put().uri("/api/prompts/{id}/ai-hidden", cacheFirst).exchange()).hasStatusOk();
@@ -195,14 +208,78 @@ class PinnedForAiToolsTest extends ApiTestSupport {
     void pinsMadeBehindTheAppsBackAreListedOnTheNextSync() {
         jdbc.sql("update prompt_entry set ai_pinned_at = now() where conversation_id = 'c-cache'").update();
 
-        getBean(PinnedConversations.class).sync(); // what the app does every little while
+        getBean(PinnedResources.class).sync(); // what the app does every little while
 
         assertThat(resources()).extracting(McpSchema.Resource::uri).containsExactly(cacheUri());
 
         jdbc.sql("update prompt_entry set ai_pinned_at = null").update(); // say, a restore
         assertThatThrownBy(() -> readText(client, cacheUri())).as("no longer pinned, listed a little while yet")
                 .isInstanceOf(McpError.class).hasMessage(NOT_FOUND);
-        getBean(PinnedConversations.class).sync();
+        getBean(PinnedResources.class).sync();
+        assertThat(resources()).isEmpty();
+    }
+
+    @Test
+    void aPinnedNoteIsAResourceToPickNamedAfterItsTitle() {
+        long brief = note("research", "Project brief: the cache service", "Keep entries ten minutes.");
+        pinNote(brief);
+        pin(cacheFirst);
+
+        String uri = noteUri(brief, "project-brief-the-cache-service");
+        assertThat(resources()).extracting(McpSchema.Resource::uri).containsExactlyInAnyOrder(cacheUri(), uri);
+        McpSchema.Resource resource = resources().stream().filter(r -> r.uri().equals(uri)).findFirst().orElseThrow();
+        assertThat(resource.name()).isEqualTo("Project brief: the cache service");
+        assertThat(resource.title()).isEqualTo("Project brief: the cache service");
+        assertThat(resource.description())
+                .isEqualTo("Pinned in PromptBackup: a note in the notebook Project of the workspace research");
+        assertThat(resource.mimeType()).isEqualTo("application/json");
+    }
+
+    @Test
+    void readingAPinnedNoteGivesItWordForWordAndIsNotedDown() {
+        String content = "# Brief\n\nKeep entries **ten minutes**, then read them again.\n";
+        long brief = note("research", "Project brief", content);
+        pinNote(brief);
+
+        String read = readText(client, noteUri(brief, "project-brief"));
+        assertThat(JsonPath.<String>read(read, "$.title")).isEqualTo("Project brief");
+        assertThat(JsonPath.<String>read(read, "$.content")).isEqualTo(content);
+        assertThat((String) read(get("/api/ai-reads"), "$.items[0].tool")).isEqualTo("get_note");
+        assertThat(list(get("/api/ai-reads"), "$.items[0].notes[*].id")).containsExactly((int) brief);
+    }
+
+    @Test
+    void aNoteInAWorkspaceHiddenFromAiToolsIsNeitherListedNorRead() {
+        long salary = note("personal", "Salary talk", "Ask for more in March.");
+        long brief = note("research", "Project brief", "Keep entries ten minutes.");
+        pinNote(salary);
+        pinNote(brief);
+        assertThat(resources()).hasSize(2);
+        long personal = readLong(get("/api/notes/{id}", salary), "$.workspaceId");
+        assertThat(mvc.put().uri("/api/workspaces/{id}/ai-hidden", personal).exchange()).hasStatusOk();
+
+        assertThatThrownBy(() -> readText(client, noteUri(salary, "salary-talk")))
+                .as("its workspace hidden, listed a little while yet").isInstanceOf(McpError.class)
+                .hasMessage(NOT_FOUND);
+        getBean(PinnedResources.class).sync(); // what the app does every little while
+        assertThat(resources()).extracting(McpSchema.Resource::uri).containsExactly(noteUri(brief, "project-brief"));
+    }
+
+    @Test
+    void aNoteUnpinnedIsGoneAndCanNoLongerBeRead() {
+        long brief = note("research", "Project brief", "Keep entries ten minutes.");
+        long checklist = note("research", "Release checklist", "Tag, build, deploy.");
+        pinNote(brief);
+        pinNote(checklist);
+
+        assertThat(mvc.delete().uri("/api/notes/{id}/ai-pinned", brief).exchange()).hasStatusOk();
+        assertThat(resources()).as("unpinned: at once").extracting(McpSchema.Resource::uri)
+                .containsExactly(noteUri(checklist, "release-checklist"));
+
+        jdbc.sql("update note set ai_pinned_at = null").update(); // say, a restore
+        assertThatThrownBy(() -> readText(client, noteUri(checklist, "release-checklist")))
+                .as("no longer pinned, listed a little while yet").isInstanceOf(McpError.class).hasMessage(NOT_FOUND);
+        getBean(PinnedResources.class).sync();
         assertThat(resources()).isEmpty();
     }
 
@@ -210,12 +287,16 @@ class PinnedForAiToolsTest extends ApiTestSupport {
     @SuppressWarnings("deprecation") // the SSE transport's client is deprecated with it (see McpSseTest)
     void theSseEndpointListsAndReadsThemToo() {
         pin(cacheFirst);
+        long brief = note("research", "Project brief", "Keep entries ten minutes.");
+        pinNote(brief);
         var transport = HttpClientSseClientTransport.builder("http://localhost:" + port).sseEndpoint("/sse").build();
         try (McpSyncClient sse = McpClient.sync(transport).requestTimeout(Duration.ofSeconds(30)).build()) {
             assertThat(sse.initialize().capabilities().resources()).isNotNull();
             assertThat(sse.listResources().resources()).extracting(McpSchema.Resource::uri)
-                    .containsExactly(cacheUri());
+                    .containsExactlyInAnyOrder(cacheUri(), noteUri(brief, "project-brief"));
             assertThat(JsonPath.<Integer>read(readText(sse, cacheUri()), "$.questions")).isEqualTo(2);
+            assertThat(JsonPath.<String>read(readText(sse, noteUri(brief, "project-brief")), "$.content"))
+                    .isEqualTo("Keep entries ten minutes.");
         }
     }
 }

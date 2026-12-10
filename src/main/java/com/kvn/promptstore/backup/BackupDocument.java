@@ -47,7 +47,7 @@ public record BackupDocument(String format, Integer version, Instant exportedAt,
 
     public record NoteRow(long id, long workspaceId, long notebookId, String title, String content, List<String> tags,
             String source, String model, Long sourcePromptId, String sourcePrompt, Instant createdAt, Instant updatedAt,
-            List<String> autoTags, Short taggedVersion) {
+            List<String> autoTags, Short taggedVersion, Instant aiPinnedAt) {
     }
 
     public record AttachmentRow(String id, String contentType, String filename, String sourceUrl, Instant createdAt,

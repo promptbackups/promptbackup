@@ -767,6 +767,8 @@ const api = {
     updateNote: (id, body) => request('PUT', `/api/notes/${id}`, body),
     deleteNote: id => request('DELETE', `/api/notes/${id}`),
     bulkDeleteNotes: ids => request('POST', '/api/notes/bulk-delete', { ids }),
+    pinNoteForAi: id => request('PUT', `/api/notes/${id}/ai-pinned`),
+    unpinNoteForAi: id => request('DELETE', `/api/notes/${id}/ai-pinned`),
 
     backupFiles: () => request('GET', '/api/backup/files'),
     runBackup: () => request('POST', '/api/backup/run'),
@@ -2125,11 +2127,11 @@ function conversationPinnedText(chats, on, hidden = false) {
     return `${what} is pinned for AI tools: in a new session, type @ in Claude Code and pick it`;
 }
 
-/** The words of the button that pins a conversation for AI tools, or unpins it (pressed). */
-function aiPinButtonState(on) {
+/** The words of the button that pins a conversation (or {@code what}: a note) for AI tools, or unpins it (pressed). */
+function aiPinButtonState(on, what = 'conversation') {
     return on ? { label: 'Pinned for AI tools',
-        title: 'AI tools list this conversation, to bring it into a new session: press to unpin it' }
-        : { label: 'Pin for AI tools', title: 'Pin this conversation for AI tools, to bring it into a new session in '
+        title: `AI tools list this ${what}, to bring it into a new session: press to unpin it` }
+        : { label: 'Pin for AI tools', title: `Pin this ${what} for AI tools, to bring it into a new session in `
             + 'one pick: type @ in Claude Code, or use Add Context in VS Code, and choose it' };
 }
 
@@ -2168,6 +2170,56 @@ async function setConversationAiPinned(id, on) {
     const hidden = document.querySelector(`.ai-hide-btn[data-id="${id}"]`)?.getAttribute('aria-pressed') === 'true';
     if (on) undoToast(conversationPinnedText(done.chats, true, hidden), () => setConversationAiPinned(id, false));
     else toast(conversationPinnedText(done.chats, false));
+}
+
+/**
+ * What is said once a note is pinned for AI tools, or unpinned; {@code hidden}: its workspace is hidden from AI tools,
+ * so they don't list it yet.
+ */
+function notePinnedText(on, hidden = false) {
+    if (!on) return 'This note is no longer pinned for AI tools';
+    if (hidden) return 'This note is pinned for AI tools, but its workspace is hidden from them: they list it once '
+        + 'you let them read it';
+    return 'This note is pinned for AI tools: in a new session, type @ in Claude Code and pick it';
+}
+
+/**
+ * The button that pins note {@code id} (of workspace {@code workspaceId}) for AI tools: a project brief, a style guide
+ * or how you like answers, one pick away in any new session; aria-pressed while it is pinned.
+ */
+function noteAiPinButton(id, workspaceId, on) {
+    const words = aiPinButtonState(on, 'note');
+    return button(words.label, 'btn btn-outline btn-sm ai-pin-btn',
+        e => setNoteAiPinned(id, workspaceId, e.currentTarget.getAttribute('aria-pressed') !== 'true'),
+        { 'aria-pressed': String(on), 'data-note-id': id, title: words.title }, 'pinned');
+}
+
+/** Every button for note {@code id} on the page shows whether it is pinned for AI tools. */
+function syncNoteAiPinButtons(id, on) {
+    const words = aiPinButtonState(on, 'note');
+    document.querySelectorAll(`.ai-pin-btn[data-note-id="${id}"]`).forEach(b => {
+        b.setAttribute('aria-pressed', String(on));
+        b.title = words.title;
+        b.querySelector('.label').textContent = words.label;
+    });
+}
+
+/**
+ * Pins note {@code id} for AI tools (nothing asked: Undo) or unpins it; its button and the cards follow. The AI tools
+ * connected over MCP list it as a resource from their next session on.
+ */
+async function setNoteAiPinned(id, workspaceId, on) {
+    try {
+        await (on ? api.pinNoteForAi(id) : api.unpinNoteForAi(id));
+    } catch (e) {
+        toast(e.message, 'error');
+        return;
+    }
+    syncNoteAiPinButtons(id, on);
+    runSearch({ keepSelection: true });
+    const hidden = Boolean(state.workspaces.find(w => w.id === workspaceId)?.aiHiddenAt);
+    if (on) undoToast(notePinnedText(true, hidden), () => setNoteAiPinned(id, workspaceId, false));
+    else toast(notePinnedText(false));
 }
 
 /** What the workspace form says it did: made it (hidden from AI tools or not), hid it, let AI tools read it, or saved. */
@@ -3732,7 +3784,7 @@ function noteCard(n) {
     card.innerHTML = `
         <input type="checkbox" class="sel" aria-label="Select note ${n.id}" ${state.selected.has(n.id) ? 'checked' : ''}>
         <div class="card-head">
-            ${wsChipHtml(n.workspace, ` › ${escapeHtml(n.notebook)}`)}
+            ${wsChipHtml(n.workspace, ` › ${escapeHtml(n.notebook)}`)}${n.aiPinnedAt ? aiPinnedMark() : ''}
             <span class="card-meta">${meta(formatDate(noteDateOf(n, noteOrderOf(state))), toolName(n.source))}</span>
             <span class="card-tags">${chips(n.tags)}</span>
             <span class="card-actions">
@@ -10606,6 +10658,8 @@ async function openNote(id, { travel = false, focusTitle = false } = {}) {
             <summary class="section-label">Source prompt <span class="source-link"></span></summary>
             <div class="prompt-full md"></div>
         </details>`);
+    // at the end of the line over the note, like the open chat's
+    body.querySelector('.detail-meta').append(noteAiPinButton(note.id, note.workspaceId, Boolean(note.aiPinnedAt)));
     const content = body.querySelector('.response-full');
     content.innerHTML = markdown(note.content);
     addCodeBars(content);
@@ -13929,7 +13983,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     storeQuestionsOnly,
     chapterAt, chapterMessage, outlineHead, readerChapterFormHtml, readerChapterHtml, readerChapterStarts,
     CHAPTER_SPLIT_MIN, chapterSplitMessage, chapterSplitUndone, aiHideButtonState, conversationHiddenText,
-    aiPinButtonState, conversationPinnedText,
+    aiPinButtonState, conversationPinnedText, notePinnedText,
     isDue, localDay, remindButtonLabel, remindChipHtml, remindChoices, remindDayText, reminderSideCount,
     remindersStats, remindFormHtml, remindMessage,
     gatheredMessage, gatherSummary, gatherWorkspace, highlightsNoteText, highlightsNoteTitle,

@@ -89,7 +89,7 @@ class BackupRepository {
     List<NoteRow> notes() {
         return jdbc.sql("""
                 select id, workspace_id, notebook_id, title, content, tags, source, model, source_prompt_id,
-                       source_prompt, created_at, updated_at, auto_tags, tagged_version
+                       source_prompt, created_at, updated_at, auto_tags, tagged_version, ai_pinned_at
                 from note order by id""")
                 .query((rs, n) -> {
                     long sourcePromptId = rs.getLong("source_prompt_id");
@@ -97,7 +97,8 @@ class BackupRepository {
                     return new NoteRow(rs.getLong("id"), rs.getLong("workspace_id"), rs.getLong("notebook_id"),
                             rs.getString("title"), rs.getString("content"), tags(rs), rs.getString("source"),
                             rs.getString("model"), sourceId, rs.getString("source_prompt"), instant(rs, "created_at"),
-                            instant(rs, "updated_at"), strings(rs, "auto_tags"), rs.getShort("tagged_version"));
+                            instant(rs, "updated_at"), strings(rs, "auto_tags"), rs.getShort("tagged_version"),
+                            instant(rs, "ai_pinned_at"));
                 })
                 .list();
     }
@@ -184,20 +185,27 @@ class BackupRepository {
                 .params(workspaceId, hash).query(Long.class).optional();
     }
 
-    boolean noteExists(long notebookId, String title, String content) {
-        return jdbc.sql("select exists(select 1 from note where notebook_id = ? and title = ? and content = ?)")
-                .params(notebookId, title, content).query(Boolean.class).single();
+    /** The note here with this title and content in this notebook (the first, should there be several). */
+    Optional<Long> findNote(long notebookId, String title, String content) {
+        return jdbc.sql("select id from note where notebook_id = ? and title = ? and content = ? order by id limit 1")
+                .params(notebookId, title, content).query(Long.class).optional();
+    }
+
+    /** An imported pin for AI tools for a note that was already here: added when it isn't pinned, never taken off. */
+    void addNoteAiPinned(long id, Instant aiPinnedAt) {
+        jdbc.sql("update note set ai_pinned_at = ? where id = ? and ai_pinned_at is null")
+                .params(odt(aiPinnedAt), id).update();
     }
 
     void insertNote(long workspaceId, long notebookId, NoteRow n, Long sourcePromptId) {
         jdbc.sql("""
                 insert into note(workspace_id, notebook_id, title, content, tags, source, model, source_prompt_id,
-                                 source_prompt, created_at, updated_at, auto_tags, tagged_version)
+                                 source_prompt, created_at, updated_at, auto_tags, tagged_version, ai_pinned_at)
                 values (?, ?, ?, ?, ?::text[], coalesce(?, 'manual'), ?, ?, ?, coalesce(cast(? as timestamptz), now()),
-                        coalesce(cast(? as timestamptz), now()), ?::text[], ?)""")
+                        coalesce(cast(? as timestamptz), now()), ?::text[], ?, cast(? as timestamptz))""")
                 .params(workspaceId, notebookId, n.title(), n.content() == null ? "" : n.content(), array(n.tags()),
                         n.source(), n.model(), sourcePromptId, n.sourcePrompt(), odt(n.createdAt()), odt(n.updatedAt()),
-                        array(n.autoTags()), n.taggedVersion() == null ? 0 : n.taggedVersion())
+                        array(n.autoTags()), n.taggedVersion() == null ? 0 : n.taggedVersion(), odt(n.aiPinnedAt()))
                 .update();
     }
 

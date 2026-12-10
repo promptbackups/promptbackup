@@ -1,14 +1,17 @@
 package com.kvn.promptstore.note;
 
 import com.kvn.promptstore.tagging.Tagging;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.kvn.promptstore.notebook.NoteOrder;
 import com.kvn.promptstore.notebook.Notebook;
 import com.kvn.promptstore.notebook.NotebookService;
+import com.kvn.promptstore.prompt.AiPinsChanged;
 import com.kvn.promptstore.prompt.Facets;
 import com.kvn.promptstore.prompt.PromptEntry;
 import com.kvn.promptstore.prompt.PromptService;
@@ -37,14 +40,16 @@ public class NoteService {
     private final NotebookService notebooks;
     private final PromptService prompts;
     private final Tagging tagging;
+    private final ApplicationEventPublisher events;
 
     NoteService(NoteRepository repository, WorkspaceService workspaces, NotebookService notebooks, PromptService prompts,
-            Tagging tagging) {
+            Tagging tagging, ApplicationEventPublisher events) {
         this.repository = repository;
         this.workspaces = workspaces;
         this.notebooks = notebooks;
         this.prompts = prompts;
         this.tagging = tagging;
+        this.events = events;
     }
 
     @Transactional
@@ -150,6 +155,61 @@ public class NoteService {
                     Tagging.VERSION);
         }
         return rows.size();
+    }
+
+    /** What pinning a note for AI tools did: the note, and since when it is pinned (null: unpinned). */
+    public record AiPinning(long id, Instant aiPinnedAt) {
+    }
+
+    /**
+     * Pins this note for AI tools: the AI tools connected over MCP list it as a resource, to bring it into a new
+     * session in one pick (a project brief, a style guide, how you like answers). Again keeps the first time. Not an
+     * edit.
+     */
+    @Transactional
+    public AiPinning pinForAi(long id) {
+        if (repository.pinForAi(id, true) == 0) {
+            throw notFound(id);
+        }
+        events.publishEvent(new AiPinsChanged());
+        return new AiPinning(id, repository.aiPinnedAt(id).orElseThrow());
+    }
+
+    /** Unpins this note for AI tools; again is fine. */
+    @Transactional
+    public AiPinning unpinForAi(long id) {
+        if (repository.pinForAi(id, false) == 0) {
+            throw notFound(id);
+        }
+        events.publishEvent(new AiPinsChanged());
+        return new AiPinning(id, null);
+    }
+
+    /** Whether this note is pinned for AI tools. */
+    public boolean pinnedForAi(long id) {
+        return repository.aiPinnedAt(id).isPresent();
+    }
+
+    /** A note pinned for AI tools as they list it: its name (its title, cut like a conversation's), where it is. */
+    public record PinnedNote(long id, String name, String notebook, String workspace) {
+    }
+
+    /**
+     * The notes pinned for AI tools that AI tools may read (not in a workspace hidden from them), in the order they
+     * were pinned: at most {@value PromptService#PINNED_MOST}.
+     */
+    public List<PinnedNote> pinnedNotes() {
+        return repository.pinnedForAi(PromptService.PINNED_MOST);
+    }
+
+    /** The name AI tools list a pinned note by: its title, cut to {@value PromptService#PINNED_NAME} characters. */
+    public static String pinnedName(String title, long id) {
+        String name = title == null ? "" : title.strip();
+        if (name.isEmpty()) {
+            return "Note " + id;
+        }
+        return name.length() <= PromptService.PINNED_NAME ? name
+                : name.substring(0, PromptService.PINNED_NAME - 1).stripTrailing() + "…";
     }
 
     @Transactional
