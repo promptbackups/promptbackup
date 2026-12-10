@@ -193,10 +193,11 @@ with Apple silicon.
 
 ## License
 
-PromptBackup is free for personal and work use under the
-[PromptBackup license](https://promptbackups.com/license). It isn't open source. The image also contains Eclipse
-Temurin (GPLv2 with the Classpath Exception) and other open-source parts: see `/app/THIRD-PARTY-NOTICES.txt` in the
-image.
+PromptBackup is free and open source: use it at home and at work, and read, change or share its
+[source code](https://github.com/promptbackups/promptbackup) under the
+[GNU General Public License](https://promptbackups.com/license), version 3 or later (`/app/LICENSE` in the image).
+The image also contains Eclipse Temurin (GPLv2 with the Classpath Exception) and other open-source parts: see
+`/app/THIRD-PARTY-NOTICES.txt` in the image.
 
 A question or a problem? [Contact us](https://promptbackups.com/contact). Missing something?
 [Suggest a feature](https://promptbackups.com/ideas).
