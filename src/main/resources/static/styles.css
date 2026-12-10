@@ -1568,6 +1568,34 @@ mark.find-hit { box-shadow: inset 0 -2px 0 var(--teal-600); }
 .conv-name-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-width: 0; overflow: hidden; overflow-wrap: anywhere; }
 .conv-first { overflow: hidden; color: var(--muted); font-size: 13px; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
 
+/* ---------- checklists: the to-do lists of the answers, each item with a box to tick it off ---------- */
+.card.checklist-card { grid-template-columns: minmax(0, 1fr); border-left-color: var(--teal-500); }
+.card.checklist-card > * { grid-column: 1; }
+.checklist-card .card-actions button { white-space: nowrap; }
+.checklist-name { color: var(--teal-900); overflow-wrap: anywhere; cursor: pointer; }
+.checklist-progress { margin: 0; color: var(--muted); font-size: 13px; }
+.checklist { margin: 2px 0 0; padding: 0; list-style: none; }
+/* the whole line takes the click: a box and its words */
+.checklist-item label {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 3px 0;
+    line-height: 1.45;
+    cursor: pointer;
+}
+.checklist-item input { flex: none; width: 16px; height: 16px; margin-top: .15em; cursor: pointer; }
+.checklist-text { min-width: 0; overflow-wrap: anywhere; }
+.checklist-text code { font-size: .92em; }
+.checklist-item.done .checklist-text {
+    color: var(--muted);
+    text-decoration: line-through;
+    text-decoration-color: var(--teal-300);
+}
+/* in an answer: a box that can be ticked off says so, and an item ticked off reads as done */
+.md li > input[data-tick] { cursor: pointer; }
+.md li:has(> input[data-tick]:checked) { color: var(--muted); }
+
 /* ---------- the dark theme: the same teal, for a dark room ----------
    theme.js sets data-theme before the page is drawn: the theme picked with the moon in the top bar, else the
    computer's. The shades flip (the light tints 50-300 become dark surfaces and lines, the dark shades 500-900 light

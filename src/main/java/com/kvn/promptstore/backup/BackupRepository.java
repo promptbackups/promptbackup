@@ -20,15 +20,32 @@ import com.kvn.promptstore.backup.BackupDocument.SavedSearchRow;
 import com.kvn.promptstore.backup.BackupDocument.HighlightRow;
 import com.kvn.promptstore.backup.BackupDocument.TemplateRow;
 import com.kvn.promptstore.backup.BackupDocument.WorkspaceRow;
+import com.kvn.promptstore.checklist.ChecklistTick;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
 
 /** Raw table access for export and import (timestamps and text are carried over unchanged). */
 @Repository
 class BackupRepository {
 
-    private final JdbcClient jdbc;
+    private static final TypeReference<List<ChecklistTick>> TICKS = new TypeReference<>() {
+    };
 
-    BackupRepository(JdbcClient jdbc) {
+    private final JdbcClient jdbc;
+    private final JsonMapper json;
+
+    BackupRepository(JdbcClient jdbc, JsonMapper json) {
         this.jdbc = jdbc;
+        this.json = json;
+    }
+
+    /** A chat's checklist ticks as the column keeps them (JSON), and back: none is null. */
+    private List<ChecklistTick> ticks(String column) {
+        return column == null ? null : json.readValue(column, TICKS);
+    }
+
+    private String ticksJson(List<ChecklistTick> ticks) {
+        return ticks == null || ticks.isEmpty() ? null : json.writeValueAsString(ticks);
     }
 
     List<WorkspaceRow> workspaces() {
@@ -74,7 +91,7 @@ class BackupRepository {
                 select id, workspace_id, prompt, response, model, source, conversation_id, tags, created_at, updated_at,
                        auto_tags, tagged_version, starred_at, conversation_title, chapter, remind_on,
                        case when starred_at is not null then star_rank end as star_rank, set_aside_at, ai_hidden_at,
-                       ai_pinned_at, question_name, pinned_at
+                       ai_pinned_at, question_name, pinned_at, checklist_ticks::text as checklist_ticks
                 from prompt_entry order by id""")
                 .query((rs, n) -> new PromptRow(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("prompt"),
                         rs.getString("response"), rs.getString("model"), rs.getString("source"),
@@ -83,7 +100,8 @@ class BackupRepository {
                         rs.getString("conversation_title"), rs.getString("chapter"),
                         rs.getObject("remind_on", java.time.LocalDate.class), rs.getObject("star_rank", Long.class),
                         instant(rs, "set_aside_at"), instant(rs, "ai_hidden_at"), instant(rs, "ai_pinned_at"),
-                        rs.getString("question_name"), instant(rs, "pinned_at")))
+                        rs.getString("question_name"), instant(rs, "pinned_at"),
+                        ticks(rs.getString("checklist_ticks"))))
                 .list();
     }
 
@@ -127,19 +145,30 @@ class BackupRepository {
                 insert into prompt_entry(workspace_id, prompt, response, model, source, conversation_id, tags,
                                          content_hash, created_at, updated_at, auto_tags, tagged_version, starred_at,
                                          conversation_title, chapter, remind_on, star_rank, set_aside_at,
-                                         ai_hidden_at, ai_pinned_at, question_name, pinned_at)
+                                         ai_hidden_at, ai_pinned_at, question_name, pinned_at, checklist_ticks)
                 values (?, ?, ?, ?, coalesce(?, 'manual'), ?, ?::text[], ?, coalesce(cast(? as timestamptz), now()),
                         coalesce(cast(? as timestamptz), now()), ?::text[], ?, cast(? as timestamptz), ?, ?,
                         cast(? as date), cast(? as bigint), cast(? as timestamptz), cast(? as timestamptz),
-                        cast(? as timestamptz), ?, cast(? as timestamptz))
+                        cast(? as timestamptz), ?, cast(? as timestamptz), cast(? as jsonb))
                 on conflict (workspace_id, content_hash) do nothing
                 returning id""")
                 .params(workspaceId, p.prompt(), p.response() == null ? "" : p.response(), p.model(), p.source(),
                         p.conversationId(), array(p.tags()), hash, odt(p.createdAt()), odt(p.updatedAt()),
                         array(p.autoTags()), p.taggedVersion() == null ? 0 : p.taggedVersion(), odt(p.starredAt()),
                         p.conversationTitle(), p.chapter(), p.remindOn(), p.starRank(), odt(p.setAsideAt()),
-                        odt(p.aiHiddenAt()), odt(p.aiPinnedAt()), p.questionName(), odt(p.pinnedAt()))
+                        odt(p.aiHiddenAt()), odt(p.aiPinnedAt()), p.questionName(), odt(p.pinnedAt()),
+                        ticksJson(p.checklistTicks()))
                 .query(Long.class).optional();
+    }
+
+    /**
+     * Imported checklist ticks for a chat that was already here: added when it has none of its own here (ticks made
+     * here are never undone), then counted again by the background job.
+     */
+    void addChecklistTicks(long id, List<ChecklistTick> ticks) {
+        jdbc.sql("""
+                update prompt_entry set checklist_ticks = cast(? as jsonb), checklist_version = 0
+                where id = ? and checklist_ticks is null""").params(ticksJson(ticks), id).update();
     }
 
     /** An imported pin to the top for a chat that was already here: added when it isn't pinned, never taken off. */

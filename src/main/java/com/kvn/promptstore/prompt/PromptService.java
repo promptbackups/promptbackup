@@ -1,5 +1,6 @@
 package com.kvn.promptstore.prompt;
 
+import com.kvn.promptstore.checklist.ChecklistService;
 import com.kvn.promptstore.code.CodeService;
 import com.kvn.promptstore.secret.SecretService;
 import com.kvn.promptstore.tagging.Tagging;
@@ -105,19 +106,21 @@ public class PromptService {
     private final Tagging tagging;
     private final CodeService code;
     private final SecretService secrets;
+    private final ChecklistService checklists;
     private final TrashService trash;
     private final TransactionTemplate readOnly;
     private final ApplicationEventPublisher events;
 
     PromptService(PromptRepository repository, WorkspaceService workspaces, AdvisoryLocks locks,
             PlatformTransactionManager transactionManager, Tagging tagging, CodeService code, SecretService secrets,
-            TrashService trash, ApplicationEventPublisher events) {
+            ChecklistService checklists, TrashService trash, ApplicationEventPublisher events) {
         this.repository = repository;
         this.workspaces = workspaces;
         this.locks = locks;
         this.tagging = tagging;
         this.code = code;
         this.secrets = secrets;
+        this.checklists = checklists;
         this.trash = trash;
         this.readOnly = new TransactionTemplate(transactionManager);
         this.readOnly.setReadOnly(true);
@@ -163,6 +166,7 @@ public class PromptService {
             }
             code.index(inserted.get(), response); // the code library, in the same transaction
             secrets.index(inserted.get(), in.prompt(), response); // keys and passwords pasted into it
+            checklists.index(inserted.get(), response); // its to-do lists, to tick off
             return BackupResult.created(inserted.get(), ws.id(), ws.name());
         }
         long existing = repository.findIdByHash(ws.id(), hash).orElseThrow();
@@ -804,6 +808,7 @@ public class PromptService {
         }
         code.index(id, response);
         secrets.index(id, prompt, response);
+        checklists.index(id, response); // the ticks of the items still in it stay
         return get(id);
     }
 

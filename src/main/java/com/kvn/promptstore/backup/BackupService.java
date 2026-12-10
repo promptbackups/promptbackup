@@ -21,6 +21,8 @@ import com.kvn.promptstore.attachment.AttachmentService;
 import com.kvn.promptstore.backup.BackupDocument.AttachmentRow;
 import com.kvn.promptstore.backup.BackupDocument.ImportResult;
 import com.kvn.promptstore.backup.BackupDocument.NoteRow;
+import com.kvn.promptstore.checklist.ChecklistTick;
+import com.kvn.promptstore.checklist.Checklists;
 import com.kvn.promptstore.backup.BackupDocument.NotebookRow;
 import com.kvn.promptstore.backup.BackupDocument.PromptRow;
 import com.kvn.promptstore.backup.BackupDocument.SavedSearchRow;
@@ -121,7 +123,7 @@ public class BackupService {
         return new PromptRow(p.id(), p.workspaceId(), p.prompt(), p.response(), p.model(), p.source(), p.conversationId(),
                 p.tags(), p.createdAt(), p.updatedAt(), s.auto(), s.version(), p.starredAt(), p.conversationTitle(),
                 p.chapter(), p.remindOn(), p.starRank(), p.setAsideAt(), p.aiHiddenAt(), p.aiPinnedAt(),
-                p.questionName(), p.pinnedAt());
+                p.questionName(), p.pinnedAt(), p.checklistTicks());
     }
 
     static NoteRow withTagState(NoteRow n, List<String> auto, Short version) {
@@ -238,7 +240,7 @@ public class BackupService {
                     PromptService.cutChapter(p.chapter()), p.remindOn(),
                     p.starredAt() == null ? null : p.starRank(), // a place means something only with a star
                     p.setAsideAt(), p.aiHiddenAt(), p.aiPinnedAt(), PromptService.cutQuestionName(p.questionName()),
-                    p.pinnedAt());
+                    p.pinnedAt(), Checklists.clean(p.checklistTicks()));
             clean = withTagState(clean, p.autoTags(), p.taggedVersion());
             var inserted = repository.insertPrompt(ws.id(), clean, hash);
             if (inserted.isPresent()) {
@@ -248,6 +250,7 @@ public class BackupService {
                 promptsSkipped++;
                 String chapter = clean.chapter();
                 String questionName = clean.questionName();
+                List<ChecklistTick> ticks = clean.checklistTicks();
                 repository.findPrompt(ws.id(), hash).ifPresent(id -> {
                     promptIds.put(p.id(), id);
                     if (p.starredAt() != null) {
@@ -273,6 +276,9 @@ public class BackupService {
                     }
                     if (p.pinnedAt() != null) {
                         repository.addPinned(id, p.pinnedAt());
+                    }
+                    if (!ticks.isEmpty()) {
+                        repository.addChecklistTicks(id, ticks);
                     }
                 });
             }

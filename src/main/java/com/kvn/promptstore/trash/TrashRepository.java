@@ -34,7 +34,7 @@ class TrashRepository {
             "created_at", "updated_at", "auto_tags", "tagged_version", "starred_at", "star_rank", "code_version",
             "secret_version",
             "conversation_title", "chapter", "remind_on", "set_aside_at", "ai_hidden_at", "ai_pinned_at",
-            "question_name", "pinned_at");
+            "question_name", "pinned_at", "checklist_items", "checklist_open", "checklist_ticks", "checklist_version");
 
     /**
      * Deletes the chats and keeps them in the bin, with their highlights and the notes made from them, in one

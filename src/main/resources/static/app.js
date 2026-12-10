@@ -344,6 +344,12 @@ const ICONS = {
         + '<path d="M5 4.5h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>'
         + '<path d="M12 20V9.5M7 14l5-5 5 5" fill="none" stroke="currentColor" stroke-width="2.4" '
         + 'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    // the checklists of the answers: a box ticked off, then two lines of a list
+    checklist: '<svg class="icon checklist-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">'
+        + '<rect x="3" y="4" width="7" height="7" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>'
+        + '<path d="M4.8 7.6l1.5 1.5 2.6-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+        + 'stroke-linejoin="round"/><path d="M13.5 7.5H21M4 16.5h3M10.5 16.5H21" fill="none" stroke="currentColor" '
+        + 'stroke-width="2.2" stroke-linecap="round"/></svg>',
     // the sidebar's button: a window with its side panel
     sidebar: '<svg class="icon sidebar-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">'
         + '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/>'
@@ -723,6 +729,11 @@ const api = {
     forgetReminder: id => request('DELETE', `/api/prompts/${id}/reminder`),
     reminders: params => request('GET', `/api/prompts/reminders?${query(params)}`),
     reminderSummary: today => request('GET', `/api/prompts/reminders/summary?${query({ today })}`),
+    checklist: id => request('GET', `/api/prompts/${id}/checklist`),
+    tickChecklist: (id, position, key, done) => request('PUT', `/api/prompts/${id}/checklist/${position}`,
+        { key, done }),
+    checklists: params => request('GET', `/api/checklists?${query(params)}`),
+    checklistSummary: () => request('GET', '/api/checklists/summary'),
     suggestions: params => request('GET', `/api/suggestions?${query(params)}`),
     suggestionSummary: () => request('GET', '/api/suggestions/summary'),
     applySuggestion: (id, except, anchor) => request('POST', `/api/suggestions/${id}/apply`, { except, anchor }),
@@ -1199,9 +1210,12 @@ const PLACEHOLDER = {
     reminders: 'Find a reminder by its words…  e.g.  certificate',
     suggestions: 'Find a suggestion by its words or workspace…  e.g.  kubernetes',
     'ai-reads': 'Find a read by what the AI tool asked or its name…  e.g.  kafka',
+    checklists: 'Find a checklist by its words…  e.g.  deploy',
 };
 /** The lists found by their words only: no search mode, no filters, nothing to select. */
-const LIST_VIEWS = ['highlights', 'trash', 'conversations', 'reminders', 'suggestions', 'ai-reads'];
+const LIST_VIEWS = ['highlights', 'trash', 'conversations', 'reminders', 'suggestions', 'ai-reads', 'checklists'];
+/** What the Checklists list shows: the answers with items left to do, or every answer with a checklist. */
+const CHECKLIST_SHOWS = ['open', 'all'];
 /** The orders of the conversations list, the first being the one it starts in. */
 const CONVERSATION_ORDERS = ['recent', 'started', 'questions', 'name'];
 /** Lines a code block shows before "Show all". */
@@ -1212,7 +1226,9 @@ const state = {
                             // | 'conversations' (every conversation and session once) | 'reminders' (chats to
                             // come back to) | 'suggestions' (changes AI tools suggested, to apply or dismiss)
                             // | 'ai-reads' (what the AI tools connected to PromptBackup searched and read)
+                            // | 'checklists' (the to-do lists of the answers, to tick off)
     order: 'recent',        // conversations view: one of CONVERSATION_ORDERS
+    checklistShow: 'open',  // checklists view: one of CHECKLIST_SHOWS
     noteOrder: '',          // notes view: the order of a list of several notebooks (a notebook keeps its own)
     language: '',           // code view: one language, '' for any
     kind: '',               // highlights view: '' every highlight, the project's record or one kind (HL_KIND_FILTERS)
@@ -1233,6 +1249,7 @@ const state = {
     reminders: null,        // sidebar "Reminders": { count, due } or null before the first look
     suggestions: null,      // sidebar "Suggestions": { count } or null before the first look
     aiReads: null,          // sidebar "Read by AI tools": { count, keepDays } or null before the first look
+    checklists: null,       // sidebar "Checklists": { open, answers, total, pending } or null before the first look
     pinned: null,           // sidebar "Pinned": { items, total }, the conversations pinned to the top, the newest first
     facets: { models: [], tags: [] },
     result: null,
@@ -1245,7 +1262,8 @@ const state = {
 const el = typeof document === 'undefined' ? {} : {
     form: $('#search-form'), q: $('#q'), mode: $('#mode'), scope: $('#scope'), sort: $('#sort'),
     addBtn: $('#add-btn'), workspaceList: $('#workspace-list'), notesList: $('#notes-list'),
-    order: $('#order'), hlKind: $('#hl-kind'), sortCustom: $('#sort-custom'), listStatus: $('#list-status'),
+    order: $('#order'), hlKind: $('#hl-kind'), checklistShow: $('#checklist-show'), sortCustom: $('#sort-custom'),
+    listStatus: $('#list-status'),
     noteOrder: $('#note-order'), pinnedSection: $('#pinned-section'), pinnedList: $('#pinned-list'),
     savedSection: $('#saved-section'), savedList: $('#saved-list'), saveSearch: $('#save-search'),
     gather: $('#gather-highlights'),
@@ -1389,6 +1407,7 @@ function readUrl() {
     state.noteOrder = state.view === 'notes' && NOTE_ORDERS.includes(p.get('order')) ? p.get('order') : '';
     state.language = state.view === 'code' ? p.get('lang') ?? '' : '';
     state.kind = state.view === 'highlights' && HL_KIND_FILTERS.includes(p.get('kind')) ? p.get('kind') : '';
+    state.checklistShow = state.view === 'checklists' && p.get('show') === 'all' ? 'all' : CHECKLIST_SHOWS[0];
     state.workspaceId = p.get('ws') && state.view !== 'trash' ? Number(p.get('ws')) : null; // the bin has every workspace
     state.notebookId = p.get('nb') ? Number(p.get('nb')) : null;
     state.q = p.get('q') ?? '';
@@ -1421,6 +1440,7 @@ function listParams() {
     if (state.q) p.set('q', state.q);
     if (code && state.language) p.set('lang', state.language);
     if (state.view === 'highlights' && state.kind) p.set('kind', state.kind);
+    if (state.view === 'checklists' && state.checklistShow === 'all') p.set('show', 'all');
     if (!plain && state.mode !== 'fulltext') p.set('mode', state.mode);
     if (!plain && state.scope !== 'all') p.set('scope', state.scope);
     if (!plain && state.sort !== 'auto') p.set('sort', state.sort);
@@ -1791,6 +1811,8 @@ function syncControls() {
     el.order.hidden = state.view !== 'conversations';
     el.hlKind.value = state.kind;
     el.hlKind.hidden = state.view !== 'highlights';
+    el.checklistShow.value = state.checklistShow;
+    el.checklistShow.hidden = state.view !== 'checklists';
     const notes = state.view === 'notes';
     el.noteOrder.hidden = !notes;
     const code = state.view === 'code';
@@ -1820,11 +1842,12 @@ function syncControls() {
 async function refreshWorkspaces() {
     // the keys-and-passwords and recently-deleted counts are extra: if one can't be read, the sidebar shows without it
     [state.workspaces, state.savedSearches, state.secrets, state.trash, state.reminders, state.suggestions,
-        state.aiReads, state.pinned] =
+        state.aiReads, state.pinned, state.checklists] =
         await Promise.all([api.workspaces(), api.savedSearches(), api.secretSummary().catch(() => state.secrets),
             api.trashSummary().catch(() => state.trash), api.reminderSummary(localDay()).catch(() => state.reminders),
             api.suggestionSummary().catch(() => state.suggestions),
-            api.aiReadSummary().catch(() => state.aiReads), api.pinnedConversations().catch(() => state.pinned)]);
+            api.aiReadSummary().catch(() => state.aiReads), api.pinnedConversations().catch(() => state.pinned),
+            api.checklistSummary().catch(() => state.checklists)]);
     if (state.workspaceId && !state.workspaces.some(w => w.id === state.workspaceId)) {
         state.workspaceId = null;
     }
@@ -1868,6 +1891,9 @@ async function runSearch({ keepSelection = false } = {}) {
         params = { q: state.q }; // all of them, on one page: a few at a time, each to decide on
     } else if (state.view === 'ai-reads') {
         params = { q: state.q, page: state.page, size: PAGE_SIZE };
+    } else if (state.view === 'checklists') {
+        params = { q: state.q, workspaceId: state.workspaceId, state: state.checklistShow, page: state.page,
+            size: PAGE_SIZE };
     } else if (state.view === 'prompts') {
         params.scope = state.scope;
         params.model = state.model;
@@ -1898,7 +1924,8 @@ async function runSearch({ keepSelection = false } = {}) {
                             : state.view === 'reminders' ? await api.reminders(params)
                                 : state.view === 'suggestions' ? await api.suggestions(params)
                                     : state.view === 'ai-reads' ? await api.aiReads(params)
-                                        : await api.searchPrompts(params);
+                                        : state.view === 'checklists' ? await api.checklists(params)
+                                            : await api.searchPrompts(params);
         if (seq !== state.seq) return;
         if (result.items.length === 0 && result.total > 0 && state.page > 0) {
             state.page = Math.max(0, Math.ceil(result.total / PAGE_SIZE) - 1);
@@ -2334,7 +2361,7 @@ function renderAiHiddenNote() {
 }
 
 /** The lists that show one workspace's things when one is picked. */
-const WORKSPACE_VIEWS = ['prompts', 'code', 'highlights', 'conversations', 'notes'];
+const WORKSPACE_VIEWS = ['prompts', 'code', 'highlights', 'conversations', 'notes', 'checklists'];
 
 /** Which sidebar entry has the keyboard focus (its data-* values), so a re-render can give it back. */
 function focusedSideItem() {
@@ -2355,6 +2382,7 @@ function renderSidebar() {
     const code = state.view === 'code';
     const marked = state.view === 'highlights';
     const conversations = state.view === 'conversations';
+    const checklists = state.view === 'checklists';
     // the workspaces in use, then the archived ones folded under Archived (open while one of them is on screen)
     const { listed, archived } = workspaceGroups(state.workspaces);
     const archivedOpen = archiveUi.open ?? archived.some(w => w.id === state.workspaceId);
@@ -2366,7 +2394,7 @@ function renderSidebar() {
     const workspaceItem = (w, isArchived = false) => sideItem({ name: w.name, count: w.promptCount, actions: true,
         archive: isArchived ? 'restore' : 'archive', sub: isArchived, editLabel: 'Edit',
         aiHidden: Boolean(w.aiHiddenAt), color: w.color, room: colored, title: workspaceTitle(w, isArchived),
-        active: (prompts || code || marked || conversations) && state.workspaceId === w.id,
+        active: (prompts || code || marked || conversations || checklists) && state.workspaceId === w.id,
         data: { view: 'prompts', ws: w.id } });
 
     el.workspaceList.replaceChildren(
@@ -2383,6 +2411,10 @@ function renderSidebar() {
             title: `Chats to come back to: ${remindersStats({ total: state.reminders?.count ?? 0,
                 due: state.reminders?.due ?? 0 })}`,
             active: state.view === 'reminders', data: { view: 'reminders', ws: '' } })] : []),
+        // once an answer has a checklist (or while the list is on screen): the to-do lists and the items left
+        ...(state.checklists?.total > 0 || checklists ? [sideItem({ name: 'Checklists',
+            count: state.checklists?.open || null, icon: 'checklist', title: checklistSideTitle(state.checklists),
+            active: checklists && !state.workspaceId, data: { view: 'checklists', ws: '' } })] : []),
         // while some wait (or the list is on screen): changes an AI tool suggested, to apply or dismiss
         ...(state.suggestions?.count > 0 || state.view === 'suggestions' ? [sideItem({ name: 'Suggestions',
             count: state.suggestions?.count ?? 0, icon: 'idea',
@@ -2479,7 +2511,8 @@ function sidebarTarget(current, data) {
     else if ((['prompts', 'code'].includes(view) || LIST_VIEWS.includes(view)) && workspaceId === null) {
         starred = false;
     }
-    if (view === 'prompts' && workspaceId !== null && ['code', 'highlights', 'conversations'].includes(current.view)) {
+    if (view === 'prompts' && workspaceId !== null
+        && ['code', 'highlights', 'conversations', 'checklists'].includes(current.view)) {
         view = current.view;
     }
     return { view, workspaceId, notebookId, starred };
@@ -3538,6 +3571,7 @@ function renderResults() {
     if (state.view === 'reminders') return renderReminders();
     if (state.view === 'suggestions') return renderSuggestions();
     if (state.view === 'ai-reads') return renderAiReads();
+    if (state.view === 'checklists') return renderChecklists();
     const { items, total, tookMs } = state.result;
     const noun = state.view === 'prompts' && state.starred ? 'starred answer' : 'result';
     const summary = [plural(total, noun) + (state.q ? ` for “${state.q}”` : ''), `${tookMs} ms`];
@@ -3623,6 +3657,7 @@ function onSuggestion(action) {
     if (action === 'scope') state.scope = 'all';
     if (action === 'any-language') state.language = '';
     if (action === 'any-kind') state.kind = '';
+    if (action === 'checklists-all') state.checklistShow = 'all';
     if (action === 'clear') {
         Object.assign(state, { model: '', source: '', tags: [], from: '', to: '', starred: false, contains: [],
             language: '' });
@@ -3989,6 +4024,7 @@ function onResultsClick(event) {
     if (state.view === 'highlights') return onHighlightCardClick(event, card);
     if (state.view === 'trash') return onTrashCardClick(event, card);
     if (state.view === 'conversations') return onConversationCardClick(event, card);
+    if (state.view === 'checklists') return onChecklistCardClick(event, card);
     const id = Number(card.dataset.id);
     if (event.target.classList.contains('sel')) {
         event.target.checked ? state.selected.add(id) : state.selected.delete(id);
@@ -6157,6 +6193,204 @@ async function doneReminder(id, card) {
     const index = [...el.results.querySelectorAll('.card')].indexOf(card);
     const previous = state.result?.items.find(i => i.id === id)?.remindOn ?? null;
     if (await setReminder(id, null, previous)) focusCard(index, 'button[data-act="remind-done"]');
+}
+
+// ---------------------------------------------------------------- checklists: the to-do lists of the answers
+
+/** How far a checklist got: "3 of 7 done", "All 7 done", "Done" for one item. */
+function checklistProgress(open, total) {
+    if (!total) return 'No items';
+    if (!open) return total === 1 ? 'Done' : `All ${total.toLocaleString('en-US')} done`;
+    return `${(total - open).toLocaleString('en-US')} of ${total.toLocaleString('en-US')} done`;
+}
+
+/** "2 answers with items left to do" (or "with a checklist" for every one), the words looked for and where. */
+function checklistsStats({ total, show, q = '', workspace = '' }) {
+    const answers = `${total.toLocaleString('en-US')} ${total === 1 ? 'answer' : 'answers'}`;
+    return `${answers} ${show === 'all' ? 'with a checklist' : 'with items left to do'}${q ? ` for “${q}”` : ''}${
+        workspace ? ` in ${workspace}` : ''}`;
+}
+
+/** The sidebar entry's tooltip: what the list is and what is left. */
+function checklistSideTitle(summary) {
+    const open = summary?.open ?? 0;
+    const answers = summary?.answers ?? 0;
+    return `To-do lists from your answers, to tick off: ${open
+        ? `${plural(open, 'item')} left in ${plural(answers, 'answer')}` : 'all done'}`;
+}
+
+function checklistsEmptyHtml({ q, show, workspace }) {
+    const where = workspace ? ` in ${escapeHtml(workspace)}` : '';
+    if (q) {
+        return `<div class="empty-state"><h3>No checklist matches “${escapeHtml(q)}”</h3>
+            <p>Every word must be in the question, the answer or the conversation's name, in any case.</p>
+            ${show === 'all' ? ''
+        : `<div class="suggestions">${suggestion('Look in every checklist', 'checklists-all')}</div>`}</div>`;
+    }
+    if (show !== 'all') {
+        return `<div class="empty-state"><h3>Nothing left to do${workspace ? ' here' : ''}</h3>
+            <p>Every item of the checklists in your answers${where} is ticked off.</p>
+            <div class="suggestions">${suggestion('Show every checklist', 'checklists-all')}</div></div>`;
+    }
+    return `<div class="empty-state"><h3>No checklists${workspace ? ' here' : ''} yet</h3>
+        <p>When an AI tool answers with a to-do list (lines like <code>- [ ] step</code>), you can tick its items off
+        right in the answer, and the list is here until every item is done. The answer itself stays as it was saved.
+        </p></div>`;
+}
+
+/** An item's words as the answer shows them (bold, code, links), on one line; "(no words)" for an empty item. */
+function checklistTextHtml(text) {
+    const words = String(text ?? '').trim();
+    if (!words) return '<span class="muted">(no words)</span>';
+    return markdown(words).trim().replace(/^<p>([\s\S]*)<\/p>$/, '$1');
+}
+
+/** A checklist item on a card: a box to tick it off, labelled by its words. */
+function checklistItemHtml(id, item) {
+    return `<li class="checklist-item${item.done ? ' done' : ''}"><label><input type="checkbox" data-tick data-id="${id
+        }" data-position="${item.position}" data-key="${escapeHtml(item.key)}"${item.done ? ' checked' : ''}>
+        <span class="checklist-text">${checklistTextHtml(item.text)}</span></label></li>`;
+}
+
+/**
+ * A card of the Checklists list: where the answer is and what it answered (the question's own name, else its first
+ * line), how far its checklist got, and every item with a box to tick it off.
+ */
+function checklistCardHtml(a) {
+    const nameId = `cl-${a.id}`;
+    const name = String(a.questionName ?? '').trim() || String(a.question ?? '').trim().split('\n')[0].trim()
+        || 'Untitled question';
+    const conversation = String(a.conversationTitle ?? '').trim();
+    return `
+        <div class="card-head">
+            ${wsChipHtml(a.workspace)}
+            <span class="card-meta">${meta(conversation, formatDate(a.createdAt), a.model)}</span>
+            <span class="card-actions">
+                <button type="button" class="text-btn" data-act="open-answer"
+                    aria-describedby="${nameId}">Open answer</button>
+            </span>
+        </div>
+        <div class="card-title checklist-name" id="${nameId}" data-act="open-answer">${escapeHtml(name)}</div>
+        <p class="checklist-progress" data-progress="${a.id}">${checklistProgress(a.open, a.total)}</p>
+        <ul class="checklist" aria-labelledby="${nameId}">${a.items.map(i => checklistItemHtml(a.id, i)).join('')
+        }</ul>`;
+}
+
+function checklistCard(a) {
+    const card = document.createElement('article');
+    card.className = `card checklist-card${wsEdgeClass(wsColorOf(a.workspace))}`;
+    card.dataset.id = a.id;
+    card.innerHTML = checklistCardHtml(a);
+    return card;
+}
+
+/** The answers with items left to do (or every checklist), the newest first: tick them off right here. */
+function renderChecklists() {
+    const { items, total } = state.result;
+    const workspace = state.workspaceId ? workspaceName(state.workspaceId) : '';
+    el.stats.textContent = checklistsStats({ total, show: state.checklistShow, q: state.q, workspace });
+    renderSidebar();
+    if (!items.length) {
+        el.results.innerHTML = checklistsEmptyHtml({ q: state.q, show: state.checklistShow, workspace });
+        el.pager.replaceChildren();
+        return;
+    }
+    el.results.replaceChildren(...items.map(checklistCard));
+    const pattern = codePattern(state.q); // the words looked for, in any case
+    if (pattern) el.results.querySelectorAll('.checklist-name, .checklist-text').forEach(n => highlight(n, pattern));
+    renderPager(total);
+}
+
+/** A card's question or "Open answer": the answer opens at its first item left to do. */
+function onChecklistCardClick(event, card) {
+    if (event.target.closest('a, input, label')) return; // a link in an item, or ticking it
+    if (event.target.closest('[data-act]')?.dataset.act !== 'open-answer') return;
+    if (!event.target.closest('button') && String(window.getSelection() ?? '')) return;
+    openPrompt(Number(card.dataset.id), { checklist: true });
+}
+
+/**
+ * Whether the boxes an answer shows (the first {@code count} of them, for an answer the page cuts short) are the
+ * items of its checklist, in order: only then can they be ticked off there.
+ */
+function pairChecklist(count, items, cut = false) {
+    return count > 0 && (cut ? count <= items.length : count === items.length);
+}
+
+/** An item's words in an answer, for its box's name: the first part of the item, on one line. */
+function checklistBoxName(li) {
+    const copy = li.cloneNode(true);
+    copy.querySelectorAll('input, ul, ol, pre, table, blockquote').forEach(n => n.remove());
+    return cutAtWord(oneLine(copy.textContent), 200) || 'Checklist item';
+}
+
+/**
+ * Lets the boxes of the checklist in an answer as drawn ({@code box}) be ticked off, each showing its item's state;
+ * they stay as they are drawn when the page draws other boxes than the checklist PromptBackup read.
+ */
+async function enableChecklist(box, id, { cut = false } = {}) {
+    const inputs = [...box.querySelectorAll('li > input[type="checkbox"]')];
+    if (!inputs.length) return null;
+    let list;
+    try {
+        list = await api.checklist(id);
+    } catch {
+        return null; // the boxes stay as they are drawn
+    }
+    if (!pairChecklist(inputs.length, list.items, cut) || !inputs[0].isConnected) return null;
+    inputs.forEach((input, i) => {
+        const item = list.items[i];
+        input.disabled = false;
+        input.checked = item.done;
+        Object.assign(input.dataset, { tick: '', id, position: item.position, key: item.key });
+        input.setAttribute('aria-label', checklistBoxName(input.closest('li')));
+    });
+    return list;
+}
+
+/** Ticks an item off (or unticks it) as its box now says; every copy of the box and its counts follow. */
+async function tickItem(input) {
+    const id = Number(input.dataset.id);
+    const position = Number(input.dataset.position);
+    const done = input.checked;
+    let result;
+    try {
+        result = await api.tickChecklist(id, position, input.dataset.key, done);
+    } catch (e) {
+        input.checked = !done;
+        toast(e.message, 'error');
+        if (e.status === 409 && state.view === 'checklists') runSearch();
+        return;
+    }
+    showTicked(result);
+    if (done && result.open === 0) toast(result.total === 1 ? 'Done' : `All ${result.total} items done`);
+    state.checklists = await api.checklistSummary().catch(() => state.checklists);
+    renderSidebar();
+}
+
+/** Every box of the item on the page (the list, the open chat, the reader) and every count of its answer follow. */
+function showTicked({ id, position, done, open, total }) {
+    document.querySelectorAll(`input[data-tick][data-id="${id}"][data-position="${position}"]`).forEach(box => {
+        box.checked = done;
+        box.closest('.checklist-item')?.classList.toggle('done', done);
+    });
+    document.querySelectorAll(`[data-progress="${id}"]`).forEach(line => {
+        line.textContent = checklistProgress(open, total);
+    });
+    const listed = state.view === 'checklists' ? state.result?.items?.find(a => a.id === id) : null;
+    const item = listed?.items.find(i => i.position === position);
+    if (!item) return;
+    item.done = done;
+    listed.open = open;
+}
+
+/** The first box left to tick in the open answer: at the top, with the keys on it (Space ticks it). */
+function landOnChecklist(responseBox) {
+    const input = responseBox.querySelector('input[data-tick]:not(:checked)')
+        ?? responseBox.querySelector('input[data-tick]');
+    if (!input) return;
+    landOn(el.modalBody, responseBox, input.closest('li'));
+    input.focus({ preventScroll: true });
 }
 
 // ---------------------------------------------------------------- suggestions from AI tools: they suggest, you decide
@@ -8428,6 +8662,12 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
         const nodes = drawTurns(loaded.items);
         if (atStart) turnsBox.prepend(...nodes);
         else turnsBox.append(...nodes);
+        // the to-do lists of the answers, to tick off here too (of an answer the page cuts short: its first items)
+        nodes.forEach(node => {
+            const answer = node.querySelector('.read-answer.md');
+            const cut = Number(reader.turns.get(Number(node.dataset.pos))?.responseCut) > 0;
+            if (answer) enableChecklist(answer, Number(node.dataset.id), { cut });
+        });
         const turns = [...turnsBox.querySelectorAll('.read-turn')];
         const starts = dayStarts(turns.map(turn => turn.dataset.day));
         turns.forEach((turn, i) => { turn.querySelector('.read-day').hidden = !starts[i]; });
@@ -9232,7 +9472,7 @@ function errorSpan() {
  * this conversation" looked for, carried to this question of the same conversation, with where the focus goes.
  */
 async function openPrompt(id, { focusTitle = false, code = null, highlightId = null, find = null, step = false,
-    travel = false, passage = null, resume = null } = {}) {
+    travel = false, passage = null, resume = null, checklist = false } = {}) {
     let entry;
     let highlights;
     try {
@@ -9314,6 +9554,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
         }
         const top = box.scrollTop;
         box.innerHTML = text ? markdown(text) : `<span class="muted">${field === 'prompt' ? '' : 'No response stored'}</span>`;
+        if (field === 'response') chat.checklist = enableChecklist(box, entry.id); // its to-do list, to tick off
         addCodeBars(box);
         if (text) paintHighlights(box, chat.highlights.filter(h => h.field === field));
         const words = findTermsPattern(chat.find?.result.terms); // found in the conversation, else the list's search
@@ -9417,6 +9658,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
         el.modalTitle.focus();
     }
     if (code) revealCode(responseBox, code);
+    if (checklist) chat.checklist?.then(list => list && landOnChecklist(responseBox));
     if (highlightId) revealHighlight(highlightId);
     const above = Promise.allSettled([showThread(entry.id, body.querySelector('.thread'), chat, find?.focus ?? null),
         showAsked(entry, body.querySelector('.asked'))]);
@@ -12490,8 +12732,8 @@ function bind() {
         search();
     }, 300));
     for (const [control, key] of [[el.mode, 'mode'], [el.scope, 'scope'], [el.sort, 'sort'],
-        [el.order, 'order'], [el.hlKind, 'kind'], [el.model, 'model'], [el.source, 'source'], [el.from, 'from'],
-        [el.to, 'to']]) {
+        [el.order, 'order'], [el.hlKind, 'kind'], [el.checklistShow, 'checklistShow'], [el.model, 'model'],
+        [el.source, 'source'], [el.from, 'from'], [el.to, 'to']]) {
         control.addEventListener('change', () => {
             state[key] = control.value;
             if ((key === 'from' || key === 'to') && control.value) cal.goto = control.value.slice(0, 7);
@@ -12555,6 +12797,10 @@ function bind() {
     el.addNote.addEventListener('click', () => openNoteForm());
     el.addBtn.addEventListener('click', () => state.view === 'notes' ? openNoteForm() : openPromptForm());
     el.results.addEventListener('click', onResultsClick);
+    // a checklist item ticked off anywhere: in the Checklists list, an open chat or a conversation on one page
+    document.addEventListener('change', e => {
+        if (e.target.matches?.('input[data-tick]')) tickItem(e.target);
+    });
     el.selectPage.addEventListener('change', () => {
         if (el.selectPage.checked) {
             for (const item of state.result?.items ?? []) {
@@ -13355,6 +13601,12 @@ function finderEntries(s) {
     add('Go to', 'Reminders', { go: { view: 'reminders', ws: '' } }, {
         words: 'remind reminder later come back follow up snooze due', hint: s.remindersDue ? `${s.remindersDue} due` : '',
         icon: 'bell' });
+    if (s.checklists > 0) {
+        add('Go to', 'Checklists', { go: { view: 'checklists', ws: '' } }, {
+            words: 'checklist to do todo task tasks tick off done steps plan list',
+            hint: s.checklistsOpen ? `${s.checklistsOpen.toLocaleString('en-US')} left` : 'all done',
+            icon: 'checklist' });
+    }
     if (s.suggestions > 0) {
         add('Go to', 'Suggestions', { go: { view: 'suggestions', ws: '' } }, {
             words: 'suggested changes ai tidy up organise organize sort clean up review approve',
@@ -13509,6 +13761,7 @@ function finderSnapshot() {
         chats: state.workspaces.reduce((n, w) => n + w.promptCount, 0),
         secrets: state.secrets?.count ?? 0, trash: state.trash?.count ?? 0, remindersDue: state.reminders?.due ?? 0,
         suggestions: state.suggestions?.count ?? 0, aiReads: state.aiReads?.count ?? 0, workspaceId: state.workspaceId,
+        checklists: state.checklists?.total ?? 0, checklistsOpen: state.checklists?.open ?? 0,
         workspaces: state.workspaces, savedSearches: state.savedSearches, templates: state.templates,
         pinned: state.pinned?.items ?? [],
         sources: state.facets.sources ?? [], models: state.facets.models ?? [], tags: state.facets.tags ?? [],
@@ -14524,4 +14777,6 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     NOTE_ORDER_REST_MS, NOTE_ORDERS, noteDateOf, noteOrderFirstLabel, noteOrderLabel, noteOrderOf, noteOrderToast,
     answerSections, readerSectionsHtml, SECTION_NAME, sectionAt, sectionItemsHtml, sectionsLabel,
     chatTitle, listedQuestion, questionHeadingHtml, questionNameFormHtml, QUESTION_NAME_MAX, QUESTION_NAME_TITLE,
-    pinButtonState, pinnedToTopText, pinnedName, pinnedSideTitle, pinnedOpening, unpinButtonHtml };
+    pinButtonState, pinnedToTopText, pinnedName, pinnedSideTitle, pinnedOpening, unpinButtonHtml,
+    CHECKLIST_SHOWS, checklistCardHtml, checklistItemHtml, checklistProgress, checklistSideTitle, checklistsEmptyHtml,
+    checklistsStats, checklistTextHtml, pairChecklist };

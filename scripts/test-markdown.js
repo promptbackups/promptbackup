@@ -5980,7 +5980,7 @@ test('Read by AI tools: a view of its own, in the sidebar once there is somethin
     assert.match(app, /aiReadSummary: \(\) => request\('GET', '\/api\/ai-reads\/summary'\),/);
     assert.match(app, /clearAiReads: \(\) => request\('DELETE', '\/api\/ai-reads'\),/);
     // a view like Suggestions: words only, no filters, nothing to select, one place for every workspace
-    assert.match(app, /const LIST_VIEWS = \['highlights', 'trash', 'conversations', 'reminders', 'suggestions', 'ai-reads'\];/);
+    assert.match(app, /const LIST_VIEWS = \['highlights', 'trash', 'conversations', 'reminders', 'suggestions', 'ai-reads',\s*'checklists'\];/);
     assert.equal((app.match(/LIST_VIEWS\.includes\(/g) ?? []).length, 6, 'the address and its words, the controls, '
         + 'the filters\' choices, whether filters are on and the sidebar\'s targets all know it');
     assert.match(app, /PLACEHOLDER = \{[^}]*'ai-reads': 'Find a read by what the AI tool asked or its name…  e\.g\.  kafka',/s);
@@ -5990,7 +5990,7 @@ test('Read by AI tools: a view of its own, in the sidebar once there is somethin
     assert.match(app, /if \(state\.view === 'ai-reads'\) return onAiReadsClick\(event\);/);
     // the sidebar shows it once an AI tool read something, and while it is on screen
     assert.match(app, /\.\.\.\(state\.aiReads\?\.count > 0 \|\| state\.view === 'ai-reads' \? \[sideItem\(\{ name: 'Read by AI tools',/);
-    assert.match(app, /api\.suggestionSummary\(\)\.catch\(\(\) => state\.suggestions\),\s+api\.aiReadSummary\(\)\.catch\(\(\) => state\.aiReads\), api\.pinnedConversations\(\)\.catch\(\(\) => state\.pinned\)\]\);/);
+    assert.match(app, /api\.suggestionSummary\(\)\.catch\(\(\) => state\.suggestions\),\s+api\.aiReadSummary\(\)\.catch\(\(\) => state\.aiReads\), api\.pinnedConversations\(\)\.catch\(\(\) => state\.pinned\),\s+api\.checklistSummary\(\)\.catch\(\(\) => state\.checklists\)\]\);/);
     assert.match(app, /add\('Go to', 'Read by AI tools', \{ go: \{ view: 'ai-reads', ws: '' \} \}/);
     assert.match(app, /if \(state\.aiReads\) refreshAiReads\(\);/, 'back in the window: new reads show');
     // each entry opens what it is: a note as a note, a conversation on one page, a chat in its popup
@@ -6478,7 +6478,7 @@ test('Workspace colours: wired up in the sidebar, the lists, the open chat and n
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
     // every place that names a workspace puts the dot before its name
     assert.equal((app.match(/<span class="card-ws">\$\{escapeHtml\(/g) ?? []).length, 0, 'no name without its dot');
-    assert.equal((app.match(/wsChipHtml\(/g) ?? []).length, 9, 'eight places, and the function itself');
+    assert.equal((app.match(/wsChipHtml\(/g) ?? []).length, 10, 'nine places, and the function itself');
     // the edge: chats, notes, code and conversations; highlights keep the colour of their kind, deleted chats grey
     for (const head of ['function promptCard(', 'function noteCard(', 'function codeCard(']) {
         assert.match(functionSource(app, head), /card\.className = [^;]*wsEdgeClass\(wsColorOf\(\w+\.workspace\)\)/, head);
@@ -6989,6 +6989,179 @@ test('Pin to top: the sidebar\'s Pinned list, the buttons, T and Quick actions',
     assert.match(STYLES, /\.detail-meta \.pin-btn \+ \.ai-pin-btn \{ margin-left: 0; \}/);
     assert.match(STYLES, /\.top-pinned-mark \{[^}]*margin-right: 6px;[^}]*color: var\(--teal-700\); \}/,
         'the mark on a card: apart from the conversation\'s icon, in the teal of the other marks');
+});
+
+test('Checklists: what the progress line, the list and the sidebar say', () => {
+    const { checklistProgress, checklistsStats, checklistSideTitle, CHECKLIST_SHOWS } = render;
+    assert.equal(checklistProgress(4, 7), '3 of 7 done');
+    assert.equal(checklistProgress(7, 7), '0 of 7 done');
+    assert.equal(checklistProgress(0, 7), 'All 7 done');
+    assert.equal(checklistProgress(0, 1), 'Done');
+    assert.equal(checklistProgress(1, 1), '0 of 1 done');
+    assert.equal(checklistProgress(0, 0), 'No items');
+    assert.equal(checklistProgress(1, 1200), '1,199 of 1,200 done');
+    assert.equal(checklistsStats({ total: 2, show: 'open' }), '2 answers with items left to do');
+    assert.equal(checklistsStats({ total: 1, show: 'all', q: 'beds', workspace: 'garden' }),
+        '1 answer with a checklist for “beds” in garden');
+    assert.equal(checklistsStats({ total: 0, show: 'open' }), '0 answers with items left to do');
+    assert.equal(checklistSideTitle({ open: 5, answers: 2, total: 3 }),
+        'To-do lists from your answers, to tick off: 5 items left in 2 answers');
+    assert.equal(checklistSideTitle({ open: 1, answers: 1, total: 1 }),
+        'To-do lists from your answers, to tick off: 1 item left in 1 answer');
+    assert.equal(checklistSideTitle({ open: 0, answers: 0, total: 3 }),
+        'To-do lists from your answers, to tick off: all done');
+    assert.equal(checklistSideTitle(null), 'To-do lists from your answers, to tick off: all done');
+    assert.deepEqual(CHECKLIST_SHOWS, ['open', 'all'], 'the list starts with what is left to do');
+});
+
+test('Checklists: a card shows every item with a box to tick it off, labelled by its words', () => {
+    const { checklistCardHtml, checklistTextHtml, wsChipHtml } = render;
+    const answer = { id: 42, workspaceId: 1, workspace: 'garden', question: 'Plan the beds <b>& paths\nfor spring',
+        questionName: null, conversationTitle: 'Garden plans', model: 'claude-opus-5-5',
+        createdAt: '2026-12-01T09:00:00Z', total: 3, open: 2, items: [
+            { position: 0, text: 'Buy **seeds** <now>', done: false, key: 'a1b2c3d4' },
+            { position: 1, text: 'Dig the `bed`', done: true, key: '0f0f0f0f' },
+            { position: 2, text: '', done: false, key: 'e3b0c442' }] };
+    const card = checklistCardHtml(answer).replace(/\s+/g, ' ');
+    assert.ok(card.includes(wsChipHtml('garden').replace(/\s+/g, ' ')), 'its workspace, with its colour');
+    assert.ok(card.includes('Garden plans'), 'its conversation');
+    assert.ok(card.includes('<div class="card-title checklist-name" id="cl-42" data-act="open-answer">Plan the beds '
+        + '&lt;b&gt;&amp; paths</div>'), 'the question\'s first line, as text');
+    assert.ok(card.includes('<button type="button" class="text-btn" data-act="open-answer" aria-describedby="cl-42">'
+        + 'Open answer</button>'), card);
+    assert.ok(card.includes('<p class="checklist-progress" data-progress="42">1 of 3 done</p>'), card);
+    assert.ok(card.includes('<ul class="checklist" aria-labelledby="cl-42">'), 'the list is named by its question');
+    assert.ok(card.includes('<li class="checklist-item"><label><input type="checkbox" data-tick data-id="42" '
+        + 'data-position="0" data-key="a1b2c3d4"> <span class="checklist-text">Buy <strong>seeds</strong> '
+        + '&lt;now&gt;</span></label></li>'), card);
+    assert.ok(card.includes('<li class="checklist-item done"><label><input type="checkbox" data-tick data-id="42" '
+        + 'data-position="1" data-key="0f0f0f0f" checked> <span class="checklist-text">Dig the <code>bed</code></span>'),
+        card);
+    assert.ok(card.includes('data-position="2" data-key="e3b0c442"> <span class="checklist-text"><span class="muted">'
+        + '(no words)</span></span>'), 'an empty item still has its box: the places match the answer\'s');
+    const named = checklistCardHtml({ ...answer, questionName: 'Spring beds' });
+    assert.ok(named.includes('id="cl-42" data-act="open-answer">Spring beds</div>'), 'a question\'s own name first');
+    assert.ok(checklistTextHtml('Read [the guide](https://example.com/guide)').startsWith('Read <a href="https://example.com/guide"'));
+});
+
+test('Checklists: the boxes of an answer are ticked off there only while they are its checklist', () => {
+    const { pairChecklist } = render;
+    const items = [{ position: 0 }, { position: 1 }, { position: 2 }];
+    assert.equal(pairChecklist(3, items), true);
+    assert.equal(pairChecklist(2, items), false, 'the page draws other boxes than PromptBackup read');
+    assert.equal(pairChecklist(4, items), false);
+    assert.equal(pairChecklist(2, items, true), true, 'an answer the page cuts short: its first items');
+    assert.equal(pairChecklist(4, items, true), false);
+    assert.equal(pairChecklist(0, []), false, 'nothing to tick');
+});
+
+test('Checklists: an empty list says why, and how to see the finished ones', () => {
+    const { checklistsEmptyHtml } = render;
+    const words = checklistsEmptyHtml({ q: 'seeds <b>', show: 'open', workspace: '' });
+    assert.ok(words.includes('No checklist matches “seeds &lt;b&gt;”'), words);
+    assert.ok(words.includes('data-suggest="checklists-all"'), 'look in the finished ones too');
+    assert.ok(!checklistsEmptyHtml({ q: 'x', show: 'all', workspace: '' }).includes('data-suggest'));
+    const done = checklistsEmptyHtml({ q: '', show: 'open', workspace: 'garden' }).replace(/\s+/g, ' ');
+    assert.ok(done.includes('Nothing left to do here'), done);
+    assert.ok(done.includes('in your answers in garden is ticked off'), done);
+    assert.ok(done.includes('data-suggest="checklists-all">Show every checklist</button>'), done);
+    const none = checklistsEmptyHtml({ q: '', show: 'all', workspace: '' });
+    assert.ok(none.includes('No checklists yet'), none);
+    assert.ok(none.includes('<code>- [ ] step</code>'), 'what a checklist looks like');
+});
+
+test('Checklists: wired into the list, the sidebar, the open chat, the reader and Quick actions', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    assert.ok(app.includes("checklist: id => request('GET', `/api/prompts/${id}/checklist`),"));
+    assert.match(app, /tickChecklist: \(id, position, key, done\) => request\('PUT', `\/api\/prompts\/\$\{id\}\/checklist\/\$\{position\}`,\s*\{ key, done \}\),/);
+    assert.ok(app.includes("checklists: params => request('GET', `/api/checklists?${query(params)}`),"));
+    assert.ok(app.includes("checklistSummary: () => request('GET', '/api/checklists/summary'),"));
+    // a list like Conversations: words only, one workspace or all, the finished ones on request
+    assert.match(app, /const WORKSPACE_VIEWS = \[[^\]]*'checklists'\];/);
+    assert.match(app, /PLACEHOLDER = \{[^}]*checklists: 'Find a checklist by its words…  e\.g\.  deploy',/s);
+    assert.match(functionSource(app, 'function readUrl('),
+        /state\.checklistShow = state\.view === 'checklists' && p\.get\('show'\) === 'all' \? 'all' : CHECKLIST_SHOWS\[0\];/);
+    assert.match(functionSource(app, 'function listParams('),
+        /if \(state\.view === 'checklists' && state\.checklistShow === 'all'\) p\.set\('show', 'all'\);/);
+    assert.match(functionSource(app, 'function syncControls('),
+        /el\.checklistShow\.value = state\.checklistShow;\s*el\.checklistShow\.hidden = state\.view !== 'checklists';/);
+    assert.match(app, /\[el\.checklistShow, 'checklistShow'\]/, 'a change of the choice lists again');
+    assert.match(page, /<select id="checklist-show" aria-label="Which checklists" title="Which checklists" hidden>\s*<option value="open">Items left to do<\/option>\s*<option value="all">Every checklist<\/option>\s*<\/select>/);
+    const run = functionSource(app, 'async function runSearch(');
+    assert.match(run, /\} else if \(state\.view === 'checklists'\) \{\s*params = \{ q: state\.q, workspaceId: state\.workspaceId, state: state\.checklistShow, page: state\.page,\s*size: PAGE_SIZE \};/);
+    assert.match(run, /: state\.view === 'checklists' \? await api\.checklists\(params\)/);
+    assert.match(functionSource(app, 'function renderResults('), /if \(state\.view === 'checklists'\) return renderChecklists\(\);/);
+    assert.match(functionSource(app, 'function onResultsClick('),
+        /if \(state\.view === 'checklists'\) return onChecklistCardClick\(event, card\);/);
+    assert.match(functionSource(app, 'function onSuggestion('), /if \(action === 'checklists-all'\) state\.checklistShow = 'all';/);
+    // the sidebar: once an answer has a checklist, with how many items are left; a workspace picked keeps the view
+    assert.match(functionSource(app, 'async function refreshWorkspaces('),
+        /api\.checklistSummary\(\)\.catch\(\(\) => state\.checklists\)/);
+    const sidebar = functionSource(app, 'function renderSidebar(');
+    assert.match(sidebar, /\.\.\.\(state\.checklists\?\.total > 0 \|\| checklists \? \[sideItem\(\{ name: 'Checklists',\s*count: state\.checklists\?\.open \|\| null, icon: 'checklist', title: checklistSideTitle\(state\.checklists\),\s*active: checklists && !state\.workspaceId, data: \{ view: 'checklists', ws: '' \} \}\)\] : \[\]\),/);
+    assert.match(sidebar, /active: \(prompts \|\| code \|\| marked \|\| conversations \|\| checklists\) && state\.workspaceId === w\.id,/);
+    assert.match(functionSource(app, 'function sidebarTarget('),
+        /\['code', 'highlights', 'conversations', 'checklists'\]\.includes\(current\.view\)/);
+    // ticking anywhere: the list, an open chat, a conversation on one page
+    assert.match(app, /document\.addEventListener\('change', e => \{\s*if \(e\.target\.matches\?\.\('input\[data-tick\]'\)\) tickItem\(e\.target\);\s*\}\);/);
+    const chat = functionSource(app, 'async function openPrompt(');
+    assert.match(chat, /if \(field === 'response'\) chat\.checklist = enableChecklist\(box, entry\.id\);/);
+    assert.match(chat, /if \(checklist\) chat\.checklist\?\.then\(list => list && landOnChecklist\(responseBox\)\);/);
+    assert.match(functionSource(app, 'async function openReader('), /nodes\.forEach\(node => \{\s*const answer = node\.querySelector\('\.read-answer\.md'\);\s*const cut = Number\(reader\.turns\.get\(Number\(node\.dataset\.pos\)\)\?\.responseCut\) > 0;\s*if \(answer\) enableChecklist\(answer, Number\(node\.dataset\.id\), \{ cut \}\);/);
+    const enable = functionSource(app, 'async function enableChecklist(');
+    assert.match(enable, /box\.querySelectorAll\('li > input\[type="checkbox"\]'\)/);
+    assert.match(enable, /if \(!pairChecklist\(inputs\.length, list\.items, cut\) \|\| !inputs\[0\]\.isConnected\) return null;/);
+    assert.match(enable, /input\.disabled = false;\s*input\.checked = item\.done;\s*Object\.assign\(input\.dataset, \{ tick: '', id, position: item\.position, key: item\.key \}\);\s*input\.setAttribute\('aria-label', checklistBoxName\(input\.closest\('li'\)\)\);/);
+    const tick = functionSource(app, 'async function tickItem(');
+    assert.match(tick, /result = await api\.tickChecklist\(id, position, input\.dataset\.key, done\);/);
+    assert.match(tick, /input\.checked = !done;\s*toast\(e\.message, 'error'\);/, 'a tick that fails is put back');
+    assert.match(tick, /if \(e\.status === 409 && state\.view === 'checklists'\) runSearch\(\);/);
+    assert.match(tick, /showTicked\(result\);/);
+    assert.match(tick, /if \(done && result\.open === 0\) toast\(/);
+    assert.match(tick, /state\.checklists = await api\.checklistSummary\(\)\.catch\(\(\) => state\.checklists\);\s*renderSidebar\(\);/);
+    const shown = functionSource(app, 'function showTicked(');
+    assert.match(shown, /document\.querySelectorAll\(`input\[data-tick\]\[data-id="\$\{id\}"\]\[data-position="\$\{position\}"\]`\)/);
+    assert.match(shown, /box\.checked = done;\s*box\.closest\('\.checklist-item'\)\?\.classList\.toggle\('done', done\);/);
+    assert.match(shown, /line\.textContent = checklistProgress\(open, total\);/);
+    assert.match(shown, /item\.done = done;\s*listed\.open = open;/, 'the list drawn again keeps the tick');
+    const click = functionSource(app, 'function onChecklistCardClick(');
+    assert.match(click, /if \(event\.target\.closest\('a, input, label'\)\) return;/, 'ticking is not opening');
+    assert.match(click, /openPrompt\(Number\(card\.dataset\.id\), \{ checklist: true \}\);/);
+    assert.match(functionSource(app, 'function landOnChecklist('), /responseBox\.querySelector\('input\[data-tick\]:not\(:checked\)'\)/);
+    assert.match(functionSource(app, 'function checklistCard('),
+        /card\.className = `card checklist-card\$\{wsEdgeClass\(wsColorOf\(a\.workspace\)\)\}`;/);
+    // Quick actions goes there once there is a checklist
+    assert.match(functionSource(app, 'function finderSnapshot('),
+        /checklists: state\.checklists\?\.total \?\? 0, checklistsOpen: state\.checklists\?\.open \?\? 0,/);
+    assert.match(functionSource(app, 'function finderEntries('),
+        /if \(s\.checklists > 0\) \{\s*add\('Go to', 'Checklists', \{ go: \{ view: 'checklists', ws: '' \} \}/);
+    assert.match(app, /^    checklist: '<svg class="icon checklist-icon" viewBox="0 0 24 24"/m);
+    // the list as drawn: its line over the cards, the cards (or why there are none), the words found, the pages
+    const view = functionSource(app, 'function renderChecklists(');
+    assert.match(view, /el\.stats\.textContent = checklistsStats\(\{ total, show: state\.checklistShow, q: state\.q, workspace \}\);/);
+    assert.match(view, /el\.results\.innerHTML = checklistsEmptyHtml\(\{ q: state\.q, show: state\.checklistShow, workspace \}\);/);
+    assert.match(view, /el\.results\.replaceChildren\(\.\.\.items\.map\(checklistCard\)\);/);
+    assert.match(view, /if \(pattern\) el\.results\.querySelectorAll\('\.checklist-name, \.checklist-text'\)\.forEach\(n => highlight\(n, pattern\)\);\s*renderPager\(total\);/);
+    assert.match(click, /if \(event\.target\.closest\('\[data-act\]'\)\?\.dataset\.act !== 'open-answer'\) return;/);
+    assert.match(app, /travel = false, passage = null, resume = null, checklist = false \} = \{\}\) \{/);
+    assert.match(functionSource(app, 'function checklistBoxName('),
+        /copy\.querySelectorAll\('input, ul, ol, pre, table, blockquote'\)\.forEach\(n => n\.remove\(\)\);/,
+        'a box is named by its own words, not its sub-items');
+    assert.match(enable, /if \(!inputs\.length\) return null;/, 'an answer without boxes asks for nothing');
+    assert.match(enable, /\s+return list;$/, 'the open chat lands on the list once it is ready');
+    assert.match(tick, /const done = input\.checked;/);
+    assert.match(shown, /const listed = state\.view === 'checklists' \? state\.result\?\.items\?\.find\(a => a\.id === id\) : null;\s*const item = listed\?\.items\.find\(i => i\.position === position\);/);
+    const land = functionSource(app, 'function landOnChecklist(');
+    assert.match(land, /\?\? responseBox\.querySelector\('input\[data-tick\]'\);/, 'all done: the first item');
+    assert.match(land, /landOn\(el\.modalBody, responseBox, input\.closest\('li'\)\);\s*input\.focus\(\{ preventScroll: true \}\);/);
+    assert.ok(STYLES.includes('.card.checklist-card { grid-template-columns: minmax(0, 1fr); border-left-color: '
+        + 'var(--teal-500); }'), 'one column, a teal edge');
+    assert.ok(STYLES.includes('.card.checklist-card > * { grid-column: 1; }'));
+    assert.ok(STYLES.includes('.checklist { margin: 2px 0 0; padding: 0; list-style: none; }'), 'boxes, no bullets');
+    assert.match(STYLES, /\.checklist-item\.done \.checklist-text \{\s*color: var\(--muted\);\s*text-decoration: line-through;/);
+    assert.match(STYLES, /\.md li:has\(> input\[data-tick\]:checked\) \{ color: var\(--muted\); \}/);
+    assert.match(STYLES, /\.checklist-item label \{\s*display: flex;[^}]*cursor: pointer;\s*\}/, 'the whole line takes the click');
 });
 
 console.log(`\n${passed} passed`);
