@@ -34,8 +34,8 @@ From the repository root:
 
 ```bash
 mvn -Prelease package -DskipTests              # the release build leaves out the developer's database settings
-docker build --platform linux/amd64,linux/arm64 -f docker/Dockerfile --build-arg VERSION=1.4.0 \
-  -t connctedkart/promptbackup:1.4.0 -t connctedkart/promptbackup:latest .
+docker build --pull --platform linux/amd64,linux/arm64 -f docker/Dockerfile --build-arg VERSION=1.16.0 \
+  -t connctedkart/promptbackup:1.16.0 -t connctedkart/promptbackup:latest .
 docker push --all-tags connctedkart/promptbackup
 ```
 

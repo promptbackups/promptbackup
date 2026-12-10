@@ -37,7 +37,7 @@ const SITE = 'https://promptbackups.com'; // www.promptbackups.com redirects her
 const DOCKER_IMAGE = 'connctedkart/promptbackup';
 // the newest version of that image on Docker Hub, which the /kubernetes manifest pins. The setup can be newer: raise
 // this after pushing the image, never before, or the manifest names an image nobody can pull.
-const DOCKER_VERSION = '1.4.0';
+const DOCKER_VERSION = '1.16.0';
 // The setups given to the Microsoft Store, served at https://promptbackups.com/releases/<setup> (no download limit:
 // the Store downloads from there on every install): version → the SHA-256 the build printed for it. Add a version
 // when submitting it; remove the older one only after the Store has certified the newer (docs/store/microsoft-store.md).
