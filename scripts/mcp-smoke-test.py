@@ -1,6 +1,6 @@
 """MCP smoke test over both transports: python scripts/mcp-smoke-test.py [http://localhost:18080]
 
-1. Streamable HTTP (stateless) at /mcp: initialize, tools/list (9 tools), backup_prompt, search_prompts.
+1. Streamable HTTP (stateless) at /mcp: initialize, tools/list (the 16 tools), backup_prompt, search_prompts.
 2. SSE at /sse + /mcp/message: endpoint event, initialize, tools/list.
 3. A foreign Origin is refused (403).
 Creates its own workspace and deletes it afterwards.
@@ -18,7 +18,8 @@ from pb_client import BASE, check, request, run  # noqa: E402
 
 WS = f"mcp-smoke-{uuid.uuid4().hex[:8]}"
 EXPECTED_TOOLS = {"backup_prompt", "search_prompts", "get_prompt", "list_workspaces", "save_note", "search_notes",
-                  "get_note", "promote_prompt_to_note", "list_notebooks"}
+                  "get_note", "promote_prompt_to_note", "list_notebooks", "star_prompt", "get_conversation",
+                  "list_conversations", "search_code", "search_highlights", "set_reminder", "suggest_change"}
 STREAMABLE_HEADERS = {"Accept": "application/json, text/event-stream"}
 
 
@@ -44,7 +45,8 @@ def streamable():
                               "clientInfo": {"name": "mcp-smoke-test", "version": "1"}})
     check(init["serverInfo"]["name"] == "prompt-backup", "streamable: server name is prompt-backup")
     names = {t["name"] for t in rpc("tools/list", rid=2)["tools"]}
-    check(names == EXPECTED_TOOLS, f"streamable: exactly the 9 tools ({len(names)})")
+    check(names == EXPECTED_TOOLS, f"streamable: exactly the {len(EXPECTED_TOOLS)} tools (missing: "
+                                   f"{sorted(EXPECTED_TOOLS - names)}, unexpected: {sorted(names - EXPECTED_TOOLS)})")
     text = tool_text(rpc("tools/call", {"name": "backup_prompt", "arguments": {
         "workspace": WS, "prompt": "smoke: is MCP backup working?", "response": "Yes.\r\n", "source": "smoke"}}, rid=3))
     check(text.startswith("Backed up as #"), "streamable: backup_prompt stored the exchange")
@@ -85,7 +87,8 @@ def sse():
     post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     _, data = next_event()
     names = {t["name"] for t in json.loads(data)["result"]["tools"]}
-    check(names == EXPECTED_TOOLS, "sse: exactly the 9 tools")
+    check(names == EXPECTED_TOOLS, f"sse: exactly the {len(EXPECTED_TOOLS)} tools (missing: "
+                                   f"{sorted(EXPECTED_TOOLS - names)}, unexpected: {sorted(names - EXPECTED_TOOLS)})")
     stream.close()
 
 
