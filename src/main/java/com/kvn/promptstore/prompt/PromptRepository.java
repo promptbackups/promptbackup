@@ -469,6 +469,41 @@ class PromptRepository {
     }
 
     /**
+     * How long this chat's thread has grown over every question and answer. Text all in English and code (as many
+     * bytes as characters) is summed up in the database from its length alone; only other text comes here, to be
+     * counted by kind (Postgres's regular expressions take most of a second for a long conversation in Cyrillic or
+     * Chinese, this a few milliseconds).
+     */
+    ConversationSize threadSize(long id, ThreadSeed seed) {
+        String sql = """
+                with thread as (
+                    %s
+                ), texts as (
+                    select x.t, char_length(x.t) as chars, octet_length(x.t) = char_length(x.t) as plain
+                    from thread t join prompt_entry p on p.id = t.id
+                    cross join lateral (values (p.prompt), (p.response)) as x(t)
+                    where x.t is not null
+                )
+                select null as t, (select count(*) from thread) as questions,
+                       coalesce(sum(chars) filter (where plain), 0) as plain_chars
+                from texts
+                union all
+                select t, null, null from texts where not plain""".formatted(threadSql(seed));
+        ConversationSize.Tally tally = new ConversationSize.Tally();
+        int[] questions = {0};
+        jdbc.sql(sql).params(threadParams(id, seed)).query(rs -> {
+            String text = rs.getString("t");
+            if (text != null) {
+                tally.add(text);
+            } else {
+                questions[0] = rs.getInt("questions");
+                tally.addAscii(rs.getLong("plain_chars"));
+            }
+        });
+        return tally.size(questions[0]);
+    }
+
+    /**
      * Hides these chats from AI tools ({@code at} null: shows them again): all of them take the time the first of them
      * was hidden, else now. How many there were.
      */

@@ -991,6 +991,16 @@ dialog.modal.reading .modal-body { flex: 1; min-height: 0; overflow: hidden; }
 .reader { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; }
 .read-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 .read-meta { margin: 0; }
+/* how long the conversation has grown: a slim teal bar, the theme's warning colour from 75% */
+.read-size { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0; color: var(--muted); font-size: 12.5px; }
+.read-size[hidden] { display: none; }
+.read-size-track { display: inline-block; flex: none; width: 120px; height: 6px; overflow: hidden; border-radius: 3px; background: var(--teal-100); }
+.read-size-fill { display: block; height: 100%; background: var(--fill); }
+.read-size:not([data-level="ok"]) .read-size-fill { background: var(--warn-text); }
+.read-size-text { font-variant-numeric: tabular-nums; }
+.read-size-window { display: inline-flex; align-items: center; gap: 6px; }
+.read-size-select { width: auto; padding: 2px 6px; font-size: 12.5px; }
+.read-size-advice { color: var(--warn-text); font-weight: 600; }
 /* Listen and Questions only, side by side on the right */
 .read-top-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 /* Listen, Questions only and Chapters only: pressed, they look like the main button */

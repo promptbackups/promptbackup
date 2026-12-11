@@ -343,6 +343,12 @@ public class PromptService {
         return readOnly.execute(status -> repository.threadOutline(id, seed, CONVERSATION_OUTLINE_MOST));
     }
 
+    /** How long this chat's conversation (or session) has grown, for the meter on the page it is read on. */
+    public ConversationSize size(long id) {
+        PromptRepository.ThreadSeed seed = repository.threadSeed(id).orElseThrow(() -> notFound(id));
+        return readOnly.execute(status -> repository.threadSize(id, seed));
+    }
+
     /**
      * Where this chat's conversation (or session) turns to a new topic: a chapter at each, named after what it is
      * about ({@link ChapterSplit}), none where a chapter already starts or is about to. Changes nothing.

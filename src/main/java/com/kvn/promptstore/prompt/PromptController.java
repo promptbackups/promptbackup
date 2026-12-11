@@ -107,6 +107,15 @@ class PromptController {
     }
 
     /**
+     * How long this chat's conversation (or session) has grown: its questions, characters and estimated tokens over
+     * every question and answer, worked out on this PC.
+     */
+    @GetMapping("/{id}/conversation/size")
+    ConversationSize conversationSize(@PathVariable long id) {
+        return service.size(id);
+    }
+
+    /**
      * Split into chapters: where this chat's conversation (or session) turns to a new topic, a chapter suggested at
      * each, named after what it is about, worked out on this PC from its words alone; none where a chapter already
      * starts or is about to. Asking changes nothing: the page starts the chapters.

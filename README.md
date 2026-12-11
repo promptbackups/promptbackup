@@ -193,8 +193,12 @@ privately ([SECURITY.md](SECURITY.md)).
   and audio its chats show, each file once); the box finds a
   conversation by the words of its name or first question, and offers to search the chats when none has them;
   **Open** reads it on one page from its first question, **Last question** from its last one, and a question on its
-  own opens as a chat; a workspace picked there shows its own; **Tidy up** lists only the short conversations nothing
-  was added to for a while (at most 1, 2, 3 or 5 questions, nothing new for 3, 6 or 12 months; 2 and 6 at first),
+  own opens as a chat; a workspace picked there shows its own; read on one page, a conversation shows how long it
+  has grown: about how many tokens, by the same estimate as Continue in new chat, and how full that leaves an AI tool
+  that holds 128K, 200K, 400K or 1M tokens (200K at first, remembered on this PC); from 75% it says it is getting
+  long, from 90% that it is nearly full, with **Continue in a new chat** beside it; **Tidy up** lists only the short
+  conversations nothing was added to for a while (at most 1, 2, 3 or 5 questions, nothing new for 3, 6 or 12
+  months; 2 and 6 at first),
   always leaving out those with a starred answer, pinned ones, and those with a note kept from them, a highlight, a
   checklist item left to do or a reminder: tick some or **Select all**, then **Delete selected** (to Recently deleted,
   with Undo) or **Move selected** to another workspace; nothing is deleted unless you say so),

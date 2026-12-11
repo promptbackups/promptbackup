@@ -706,6 +706,7 @@ const api = {
     findInThread: (id, q) => request('GET', `/api/prompts/${id}/thread/find?${query({ q })}`),
     conversationPart: (id, params) => request('GET', `/api/prompts/${id}/conversation?${query(params)}`),
     conversationOutline: id => request('GET', `/api/prompts/${id}/conversation/outline`),
+    conversationSize: id => request('GET', `/api/prompts/${id}/conversation/size`),
     suggestChapters: id => request('GET', `/api/prompts/${id}/conversation/chapters/suggested`),
     renameConversation: (id, title) => request('PUT', `/api/prompts/${id}/conversation-title`, { title }),
     nameChapter: (id, title) => request('PUT', `/api/prompts/${id}/chapter`, { title }),
@@ -9291,6 +9292,7 @@ function readerShellHtml(part, { questionsOnly = false } = {}) {
                         title="${foldAllTitle(questionsOnly)}">Questions only</button>
                 </div>
             </div>
+            <div class="read-size" data-level="ok" hidden></div>
             <div class="read-cols">
                 <nav class="read-toc" aria-label="Questions of this ${what}">
                     <div class="read-toc-bar">
@@ -9366,6 +9368,8 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
     const turnBoxes = turn => ({ prompt: turn.querySelector('.read-prompt'),
         response: turn.querySelector('.read-answer.md') });
     const answerBox = pos => turnAt(pos)?.querySelector('.read-answer.md');
+    // how long it has grown, and Continue in a new chat once it gets long (a chat alone: nothing to carry on)
+    if (part.questions >= 2) showConversationSize(root.querySelector('.read-size'), id, () => turnAt(reader.current));
     /**
      * The section of the answer being read, marked in the outline once it changes, and kept in view there; none while
      * the page is over the answer's first heading, or the answer is folded away.
@@ -13608,13 +13612,117 @@ function tokenEstimate(text) {
  */
 function handoffSize(text, count, noun = 'question', carried = null) {
     const tokens = tokenEstimate(text);
-    const step = tokens < 100 ? 1 : tokens < 1000 ? 10 : 100;
-    const about = Math.round(tokens / step) * step;
+    const about = aboutTokens(tokens);
     const marks = carried?.count ? kindCount(carried.count, carried.kind) : '';
     const what = count ? `${plural(count, noun)}${marks ? `, with ${marks}` : ''}`
         : marks || 'Only the part you selected';
     return { line: `${what} · ${plural(text.length, 'character')} · about ${plural(about, 'token')}`,
         long: tokens > HANDOFF_LONG_TOKENS };
+}
+
+/** About how many tokens, as the size line of Continue in a new chat rounds them: to 10 from 100, to 100 from 1,000. */
+function aboutTokens(tokens) {
+    const step = tokens < 100 ? 1 : tokens < 1000 ? 10 : 100;
+    return Math.round(tokens / step) * step;
+}
+
+// ---- how long a conversation has grown
+
+/** The sizes of the menu, in tokens: how much of a conversation an AI tool holds; 200K until another is chosen. */
+const CONTEXT_WINDOWS = [128_000, 200_000, 400_000, 1_000_000];
+const CONTEXT_WINDOW_FIRST = 200_000;
+const CONTEXT_WINDOW_KEY = 'promptbackup.contextWindow';
+const SIZE_ESTIMATE_TITLE = 'An estimate, as Continue in a new chat makes it: about 4 characters a token in English '
+    + 'and code, 2 in other scripts, 1 in Chinese, Japanese and Korean';
+/** What the page says by how full a conversation leaves the AI tool: nothing while there is room. */
+const SIZE_ADVICE = {
+    ok: '',
+    long: 'Getting long: carry it on in a new chat',
+    full: 'Nearly full: carry it on in a new chat now, before your AI tool loses the start of it',
+    over: 'Longer than your AI tool holds: it no longer sees the start. Carry it on in a new chat',
+};
+
+/** A size of the menu, short: "128K", "1M". */
+function windowLabel(tokens) {
+    return tokens >= 1_000_000 ? `${tokens / 1_000_000}M` : `${tokens / 1000}K`;
+}
+
+/** The size chosen on this computer; 200K when none is, storage is off or it holds something else. */
+function storedContextWindow(storage = globalThis.localStorage) {
+    try {
+        const size = Number(storage?.getItem(CONTEXT_WINDOW_KEY));
+        return CONTEXT_WINDOWS.includes(size) ? size : CONTEXT_WINDOW_FIRST;
+    } catch {
+        return CONTEXT_WINDOW_FIRST;
+    }
+}
+
+function storeContextWindow(size, storage = globalThis.localStorage) {
+    try {
+        storage?.setItem(CONTEXT_WINDOW_KEY, String(size));
+    } catch {
+        // storage switched off: 200K again next time
+    }
+}
+
+/**
+ * How full a conversation of about {@code tokens} leaves an AI tool that holds {@code size}: the share in whole percent
+ * (rounded down, from the count as shown, so the two agree), the level (ok; long from 75%, full from 90%, over once
+ * past what it holds), the line, and what to do.
+ */
+function conversationGauge(tokens, size) {
+    const about = aboutTokens(Math.max(0, Number(tokens) || 0));
+    const share = Math.floor(about * 100 / size);
+    const level = about > size ? 'over' : share >= 90 ? 'full' : share >= 75 ? 'long' : 'ok';
+    const part = share < 1 && about > 0 ? 'under 1%' : `${share}%`;
+    return { share, level, line: `About ${plural(about, 'token')} · ${part} of ${windowLabel(size)}`,
+        advice: SIZE_ADVICE[level] };
+}
+
+/**
+ * The length of a conversation on the page it is read on: a meter with its words for screen readers (the bar stops at
+ * full, the words say how far past), the estimate, the size menu and, from 75%, what to do and Continue in a new chat.
+ */
+function lengthMeterHtml(tokens, size) {
+    const { share, level, line, advice } = conversationGauge(tokens, size);
+    const filled = Math.min(share, 100);
+    const options = CONTEXT_WINDOWS.map(n => `<option value="${n}"${n === size ? ' selected' : ''}>${
+        windowLabel(n)} tokens</option>`).join('');
+    return `<span class="read-size-track" role="meter" aria-label="Length of this conversation, estimated" `
+        + `aria-valuemin="0" aria-valuemax="100" aria-valuenow="${filled}" aria-valuetext="${line}">`
+        + `<span class="read-size-fill" style="width:${filled}%"></span></span>`
+        + `<span class="read-size-text" title="${SIZE_ESTIMATE_TITLE}">${line}</span>`
+        + '<label class="read-size-window">Your AI tool holds <select class="form-field read-size-select" '
+        + `name="context-window">${options}</select></label>`
+        + (level === 'ok' ? '' : `<span class="read-size-advice">${advice}</span>`
+            + '<button type="button" class="btn btn-primary btn-sm read-continue" title="Copy this conversation as one '
+            + 'message, to carry on in a new chat in any AI tool">Continue in a new chat</button>');
+}
+
+/**
+ * The length of conversation {@code id}, worked out once as its page opens, shown in {@code box}; another size from
+ * the menu draws it again. Continue in a new chat goes from the question being read ({@code current}: its turn).
+ */
+async function showConversationSize(box, id, current) {
+    let tokens;
+    try {
+        ({ tokens } = await api.conversationSize(id));
+    } catch {
+        return; // without a size the page reads on as before
+    }
+    const draw = (size, focus = false) => {
+        box.dataset.level = conversationGauge(tokens, size).level;
+        box.innerHTML = lengthMeterHtml(tokens, size);
+        box.hidden = false;
+        box.querySelector('.read-size-select').addEventListener('change', e => {
+            storeContextWindow(Number(e.target.value));
+            draw(Number(e.target.value), true);
+        });
+        box.querySelector('.read-continue')?.addEventListener('click',
+            () => continueFromReader(Number(current()?.dataset.id) || id));
+        if (focus) box.querySelector('.read-size-select')?.focus();
+    };
+    draw(storedContextWindow());
 }
 
 /**
@@ -13715,12 +13823,25 @@ async function conversationMarks(id) {
 
 /**
  * "Continue in new chat" on an open answer: its whole conversation (or the answer alone), to carry on elsewhere, with
- * the decisions, open questions and dead ends marked in it.
+ * the decisions, open questions and dead ends marked in it. Back goes to {@code back}: the answer, or the page the
+ * conversation was read on.
  */
-async function continueConversation(entry) {
+async function continueConversation(entry, back = () => openPrompt(entry.id)) {
     const [{ items, missing }, marks] = await Promise.all([conversationInFull(entry), conversationMarks(entry.id)]);
     openHandoff(items, { conversation: true, currentId: entry.id, missing, marks,
-        back: () => openPrompt(entry.id) });
+        back });
+}
+
+/** Continue in a new chat from the page a conversation is read on, from the chat {@code id}; Back comes back to it. */
+async function continueFromReader(id) {
+    let entry;
+    try {
+        entry = await api.getPrompt(id);
+    } catch (e) {
+        toast(e.message, 'error');
+        return;
+    }
+    continueConversation(entry, () => openReader(id));
 }
 
 /**
@@ -16109,7 +16230,8 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     nothingBackedUpHtml, pickDates, plural, promptPreviewHtml, relatedItemHtml, restoreLineEndings,
     restoredMessage, savedSearchState,
     searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,
-    sidebarTarget, snippetHtml, templateFields, texForCopy, threadNav, toggleContains, tokenEstimate, toolChoices, toolName,
+    sidebarTarget, snippetHtml, templateFields, texForCopy, threadNav, toggleContains, tokenEstimate, conversationGauge, lengthMeterHtml, CONTEXT_WINDOWS, windowLabel,
+    storedContextWindow, storeContextWindow, SIZE_ESTIMATE_TITLE, toolChoices, toolName,
     trashStats, ICONS,
     closesSidebar, sidebarButton, sidebarHiddenFor, SIDEBAR_KEY, SIDEBAR_NARROW,
     agoText, suggestApplyLabel, suggestionCardHtml, suggestionMeta, suggestionsEmptyHtml, suggestionsStats,

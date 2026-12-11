@@ -8089,4 +8089,136 @@ test('Back to the original chat: its styles take the theme\'s colours only, so t
     assert.match(STYLES, /\.origin-note \{[^}]*color: var\(--muted\);[^}]*\}/);
 });
 
+test('Conversation length: the same estimate as Continue in a new chat, as the server counts it', () => {
+    const { tokenEstimate } = render;
+    // the texts of ConversationSizeApiTest: the server sums a conversation to the same number
+    assert.equal(tokenEstimate('abcd привет' + '你好世界 안녕 😀𠀀' + 'ok' + 'fine'), 14);
+    const edges = '\u2E7F\u2E80\u9FFF\uA000\uAC00\uD7AF\uD7B0\uF8FF\uF900\uFAFF\uFB00\u{1F600}\u{20000}\u007F\u0080';
+    assert.equal(tokenEstimate(edges + 'x'), 11);
+    assert.equal(tokenEstimate('abcd'.repeat(303)), 303);
+    // eight of each edge: 2 tokens in English and code, 4 in other scripts, 8 in Chinese, Japanese and Korean
+    const table = [['\u007F', 2], ['\u0080', 4], ['\u2E7F', 4], ['\u2E80', 8], ['\u9FFF', 8], ['\uA000', 4],
+        ['\uAC00', 8], ['\uD7AF', 8], ['\uD7B0', 4], ['\uF8FF', 4], ['\uF900', 8], ['\uFAFF', 8], ['\uFB00', 4],
+        ['\u{1F600}', 4], ['\u{1FBF0}', 4], ['\u{20000}', 8]];
+    for (const [edge, tokens] of table) {
+        assert.equal(tokenEstimate(edge.repeat(8)), tokens, `U+${edge.codePointAt(0).toString(16).toUpperCase()}`);
+    }
+});
+
+test('Conversation length: the wording at 0%, 74%, 75%, 90% and over 100%', () => {
+    const { conversationGauge } = render;
+    const gauge = (tokens, size = 200_000) => conversationGauge(tokens, size);
+    assert.deepEqual(gauge(0), { share: 0, level: 'ok', line: 'About 0 tokens · 0% of 200K', advice: '' });
+    assert.deepEqual(gauge(1), { share: 0, level: 'ok', line: 'About 1 token · under 1% of 200K', advice: '' });
+    assert.equal(gauge(1_234).line, 'About 1,200 tokens · under 1% of 200K', 'rounded as Continue in a new chat rounds');
+    assert.equal(gauge(84_049).line, 'About 84,000 tokens · 42% of 200K');
+    assert.deepEqual(gauge(148_000), { share: 74, level: 'ok', line: 'About 148,000 tokens · 74% of 200K', advice: '' });
+    assert.equal(gauge(149_949).level, 'ok', '149,900 shown: 74%');
+    assert.deepEqual(gauge(149_950), { share: 75, level: 'long', line: 'About 150,000 tokens · 75% of 200K',
+        advice: 'Getting long: carry it on in a new chat' }, 'what it shows and what it says agree');
+    assert.deepEqual(gauge(180_000), { share: 90, level: 'full', line: 'About 180,000 tokens · 90% of 200K',
+        advice: 'Nearly full: carry it on in a new chat now, before your AI tool loses the start of it' });
+    assert.equal(gauge(179_949).level, 'long');
+    assert.equal(gauge(200_000).level, 'full', 'just fits');
+    assert.deepEqual(gauge(260_000), { share: 130, level: 'over', line: 'About 260,000 tokens · 130% of 200K',
+        advice: 'Longer than your AI tool holds: it no longer sees the start. Carry it on in a new chat' });
+    assert.equal(gauge(200_100).level, 'over');
+
+    assert.equal(gauge(96_000, 128_000).line, 'About 96,000 tokens · 75% of 128K');
+    assert.equal(gauge(96_000, 128_000).level, 'long');
+    assert.equal(gauge(300_000, 400_000).line, 'About 300,000 tokens · 75% of 400K');
+    assert.deepEqual(gauge(84_000, 1_000_000), { share: 8, level: 'ok', line: 'About 84,000 tokens · 8% of 1M',
+        advice: '' });
+    assert.equal(gauge(1_200_000, 1_000_000).level, 'over');
+});
+
+test('Conversation length: the size menu, 200K to start with, remembered on this computer', () => {
+    const { CONTEXT_WINDOWS, windowLabel, storedContextWindow, storeContextWindow } = render;
+    assert.deepEqual(CONTEXT_WINDOWS, [128_000, 200_000, 400_000, 1_000_000]);
+    assert.deepEqual(CONTEXT_WINDOWS.map(windowLabel), ['128K', '200K', '400K', '1M']);
+
+    const kept = new Map();
+    const storage = { getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, String(value)) };
+    assert.equal(storedContextWindow(storage), 200_000, 'nothing chosen yet');
+    storeContextWindow(400_000, storage);
+    assert.deepEqual([...kept], [['promptbackup.contextWindow', '400000']]);
+    assert.equal(storedContextWindow(storage), 400_000);
+    for (const odd of ['300000', '', 'lots', '1e6x', '-200000']) {
+        kept.set('promptbackup.contextWindow', odd);
+        assert.equal(storedContextWindow(storage), 200_000, `kept ${JSON.stringify(odd)}`);
+    }
+    const off = { getItem: () => { throw new Error('storage off'); }, setItem: () => { throw new Error('off'); } };
+    assert.equal(storedContextWindow(off), 200_000);
+    assert.doesNotThrow(() => storeContextWindow(128_000, off));
+    assert.equal(storedContextWindow(null), 200_000);
+});
+
+test('Conversation length: a meter with words for screen readers, the menu, and Continue once it gets long', () => {
+    const { lengthMeterHtml, SIZE_ESTIMATE_TITLE } = render;
+    assert.equal(SIZE_ESTIMATE_TITLE, 'An estimate, as Continue in a new chat makes it: about 4 characters a token in '
+        + 'English and code, 2 in other scripts, 1 in Chinese, Japanese and Korean');
+
+    const ok = lengthMeterHtml(84_000, 200_000);
+    assert.match(ok, /^<span class="read-size-track" role="meter" aria-label="Length of this conversation, estimated" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42" aria-valuetext="About 84,000 tokens · 42% of 200K"><span class="read-size-fill" style="width:42%"><\/span><\/span>/);
+    assert.ok(ok.includes(`<span class="read-size-text" title="${SIZE_ESTIMATE_TITLE}">About 84,000 tokens · 42% of 200K</span>`), ok);
+    assert.ok(ok.includes('<label class="read-size-window">Your AI tool holds <select class="form-field read-size-select" '
+        + 'name="context-window"><option value="128000">128K tokens</option><option value="200000" selected>200K tokens'
+        + '</option><option value="400000">400K tokens</option><option value="1000000">1M tokens</option></select></label>'),
+        ok);
+    assert.ok(!/read-size-advice|read-continue/.test(ok), 'nothing to do yet');
+
+    const long = lengthMeterHtml(150_000, 200_000);
+    assert.ok(long.includes('<span class="read-size-advice">Getting long: carry it on in a new chat</span>'), long);
+    assert.ok(long.includes('<button type="button" class="btn btn-primary btn-sm read-continue" title="Copy this '
+        + 'conversation as one message, to carry on in a new chat in any AI tool">Continue in a new chat</button>'), long);
+
+    const over = lengthMeterHtml(260_000, 200_000);
+    assert.match(over, /aria-valuenow="100" aria-valuetext="About 260,000 tokens · 130% of 200K"><span class="read-size-fill" style="width:100%">/,
+        'the bar stops at full, the words say how far past');
+    assert.ok(over.includes('Longer than your AI tool holds'), over);
+    assert.match(lengthMeterHtml(84_000, 1_000_000), /<option value="1000000" selected>1M tokens<\/option>/);
+    assert.match(lengthMeterHtml(84_000, 1_000_000), /aria-valuenow="8"/);
+});
+
+test('Conversation length: worked out once as a conversation opens, nothing for a chat alone', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /conversationSize: id => request\('GET', `\/api\/prompts\/\$\{id\}\/conversation\/size`\),/);
+    const shell = functionSource(app, 'function readerShellHtml(');
+    assert.match(shell, /<\/div>\s*<div class="read-size" data-level="ok" hidden><\/div>\s*<div class="read-cols">/,
+        'under the line about the conversation');
+    const reader = functionSource(app, 'async function openReader(');
+    assert.match(reader, /if \(part\.questions >= 2\) showConversationSize\(root\.querySelector\('\.read-size'\), id, \(\) => turnAt\(reader\.current\)\);/);
+    const show = functionSource(app, 'async function showConversationSize(');
+    assert.match(show, /\(\{ tokens \} = await api\.conversationSize\(id\)\);/);
+    assert.match(show, /catch \{\s*return; \/\/ [^\n]+\s*\}/, 'without a size the page reads on as before');
+    assert.match(show, /box\.dataset\.level = conversationGauge\(tokens, size\)\.level;/);
+    assert.match(show, /box\.innerHTML = lengthMeterHtml\(tokens, size\);/);
+    assert.match(show, /box\.hidden = false;/);
+    assert.match(show, /storeContextWindow\(Number\(e\.target\.value\)\);/);
+    assert.match(show, /box\.querySelector\('\.read-size-select'\)\?\.focus\(\);/, 'the menu keeps the focus as it is drawn again');
+    assert.match(show, /continueFromReader\(Number\(current\(\)\?\.dataset\.id\) \|\| id\)/);
+    assert.equal((show.match(/api\.conversationSize\(/g) ?? []).length, 1, 'asked once, not again for another size');
+    const from = functionSource(app, 'async function continueFromReader(');
+    assert.match(from, /entry = await api\.getPrompt\(id\);/);
+    assert.match(from, /continueConversation\(entry, \(\) => openReader\(id\)\);/, 'Back comes back to the page');
+    assert.match(functionSource(app, 'async function continueConversation('),
+        /async function continueConversation\(entry, back = \(\) => openPrompt\(entry\.id\)\) \{[\s\S]*missing, marks,\s*back \}\);/);
+});
+
+test('Conversation length: teal while there is room, the theme\'s warning colour from 75%', () => {
+    const rules = [...STYLES.matchAll(/(\.read-size[\w-]*[^{}]*)\{([^}]*)\}/g)];
+    assert.ok(rules.length >= 5, `${rules.length} rules`);
+    for (const [, selector, body] of rules) {
+        for (const [, property, value] of body.matchAll(/([\w-]+)\s*:\s*([^;]+)/g)) {
+            if (!/color|background|border|outline|shadow|fill|stroke/.test(property)) continue;
+            assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|\b(white|black|gr[ae]y|red|green|blue)\b/i.test(value),
+                `${selector.trim()} sets a colour of its own: ${property}: ${value}`);
+        }
+    }
+    assert.match(STYLES, /\.read-size-fill \{[^}]*background: var\(--fill\);[^}]*\}/);
+    assert.match(STYLES, /\.read-size:not\(\[data-level="ok"\]\) \.read-size-fill \{ background: var\(--warn-text\); \}/);
+    assert.match(STYLES, /\.read-size-advice \{[^}]*color: var\(--warn-text\);[^}]*font-weight: 600;[^}]*\}/);
+    assert.match(STYLES, /\.read-size\[hidden\] \{ display: none; \}/);
+});
+
 console.log(`\n${passed} passed`);
