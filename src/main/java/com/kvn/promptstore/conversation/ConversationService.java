@@ -42,12 +42,24 @@ public class ConversationService {
          * By name in any case, the numbers in it in number order ("part 2" before "part 10"); one without a name by
          * its first question (its first 200 characters).
          */
-        NAME("pb_natural_key(left(coalesce(g.title, f.prompt), 200)), g.last_at desc, g.last_id desc");
+        NAME("pb_natural_key(left(coalesce(g.title, f.prompt), 200)), g.last_at desc, g.last_id desc"),
+        /**
+         * The most space first: the bytes of its questions and answers plus the stored files its chats show, each
+         * file once; the one used last first when two take the same.
+         */
+        LARGEST("g.text_bytes + coalesce(fl.bytes, 0) desc, g.last_at desc, g.last_id desc", true);
 
         final String sql;
+        /** Whether the list works out the space each conversation takes (only Largest first needs it). */
+        final boolean sized;
 
         Order(String sql) {
+            this(sql, false);
+        }
+
+        Order(String sql, boolean sized) {
             this.sql = sql;
+            this.sized = sized;
         }
 
         static Order of(String value) {
@@ -60,7 +72,8 @@ public class ConversationService {
                 }
             }
             throw new BadRequestException("The conversations can't be sorted by \"" + value + "\": use recent (the "
-                    + "last used first), started (the newest first), questions (the most first) or name");
+                    + "last used first), started (the newest first), questions (the most first), name or largest (the "
+                    + "most space first)");
         }
     }
 

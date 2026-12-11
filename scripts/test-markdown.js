@@ -7530,4 +7530,118 @@ test('Read by AI tools: what list_checklists and tick_checklist_item did, in wor
     assert.equal(given('tick_checklist_item', 1, 1), 'Changed only the tick, never the answer');
 });
 
+test('Largest first: the Order menu offers it and the page knows it', () => {
+    const html = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    const order = /<select id="order"[\s\S]*?<\/select>/.exec(html)?.[0];
+    assert.ok(order, 'the Order menu');
+    assert.match(order, /<option value="largest">Largest first<\/option>/);
+    assert.ok(render.CONVERSATION_ORDERS.includes('largest'), 'a page address with order=largest is kept');
+    assert.equal(render.CONVERSATION_ORDERS[0], 'recent', 'Last used first stays the default');
+});
+
+test('Largest first: a card says how much space the conversation takes, and how many files', () => {
+    const { conversationCardHtml, conversationSizeText } = render;
+    const card = size => conversationCardHtml({ ...CONVERSATION, ...size }, 'UTC').replace(/\s+/g, ' ');
+    assert.ok(card({ bytes: 2516582, files: 3 }).includes(
+        '2.4 MB · 3 files · 3 questions · ChatGPT (imported) · Dec 1, 2026, 10:00 – 10:09 AM · 1 starred'),
+        card({ bytes: 2516582, files: 3 }));
+    assert.ok(card({ bytes: 1500, files: 1 }).includes('1.5 KB · 1 file · 3 questions'));
+    assert.ok(card({ bytes: 812, files: 0 }).includes('812 B · 3 questions'), 'no files, nothing said about them');
+    // the other orders don't work it out: no size on their cards
+    assert.ok(card({ bytes: null, files: null }).includes('<span class="card-meta">3 questions · ChatGPT'));
+    assert.ok(card({}).includes('<span class="card-meta">3 questions · ChatGPT'));
+    assert.equal(conversationSizeText({ bytes: 0, files: 0 }), '0 B');
+    assert.equal(conversationSizeText({ bytes: null }), '');
+    assert.equal(conversationSizeText({ bytes: 5 * 1024 ** 3, files: 1200 }), '5.0 GB · 1,200 files');
+});
+
+const SPACE = {
+    chats: { count: 1234, bytes: 12 * 1024 * 1024 },
+    notes: { count: 1, bytes: 2048 },
+    files: { count: 3, bytes: 3 * 1024 * 1024 },
+    recentlyDeleted: { count: 2, bytes: 512 },
+    largest: [
+        { id: 'a'.repeat(64), filename: 'chart <1>.png', contentType: 'image/png', size: 2 * 1024 * 1024,
+            createdAt: '2026-12-01T10:00:00Z', usedIn: [{ kind: 'chat', id: 7, title: 'Trip <plan> & "map"' },
+                { kind: 'note', id: 9, title: 'Notes' }], usedMore: 2, inRecentlyDeleted: true },
+        { id: 'b'.repeat(64), filename: 'talk.mp3', contentType: 'audio/mpeg', size: 700 * 1024,
+            createdAt: '2026-12-01T10:00:00Z', usedIn: [], usedMore: 0, inRecentlyDeleted: true },
+        { id: 'c'.repeat(64), filename: 'clip.webm', contentType: 'video/webm', size: 300 * 1024,
+            createdAt: '2026-12-01T10:00:00Z', usedIn: [], usedMore: 0, inRecentlyDeleted: false },
+    ],
+};
+
+test('Space used: what the chats, notes, files and Recently deleted take, and in all', () => {
+    const { spaceTotalsHtml, spaceInAll } = render;
+    const html = spaceTotalsHtml(SPACE).replace(/\s+/g, ' ');
+    assert.ok(html.includes('<dt>Chats</dt><dd>1,234 chats · 12.0 MB</dd>'), html);
+    assert.ok(html.includes('<dt>Notes</dt><dd>1 note · 2.0 KB</dd>'), html);
+    assert.ok(html.includes('<dt>Images, video and audio</dt><dd>3 files · 3.0 MB</dd>'), html);
+    assert.ok(html.includes('<dt>Recently deleted</dt><dd>2 chats · 512 B</dd>'), html);
+    assert.ok(html.includes('<dt>In all</dt><dd>15.0 MB</dd>'), html);
+    assert.equal(spaceInAll(SPACE), 12 * 1024 * 1024 + 2048 + 3 * 1024 * 1024 + 512);
+    const empty = { chats: { count: 0, bytes: 0 }, notes: { count: 0, bytes: 0 }, files: { count: 0, bytes: 0 },
+        recentlyDeleted: { count: 0, bytes: 0 }, largest: [] };
+    const none = spaceTotalsHtml(empty).replace(/\s+/g, ' ');
+    assert.ok(none.includes('<dt>Chats</dt><dd>0 chats · 0 B</dd>'), none);
+    assert.ok(!none.includes('Recently deleted'), 'an empty Recently deleted is not listed');
+});
+
+test('Space used: the largest files, each with the chats and notes that show it, which open them', () => {
+    const { spaceFilesHtml } = render;
+    const html = spaceFilesHtml(SPACE.largest).replace(/\s+/g, ' ');
+    assert.ok(html.includes('<caption class="sr-only">The largest files, the biggest first</caption>'), html);
+    assert.ok(html.includes('<th scope="col">File</th><th scope="col">Size</th><th scope="col">Used in</th>'), html);
+    assert.ok(html.includes('<th scope="row">chart &lt;1&gt;.png <span class="space-type">Image</span></th>'), html);
+    assert.ok(html.includes('<td class="space-size">2.0 MB</td>'), html);
+    assert.ok(html.includes('<span class="space-kind">Chat</span> <button type="button" class="text-btn" '
+        + 'data-act="space-open" data-open="chat" data-id="7">Trip &lt;plan&gt; &amp; &quot;map&quot;</button>'), html);
+    assert.ok(html.includes('<span class="space-kind">Note</span> <button type="button" class="text-btn" '
+        + 'data-act="space-open" data-open="note" data-id="9">Notes</button>'), html);
+    assert.ok(html.includes('<li class="muted">and 2 more</li>'), html);
+    assert.ok(html.includes('<li class="muted">and a chat in Recently deleted</li>'), html);
+    // nothing else shows it: say why it is still here, or that it goes
+    const row = name => html.split('<tr>').find(r => r.includes(name)) ?? '';
+    assert.ok(row('talk.mp3').includes('talk.mp3 <span class="space-type">Audio</span>'), html);
+    assert.ok(row('talk.mp3').includes('Only a chat in Recently deleted: kept while that chat can come back'), html);
+    assert.ok(row('clip.webm').includes('clip.webm <span class="space-type">Video</span>'), html);
+    assert.ok(row('clip.webm').includes('Nothing shows it any more: the nightly clean-up removes it'), html);
+    assert.ok(!html.includes('<1>') && !html.includes('<plan>'), 'names and titles are text, never markup');
+    assert.equal(spaceFilesHtml([]), '<p class="muted small">No images, video or audio stored yet.</p>');
+    const other = spaceFilesHtml([{ ...SPACE.largest[2], contentType: 'application/pdf', filename: '' }]);
+    assert.ok(other.includes('Unnamed file <span class="space-type">File</span>'), other);
+});
+
+test('Space used: the Backup dialog adds it up when it opens and deletes nothing from there', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
+    const dialog = app.slice(app.indexOf('async function openBackupDialog()'));
+    const body = dialog.slice(0, dialog.indexOf("body.querySelector('.backup-meta b')"));
+    assert.match(body, /<div class="section-label" id="space-label">Space used<\/div>/);
+    assert.match(body, /<div class="space-used" role="region" aria-labelledby="space-label" aria-busy="true">/);
+    assert.match(app, /space: \(\) => request\('GET', '\/api\/space'\)/);
+    const opening = dialog.slice(0, dialog.indexOf('\n}\n'));
+    assert.ok(opening.includes('showSpaceUsed(space);'), 'added up each time the dialog opens');
+    assert.ok(opening.includes("if (open.dataset.open === 'note') openNote(id);\n        else openPrompt(id);"),
+        'a note opens as a note, a chat as a chat');
+    const show = app.slice(app.indexOf('async function showSpaceUsed('));
+    const fn = show.slice(0, show.indexOf('\n}\n') + 3);
+    assert.ok(fn.includes('api.space()'), fn);
+    assert.ok(!/delete|remove/i.test(fn.replace(/removeAttribute\('aria-busy'\)/g, '')), 'it only reads');
+});
+
+test('Space used: its styles take the theme\'s colours only, so the dark theme suits it too', () => {
+    const rules = [...STYLES.matchAll(/(\.space-[\w-]+[^{}]*)\{([^}]*)\}/g)];
+    assert.ok(rules.length >= 10, `${rules.length} rules`);
+    let colours = 0;
+    for (const [, selector, body] of rules) {
+        for (const [, property, value] of body.matchAll(/([\w-]+)\s*:\s*([^;]+)/g)) {
+            if (!/color|background|border|outline|shadow|fill|stroke/.test(property)) continue;
+            colours++;
+            assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|\b(white|black|gr[ae]y|red|green|blue)\b/i.test(value),
+                `${selector.trim()} sets a colour of its own: ${property}: ${value}`);
+        }
+    }
+    assert.ok(colours >= 8, `${colours} colours checked`);
+});
+
 console.log(`\n${passed} passed`);

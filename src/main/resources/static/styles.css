@@ -749,6 +749,22 @@ dialog.modal.full .template-preview { max-height: none; }
 .file-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .file-row input[type=file] { flex: 1 1 200px; min-width: 200px; }
 .note-box { margin: 0; padding: 8px 10px; background: var(--teal-50); border-radius: 6px; font-size: 13px; }
+/* Space used, in Backup & restore */
+.space-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 0; }
+.space-totals > div { padding: 8px 10px; background: var(--teal-50); border: 1px solid var(--teal-100); border-radius: 8px; }
+.space-totals > .space-sum { border-color: var(--teal-300); }
+.space-totals dt { font-size: 12px; font-weight: 700; color: var(--teal-800); }
+.space-totals dd { margin: 2px 0 0; font-size: 13px; }
+.space-sub { margin: 10px 0 2px; font-size: 12px; font-weight: 700; color: var(--teal-800); }
+.space-note { margin: 4px 0 0; }
+.space-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.space-table th, .space-table td { padding: 6px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--teal-100); }
+.space-table thead th { font-size: 12px; font-weight: 700; color: var(--teal-800); border-bottom-color: var(--teal-200); }
+.space-table tbody th { font-weight: 600; overflow-wrap: anywhere; }
+.space-size { white-space: nowrap; }
+.space-type, .space-kind { font-size: 12px; font-weight: 400; color: var(--muted); }
+.space-places { margin: 0; padding: 0; list-style: none; }
+.space-places li + li { margin-top: 2px; }
 
 /* ---------- toasts: bottom/right 22px, padding 10px 16px, radius 8px; normal teal-600, errors teal-900 ---------- */
 .toasts { position: fixed; right: 22px; bottom: 22px; display: flex; flex-direction: column; gap: 8px; z-index: 60; }

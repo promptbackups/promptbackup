@@ -670,7 +670,8 @@ public class PromptBackupTools {
                     + "question, in any case") String query,
             @McpToolParam(required = false, description = "Limit to this workspace name") String workspace,
             @McpToolParam(required = false, description = "recent (the last used first, default), started (the newest "
-                    + "first), questions (the most first) or name") String sort,
+                    + "first), questions (the most first), name, or largest (the most space first: each then has "
+                    + "`bytes`, its questions and answers plus its stored files, and `files`, how many)") String sort,
             @McpToolParam(required = false, description = "Max results, default 10, max 50") Integer limit,
             McpTransportContext context) {
         return ToolErrors.plain("listConversations", () -> {
@@ -687,7 +688,8 @@ public class PromptBackupTools {
                     .map(c -> compact("id", c.firstId(), "name", c.title(), "firstQuestion", c.question(),
                             "kind", c.kind(), "questions", c.questions(), "workspace", c.workspace(),
                             "source", c.source(), "startedAt", c.startedAt().toString(),
-                            "lastAt", c.lastAt().toString(), "starred", c.starred() > 0 ? c.starred() : null))
+                            "lastAt", c.lastAt().toString(), "starred", c.starred() > 0 ? c.starred() : null,
+                            "bytes", c.bytes(), "files", c.files() != null && c.files() > 0 ? c.files() : null))
                     .toList()));
         });
     }

@@ -793,6 +793,7 @@ const api = {
     unpinNoteForAi: id => request('DELETE', `/api/notes/${id}/ai-pinned`),
 
     backupFiles: () => request('GET', '/api/backup/files'),
+    space: () => request('GET', '/api/space'),
     runBackup: () => request('POST', '/api/backup/run'),
     restoreBackup: name => request('POST', `/api/backup/files/${encodeURIComponent(name)}/restore`),
     deleteBackup: name => request('DELETE', `/api/backup/files/${encodeURIComponent(name)}`),
@@ -1219,7 +1220,7 @@ const LIST_VIEWS = ['highlights', 'trash', 'conversations', 'reminders', 'sugges
 /** What the Checklists list shows: the answers with items left to do, or every answer with a checklist. */
 const CHECKLIST_SHOWS = ['open', 'all'];
 /** The orders of the conversations list, the first being the one it starts in. */
-const CONVERSATION_ORDERS = ['recent', 'started', 'questions', 'name'];
+const CONVERSATION_ORDERS = ['recent', 'started', 'questions', 'name', 'largest'];
 /** Lines a code block shows before "Show all". */
 const CODE_PREVIEW_LINES = 14;
 
@@ -7606,9 +7607,18 @@ function conversationSpan(startedAt, lastAt, timeZone = undefined) {
 }
 
 /**
- * A conversation card's inside: its name (a session, or a conversation without one, goes by its first question), how
- * many questions, the AI tool, when it went on and how many answers are starred; Open shows its first question and
- * Last question its last one, both described by the name.
+ * Largest first: "2.4 MB · 3 files", the space a conversation takes (its questions and answers, plus the stored files
+ * its chats show, each once); blank in the other orders, which don't work it out.
+ */
+function conversationSizeText(c) {
+    if (c.bytes == null) return '';
+    return c.files > 0 ? `${formatBytes(c.bytes)} · ${plural(c.files, 'file')}` : formatBytes(c.bytes);
+}
+
+/**
+ * A conversation card's inside: its name (a session, or a conversation without one, goes by its first question), the
+ * space it takes (in Largest first), how many questions, the AI tool, when it went on and how many answers are starred;
+ * Open shows its first question and Last question its last one, both described by the name.
  */
 function conversationCardHtml(c, timeZone = undefined) {
     const conversation = c.kind === 'conversation';
@@ -7621,8 +7631,9 @@ function conversationCardHtml(c, timeZone = undefined) {
     return `
         <div class="card-head">
             ${wsChipHtml(c.workspace)}
-            <span class="card-meta">${meta(c.kind === 'session' ? 'Session' : '', plural(c.questions, 'question'),
-                toolName(c.source), conversationSpan(c.startedAt, c.lastAt, timeZone), starred)}</span>
+            <span class="card-meta">${meta(c.kind === 'session' ? 'Session' : '', conversationSizeText(c),
+                plural(c.questions, 'question'), toolName(c.source), conversationSpan(c.startedAt, c.lastAt, timeZone),
+                starred)}</span>
             ${c.tags?.length ? `<span class="card-tags">${chips(c.tags)}</span>` : ''}
             <span class="card-actions">
                 <button type="button" class="text-btn" data-act="open-first" aria-describedby="${nameId}">Open</button>
@@ -12493,6 +12504,74 @@ function wireClaudeCodeImport(body) {
     });
 }
 
+/** Space used, in all: the chats, the notes, the files and Recently deleted. */
+function spaceInAll(s) {
+    return s.chats.bytes + s.notes.bytes + s.files.bytes + s.recentlyDeleted.bytes;
+}
+
+/** Space used: how many chats, notes and files there are and what each kind takes; Recently deleted when it holds any. */
+function spaceTotalsHtml(s) {
+    const row = (name, part, word) => `<div><dt>${name}</dt><dd>${plural(part.count, word)} · ${
+        formatBytes(part.bytes)}</dd></div>`;
+    return `<dl class="space-totals">
+        ${row('Chats', s.chats, 'chat')}
+        ${row('Notes', s.notes, 'note')}
+        ${row('Images, video and audio', s.files, 'file')}
+        ${s.recentlyDeleted.count ? row('Recently deleted', s.recentlyDeleted, 'chat') : ''}
+        <div class="space-sum"><dt>In all</dt><dd>${formatBytes(spaceInAll(s))}</dd></div>
+    </dl>`;
+}
+
+const SPACE_TYPES = { image: 'Image', video: 'Video', audio: 'Audio' };
+
+/**
+ * Where a stored file is used: the newest chats and notes that show it, each a button that opens it, how many more,
+ * and whether a chat in Recently deleted shows it; when nothing does, why it is still here or that it goes.
+ */
+function spaceUsedInHtml(f) {
+    if (!f.usedIn.length) {
+        return `<span class="muted">${f.inRecentlyDeleted
+            ? 'Only a chat in Recently deleted: kept while that chat can come back'
+            : 'Nothing shows it any more: the nightly clean-up removes it'}</span>`;
+    }
+    const places = f.usedIn.map(p => {
+        const note = p.kind === 'note';
+        return `<li><span class="space-kind">${note ? 'Note' : 'Chat'}</span> <button type="button" class="text-btn" `
+            + `data-act="space-open" data-open="${note ? 'note' : 'chat'}" data-id="${Number(p.id)}">${
+                escapeHtml(p.title || 'Untitled')}</button></li>`;
+    });
+    if (f.usedMore > 0) places.push(`<li class="muted">and ${f.usedMore.toLocaleString('en-US')} more</li>`);
+    if (f.inRecentlyDeleted) places.push('<li class="muted">and a chat in Recently deleted</li>');
+    return `<ul class="space-places">${places.join('')}</ul>`;
+}
+
+/** Space used: the largest stored files, the biggest first, each with its kind, size and where it is used. */
+function spaceFilesHtml(files) {
+    if (!files.length) return '<p class="muted small">No images, video or audio stored yet.</p>';
+    const rows = files.map(f => {
+        const type = SPACE_TYPES[String(f.contentType ?? '').split('/')[0]] ?? 'File';
+        return `<tr><th scope="row">${escapeHtml(f.filename || 'Unnamed file')} <span class="space-type">${type}</span>`
+            + `</th><td class="space-size">${formatBytes(f.size)}</td><td>${spaceUsedInHtml(f)}</td></tr>`;
+    }).join('');
+    return '<table class="space-table"><caption class="sr-only">The largest files, the biggest first</caption>'
+        + '<thead><tr><th scope="col">File</th><th scope="col">Size</th><th scope="col">Used in</th></tr></thead>'
+        + `<tbody>${rows}</tbody></table>`;
+}
+
+/** Space used, in the Backup dialog: added up when the dialog opens. It only reads. */
+async function showSpaceUsed(box) {
+    let space;
+    try {
+        space = await api.space();
+    } catch (e) {
+        box.innerHTML = `<p class="muted small">${escapeHtml(`Space used couldn't be added up: ${e.message}`)}</p>`;
+        box.removeAttribute('aria-busy');
+        return;
+    }
+    box.innerHTML = `${spaceTotalsHtml(space)}<p class="space-sub">Largest files</p>${spaceFilesHtml(space.largest)}`;
+    box.removeAttribute('aria-busy');
+}
+
 async function openBackupDialog() {
     let info;
     try {
@@ -12506,6 +12585,13 @@ async function openBackupDialog() {
         <div class="section-label">Backups</div>
         <div class="backup-files"></div>
         <p class="muted small backup-total" hidden></p>
+        <div class="section-label" id="space-label">Space used</div>
+        <div class="space-used" role="region" aria-labelledby="space-label" aria-busy="true">
+            <p class="muted small">Adding up what your chats, notes and files take\u2026</p>
+        </div>
+        <p class="muted small space-note">Nothing is deleted from here. A file is removed overnight once no chat, no
+            note and no chat in Recently deleted shows it. Sizes are what is stored; the database adds its search
+            indexes on top.</p>
         <div class="section-label">Restore from a file</div>
         <div class="file-row">
             <input type="file" accept=".gz,.json,application/gzip,application/json" class="form-field" aria-label="Export file">
@@ -12551,6 +12637,15 @@ async function openBackupDialog() {
         </div>`);
     body.querySelector('.backup-meta b').textContent = describeSchedule(info.schedule);
     body.querySelector('.backup-dir').textContent = info.directory;
+    const space = body.querySelector('.space-used');
+    space.addEventListener('click', event => {
+        const open = event.target.closest('[data-act="space-open"]');
+        if (!open) return;
+        const id = Number(open.dataset.id);
+        if (open.dataset.open === 'note') openNote(id);
+        else openPrompt(id);
+    });
+    showSpaceUsed(space);
 
     const list = body.querySelector('.backup-files');
     if (!info.files.length) {
@@ -15416,6 +15511,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     findListHtml, findMoreLine, findSteps, findSummary, findTermsPattern, markTermsHtml, threadFindHtml,
     conversationLineHtml, renamedMessage, threadPlaceHtml,
     conversationCardHtml, conversationSpan, conversationStats, conversationsEmptyHtml, cardButtonSelector,
+    CONVERSATION_ORDERS, conversationSizeText, spaceFilesHtml, spaceInAll, spaceTotalsHtml,
     dayStarts, readerCurrent, readerCutLine, readerDayKey, readerFilter, readerMeta, readerOutlineHtml, readerShown,
     readerTitle, readerTurnHtml,
     answerPeek, foldAllTitle, readerFolded, readerPeekText, readerShellHtml, READ_QUESTIONS_ONLY, storedQuestionsOnly,

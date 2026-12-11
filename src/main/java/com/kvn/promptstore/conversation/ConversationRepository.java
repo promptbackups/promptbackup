@@ -31,6 +31,8 @@ class ConversationRepository {
             with scoped as (
                 select p.id, p.workspace_id, p.conversation_id, p.conversation_title, p.source, p.created_at,
                        p.starred_at, p.pinned_at, p.pin_rank,
+                       -- the bytes its question and answer take, read from their headers (the text isn't read)
+                       octet_length(p.prompt)::bigint + octet_length(p.response) as text_bytes,
                        case when p.conversation_id is null
                              and p.created_at - lag(p.created_at) over chats > interval '60 minutes'
                             then 1 else 0 end as starts
@@ -53,7 +55,7 @@ class ConversationRepository {
                        (array_agg(k.source order by k.created_at, k.id))[1] as source,
                        max(k.pinned_at) as pinned_at,
                        min(k.pin_rank) filter (where k.pinned_at is not null) as pin_rank,
-                       array_agg(k.id) as ids
+                       array_agg(k.id) as ids, sum(k.text_bytes)::bigint as text_bytes
                 from keyed k
                 group by k.workspace_id, k.conversation_id,
                          case when k.conversation_id is null then coalesce(k.source, '') end,
@@ -77,6 +79,32 @@ class ConversationRepository {
             + " or p.conversation_id is null and (p.workspace_id, coalesce(p.source, '')) in ("
             + "select h.workspace_id, coalesce(h.source, '') from prompt_entry h"
             + " where h.pinned_at is not null and h.conversation_id is null))";
+
+    /**
+     * For Largest first, after {@link #GROUPED}: the stored files each conversation's chats show (an address
+     * {@code /api/attachments/<sha256>}, in any case, in the question or the answer), each file once per conversation,
+     * with the bytes they take. Only the chats the trigram indexes find holding the address are read; each chat is
+     * known by its conversation's first chat, the way {@code grouped} finds it. The scope ({@code %s}) is the list's.
+     */
+    private static final String FILES = """
+            , member as (
+                select k.id, first_value(k.id) over (partition by k.workspace_id, k.conversation_id,
+                           case when k.conversation_id is null then coalesce(k.source, '') end,
+                           case when k.conversation_id is null then k.session end
+                           order by k.created_at, k.id) as first_id
+                from keyed k
+            ), shown as materialized (
+                select distinct p.id, lower(m.found[1]) as sha256
+                from prompt_entry p
+                cross join lateral regexp_matches(p.prompt || ' ' || p.response,
+                                                  '/api/attachments/([0-9a-f]{64})', 'gi') as m(found)
+                where (p.prompt ilike '%%/api/attachments/%%' or p.response ilike '%%/api/attachments/%%')%s
+            ), files as (
+                select x.first_id, sum(a.size_bytes)::bigint as bytes, count(*)::integer as files
+                from (select distinct mb.first_id, sh.sha256 from shown sh join member mb on mb.id = sh.id) x
+                join attachment a on a.sha256 = x.sha256
+                group by x.first_id
+            )""";
 
     private final JdbcClient jdbc;
 
@@ -108,7 +136,7 @@ class ConversationRepository {
         String scope = (workspaceId == null ? "" : " and p.workspace_id = :ws")
                 + (aiTools ? " and " + com.kvn.promptstore.workspace.AiHidden.readableChat("p") : "");
         String pinnedFirst = "g.pinned_at is null, g.pin_rank asc nulls last, g.pinned_at desc nulls last, ";
-        String sql = select(scope, where.toString(), (aiTools ? "" : pinnedFirst) + order.sql);
+        String sql = select(scope, where.toString(), (aiTools ? "" : pinnedFirst) + order.sql, order.sized);
         return jdbc.sql(sql).params(params).query(ConversationRepository::row).list();
     }
 
@@ -117,7 +145,7 @@ class ConversationRepository {
      * {@code limit}. Only the chats that can be in one are grouped ({@link #PINNED_SCOPE}).
      */
     List<Row> pinned(int limit) {
-        String sql = select(PINNED_SCOPE, "g.pinned_at is not null", PINNED_ORDER);
+        String sql = select(PINNED_SCOPE, "g.pinned_at is not null", PINNED_ORDER, false);
         return jdbc.sql(sql).params(Map.of("limit", limit, "offset", 0)).query(ConversationRepository::row).list();
     }
 
@@ -156,22 +184,28 @@ class ConversationRepository {
                 .single();
     }
 
-    /** The conversations of the chats in {@code scope}, those {@code where} holds, in {@code order}, one page. */
-    private static String select(String scope, String where, String order) {
-        return GROUPED.formatted(scope) + """
+    /**
+     * The conversations of the chats in {@code scope}, those {@code where} holds, in {@code order}, one page;
+     * {@code sized}: with the space each takes ({@code bytes}, {@code files}), which only Largest first works out.
+     */
+    private static String select(String scope, String where, String order, boolean sized) {
+        return GROUPED.formatted(scope) + (sized ? FILES.formatted(scope) : "") + """
 
                 select g.*, w.name as workspace, left(f.prompt, %d) as question, count(*) over () as total,
+                       %s,
                        -- its chats' tags, counted for the page shown only
                        (select coalesce(array_agg(x.tag order by x.n desc, x.tag), '{}')
                         from (select t.tag, count(*) as n from prompt_entry pe, unnest(pe.tags) as t(tag)
                               where pe.id = any(g.ids) group by t.tag order by n desc, t.tag limit %d) x) as tags
                 from grouped g
                 join prompt_entry f on f.id = g.first_id
-                join workspace w on w.id = g.workspace_id
+                join workspace w on w.id = g.workspace_id%s
                 where %s
                 order by %s
-                limit :limit offset :offset""".formatted(ConversationService.QUESTION_PREVIEW + 1, TAGS, where,
-                order);
+                limit :limit offset :offset""".formatted(ConversationService.QUESTION_PREVIEW + 1,
+                sized ? "g.text_bytes + coalesce(fl.bytes, 0) as bytes, coalesce(fl.files, 0) as files"
+                        : "null::bigint as bytes, null::integer as files",
+                TAGS, sized ? "\n                left join files fl on fl.first_id = g.first_id" : "", where, order);
     }
 
     private static Row row(ResultSet rs, int n) throws SQLException {
@@ -182,8 +216,8 @@ class ConversationRepository {
                 conversationId, rs.getString("title"),
                 Text.preview(rs.getString("question"), ConversationService.QUESTION_PREVIEW), rs.getLong("first_id"),
                 rs.getLong("last_id"), questions, rs.getInt("starred"), rs.getString("source"),
-                instant(rs, "started_at"), instant(rs, "last_at"), tags(rs), optionalInstant(rs, "pinned_at")),
-                rs.getLong("total"));
+                instant(rs, "started_at"), instant(rs, "last_at"), tags(rs), optionalInstant(rs, "pinned_at"),
+                rs.getObject("bytes", Long.class), rs.getObject("files", Integer.class)), rs.getLong("total"));
     }
 
     private static List<String> tags(ResultSet rs) throws SQLException {

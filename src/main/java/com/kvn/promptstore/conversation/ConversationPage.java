@@ -13,11 +13,13 @@ public record ConversationPage(List<Item> items, long total, int page, int size)
      * {@code question} the start of its first question; {@code firstId} and {@code lastId} its first and last chats;
      * {@code questions} how many chats it has and {@code starred} how many of them are starred; {@code source} the AI
      * tool of its first chat; {@code tags} the tags of its chats, the most used first, at most
-     * {@value ConversationRepository#TAGS}; {@code pinnedAt} when its user pinned it to the top (null for most).
+     * {@value ConversationRepository#TAGS}; {@code pinnedAt} when its user pinned it to the top (null for most);
+     * {@code bytes} the space it takes (its questions and answers, plus its files) and {@code files} how many stored
+     * files its chats show, each once: only in Largest first, null in the other orders.
      */
     public record Item(String kind, long workspaceId, String workspace, String conversationId, String title,
             String question, long firstId, long lastId, int questions, int starred, String source, Instant startedAt,
-            Instant lastAt, List<String> tags, Instant pinnedAt) {
+            Instant lastAt, List<String> tags, Instant pinnedAt, Long bytes, Integer files) {
     }
 
     /** The conversations pinned to the top in their order (else the newest pin first), and how many there are. */

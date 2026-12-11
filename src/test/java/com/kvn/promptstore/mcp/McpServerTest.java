@@ -292,7 +292,24 @@ class McpServerTest extends ApiTestSupport {
         String byName = call("list_conversations", Map.of("sort", "name", "limit", 1));
         assertThat(JsonPath.<Integer>read(byName, "$.total")).isEqualTo(2);
         assertThat(JsonPath.<List<Integer>>read(byName, "$.items[*].id")).containsExactly((int) kafka);
-        assertThat(toolError("list_conversations", Map.of("sort", "size"))).contains("recent", "name");
+        assertThat(toolError("list_conversations", Map.of("sort", "size"))).contains("recent", "name", "largest");
+        assertThat(all).as("the size only in Largest first").doesNotContain("bytes", "\"files\"");
+    }
+
+    @Test
+    void listConversationsCanPutTheLargestFirstWithTheSpaceEachTakes() {
+        long small = chat("alpha", "Hi", "Hello", "chatgpt-export", "s", null, "2026-12-02T10:00:00Z");
+        String story = "Write a long story";
+        long large = chat("alpha", story, "x".repeat(3_000), "chatgpt-export", "l", "Story", "2026-12-01T10:00:00Z");
+
+        String largest = call("list_conversations", Map.of("sort", "largest"));
+        assertThat(JsonPath.<List<Integer>>read(largest, "$.items[*].id")).containsExactly((int) large, (int) small);
+        assertThat(JsonPath.<List<Integer>>read(largest, "$.items[*].bytes"))
+                .containsExactly(story.length() + 3_000, "HiHello".length());
+        assertThat(largest).as("no files, nothing said about them").doesNotContain("\"files\"");
+        McpSchema.Tool tool = client.listTools().tools().stream().filter(t -> t.name().equals("list_conversations"))
+                .findFirst().orElseThrow();
+        assertThat(tool.inputSchema().toString()).contains("largest (the most space first");
     }
 
     @Test
