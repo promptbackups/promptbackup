@@ -7985,4 +7985,108 @@ test('Sidebar folds: their styles take the theme\'s colours only, so the dark th
     }
 });
 
+test('Back to the original chat: a link or a command only from the id each service makes', () => {
+    const { chatOrigin, resumeCommand } = render;
+    const GPT = '6759a2c4-1f30-800c-9a3e-2b7f0c1d4e5a';
+    const CLAUDE = '3f2b8c1e-7a4d-4e9b-b6c2-9d0e1f2a3b4c';
+    const SESSION = '0b6e4f3a-2c1d-4e5f-8a9b-7c6d5e4f3a2b';
+    assert.deepEqual(chatOrigin('chatgpt-export', GPT), { service: 'ChatGPT', url: `https://chatgpt.com/c/${GPT}` });
+    assert.deepEqual(chatOrigin('claude-export', CLAUDE), { service: 'Claude', url: `https://claude.ai/chat/${CLAUDE}` });
+    assert.deepEqual(chatOrigin('claude-code-import', SESSION, 'C:\\work\\shop-api'),
+        { service: 'Claude Code', command: `cd 'C:\\work\\shop-api'; claude --resume ${SESSION}` });
+    assert.deepEqual(chatOrigin('claude-code-import', SESSION),
+        { service: 'Claude Code', command: `claude --resume ${SESSION}` }, 'no folder: the command alone');
+    assert.equal(chatOrigin('chatgpt-export', GPT.toUpperCase()).url, `https://chatgpt.com/c/${GPT.toUpperCase()}`,
+        'as the service wrote it');
+
+    for (const source of ['claude-code-mcp', 'copilot-mcp', 'manual', 'chatgpt-web', 'Chatgpt-Export', '', null,
+        undefined]) {
+        assert.equal(chatOrigin(source, GPT), null, `source ${source}`);
+    }
+    for (const id of ['c1', '', null, undefined, 42, `${GPT}\n`, ` ${GPT}`, `${GPT} `, GPT.replaceAll('-', ''),
+        `${GPT}/../../settings`, `${GPT}?x=1`, `${GPT}#top`, 'javascript:alert(1)', GPT.slice(0, -1),
+        `${GPT.slice(0, -1)}g`, `{${GPT}}`, `${GPT}; rm -rf /`, `${SESSION}$(calc)`]) {
+        assert.equal(chatOrigin('chatgpt-export', id), null, `id ${JSON.stringify(id)}`);
+        assert.equal(chatOrigin('claude-code-import', id, 'C:\\work'), null, `session ${JSON.stringify(id)}`);
+    }
+
+    assert.equal(resumeCommand(SESSION, 'C:\\Users\\Ana Lee\\my app'),
+        `cd 'C:\\Users\\Ana Lee\\my app'; claude --resume ${SESSION}`, 'spaces are fine between quotes');
+    assert.equal(resumeCommand(SESSION, '/home/ana/shop $HOME'), `cd '/home/ana/shop $HOME'; claude --resume ${SESSION}`,
+        'nothing in single quotes is expanded');
+    for (const folder of ["C:\\O'Brien\\app", 'C:\\work\nrm -rf /', 'C:\\work\r', ' C:\\work', 'C:\\work ', '',
+        'C:\\a\u0007b', null, undefined, 7]) {
+        assert.equal(resumeCommand(SESSION, folder), `claude --resume ${SESSION}`, `folder ${JSON.stringify(folder)}`);
+    }
+});
+
+test('Back to the original chat: the controls, their full names, and what a copy says', () => {
+    const { chatOrigin, originHtml, originLineHtml, originCopiedText, RESUME_NOTE } = render;
+    const GPT = '6759a2c4-1f30-800c-9a3e-2b7f0c1d4e5a';
+    const SESSION = '0b6e4f3a-2c1d-4e5f-8a9b-7c6d5e4f3a2b';
+    assert.equal(RESUME_NOTE, 'Claude Code deletes sessions older than 30 days, unless its cleanupPeriodDays '
+        + 'setting says otherwise');
+
+    const link = originHtml(chatOrigin('chatgpt-export', GPT));
+    assert.ok(link.startsWith(`<a class="btn btn-outline btn-sm origin-open" href="https://chatgpt.com/c/${GPT}" `
+        + 'target="_blank" rel="noopener noreferrer" aria-label="Open this conversation in ChatGPT (opens your browser)" '
+        + `title="https://chatgpt.com/c/${GPT}">Open in ChatGPT <span aria-hidden="true">↗</span></a>`), link);
+    assert.ok(link.endsWith(`<button type="button" class="text-btn origin-copy" data-origin-copy="https://chatgpt.com/c/${
+        GPT}" aria-label="Copy the link to this conversation in ChatGPT">Copy link</button>`), link);
+    assert.match(originHtml(chatOrigin('claude-export', GPT)),
+        /aria-label="Open this conversation in Claude \(opens your browser\)"[^>]*>Open in Claude </);
+
+    const command = originHtml(chatOrigin('claude-code-import', SESSION, 'C:\\R&D\\<app>'));
+    assert.equal(command, `<button type="button" class="btn btn-outline btn-sm origin-copy" data-origin-copy="cd `
+        + `&#39;C:\\R&amp;D\\&lt;app&gt;&#39;; claude --resume ${SESSION}" aria-label="Copy the command that resumes `
+        + `this session in Claude Code" title="cd &#39;C:\\R&amp;D\\&lt;app&gt;&#39;; claude --resume ${SESSION}">Copy resume `
+        + 'command</button>');
+    assert.ok(!/<a\b/.test(command), 'nothing to open for a session on this PC');
+    assert.equal(originHtml(null), '');
+
+    assert.equal(originLineHtml(null), '', 'nothing shows for other chats');
+    assert.equal(originLineHtml(chatOrigin('chatgpt-export', GPT)),
+        `<p class="origin-line">${link}</p>`);
+    assert.equal(originLineHtml(chatOrigin('claude-code-import', SESSION)),
+        `<p class="origin-line">${originHtml(chatOrigin('claude-code-import', SESSION))}<span class="origin-note">${
+            RESUME_NOTE}.</span></p>`, 'the plain note beside the command');
+
+    assert.equal(originCopiedText(`https://chatgpt.com/c/${GPT}`), 'Link copied');
+    assert.equal(originCopiedText(`claude --resume ${SESSION}`),
+        `Command copied: paste it into PowerShell or another terminal. ${RESUME_NOTE}.`);
+});
+
+test('Back to the original chat: in an open chat and while reading on one page, opened only by a click', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const open = functionSource(app, 'async function openPrompt(');
+    assert.match(open, /const origin = chatOrigin\(entry\.source, entry\.conversationId, workspaceFolder\(entry\.workspace\)\);/);
+    assert.match(open, /<\/div>\s*\$\{originLineHtml\(origin\)\}\s*<p class="hl-tip"/, 'under the chat\'s details');
+    assert.match(open, /body\.querySelector\('\.origin-copy'\)\?\.addEventListener\('click', e => copyOrigin\(e\.currentTarget\)\);/);
+    const reader = functionSource(app, 'async function openReader(');
+    assert.match(reader, /const origin = part\.kind === 'conversation'\s*\? chatOrigin\(part\.source, part\.conversationId, workspaceFolder\(part\.workspace\)\) : null;/);
+    assert.match(reader, /root\.querySelector\('\.read-top-btns'\)\.insertAdjacentHTML\('beforeend', originHtml\(origin\)\);/);
+    assert.match(reader, /root\.querySelector\('\.read-top-btns \.origin-copy'\)\?\.addEventListener\('click', e => copyOrigin\(e\.currentTarget\)\);/);
+    assert.match(functionSource(app, 'function workspaceFolder('),
+        /return state\.workspaces\.find\(w => w\.name === name\)\?\.path \?\? null;/);
+    const copy = functionSource(app, 'function copyOrigin(');
+    assert.match(copy, /const text = button\.dataset\.originCopy;/);
+    assert.match(copy, /navigator\.clipboard\.writeText\(text\)\.then\(\(\) => toast\(originCopiedText\(text\)\),/);
+    assert.match(copy, /\(\) => toast\(`Couldn't copy it\. It reads: \$\{text\}`, 'error'\)\);/, 'the text to type instead');
+    assert.ok(!/(fetch|request)\([^)]*(chatgpt\.com|claude\.ai)/.test(app), 'the app itself fetches nothing there');
+});
+
+test('Back to the original chat: its styles take the theme\'s colours only, so the dark theme suits them too', () => {
+    const rules = [...STYLES.matchAll(/(\.origin-[\w-]+[^{}]*)\{([^}]*)\}/g)];
+    assert.ok(rules.length >= 2, `${rules.length} rules`);
+    for (const [, selector, body] of rules) {
+        for (const [, property, value] of body.matchAll(/([\w-]+)\s*:\s*([^;]+)/g)) {
+            if (!/color|background|border|outline|shadow|fill|stroke/.test(property)) continue;
+            assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|\b(white|black|gr[ae]y|red|green|blue)\b/i.test(value),
+                `${selector.trim()} sets a colour of its own: ${property}: ${value}`);
+        }
+    }
+    assert.match(STYLES, /\.origin-line \{[^}]*display: flex;[^}]*flex-wrap: wrap;[^}]*\}/);
+    assert.match(STYLES, /\.origin-note \{[^}]*color: var\(--muted\);[^}]*\}/);
+});
+
 console.log(`\n${passed} passed`);

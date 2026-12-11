@@ -9349,6 +9349,11 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
     const aiPin = aiPinButton(id, part.aiPinned, 'btn btn-outline btn-sm read-ai-pin');
     const aiHide = aiHideButton(id, part.aiHidden, 'btn btn-outline btn-sm read-ai-hide');
     root.querySelector('.read-top-btns').prepend(pin, aiPin, aiHide);
+    // an imported conversation leads back to the original, here too
+    const origin = part.kind === 'conversation'
+        ? chatOrigin(part.source, part.conversationId, workspaceFolder(part.workspace)) : null;
+    root.querySelector('.read-top-btns').insertAdjacentHTML('beforeend', originHtml(origin));
+    root.querySelector('.read-top-btns .origin-copy')?.addEventListener('click', e => copyOrigin(e.currentTarget));
     const reader = { from: part.from, to: part.to, next: part.next, total: part.questions, current: 0, busy: false,
         shownAt: -1, questionsOnly, flipped: new Set(), starts: readerChapterStarts(outline.items),
         chaptersOnly: false, turns: new Map(), asideBusy: false, splitting: false, section: -1 };
@@ -10258,6 +10263,8 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
         toast(e.message, 'error');
         return false;
     }
+    // an imported chat leads back to the original: ChatGPT's or Claude's page of it, or a Claude Code session's command
+    const origin = chatOrigin(entry.source, entry.conversationId, workspaceFolder(entry.workspace));
     const body = fragment(`
         <div class="detail-meta">
             ${wsChipHtml(entry.workspace)}
@@ -10265,6 +10272,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
                 entry.updatedAt !== entry.createdAt ? `edited ${formatDate(entry.updatedAt)}` : '')}</span>
             <span class="card-tags">${chips(entry.tags)}</span>
         </div>
+        ${originLineHtml(origin)}
         <p class="hl-tip"${totalHighlights() > 0 ? ' hidden' : ''}>Select words in the question or the answer to
             highlight them, add a note or ask an AI about them. Highlights all come together under
             <b>Highlights</b>.</p>
@@ -10298,6 +10306,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
     const aiPin = aiPinButton(entry.id, Boolean(entry.aiPinnedAt), 'btn btn-outline btn-sm');
     const aiHide = aiHideButton(entry.id, Boolean(entry.aiHiddenAt), 'btn btn-outline btn-sm');
     body.querySelector('.detail-meta').append(pin, aiPin, aiHide);
+    body.querySelector('.origin-copy')?.addEventListener('click', e => copyOrigin(e.currentTarget));
     const chat = { entry, highlights, raw: false, find: find?.result ? { q: find.q, result: find.result } : null,
         boxes: { prompt: body.querySelector('.prompt-full'), response: body.querySelector('.response-full') } };
     bindQuestionName(body.querySelector('[data-qname]'), chat);
@@ -10519,6 +10528,87 @@ async function showThread(id, bar, chat = null, findFocus = null) {
     bar.hidden = false;
     if (chat && thread.kind === 'conversation') bindRename(bar, thread, chat, nav.label);
     if (chat) bindThreadFind(bar, thread, chat, findFocus);
+}
+
+// ---------------------------------------------------------------- back to the original chat
+
+/** A conversation's id as ChatGPT, Claude and Claude Code make them: a UUID, and nothing else. */
+const ORIGIN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** What Claude Code does with old sessions, said beside its resume command. */
+const RESUME_NOTE = 'Claude Code deletes sessions older than 30 days, unless its cleanupPeriodDays setting says '
+    + 'otherwise';
+
+/**
+ * The command that picks Claude Code session {@code id} up again: in its project folder {@code folder} when that can
+ * be written as it is between single quotes (PowerShell and other shells alike), else on its own.
+ */
+function resumeCommand(id, folder) {
+    const plain = typeof folder === 'string' && folder !== '' && folder === folder.trim()
+        && !/['\u0000-\u001f\u007f]/.test(folder);
+    return plain ? `cd '${folder}'; claude --resume ${id}` : `claude --resume ${id}`;
+}
+
+/**
+ * Where an imported conversation came from, to go back to it: ChatGPT's or Claude's page of it ({@code url}), or the
+ * command that resumes a Claude Code session ({@code command}, in {@code folder} when known). Only for the chats of
+ * those imports, with an id of the exact form the service makes; null for anything else (a chat an AI tool saved,
+ * whatever its id, or any other id).
+ */
+function chatOrigin(source, conversationId, folder = null) {
+    if (typeof conversationId !== 'string' || !ORIGIN_ID.test(conversationId)) return null;
+    if (source === 'chatgpt-export') return { service: 'ChatGPT', url: `https://chatgpt.com/c/${conversationId}` };
+    if (source === 'claude-export') return { service: 'Claude', url: `https://claude.ai/chat/${conversationId}` };
+    if (source === 'claude-code-import') {
+        return { service: 'Claude Code', command: resumeCommand(conversationId, folder) };
+    }
+    return null;
+}
+
+/** The workspace's project folder, if it has one (a Claude Code session is resumed there). */
+function workspaceFolder(name) {
+    return state.workspaces.find(w => w.name === name)?.path ?? null;
+}
+
+/**
+ * The controls that lead back to the original: "Open in ChatGPT" (or Claude), a link that opens only when clicked,
+ * in the person's own browser, with Copy link beside it; for a Claude Code session, Copy resume command. Empty for
+ * none.
+ */
+function originHtml(origin) {
+    if (!origin) return '';
+    if (origin.command) {
+        const command = escapeHtml(origin.command);
+        return `<button type="button" class="btn btn-outline btn-sm origin-copy" data-origin-copy="${command}" `
+            + `aria-label="Copy the command that resumes this session in Claude Code" title="${command}">Copy resume `
+            + 'command</button>';
+    }
+    const url = escapeHtml(origin.url);
+    return `<a class="btn btn-outline btn-sm origin-open" href="${url}" target="_blank" rel="noopener noreferrer" `
+        + `aria-label="Open this conversation in ${origin.service} (opens your browser)" title="${url}">Open in ${
+            origin.service} <span aria-hidden="true">↗</span></a><button type="button" class="text-btn origin-copy" `
+        + `data-origin-copy="${url}" aria-label="Copy the link to this conversation in ${origin.service}">Copy link`
+        + '</button>';
+}
+
+/** Under an open chat's details: the controls, and beside a resume command the plain note on old sessions. */
+function originLineHtml(origin) {
+    if (!origin) return '';
+    return `<p class="origin-line">${originHtml(origin)}${
+        origin.command ? `<span class="origin-note">${RESUME_NOTE}.</span>` : ''}</p>`;
+}
+
+/** What the message says once a link or a resume command was copied. */
+function originCopiedText(text) {
+    return text.startsWith('https://') ? 'Link copied'
+        : `Command copied: paste it into PowerShell or another terminal. ${RESUME_NOTE}.`;
+}
+
+/** Copy link or Copy resume command, clicked: the text goes to the clipboard, and the message says what's next. */
+function copyOrigin(button) {
+    const text = button.dataset.originCopy;
+    return navigator.clipboard.writeText(text).then(() => toast(originCopiedText(text)),
+        () => toast(`Couldn't copy it. It reads: ${text}`, 'error'));
 }
 
 // ---------------------------------------------------------------- find in this conversation
@@ -16066,7 +16156,8 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     chatTitle, listedQuestion, questionHeadingHtml, questionNameFormHtml, QUESTION_NAME_MAX, QUESTION_NAME_TITLE,
     pinButtonState, pinnedToTopText, pinnedName, pinnedSideTitle, pinnedOpening, unpinButtonHtml,
     PINNED_NEWEST_TEXT, pinMovedText, pinnedDropAfter, pinnedDropPlace, pinnedReordered, pinnedTarget,
-    pinOrderButtonsHtml, pinsInOwnOrder, SIDE_FOLDS, SIDE_FOLDS_KEY, sideFoldState, storedFolds, storeFolds,
+    pinOrderButtonsHtml, pinsInOwnOrder, chatOrigin, resumeCommand, originHtml, originLineHtml, originCopiedText,
+    RESUME_NOTE, SIDE_FOLDS, SIDE_FOLDS_KEY, sideFoldState, storedFolds, storeFolds,
     wsMovedText, workspacesInOwnOrder, WORKSPACES_AZ_TEXT,
     CHECKLIST_SHOWS, checklistCardHtml, checklistItemHtml, checklistProgress, checklistSideTitle, checklistsEmptyHtml,
     tickedByText,

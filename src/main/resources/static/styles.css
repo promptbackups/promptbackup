@@ -1356,6 +1356,9 @@ mark.hl.outdated[tabindex]::before { color: var(--hl-outdated-edge); text-decora
     box-shadow: none; outline: 2px solid var(--teal-700); outline-offset: 2px;
 }
 .hl-tip { margin: 0; color: var(--muted); font-size: 12.5px; }
+/* back to the original chat, under an open chat's details: the link (or a session's command) and a word on it */
+.origin-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; }
+.origin-note { color: var(--muted); font-size: 12.5px; }
 .hl-bar {
     position: fixed; z-index: 5; display: flex; flex-wrap: wrap; gap: 2px; max-width: calc(100vw - 16px); padding: 4px;
     border-radius: 8px; background: var(--pop); box-shadow: 0 4px 14px rgba(var(--shade), .3);

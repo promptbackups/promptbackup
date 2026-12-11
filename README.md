@@ -357,7 +357,11 @@ can be changed on a Ports page. Updates keep the data and the ports; uninstallin
   and **Claude Code sessions**: choose the `.claude\projects` folder (Claude Code deletes sessions after 30 days
   unless its `cleanupPeriodDays` setting says otherwise) and
   each message you typed, with Claude's reply, becomes a chat in the workspace of its project; importing again adds
-  only what is new, and what Claude Code already saved through the MCP server isn't added twice.
+  only what is new, and what Claude Code already saved through the MCP server isn't added twice. An imported chat
+  leads back to the original: **Open in ChatGPT** or **Open in Claude** (with **Copy link**) under the open chat and
+  while reading it on one page opens that conversation in your browser, and a Claude Code session has **Copy resume
+  command** (`cd '<project folder>'; claude --resume <session id>`). They are built only from the id the service
+  itself made (a UUID), show nothing for other chats, and open only on your click: the app sends nothing.
 - **Database outages** — the app starts and keeps serving the UI while PostgreSQL is unreachable; the API and MCP
   answer `503 Database unavailable`, the UI shows a banner, and migrations retry every 15 s until it is back.
 - **Chrome extension** — load `chrome-extension` unpacked: a **Save note** button on ChatGPT, Gemini, Claude.ai,
