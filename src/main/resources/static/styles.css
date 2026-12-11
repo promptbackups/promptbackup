@@ -750,6 +750,18 @@ dialog.modal.full .template-preview { max-height: none; }
 .file-row input[type=file] { flex: 1 1 200px; min-width: 200px; }
 .note-box { margin: 0; padding: 8px 10px; background: var(--teal-50); border-radius: 6px; font-size: 13px; }
 /* Space used, in Backup & restore */
+/* Tidy up (Conversations): what it lists, its two choices, and what to do with the ticked ones */
+.tidy-btn[aria-pressed="true"] { border-color: var(--fill); background: var(--fill); color: var(--on-fill); }
+.tidy-btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--fill-hover); }
+.tidy-bar { display: grid; gap: 8px; margin: 0 0 12px; padding: 12px 14px; background: var(--teal-50); border: 1px solid var(--teal-100); border-radius: 10px; }
+.tidy-title { margin: 0; font-size: 15px; font-weight: 700; color: var(--teal-800); }
+.tidy-intro { margin: 0; font-size: 13px; color: var(--muted); }
+.tidy-choices { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; }
+.tidy-choices label { font-weight: 600; color: var(--text); }
+.tidy-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tidy-picked { font-size: 13px; color: var(--teal-800); }
+.tidy-delete:not(:disabled) { color: var(--danger); border-color: var(--danger); }
+.tidy-pick { width: 18px; height: 18px; margin: 0 2px 0 0; flex: none; accent-color: var(--teal-600); cursor: pointer; }
 .space-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 0; }
 .space-totals > div { padding: 8px 10px; background: var(--teal-50); border: 1px solid var(--teal-100); border-radius: 8px; }
 .space-totals > .space-sum { border-color: var(--teal-300); }

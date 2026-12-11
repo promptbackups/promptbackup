@@ -173,6 +173,8 @@
                         title="Keep this search and its filters in the sidebar, one click away">Save search</button>
                 <button type="button" class="btn btn-outline btn-sm" id="gather-highlights" hidden
                         title="Gather every highlight listed here into one note: each passage with its note, chat by chat, with a link to its chat">Save as note</button>
+                <button type="button" class="btn btn-outline btn-sm tidy-btn" id="tidy-btn" aria-pressed="false" hidden
+                        title="List the short conversations nothing was added to for a while, to delete or move them">Tidy up</button>
                 <button type="button" class="btn btn-outline btn-sm" id="continue-highlights" hidden
                         title="Copy every highlight listed here as one message, each passage word for word with the question it came from, to carry on in a new chat in any AI tool">Continue in new chat</button>
             </div>
@@ -196,6 +198,35 @@
         <div class="select-all" id="select-all"><span id="select-all-text" role="status"></span>
             <button type="button" class="select-all-btn" id="select-all-btn" hidden></button></div>
         <section class="continue-bar" id="continue-bar" aria-label="Continue reading" hidden></section>
+        <section class="tidy-bar" id="tidy-bar" aria-labelledby="tidy-title" hidden>
+            <h2 class="tidy-title" id="tidy-title">Tidy up</h2>
+            <p class="tidy-intro">The short conversations nothing was added to for a while. Always left out: those with
+                a starred answer, pinned ones, and those with a note kept from them, a highlight, a checklist item left
+                to do or a reminder. Nothing is deleted unless you say so.</p>
+            <div class="tidy-choices">
+                <label for="tidy-most">At most</label>
+                <select id="tidy-most">
+                    <option value="1">1 question</option>
+                    <option value="2">2 questions</option>
+                    <option value="3">3 questions</option>
+                    <option value="5">5 questions</option>
+                </select>
+                <label for="tidy-quiet">Nothing new for</label>
+                <select id="tidy-quiet">
+                    <option value="3">3 months</option>
+                    <option value="6">6 months</option>
+                    <option value="12">12 months</option>
+                </select>
+            </div>
+            <div class="tidy-actions">
+                <button type="button" class="btn btn-outline btn-sm" id="tidy-all">Select all</button>
+                <button type="button" class="btn btn-outline btn-sm" id="tidy-move" disabled
+                        title="Move the selected conversations to another workspace"><span class="label">Move selected</span></button>
+                <button type="button" class="btn btn-outline btn-sm tidy-delete" id="tidy-delete" disabled
+                        title="Move the selected conversations to Recently deleted, where they wait before they are gone"><span class="label">Delete selected</span></button>
+                <span class="tidy-picked" id="tidy-picked" role="status"></span>
+            </div>
+        </section>
         <div id="results" class="results" aria-live="polite"></div>
         <p class="sr-only" id="list-status" role="status"></p>
         <nav class="pager" id="pager" aria-label="Pages"></nav>

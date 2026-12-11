@@ -662,7 +662,11 @@ public class PromptBackupTools {
                     used. Every AI tool PromptBackup keeps is in it (ChatGPT, Claude, Gemini, imports); a Claude Code \
                     or Copilot session counts as one conversation. `query` finds conversations by the words of their \
                     name or first question. Use it when the user refers to an earlier conversation ("continue our \
-                    Kafka conversation", "what did we decide yesterday?"), then read it with get_conversation.""",
+                    Kafka conversation", "what did we decide yesterday?"), then read it with get_conversation. To \
+                    help tidy up, `atMostQuestions` and `quietForMonths` list only the short conversations nothing \
+                    was added to for that long (none with a starred answer, a pin, a note kept from it, a highlight, \
+                    a checklist item left to do or a reminder), each with its `chats`: never delete them yourself, \
+                    offer the user to delete them with suggest_change (action delete, those chats).""",
             annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
                     openWorldHint = false))
     public String listConversations(
@@ -673,15 +677,21 @@ public class PromptBackupTools {
                     + "first), questions (the most first), name, or largest (the most space first: each then has "
                     + "`bytes`, its questions and answers plus its stored files, and `files`, how many)") String sort,
             @McpToolParam(required = false, description = "Max results, default 10, max 50") Integer limit,
+            @McpToolParam(required = false, description = "Tidy up: only conversations of at most this many "
+                    + "questions (1 to 50; 2 when only quietForMonths is given)") Integer atMostQuestions,
+            @McpToolParam(required = false, description = "Tidy up: only conversations nothing was added to for this "
+                    + "many months (1 to 120; 6 when only atMostQuestions is given)") Integer quietForMonths,
             McpTransportContext context) {
         return ToolErrors.plain("listConversations", () -> {
-            Map<String, Object> asked = compact("query", query, "workspace", workspace, "sort", sort, "limit", limit);
+            Map<String, Object> asked = compact("query", query, "workspace", workspace, "sort", sort, "limit", limit,
+                    "atMostQuestions", atMostQuestions, "quietForMonths", quietForMonths);
+            ConversationService.Tidy tidy = ConversationService.Tidy.of(atMostQuestions, quietForMonths);
             Optional<Long> workspaceId = workspaceFilter(workspace);
             if (workspaceId.isEmpty()) {
                 return nothingFound(context, "list_conversations", asked);
             }
             ConversationPage page = conversations.list(query, workspaceId.get() < 0 ? null : workspaceId.get(), sort,
-                    0, Math.min(limit(limit), 50), true);
+                    0, Math.min(limit(limit), 50), tidy, true);
             read(context, "list_conversations", asked, page.total(),
                     page.items().stream().map(c -> c.firstId()).toList(), List.of());
             return json.writeValueAsString(Map.of("total", page.total(), "items", page.items().stream()
@@ -689,7 +699,8 @@ public class PromptBackupTools {
                             "kind", c.kind(), "questions", c.questions(), "workspace", c.workspace(),
                             "source", c.source(), "startedAt", c.startedAt().toString(),
                             "lastAt", c.lastAt().toString(), "starred", c.starred() > 0 ? c.starred() : null,
-                            "bytes", c.bytes(), "files", c.files() != null && c.files() > 0 ? c.files() : null))
+                            "bytes", c.bytes(), "files", c.files() != null && c.files() > 0 ? c.files() : null,
+                            "chats", c.chatIds()))
                     .toList()));
         });
     }

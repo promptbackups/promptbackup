@@ -21,8 +21,20 @@ class ConversationController {
     @GetMapping("/api/conversations")
     ConversationPage list(@RequestParam(required = false) String q, @RequestParam(required = false) Long workspaceId,
             @RequestParam(required = false) String sort, @RequestParam(required = false) Integer page,
-            @RequestParam(required = false) Integer size) {
-        return service.list(q, workspaceId, sort, page, size);
+            @RequestParam(required = false) Integer size, @RequestParam(required = false) Integer atMost,
+            @RequestParam(required = false) Integer quietMonths) {
+        return service.list(q, workspaceId, sort, page, size, ConversationService.Tidy.of(atMost, quietMonths), false);
+    }
+
+    /**
+     * Tidy up's "Select all": every chat of the conversations it finds (at most 10,000, whole conversations), to
+     * delete or move them through the usual bulk actions. Only for a tidy-up (atMost or quietMonths given).
+     */
+    @GetMapping("/api/conversations/chat-ids")
+    ConversationPage.ChatIds tidyChatIds(@RequestParam(required = false) String q,
+            @RequestParam(required = false) Long workspaceId, @RequestParam(required = false) Integer atMost,
+            @RequestParam(required = false) Integer quietMonths) {
+        return service.tidyChatIds(q, workspaceId, ConversationService.Tidy.of(atMost, quietMonths));
     }
 
     /** The conversations pinned to the top, for the sidebar's Pinned list, in their order. */

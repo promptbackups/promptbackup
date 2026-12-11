@@ -313,6 +313,34 @@ class McpServerTest extends ApiTestSupport {
     }
 
     @Test
+    void listConversationsFindsTheShortOnesNobodyWentBackToForATidyUpButNotHiddenOnes() {
+        String old = java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).minusMonths(8).toInstant().toString();
+        String recent = java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).minusDays(3).toInstant().toString();
+        long first = chat("alpha", "What is a monad?", "A burrito.", "chatgpt-export", "m1", null, old);
+        long second = chat("alpha", "Really?", "No.", "chatgpt-export", "m1", null, old);
+        chat("alpha", "Fresh question", "Fresh answer.", "chatgpt-export", "f1", null, recent);
+        long starred = chat("alpha", "Keep this", "Kept.", "chatgpt-export", "s1", null, old);
+        mvc.put().uri("/api/prompts/{id}/star", starred).exchange();
+        long hidden = chat("health", "Old private question", "Private.", "chatgpt-export", "h1", null, old);
+        long healthWorkspace = readLong(get("/api/prompts/{id}", hidden), "$.workspaceId");
+        assertThat(mvc.put().uri("/api/workspaces/{id}/ai-hidden", healthWorkspace).exchange()).hasStatusOk();
+
+        String found = call("list_conversations", Map.of("atMostQuestions", 2, "quietForMonths", 6));
+        assertThat(JsonPath.<Integer>read(found, "$.total")).isEqualTo(1);
+        assertThat(JsonPath.<List<Integer>>read(found, "$.items[*].id")).containsExactly((int) first);
+        // the chats, so that suggest_change can offer to delete the whole conversation
+        assertThat(JsonPath.<List<Integer>>read(found, "$.items[0].chats"))
+                .containsExactlyInAnyOrder((int) first, (int) second);
+        assertThat(call("list_conversations", Map.of())).as("not tidying: no chats listed").doesNotContain("\"chats\"");
+        assertThat(JsonPath.<Integer>read(call("list_conversations", Map.of("atMostQuestions", 1)), "$.total")).isZero();
+        assertThat(toolError("list_conversations", Map.of("quietForMonths", 0))).contains("between 1 and 120 months");
+        McpSchema.Tool tool = client.listTools().tools().stream().filter(t -> t.name().equals("list_conversations"))
+                .findFirst().orElseThrow();
+        assertThat(tool.inputSchema().toString()).contains("atMostQuestions", "quietForMonths");
+        assertThat(tool.description()).contains("suggest_change");
+    }
+
+    @Test
     void getConversationReadsAWholeConversationWordForWordFromAnyOfItsChats() {
         String answer = "## Retry\r\n\nUse `@RetryableTopic` 🚀\n";
         // saved in another order than asked (an import, a backup restored): the questions go by time

@@ -759,6 +759,7 @@ const api = {
     conversationHighlights: (id, kind) => request('GET', `/api/prompts/${id}/thread/highlights?${query({ kind })}`),
 
     conversations: params => request('GET', `/api/conversations?${query(params)}`),
+    tidyChatIds: params => request('GET', `/api/conversations/chat-ids?${query(params)}`),
 
     savedSearches: () => request('GET', '/api/saved-searches'),
     createSavedSearch: body => request('POST', '/api/saved-searches', body),
@@ -1221,6 +1222,15 @@ const LIST_VIEWS = ['highlights', 'trash', 'conversations', 'reminders', 'sugges
 const CHECKLIST_SHOWS = ['open', 'all'];
 /** The orders of the conversations list, the first being the one it starts in. */
 const CONVERSATION_ORDERS = ['recent', 'started', 'questions', 'name', 'largest'];
+/**
+ * Tidy up's two choices (Conversations): at most how many questions a conversation has, and for how many months
+ * nothing was added to it; the defaults when the address says neither.
+ */
+const TIDY_MOST = [1, 2, 3, 5];
+const TIDY_QUIET = [3, 6, 12];
+const TIDY_DEFAULT = Object.freeze({ most: 2, quiet: 6 });
+/** Chats per delete request of Tidy up: a big tidy-up goes in rounds, stopping at the first failure. */
+const TIDY_ROUND = 1000;
 /** Lines a code block shows before "Show all". */
 const CODE_PREVIEW_LINES = 14;
 
@@ -1231,6 +1241,8 @@ const state = {
                             // | 'ai-reads' (what the AI tools connected to PromptBackup searched and read)
                             // | 'checklists' (the to-do lists of the answers, to tick off)
     order: 'recent',        // conversations view: one of CONVERSATION_ORDERS
+    tidy: null,             // conversations view: Tidy up's choices { most, quiet } (TIDY_MOST, TIDY_QUIET), or null
+    tidyPick: { key: '', chats: new Set(), conversations: 0, all: false }, // Tidy up: what is ticked, as its chats
     checklistShow: 'open',  // checklists view: one of CHECKLIST_SHOWS
     noteOrder: '',          // notes view: the order of a list of several notebooks (a notebook keeps its own)
     language: '',           // code view: one language, '' for any
@@ -1267,6 +1279,8 @@ const el = typeof document === 'undefined' ? {} : {
     addBtn: $('#add-btn'), workspaceList: $('#workspace-list'), notesList: $('#notes-list'),
     order: $('#order'), hlKind: $('#hl-kind'), checklistShow: $('#checklist-show'), sortCustom: $('#sort-custom'),
     listStatus: $('#list-status'),
+    tidyBtn: $('#tidy-btn'), tidyBar: $('#tidy-bar'), tidyMost: $('#tidy-most'), tidyQuiet: $('#tidy-quiet'),
+    tidyAll: $('#tidy-all'), tidyMove: $('#tidy-move'), tidyDelete: $('#tidy-delete'), tidyPicked: $('#tidy-picked'),
     noteOrder: $('#note-order'), pinnedSection: $('#pinned-section'), pinnedList: $('#pinned-list'),
     pinnedNewest: $('#pinned-newest'),
     savedSection: $('#saved-section'), savedList: $('#saved-list'), saveSearch: $('#save-search'),
@@ -1409,6 +1423,7 @@ function readUrl() {
         : 'prompts';
     state.order = state.view === 'conversations' && CONVERSATION_ORDERS.includes(p.get('order')) ? p.get('order')
         : CONVERSATION_ORDERS[0];
+    state.tidy = state.view === 'conversations' ? readTidy(p) : null;
     state.noteOrder = state.view === 'notes' && NOTE_ORDERS.includes(p.get('order')) ? p.get('order') : '';
     state.language = state.view === 'code' ? p.get('lang') ?? '' : '';
     state.kind = state.view === 'highlights' && HL_KIND_FILTERS.includes(p.get('kind')) ? p.get('kind') : '';
@@ -1438,6 +1453,7 @@ function listParams() {
     const plain = code || marked;
     if (state.view !== 'prompts') p.set('view', state.view);
     if (state.view === 'conversations' && state.order !== CONVERSATION_ORDERS[0]) p.set('order', state.order);
+    for (const [key, value] of tidyUrlParams(state.view === 'conversations' ? state.tidy : null)) p.set(key, value);
     // a notebook keeps its own order; a list of several notebooks has it in its address
     if (state.view === 'notes' && !state.notebookId && state.noteOrder) p.set('order', state.noteOrder);
     if (state.workspaceId) p.set('ws', state.workspaceId);
@@ -1814,6 +1830,8 @@ function syncControls() {
     el.q.placeholder = PLACEHOLDER[state.view];
     el.order.value = state.order;
     el.order.hidden = state.view !== 'conversations';
+    if (state.view !== 'conversations') state.tidy = null;
+    syncTidy();
     el.hlKind.value = state.kind;
     el.hlKind.hidden = state.view !== 'highlights';
     el.checklistShow.value = state.checklistShow;
@@ -1889,7 +1907,7 @@ async function runSearch({ keepSelection = false } = {}) {
     } else if (state.view === 'trash') {
         params = { q: state.q, page: state.page, size: PAGE_SIZE };
     } else if (state.view === 'conversations') {
-        params = { q: state.q, workspaceId: state.workspaceId, sort: state.order, page: state.page, size: PAGE_SIZE };
+        params = conversationParams(state);
     } else if (state.view === 'reminders') {
         params = { q: state.q, today: localDay() }; // all of them, on one page: people set reminders one at a time
     } else if (state.view === 'suggestions') {
@@ -1937,6 +1955,7 @@ async function runSearch({ keepSelection = false } = {}) {
             return runSearch({ keepSelection });
         }
         const key = selectionKey({ view: state.view, ...params });
+        if (state.tidyPick.key !== key) state.tidyPick = emptyTidyPick(key); // a page change keeps what was ticked
         state.result = result;
         state.shown = { key, params };
         if (!keepSelection || state.everything?.key !== key) {
@@ -7620,7 +7639,8 @@ function conversationSizeText(c) {
  * space it takes (in Largest first), how many questions, the AI tool, when it went on and how many answers are starred;
  * Open shows its first question and Last question its last one, both described by the name.
  */
-function conversationCardHtml(c, timeZone = undefined) {
+/** {@code tidy}: in Tidy up, { picked }: the card starts with a box to tick, named by the conversation. */
+function conversationCardHtml(c, timeZone = undefined, tidy = null) {
     const conversation = c.kind === 'conversation';
     const title = conversation ? String(c.title ?? '').trim() : '';
     const name = title || c.question || 'Untitled question';
@@ -7630,6 +7650,8 @@ function conversationCardHtml(c, timeZone = undefined) {
     const pin = pinButtonState(pinned);
     return `
         <div class="card-head">
+            ${tidy ? `<input type="checkbox" class="tidy-pick" data-act="tidy-pick" aria-label="Select" aria-describedby="${
+                nameId}"${tidy.picked ? ' checked' : ''}>` : ''}
             ${wsChipHtml(c.workspace)}
             <span class="card-meta">${meta(c.kind === 'session' ? 'Session' : '', conversationSizeText(c),
                 plural(c.questions, 'question'), toolName(c.source), conversationSpan(c.startedAt, c.lastAt, timeZone),
@@ -7657,7 +7679,9 @@ function conversationCard(c) {
     card.dataset.first = c.firstId;
     card.dataset.last = c.lastId;
     card.dataset.questions = c.questions;
-    card.innerHTML = conversationCardHtml(c);
+    if (c.chatIds) card.dataset.chats = c.chatIds.join(',');
+    card.innerHTML = conversationCardHtml(c, undefined, state.tidy && c.chatIds
+        ? { picked: c.chatIds.every(id => state.tidyPick.chats.has(id)) } : null);
     return card;
 }
 
@@ -7684,10 +7708,13 @@ function conversationsEmptyHtml({ q, workspace }) {
 function renderConversations() {
     const { items, total } = state.result;
     const workspace = state.workspaceId ? workspaceName(state.workspaceId) : '';
-    el.stats.textContent = conversationStats({ total, q: state.q, workspace });
+    el.stats.textContent = state.tidy ? tidyStats({ total, q: state.q, workspace, ...state.tidy })
+        : conversationStats({ total, q: state.q, workspace });
     renderSidebar();
+    if (state.tidy) renderTidyPick();
     if (!items.length) {
-        el.results.innerHTML = conversationsEmptyHtml({ q: state.q, workspace });
+        el.results.innerHTML = state.tidy ? tidyEmptyHtml({ q: state.q, workspace, ...state.tidy })
+            : conversationsEmptyHtml({ q: state.q, workspace });
         el.pager.replaceChildren();
         return;
     }
@@ -7700,6 +7727,7 @@ function renderConversations() {
 /** A conversation of several questions opens on one page, at its first question or its last; a question alone opens. */
 function onConversationCardClick(event, card) {
     const act = event.target.closest('[data-act]')?.dataset.act;
+    if (act === 'tidy-pick') return pickTidy(card, event.target.checked);
     if (act === 'tag-conv') return tagConversation(card);
     if (act === 'pin-conv') {
         const pin = event.target.closest('.pin-btn');
@@ -7712,6 +7740,202 @@ function onConversationCardClick(event, card) {
     const id = Number(last ? card.dataset.last : card.dataset.first);
     if (Number(card.dataset.questions) > 1) openReader(id, { last });
     else openPrompt(id);
+}
+
+// ---------------------------------------------------------------- tidy up
+
+/** Tidy up as the address says it (tidy=1, most=N, quiet=M), or null; a number not offered falls back to its default. */
+function readTidy(p) {
+    if (p.get('tidy') !== '1') return null;
+    const most = Number(p.get('most'));
+    const quiet = Number(p.get('quiet'));
+    return { most: TIDY_MOST.includes(most) ? most : TIDY_DEFAULT.most,
+        quiet: TIDY_QUIET.includes(quiet) ? quiet : TIDY_DEFAULT.quiet };
+}
+
+/** The address's part for Tidy up: tidy=1, then the choices that are not the defaults. */
+function tidyUrlParams(tidy) {
+    if (!tidy) return [];
+    const p = [['tidy', '1']];
+    if (tidy.most !== TIDY_DEFAULT.most) p.push(['most', String(tidy.most)]);
+    if (tidy.quiet !== TIDY_DEFAULT.quiet) p.push(['quiet', String(tidy.quiet)]);
+    return p;
+}
+
+/** What the conversations list asks the server for; in Tidy up its two choices too. */
+function conversationParams(s) {
+    return { q: s.q, workspaceId: s.workspaceId, sort: s.order, page: s.page, size: PAGE_SIZE,
+        ...(s.tidy ? { atMost: s.tidy.most, quietMonths: s.tidy.quiet } : {}) };
+}
+
+/** Nothing ticked yet, for the list {@code key} (its selectionKey: another page of it keeps what was ticked). */
+function emptyTidyPick(key = '') {
+    return { key, chats: new Set(), conversations: 0, all: false };
+}
+
+/** What is ticked with one more conversation ({@code on}) or one fewer: a conversation is ticked as all its chats. */
+function tidyPicked(pick, ids, on) {
+    const was = ids.length > 0 && ids.every(id => pick.chats.has(id));
+    if (!ids.length || on === was) return pick;
+    const chats = new Set(pick.chats);
+    for (const id of ids) {
+        if (on) chats.add(id);
+        else chats.delete(id);
+    }
+    return { ...pick, chats, conversations: pick.conversations + (on ? 1 : -1), all: false };
+}
+
+/** "3 of 12 conversations are selected (5 chats)."; nothing ticked: nothing to say. */
+function tidyPickText({ conversations, chats, total, all = false }) {
+    if (!conversations) return '';
+    const n = conversations.toLocaleString('en-US');
+    const what = `(${plural(chats, 'chat')})`;
+    if (conversations === total) {
+        return total === 1 ? `The 1 conversation is selected ${what}.` : `All ${n} conversations are selected ${what}.`;
+    }
+    if (all) {
+        return `The first ${n} of ${plural(total, 'conversation')} are selected ${what}: act on them, then select the rest.`;
+    }
+    return `${n} of ${plural(total, 'conversation')} ${conversations === 1 ? 'is' : 'are'} selected ${what}.`;
+}
+
+/** The words of the Select all button: everything found ({@code total}), or the way back once all are ticked. */
+function tidyAllLabel(total, all) {
+    if (all) return 'Clear selection';
+    return total === 1 ? 'Select the 1 conversation' : `Select all ${plural(total, 'conversation')}`;
+}
+
+/** "12 conversations of at most 2 questions with nothing new for 6 months for “kafka” in shop-api" */
+function tidyStats({ total, q, workspace, most, quiet }) {
+    return `${plural(total, 'conversation')} of at most ${plural(most, 'question')} with nothing new for ${
+        plural(quiet, 'month')}` + (q ? ` for “${q}”` : '') + (workspace ? ` in ${workspace}` : '');
+}
+
+/** Tidy up found nothing: what it looks for, what it always leaves out, and how to find more. */
+function tidyEmptyHtml({ q, workspace, most, quiet }) {
+    return `<div class="empty-state"><h3>Nothing to tidy up${workspace ? ' in this workspace' : ''}</h3>
+        <p>No conversation ${q ? `matching “${escapeHtml(q)}” ` : ''}of at most ${plural(most, 'question')} has gone
+        ${plural(quiet, 'month')} without anything new. Those with a starred answer, pinned ones, and those with a note
+        kept from them, a highlight, a checklist item left to do or a reminder are always left out.</p>
+        <p>To find more, allow more questions or fewer months.</p></div>`;
+}
+
+/** How Delete asks first: what goes, and that it waits in Recently deleted. */
+function tidyDeleteQuestion(conversations, chats, keepDays) {
+    return `Delete ${plural(conversations, 'conversation')} (${plural(chats, 'chat')})? They go to Recently deleted, `
+        + `where they wait ${keepDays} days before they are gone for good.`;
+}
+
+/** "Moved 3 conversations (5 chats) to Recently deleted" (the chats said only when they are more). */
+function tidyDeletedMessage(conversations, chats) {
+    return `Moved ${plural(conversations, 'conversation')}${chats !== conversations ? ` (${plural(chats, 'chat')})` : ''}`
+        + ' to Recently deleted';
+}
+
+/** The Tidy up button, bar and menus as the state says. */
+function syncTidy() {
+    const on = Boolean(state.tidy);
+    el.tidyBtn.hidden = state.view !== 'conversations';
+    el.tidyBtn.setAttribute('aria-pressed', String(on));
+    el.tidyBar.hidden = !on;
+    if (on) {
+        el.tidyMost.value = String(state.tidy.most);
+        el.tidyQuiet.value = String(state.tidy.quiet);
+    }
+}
+
+/** The line and the buttons of the Tidy up bar for what is ticked. */
+function renderTidyPick() {
+    const pick = state.tidyPick;
+    const total = state.result?.total ?? 0;
+    el.tidyPicked.textContent = tidyPickText({ conversations: pick.conversations, chats: pick.chats.size, total,
+        all: pick.all });
+    const none = pick.chats.size === 0;
+    const n = pick.conversations.toLocaleString('en-US');
+    el.tidyDelete.disabled = el.tidyMove.disabled = none;
+    el.tidyDelete.querySelector('.label').textContent = none ? 'Delete selected' : `Delete selected (${n})`;
+    el.tidyMove.querySelector('.label').textContent = none ? 'Move selected' : `Move selected (${n})`;
+    el.tidyAll.textContent = tidyAllLabel(total, pick.all);
+    el.tidyAll.disabled = total === 0;
+}
+
+/** The boxes of the cards shown, ticked as the selection says. */
+function tickTidyCards() {
+    for (const card of el.results.querySelectorAll('.conv-card[data-chats]')) {
+        const box = card.querySelector('.tidy-pick');
+        if (box) box.checked = card.dataset.chats.split(',').map(Number).every(id => state.tidyPick.chats.has(id));
+    }
+}
+
+/** A conversation's box ticked or unticked. */
+function pickTidy(card, on) {
+    const ids = (card.dataset.chats ?? '').split(',').filter(Boolean).map(Number);
+    state.tidyPick = tidyPicked(state.tidyPick, ids, on);
+    renderTidyPick();
+}
+
+/** Select all: every chat of the conversations found, whole conversations, at most 10,000; once more: none. */
+async function selectAllTidy() {
+    const key = state.tidyPick.key;
+    if (state.tidyPick.all) {
+        state.tidyPick = emptyTidyPick(key);
+    } else {
+        const { q, workspaceId, atMost, quietMonths } = conversationParams(state);
+        let found;
+        try {
+            found = await api.tidyChatIds({ q, workspaceId, atMost, quietMonths });
+        } catch (e) {
+            return toast(e.message, 'error');
+        }
+        if (state.tidyPick.key !== key) return; // the list changed meanwhile
+        state.tidyPick = { key, chats: new Set(found.chatIds), conversations: found.conversations, all: true };
+    }
+    tickTidyCards();
+    renderTidyPick();
+}
+
+/** Delete of what is ticked: asked first, then in rounds of TIDY_ROUND chats, with Undo as for any delete. */
+async function deleteTidy() {
+    const pick = state.tidyPick;
+    const ids = [...pick.chats];
+    if (!ids.length) return;
+    const keepDays = state.trash?.keepDays ?? 30;
+    if (!await confirmDialog(tidyDeleteQuestion(pick.conversations, ids.length, keepDays),
+        `Delete ${plural(pick.conversations, 'conversation')}`)) return;
+    const progress = ids.length > TIDY_ROUND ? progressToast(`Deleting ${plural(ids.length, 'chat')}…`, ids.length)
+        : null;
+    const { results, error, done } = await inChunks(ids, TIDY_ROUND, chunk => api.bulkDeletePrompts(chunk),
+        moved => progress?.update(moved));
+    progress?.close();
+    if (!results.length) return toast(error.message, 'error');
+    const gone = ids.slice(0, done);
+    const deleted = results.reduce((n, result) => n + result.deleted, 0);
+    state.tidyPick = emptyTidyPick(pick.key);
+    undoToast(error ? deletedMessage(deleted) : tidyDeletedMessage(pick.conversations, deleted),
+        () => restoreChats(gone));
+    if (error) toast(`Stopped after ${plural(done, 'chat')}: ${error.message}`, 'error');
+    await refreshAll();
+    el.tidyAll.focus();
+}
+
+/** Move of what is ticked to another workspace: the usual Move, in rounds, with Undo. */
+function moveTidy() {
+    const pick = state.tidyPick;
+    const ids = [...pick.chats];
+    if (!ids.length) return;
+    const where = state.workspaceId ? workspaceName(state.workspaceId) : '';
+    openMove({
+        count: ids.length,
+        now: where ? `Now in <b>${escapeHtml(where)}</b>` : `${plural(pick.conversations, 'conversation')} from Tidy up`,
+        current: new Set(state.workspaceId ? [state.workspaceId] : []),
+        suggestFrom: ids,
+        load: async () => ({ ids }),
+        done: async result => {
+            state.tidyPick = emptyTidyPick(pick.key);
+            await afterMove(result);
+            el.tidyAll.focus();
+        },
+    });
 }
 
 // ---------------------------------------------------------------- pin to top
@@ -13450,6 +13674,22 @@ function bind() {
         });
     }
     el.noteOrder.addEventListener('change', () => chooseNoteOrder(el.noteOrder.value));
+    el.tidyBtn.addEventListener('click', () => {
+        state.tidy = state.tidy ? null : { ...TIDY_DEFAULT };
+        syncTidy();
+        search();
+    });
+    el.tidyMost.addEventListener('change', () => {
+        state.tidy = { ...state.tidy, most: Number(el.tidyMost.value) };
+        search();
+    });
+    el.tidyQuiet.addEventListener('change', () => {
+        state.tidy = { ...state.tidy, quiet: Number(el.tidyQuiet.value) };
+        search();
+    });
+    el.tidyAll.addEventListener('click', selectAllTidy);
+    el.tidyDelete.addEventListener('click', deleteTidy);
+    el.tidyMove.addEventListener('click', moveTidy);
     el.calGrid.addEventListener('click', e => {
         const cell = e.target.closest('.cal-day');
         if (cell) pickDay(cell.dataset.date, e.shiftKey);
@@ -15512,6 +15752,8 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     conversationLineHtml, renamedMessage, threadPlaceHtml,
     conversationCardHtml, conversationSpan, conversationStats, conversationsEmptyHtml, cardButtonSelector,
     CONVERSATION_ORDERS, conversationSizeText, spaceFilesHtml, spaceInAll, spaceTotalsHtml,
+    TIDY_MOST, TIDY_QUIET, TIDY_DEFAULT, readTidy, tidyUrlParams, conversationParams, emptyTidyPick, tidyPicked,
+    tidyAllLabel, tidyPickText, tidyStats, tidyEmptyHtml, tidyDeleteQuestion, tidyDeletedMessage,
     dayStarts, readerCurrent, readerCutLine, readerDayKey, readerFilter, readerMeta, readerOutlineHtml, readerShown,
     readerTitle, readerTurnHtml,
     answerPeek, foldAllTitle, readerFolded, readerPeekText, readerShellHtml, READ_QUESTIONS_ONLY, storedQuestionsOnly,

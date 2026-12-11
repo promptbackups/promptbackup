@@ -77,6 +77,44 @@ public class ConversationService {
         }
     }
 
+    /** The most chats one "Select all" of a tidy-up takes (as many as a select-all of the chats list). */
+    public static final int TIDY_CHATS_MOST = 10_000;
+
+    /**
+     * A tidy-up: only the conversations of at most {@code atMost} questions whose newest question is older than
+     * {@code quietMonths} months, those worth keeping left out (a starred answer, pinned to the top or for AI tools, a
+     * note kept from it, a highlight, a checklist item left to do, a reminder).
+     */
+    public record Tidy(int atMost, int quietMonths) {
+        public static final int AT_MOST = 2;
+        public static final int QUIET_MONTHS = 6;
+        public static final int MOST_QUESTIONS = 50;
+        public static final int MOST_MONTHS = 120;
+
+        /** The tidy-up asked for, the default for the one left out; null when neither is given (no tidy-up). */
+        public static Tidy of(Integer atMost, Integer quietMonths) {
+            if (atMost == null && quietMonths == null) {
+                return null;
+            }
+            int most = atMost == null ? AT_MOST : atMost;
+            int months = quietMonths == null ? QUIET_MONTHS : quietMonths;
+            if (most < 1 || most > MOST_QUESTIONS) {
+                throw new BadRequestException("Tidy up lists conversations of at most a few questions: choose between "
+                        + "1 and " + MOST_QUESTIONS + " questions (it was " + most + ").");
+            }
+            if (months < 1 || months > MOST_MONTHS) {
+                throw new BadRequestException("Tidy up lists conversations nothing was added to for a while: choose "
+                        + "between 1 and " + MOST_MONTHS + " months (it was " + months + ").");
+            }
+            return new Tidy(most, months);
+        }
+
+        /** The moment a conversation's newest question must be older than: {@code quietMonths} months ago (UTC). */
+        java.time.OffsetDateTime cutoff() {
+            return java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC).minusMonths(quietMonths);
+        }
+    }
+
     private final ConversationRepository repository;
 
     ConversationService(ConversationRepository repository) {
@@ -95,24 +133,61 @@ public class ConversationService {
     /** As {@link #list}; {@code aiTools}: the list an AI tool reads, the workspaces hidden from it left out. */
     @Transactional(readOnly = true)
     public ConversationPage list(String q, Long workspaceId, String sort, Integer page, Integer size, boolean aiTools) {
+        return list(q, workspaceId, sort, page, size, null, aiTools);
+    }
+
+    /** As {@link #list}; {@code tidy}: only the conversations a tidy-up finds, each with its chats (null: all). */
+    @Transactional(readOnly = true)
+    public ConversationPage list(String q, Long workspaceId, String sort, Integer page, Integer size, Tidy tidy,
+            boolean aiTools) {
+        Order order = Order.of(sort);
+        List<String> terms = terms(q);
+        int pageNumber = page == null ? 0 : Math.max(0, page);
+        int pageSize = size == null || size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
+        long offset = (long) pageNumber * pageSize;
+        List<ConversationRepository.Row> rows = repository.page(workspaceId, terms, order, pageSize, offset, tidy,
+                aiTools);
+        long total = !rows.isEmpty() ? rows.getFirst().total()
+                : offset == 0 ? 0
+                        : repository.page(workspaceId, terms, order, 1, 0, tidy, aiTools).stream()
+                                .mapToLong(ConversationRepository.Row::total).findFirst().orElse(0);
+        return new ConversationPage(rows.stream().map(ConversationRepository.Row::item).toList(), total, pageNumber,
+                pageSize);
+    }
+
+    /**
+     * Every chat of the conversations a tidy-up finds (with the same words and workspace as the list), the last used
+     * conversation first, whole conversations only, at most {@value #TIDY_CHATS_MOST} chats: what "Select all" takes.
+     */
+    @Transactional(readOnly = true)
+    public ConversationPage.ChatIds tidyChatIds(String q, Long workspaceId, Tidy tidy) {
+        if (tidy == null) {
+            throw new BadRequestException("Only a tidy-up lists the chats of its conversations: give atMost (the most "
+                    + "questions, 1 to " + Tidy.MOST_QUESTIONS + ") or quietMonths (how long nothing was added, 1 to "
+                    + Tidy.MOST_MONTHS + " months).");
+        }
+        List<String> terms = terms(q);
+        List<List<Long>> found = repository.tidyChats(workspaceId, terms, tidy);
+        List<Long> chats = new ArrayList<>();
+        long conversations = 0;
+        for (List<Long> conversation : found) {
+            if (chats.size() + conversation.size() > TIDY_CHATS_MOST) {
+                break;
+            }
+            chats.addAll(conversation);
+            conversations++;
+        }
+        return new ConversationPage.ChatIds(chats, conversations, found.size());
+    }
+
+    private static List<String> terms(String q) {
         String text = q == null ? "" : q;
         if (text.length() > SearchCriteria.MAX_QUERY) {
             throw new BadRequestException("The search text is too long (" + text.length() + " characters): use at most "
                     + SearchCriteria.MAX_QUERY + ". A few words of a conversation's name or its first question are "
                     + "enough to find it.");
         }
-        Order order = Order.of(sort);
-        List<String> terms = SearchTerms.of(text);
-        int pageNumber = page == null ? 0 : Math.max(0, page);
-        int pageSize = size == null || size <= 0 ? DEFAULT_SIZE : Math.min(size, MAX_SIZE);
-        long offset = (long) pageNumber * pageSize;
-        List<ConversationRepository.Row> rows = repository.page(workspaceId, terms, order, pageSize, offset, aiTools);
-        long total = !rows.isEmpty() ? rows.getFirst().total()
-                : offset == 0 ? 0
-                        : repository.page(workspaceId, terms, order, 1, 0, aiTools).stream()
-                                .mapToLong(ConversationRepository.Row::total).findFirst().orElse(0);
-        return new ConversationPage(rows.stream().map(ConversationRepository.Row::item).toList(), total, pageNumber,
-                pageSize);
+        return SearchTerms.of(text);
     }
 
     /**

@@ -7644,4 +7644,166 @@ test('Space used: its styles take the theme\'s colours only, so the dark theme s
     assert.ok(colours >= 8, `${colours} colours checked`);
 });
 
+// Tidy up (Conversations): the short conversations nothing was added to for a while, to delete or move
+const TIDY_APP = readFileSync(resolve(STATIC, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
+const tidyFn = head => functionSource(TIDY_APP, head);
+
+test('Tidy up: a button in Conversations, two named menus with the offered choices, and a line for what is ticked', () => {
+    const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8').replace(/\r\n/g, '\n');
+    assert.match(page, /<button type="button" class="btn btn-outline btn-sm tidy-btn" id="tidy-btn" aria-pressed="false" hidden/);
+    const start = page.indexOf('<section class="tidy-bar"');
+    assert.ok(start > 0 && start < page.indexOf('<div id="results"'), 'above the list');
+    const bar = page.slice(start, page.indexOf('</section>', start));
+    assert.match(bar, /id="tidy-bar" aria-labelledby="tidy-title" hidden>/);
+    assert.match(bar, /<h2 class="tidy-title" id="tidy-title">Tidy up<\/h2>/);
+    assert.match(bar, /<label for="tidy-most">At most<\/label>\s*<select id="tidy-most">\s*<option value="1">1 question<\/option>\s*<option value="2">2 questions<\/option>\s*<option value="3">3 questions<\/option>\s*<option value="5">5 questions<\/option>\s*<\/select>/);
+    assert.match(bar, /<label for="tidy-quiet">Nothing new for<\/label>\s*<select id="tidy-quiet">\s*<option value="3">3 months<\/option>\s*<option value="6">6 months<\/option>\s*<option value="12">12 months<\/option>\s*<\/select>/);
+    assert.match(bar, /<span class="tidy-picked" id="tidy-picked" role="status"><\/span>/);
+    for (const id of ['tidy-all', 'tidy-move', 'tidy-delete']) assert.ok(bar.includes(`id="${id}"`), id);
+    assert.ok(/starred/.test(bar) && /reminder/.test(bar), 'it says what is left out');
+    const { TIDY_MOST, TIDY_QUIET, TIDY_DEFAULT } = render;
+    assert.deepEqual(TIDY_MOST, [1, 2, 3, 5]);
+    assert.deepEqual(TIDY_QUIET, [3, 6, 12]);
+    assert.deepEqual({ ...TIDY_DEFAULT }, { most: 2, quiet: 6 });
+});
+
+test('Tidy up: the address keeps it, and the list asks the server for it', () => {
+    const { readTidy, tidyUrlParams, conversationParams } = render;
+    assert.equal(readTidy(new URLSearchParams('')), null);
+    assert.deepEqual(readTidy(new URLSearchParams('tidy=1')), { most: 2, quiet: 6 });
+    assert.deepEqual(readTidy(new URLSearchParams('tidy=1&most=5&quiet=12')), { most: 5, quiet: 12 });
+    assert.deepEqual(readTidy(new URLSearchParams('tidy=1&most=4&quiet=7')), { most: 2, quiet: 6 },
+        'a number not offered: the default');
+    assert.deepEqual(tidyUrlParams(null), []);
+    assert.deepEqual(tidyUrlParams({ most: 2, quiet: 6 }), [['tidy', '1']]);
+    assert.deepEqual(tidyUrlParams({ most: 1, quiet: 3 }), [['tidy', '1'], ['most', '1'], ['quiet', '3']]);
+    const s = { q: 'kafka', workspaceId: 4, order: 'name', page: 2, tidy: null };
+    assert.deepEqual(conversationParams(s), { q: 'kafka', workspaceId: 4, sort: 'name', page: 2, size: 20 });
+    assert.deepEqual(conversationParams({ ...s, tidy: { most: 3, quiet: 12 } }),
+        { q: 'kafka', workspaceId: 4, sort: 'name', page: 2, size: 20, atMost: 3, quietMonths: 12 });
+    assert.ok(TIDY_APP.includes("state.tidy = state.view === 'conversations' ? readTidy(p) : null;"));
+    assert.ok(TIDY_APP.includes("tidyUrlParams(state.view === 'conversations' ? state.tidy : null)"));
+    assert.ok(TIDY_APP.includes("} else if (state.view === 'conversations') {\n        params = conversationParams(state);"));
+    assert.ok(TIDY_APP.includes("tidyChatIds: params => request('GET', `/api/conversations/chat-ids?${query(params)}`),"));
+    // another list (other words, workspace or choices) starts with nothing ticked; another page keeps what was ticked
+    const run = tidyFn('async function runSearch(');
+    assert.ok(run.includes('if (state.tidyPick.key !== key) state.tidyPick = emptyTidyPick(key);'), run);
+    // Tidy up belongs to Conversations: any other view leaves it
+    const sync = tidyFn('function syncControls(');
+    assert.ok(sync.includes("if (state.view !== 'conversations') state.tidy = null;\n    syncTidy();"), sync);
+});
+
+test('Tidy up: ticking a conversation takes all its chats, and the line says how many are ticked', () => {
+    const { emptyTidyPick, tidyPicked, tidyPickText } = render;
+    let pick = emptyTidyPick('k');
+    assert.deepEqual({ ...pick, chats: [...pick.chats] }, { key: 'k', chats: [], conversations: 0, all: false });
+    pick = tidyPicked(pick, [1, 2], true);
+    assert.deepEqual([...pick.chats], [1, 2]);
+    assert.equal(pick.conversations, 1);
+    assert.equal(tidyPicked(pick, [1, 2], true), pick, 'ticked twice: still once');
+    pick = tidyPicked(pick, [7], true);
+    assert.equal(pick.conversations, 2);
+    assert.equal(tidyPickText({ conversations: 2, chats: 3, total: 12 }), '2 of 12 conversations are selected (3 chats).');
+    pick = tidyPicked({ ...pick, all: true }, [1, 2], false);
+    assert.deepEqual([...pick.chats], [7]);
+    assert.equal(pick.conversations, 1);
+    assert.equal(pick.all, false, 'one unticked: no longer all');
+    assert.equal(tidyPicked(pick, [1, 2], false), pick, 'unticked twice: still once');
+    assert.equal(tidyPicked(emptyTidyPick(), [], true).conversations, 0, 'nothing to tick');
+    assert.equal(tidyPickText({ conversations: 1, chats: 1, total: 12 }), '1 of 12 conversations is selected (1 chat).');
+    assert.equal(tidyPickText({ conversations: 0, chats: 0, total: 12 }), '');
+    assert.equal(tidyPickText({ conversations: 12, chats: 15, total: 12, all: true }),
+        'All 12 conversations are selected (15 chats).');
+    assert.equal(tidyPickText({ conversations: 1, chats: 2, total: 1, all: true }),
+        'The 1 conversation is selected (2 chats).');
+    assert.equal(tidyPickText({ conversations: 4990, chats: 10000, total: 6000, all: true }),
+        'The first 4,990 of 6,000 conversations are selected (10,000 chats): act on them, then select the rest.');
+    const { tidyAllLabel } = render;
+    assert.equal(tidyAllLabel(12, false), 'Select all 12 conversations');
+    assert.equal(tidyAllLabel(1, false), 'Select the 1 conversation');
+    assert.equal(tidyAllLabel(1200, false), 'Select all 1,200 conversations');
+    assert.equal(tidyAllLabel(12, true), 'Clear selection');
+    assert.ok(tidyFn('function renderTidyPick(').includes('el.tidyAll.textContent = tidyAllLabel(total, pick.all);'));
+});
+
+test('Tidy up: the count found is said with the two choices, and an empty list says what is always left out', () => {
+    const { tidyStats, tidyEmptyHtml } = render;
+    assert.equal(tidyStats({ total: 12, q: '', workspace: '', most: 2, quiet: 6 }),
+        '12 conversations of at most 2 questions with nothing new for 6 months');
+    assert.equal(tidyStats({ total: 1, q: 'kafka', workspace: 'shop', most: 1, quiet: 12 }),
+        '1 conversation of at most 1 question with nothing new for 12 months for “kafka” in shop');
+    const empty = tidyEmptyHtml({ q: '<b>', workspace: 'shop', most: 2, quiet: 6 }).replace(/\s+/g, ' ');
+    assert.ok(empty.includes('<h3>Nothing to tidy up in this workspace</h3>'), empty);
+    assert.ok(empty.includes('&lt;b&gt;') && !empty.includes('<b>'), 'the words are escaped');
+    for (const kept of ['starred answer', 'pinned', 'note kept', 'highlight', 'checklist item left to do', 'reminder']) {
+        assert.ok(empty.includes(kept), kept);
+    }
+    assert.ok(tidyEmptyHtml({ q: '', workspace: '', most: 5, quiet: 3 }).includes('<h3>Nothing to tidy up</h3>'));
+    const list = tidyFn('function renderConversations(');
+    assert.ok(list.includes('state.tidy ? tidyStats({ total, q: state.q, workspace, ...state.tidy })'), list);
+    assert.ok(list.includes('state.tidy ? tidyEmptyHtml({ q: state.q, workspace, ...state.tidy })'), list);
+});
+
+test('Tidy up: each card has a box to tick, named by the conversation, only in Tidy up', () => {
+    const { conversationCardHtml } = render;
+    const id = `conv-${CONVERSATION.firstId}`;
+    assert.ok(!conversationCardHtml({ ...CONVERSATION }, 'UTC').includes('tidy-pick'));
+    const card = conversationCardHtml({ ...CONVERSATION, chatIds: [12, 40] }, 'UTC', { picked: false });
+    assert.ok(card.includes(`<input type="checkbox" class="tidy-pick" data-act="tidy-pick" aria-label="Select" aria-describedby="${id}">`), card);
+    assert.ok(card.indexOf('tidy-pick') < card.indexOf('class="card-ws"'), 'first on the card');
+    assert.ok(conversationCardHtml({ ...CONVERSATION }, 'UTC', { picked: true }).includes(`aria-describedby="${id}" checked>`));
+    const make = tidyFn('function conversationCard(');
+    assert.ok(make.includes("if (c.chatIds) card.dataset.chats = c.chatIds.join(',');"), make);
+    // in Tidy up each card gets its box, ticked when all its chats are
+    assert.ok(make.includes('conversationCardHtml(c, undefined, state.tidy && c.chatIds\n'
+        + '        ? { picked: c.chatIds.every(id => state.tidyPick.chats.has(id)) } : null);'), make);
+    const click = tidyFn('function onConversationCardClick(');
+    assert.ok(click.includes("if (act === 'tidy-pick') return pickTidy(card, event.target.checked);"), click);
+    assert.ok(click.indexOf('tidy-pick') < click.indexOf("act === 'tag-conv'"), 'a tick never opens the conversation');
+});
+
+test('Tidy up: Delete asks first, goes in rounds through the usual bulk delete and offers Undo; Move is the usual Move', () => {
+    const del = tidyFn('async function deleteTidy(');
+    assert.ok(del.includes('await confirmDialog(tidyDeleteQuestion('), del);
+    assert.ok(del.includes('inChunks(ids, TIDY_ROUND, chunk => api.bulkDeletePrompts(chunk)'), del);
+    assert.ok(del.includes('() => restoreChats(gone)'), del);
+    assert.ok(del.indexOf('confirmDialog') < del.indexOf('bulkDeletePrompts'), 'asked before');
+    assert.match(TIDY_APP, /\nconst TIDY_ROUND = 1000;/);
+    const { tidyDeleteQuestion, tidyDeletedMessage } = render;
+    assert.equal(tidyDeleteQuestion(3, 5, 30), 'Delete 3 conversations (5 chats)? They go to Recently deleted, '
+        + 'where they wait 30 days before they are gone for good.');
+    assert.equal(tidyDeleteQuestion(1, 1, 30), 'Delete 1 conversation (1 chat)? They go to Recently deleted, '
+        + 'where they wait 30 days before they are gone for good.');
+    assert.equal(tidyDeletedMessage(3, 5), 'Moved 3 conversations (5 chats) to Recently deleted');
+    assert.equal(tidyDeletedMessage(2, 2), 'Moved 2 conversations to Recently deleted');
+    assert.equal(tidyDeletedMessage(1, 1), 'Moved 1 conversation to Recently deleted');
+    const move = tidyFn('function moveTidy(');
+    assert.ok(move.includes('openMove({') && move.includes('load: async () => ({ ids })'), move);
+    const all = tidyFn('async function selectAllTidy(');
+    assert.ok(all.includes('api.tidyChatIds('), all);
+    assert.ok(!/bulkDelete|movePrompts/.test(all), 'selecting never deletes or moves');
+    const wiring = TIDY_APP.slice(TIDY_APP.indexOf("el.tidyBtn.addEventListener('click'"));
+    assert.ok(wiring.startsWith("el.tidyBtn.addEventListener('click'"), 'the button is wired');
+    for (const [control, fn] of [['tidyAll', 'selectAllTidy'], ['tidyDelete', 'deleteTidy'], ['tidyMove', 'moveTidy']]) {
+        assert.ok(TIDY_APP.includes(`el.${control}.addEventListener('click', ${fn});`), control);
+    }
+});
+
+test('Tidy up: its styles take the theme\'s colours only, so the dark theme suits it too', () => {
+    const rules = [...STYLES.matchAll(/(\.tidy-[\w-]+[^{}]*)\{([^}]*)\}/g)];
+    assert.ok(rules.length >= 5, `${rules.length} rules`);
+    let colours = 0;
+    for (const [, selector, body] of rules) {
+        for (const [, property, value] of body.matchAll(/([\w-]+)\s*:\s*([^;]+)/g)) {
+            if (!/color|background|border|outline|shadow|fill|stroke/.test(property)) continue;
+            colours++;
+            assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|\b(white|black|gr[ae]y|red|green|blue)\b/i.test(value),
+                `${selector.trim()} sets a colour of its own: ${property}: ${value}`);
+        }
+    }
+    assert.ok(colours >= 4, `${colours} colours checked`);
+    // on, the Tidy up button looks pressed, like the other buttons that stay on
+    assert.match(STYLES, /\.tidy-btn\[aria-pressed="true"\] \{ border-color: var\(--fill\); background: var\(--fill\); color: var\(--on-fill\); \}/);
+});
+
 console.log(`\n${passed} passed`);

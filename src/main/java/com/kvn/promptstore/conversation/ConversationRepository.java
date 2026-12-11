@@ -121,9 +121,52 @@ class ConversationRepository {
      */
     List<Row> page(Long workspaceId, List<String> terms, ConversationService.Order order, int limit, long offset,
             boolean aiTools) {
+        return page(workspaceId, terms, order, limit, offset, null, aiTools);
+    }
+
+    /** As {@link #page}; {@code tidy}: only the conversations a tidy-up finds, each with its chats (null: all). */
+    List<Row> page(Long workspaceId, List<String> terms, ConversationService.Order order, int limit, long offset,
+            ConversationService.Tidy tidy, boolean aiTools) {
         Map<String, Object> params = new HashMap<>();
         params.put("limit", limit);
         params.put("offset", offset);
+        String where = where(workspaceId, terms, tidy, params);
+        String pinnedFirst = "g.pinned_at is null, g.pin_rank asc nulls last, g.pinned_at desc nulls last, ";
+        String sql = select(scope(workspaceId, aiTools), where, (aiTools ? "" : pinnedFirst) + order.sql, order.sized);
+        boolean withChats = tidy != null;
+        return jdbc.sql(sql).params(params).query((rs, n) -> row(rs, withChats)).list();
+    }
+
+    /**
+     * The chats of every conversation a tidy-up finds (each conversation's in the order they were kept), the last used
+     * conversation first (as the list's first order).
+     */
+    List<List<Long>> tidyChats(Long workspaceId, List<String> terms, ConversationService.Tidy tidy) {
+        Map<String, Object> params = new HashMap<>();
+        String sql = GROUPED.formatted(scope(workspaceId, false)) + """
+
+                select g.ids
+                from grouped g
+                join prompt_entry f on f.id = g.first_id
+                where %s
+                order by g.last_at desc, g.last_id desc""".formatted(where(workspaceId, terms, tidy, params));
+        return jdbc.sql(sql).params(params).query((rs, n) -> chatIds(rs)).list();
+    }
+
+    /** Which chats are grouped: those of one workspace, those AI tools may read. */
+    private static String scope(Long workspaceId, boolean aiTools) {
+        return (workspaceId == null ? "" : " and p.workspace_id = :ws")
+                + (aiTools ? " and " + com.kvn.promptstore.workspace.AiHidden.readableChat("p") : "");
+    }
+
+    /**
+     * Which conversations are listed: each word in the name or the first question, in any case; in a tidy-up only the
+     * short ones nothing was added to since the cut-off, none worth keeping (a starred answer, pinned to the top or
+     * for AI tools, a reminder, a checklist item left to do, a note kept from it, a highlight). The cheap tests come
+     * first: the lookups run only for the few conversations they leave.
+     */
+    private static String where(Long workspaceId, List<String> terms, ConversationService.Tidy tidy,
+            Map<String, Object> params) {
         if (workspaceId != null) {
             params.put("ws", workspaceId);
         }
@@ -133,11 +176,18 @@ class ConversationRepository {
             where.append(" and (strpos(lower(coalesce(g.title, '')), lower(:t").append(i).append(")) > 0")
                     .append(" or strpos(lower(f.prompt), lower(:t").append(i).append(")) > 0)");
         }
-        String scope = (workspaceId == null ? "" : " and p.workspace_id = :ws")
-                + (aiTools ? " and " + com.kvn.promptstore.workspace.AiHidden.readableChat("p") : "");
-        String pinnedFirst = "g.pinned_at is null, g.pin_rank asc nulls last, g.pinned_at desc nulls last, ";
-        String sql = select(scope, where.toString(), (aiTools ? "" : pinnedFirst) + order.sql, order.sized);
-        return jdbc.sql(sql).params(params).query(ConversationRepository::row).list();
+        if (tidy != null) {
+            params.put("atMost", tidy.atMost());
+            params.put("cutoff", tidy.cutoff());
+            where.append(' ').append("""
+                     and g.questions <= :atMost and g.last_at < :cutoff and g.starred = 0 and g.pinned_at is null
+                     and not exists (select 1 from prompt_entry x where x.id = any(g.ids)
+                                     and (x.ai_pinned_at is not null or x.remind_on is not null
+                                          or x.checklist_open > 0))
+                     and not exists (select 1 from note n where n.source_prompt_id = any(g.ids))
+                     and not exists (select 1 from highlight h where h.prompt_id = any(g.ids))""");
+        }
+        return where.toString();
     }
 
     /**
@@ -209,6 +259,11 @@ class ConversationRepository {
     }
 
     private static Row row(ResultSet rs, int n) throws SQLException {
+        return row(rs, false);
+    }
+
+    /** {@code withChats}: the conversation's chats too (a tidy-up), else null. */
+    private static Row row(ResultSet rs, boolean withChats) throws SQLException {
         String conversationId = rs.getString("conversation_id");
         int questions = rs.getInt("questions");
         String kind = conversationId != null ? "conversation" : questions == 1 ? "single" : "session";
@@ -217,7 +272,15 @@ class ConversationRepository {
                 Text.preview(rs.getString("question"), ConversationService.QUESTION_PREVIEW), rs.getLong("first_id"),
                 rs.getLong("last_id"), questions, rs.getInt("starred"), rs.getString("source"),
                 instant(rs, "started_at"), instant(rs, "last_at"), tags(rs), optionalInstant(rs, "pinned_at"),
-                rs.getObject("bytes", Long.class), rs.getObject("files", Integer.class)), rs.getLong("total"));
+                rs.getObject("bytes", Long.class), rs.getObject("files", Integer.class),
+                withChats ? chatIds(rs) : null), rs.getLong("total"));
+    }
+
+    /** A conversation's chats (its {@code ids}), in the order they were kept. */
+    private static List<Long> chatIds(ResultSet rs) throws SQLException {
+        Long[] ids = (Long[]) rs.getArray("ids").getArray();
+        Arrays.sort(ids);
+        return List.of(ids);
     }
 
     private static List<String> tags(ResultSet rs) throws SQLException {
