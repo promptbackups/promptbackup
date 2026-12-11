@@ -687,6 +687,8 @@ const api = {
     pinChat: id => request('PUT', `/api/prompts/${id}/pinned`),
     unpinChat: id => request('DELETE', `/api/prompts/${id}/pinned`),
     pinnedConversations: () => request('GET', '/api/conversations/pinned'),
+    orderPinned: order => request('PUT', '/api/conversations/pinned/order', { order }),
+    newestPinFirst: () => request('DELETE', '/api/conversations/pinned/order'),
     setWorkspaceColor: (id, color) => request('PUT', `/api/workspaces/${id}/color`, { color }),
     clearWorkspaceColor: id => request('DELETE', `/api/workspaces/${id}/color`),
     deleteWorkspace: id => request('DELETE', `/api/workspaces/${id}`),
@@ -1265,6 +1267,7 @@ const el = typeof document === 'undefined' ? {} : {
     order: $('#order'), hlKind: $('#hl-kind'), checklistShow: $('#checklist-show'), sortCustom: $('#sort-custom'),
     listStatus: $('#list-status'),
     noteOrder: $('#note-order'), pinnedSection: $('#pinned-section'), pinnedList: $('#pinned-list'),
+    pinnedNewest: $('#pinned-newest'),
     savedSection: $('#saved-section'), savedList: $('#saved-list'), saveSearch: $('#save-search'),
     gather: $('#gather-highlights'),
     continueHighlights: $('#continue-highlights'),
@@ -2032,7 +2035,7 @@ function unpinButtonHtml(name) {
 
 function sideItem({ name, count, active, data, folder = false, actions = false, kind = 'workspace', title = name,
     sub = false, addNotebook = false, icon = null, editLabel = 'Rename', archive = null, aiHidden = false,
-    color = '', room = false, unpin = false }) {
+    color = '', room = false, unpin = false, order = null }) {
     const li = document.createElement('li');
     li.className = `side-item${active ? ' active' : ''}${sub ? ' sub' : ''}${icon === 'star' ? ' starred-entry' : ''}`
         + (archive === 'restore' ? ' archived' : '')
@@ -2040,10 +2043,12 @@ function sideItem({ name, count, active, data, folder = false, actions = false, 
         + (icon === 'trash' ? ' trash-entry' : '') + (icon === 'bell' ? ' remind-entry' : '');
     li.tabIndex = 0;
     if (active) li.setAttribute('aria-current', 'true');
+    if (order) li.draggable = true; // a pinned conversation, in its own order: dragged to another place
     Object.entries(data).forEach(([k, v]) => { li.dataset[k] = v; });
     li.innerHTML = `${icon ? ICONS[icon] : folder ? ICONS.folder : ''}${wsDotHtml(color, room)}`
         + `<span class="name" title="${escapeHtml(title)}">${escapeHtml(name)}</span>${aiHidden ? aiHiddenMark() : ''}`
         + (actions || addNotebook || unpin ? `<span class="side-actions">${
+            order ? pinOrderButtonsHtml(name, order.at, order.total) : ''}${
             unpin ? unpinButtonHtml(name) : ''}${addNotebook
             ? `<button class="icon-btn" data-action="add-notebook" title="New notebook" aria-label="New notebook in ${escapeHtml(name)}">+</button>` : ''}${archive === 'archive' ? `
               <button class="icon-btn" data-action="archive" title="Archive: out of this list, nothing deleted" aria-label="Archive ${escapeHtml(name)}">${ICONS.archive}</button>` : ''}${archive === 'restore' ? `
@@ -2449,13 +2454,16 @@ function renderSidebar() {
         ...(archived.length ? [archivedToggle(archived.length, archivedOpen)] : []),
         ...(archivedOpen ? archived.map(w => workspaceItem(w, true)) : []));
 
-    // the conversations pinned to the top, the newest pin first: one click opens each where it was being read
+    // the conversations pinned to the top, in your order (Move up and down, Alt+arrows, a drag; else the newest pin
+    // first): one click opens each where it was being read; "Newest first" while the order is your own
     const pinned = state.pinned?.items ?? [];
     const pinnedRoom = pinned.some(p => wsColorOf(p.workspace));
     el.pinnedSection.hidden = !state.pinned?.items?.length;
-    el.pinnedList.replaceChildren(...pinned.map(p =>
+    el.pinnedNewest.hidden = !pinsInOwnOrder(pinned);
+    el.pinnedList.replaceChildren(...pinned.map((p, i) =>
         sideItem({ name: pinnedName(p), count: null, unpin: true, color: wsColorOf(p.workspace), room: pinnedRoom,
-            title: pinnedSideTitle(p), active: false, data: { pinned: p.firstId } })));
+            title: pinnedSideTitle(p), active: false, data: { pinned: p.firstId },
+            order: pinned.length > 1 ? { at: i, total: pinned.length } : null })));
 
     el.savedSection.hidden = state.savedSearches.length === 0;
     el.savedList.replaceChildren(...state.savedSearches.map(s => sideItem({ name: s.name, count: null, icon: 'search',
@@ -7731,6 +7739,8 @@ function onPinnedClick(event) {
     const pinned = item && state.pinned?.items?.find(p => p.firstId === Number(item.dataset.pinned));
     if (!pinned) return;
     if (event.target.closest('[data-action="unpin"]')) return unpinFromSidebar(item, pinned);
+    const move = event.target.closest('[data-action="pin-up"], [data-action="pin-down"]');
+    if (move) return movePinnedFrom(move, pinned, event.shiftKey, event.detail === 0);
     openPinned(pinned);
 }
 
@@ -7752,6 +7762,202 @@ function openPinned(pinned) {
     const o = pinnedOpening(pinned, storedReading());
     if (o.reader) return openReader(o.id, { last: o.last, resume: o.resume });
     return openPrompt(o.id, { resume: o.resume, focusTitle: true });
+}
+
+// ---------------------------------------------------------------- the Pinned list in your own order
+
+/** What "Newest first" says once the Pinned list is back in the order of the pins. */
+const PINNED_NEWEST_TEXT = 'The pinned conversations are back in the order you pinned them, the newest first';
+
+/**
+ * A pinned conversation's Move up and Move down in the sidebar, at {@code at} (0 = the top) of the {@code total}
+ * pinned, dimmed at the ends, with their keys on them for a screen reader.
+ */
+function pinOrderButtonsHtml(name, at, total, mac = MAC) {
+    const button = (way, arrow, keys, end, edge) => `<button class="icon-btn" data-action="pin-${way}" `
+        + `title="Move ${way} (${mac ? '⌥' : 'Alt+'}${arrow}); with Shift, to the ${edge}" `
+        + `aria-label="Move ${escapeHtml(name)} ${way}" aria-keyshortcuts="${keys}"${
+            end ? ' aria-disabled="true"' : ''}>${ICONS[way]}</button>`;
+    return button('up', '↑', 'Alt+ArrowUp', at === 0, 'top')
+        + button('down', '↓', 'Alt+ArrowDown', at >= total - 1, 'bottom');
+}
+
+/** Where a move takes the conversation at {@code at} (0 = the top) of {@code total}: up, down, top or bottom. */
+function pinnedTarget(at, total, way) {
+    if (way === 'top') return 0;
+    if (way === 'bottom') return total - 1;
+    return Math.min(Math.max(at + (way === 'up' ? -1 : 1), 0), total - 1);
+}
+
+/** The ids in their new order: the one at {@code from} taken out and put at {@code to}. */
+function pinnedReordered(ids, from, to) {
+    const order = ids.slice();
+    order.splice(to, 0, ...order.splice(from, 1));
+    return order;
+}
+
+/** Whether a drop over an entry goes after it: the pointer is over its lower half. */
+function pinnedDropAfter(rect, y) {
+    return y > rect.top + rect.height / 2;
+}
+
+/** The place a conversation dragged from {@code from} takes, dropped before (or after) the one at {@code over}. */
+function pinnedDropPlace(from, over, after) {
+    const at = over + (after ? 1 : 0);
+    return at > from ? at - 1 : at;
+}
+
+/**
+ * What a screen reader hears after a move ({@code way}: up, down, top, bottom, or drag) from place {@code from} to
+ * {@code position} (1 = the top) of {@code total}: where it is now, or that it can go no further that way.
+ */
+function pinMovedText(way, from, position, total) {
+    if (way === 'drag') return `Moved to ${position} of ${total}`;
+    return starMovedText(way, from, { position, total });
+}
+
+/** Whether the Pinned list is in an order of its own: not the newest pin first, as "Newest first" would put it. */
+function pinsInOwnOrder(items) {
+    const newest = items.slice().sort((a, b) => (Date.parse(b.pinnedAt) || 0) - (Date.parse(a.pinnedAt) || 0)
+        || b.firstId - a.firstId);
+    return items.some((p, i) => p.firstId !== newest[i].firstId);
+}
+
+/** The Pinned list loaded again; the conversations list follows it (the pinned ones first, in its order). */
+async function showPinnedAgain() {
+    state.pinned = await api.pinnedConversations().catch(() => state.pinned);
+    if (state.view === 'conversations') await runSearch({ keepSelection: true });
+    else renderSidebar();
+}
+
+let pinMoving = false; // one move at a time: a key held down waits for the list to catch up
+
+/**
+ * Moves the pinned conversation of chat {@code firstId} up, down, to the top or the bottom (dragged: to place
+ * {@code to}) and shows the Pinned list again, with the keyboard on the same control of it ({@code focusOn}, else the
+ * entry), a ring that fades round it, and the status line saying where it went. At an end it only says so.
+ */
+async function movePinned(firstId, way, { to = null, focusOn = null, keyboard = false } = {}) {
+    const ids = (state.pinned?.items ?? []).map(p => p.firstId);
+    const from = ids.indexOf(firstId);
+    if (from < 0 || pinMoving) return;
+    const target = to ?? pinnedTarget(from, ids.length, way);
+    if (target === from) {
+        if (way !== 'drag') sayInList(pinMovedText(way, from + 1, from + 1, ids.length));
+        return;
+    }
+    pinMoving = true;
+    let moved = false;
+    try {
+        await api.orderPinned(pinnedReordered(ids, from, target));
+        moved = true;
+    } catch (e) {
+        toast(e.message, 'error'); // say why; the list is shown again as it is now
+    }
+    try {
+        await showPinnedAgain();
+        const entry = el.pinnedList.querySelector(`.side-item[data-pinned="${firstId}"]`);
+        const control = focusOn ? entry?.querySelector(focusOn) : null;
+        (control ?? entry)?.focus({ focusVisible: keyboard });
+        if (moved) {
+            entry?.classList.add('moved');
+            entry?.addEventListener('animationend', () => entry.classList.remove('moved'), { once: true });
+            sayInList(pinMovedText(way, from + 1, target + 1, ids.length));
+        }
+    } finally {
+        pinMoving = false;
+    }
+}
+
+/** A pinned conversation's Move up or Move down, clicked or pressed (with Shift: to the top or the bottom). */
+function movePinnedFrom(button, pinned, shift, keyboard) {
+    const up = button.dataset.action === 'pin-up';
+    const way = shift ? (up ? 'top' : 'bottom') : (up ? 'up' : 'down');
+    return movePinned(pinned.firstId, way, { focusOn: `[data-action="${button.dataset.action}"]`, keyboard });
+}
+
+/** Alt+Up and Alt+Down (Option on a Mac) on a pinned conversation or its buttons: moves it; with Shift, to an end. */
+function onPinnedKey(event) {
+    if (!event.altKey || event.ctrlKey || event.metaKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) {
+        return;
+    }
+    const item = event.target.closest('.side-item');
+    const pinned = item && state.pinned?.items?.find(p => p.firstId === Number(item.dataset.pinned));
+    if (!pinned) return;
+    event.preventDefault();
+    const up = event.key === 'ArrowUp';
+    const action = event.target.dataset?.action;
+    movePinned(pinned.firstId, event.shiftKey ? (up ? 'top' : 'bottom') : (up ? 'up' : 'down'),
+        { focusOn: action ? `[data-action="${action}"]` : null, keyboard: true });
+}
+
+let pinDrag = null; // the first chat of the pinned conversation being dragged
+
+/** A pinned conversation picked up with the mouse, to drop in another place of the list. */
+function onPinnedDragStart(event) {
+    const item = event.target.closest?.('.side-item[data-pinned]');
+    if (!item) return;
+    pinDrag = Number(item.dataset.pinned);
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', item.querySelector('.name')?.textContent ?? '');
+    item.classList.add('dragging');
+}
+
+/** While dragging over the list: a line before or after the entry under the pointer shows where it would go. */
+function onPinnedDragOver(event) {
+    const item = event.target.closest?.('.side-item[data-pinned]');
+    if (pinDrag === null || !item) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    clearPinnedDrop();
+    if (Number(item.dataset.pinned) === pinDrag) return;
+    item.classList.add(pinnedDropAfter(item.getBoundingClientRect(), event.clientY) ? 'drop-after' : 'drop-before');
+}
+
+/** Dropped on an entry: the dragged conversation goes before it (the upper half) or after it. */
+function onPinnedDrop(event) {
+    const item = event.target.closest?.('.side-item[data-pinned]');
+    const dragged = pinDrag;
+    endPinnedDrag();
+    if (dragged === null || !item) return;
+    event.preventDefault();
+    const ids = (state.pinned?.items ?? []).map(p => p.firstId);
+    const to = pinnedDropPlace(ids.indexOf(dragged), ids.indexOf(Number(item.dataset.pinned)),
+        pinnedDropAfter(item.getBoundingClientRect(), event.clientY));
+    movePinned(dragged, 'drag', { to });
+}
+
+function clearPinnedDrop() {
+    el.pinnedList.querySelectorAll('.drop-before, .drop-after')
+        .forEach(item => item.classList.remove('drop-before', 'drop-after'));
+}
+
+function endPinnedDrag() {
+    pinDrag = null;
+    clearPinnedDrop();
+    el.pinnedList.querySelector('.dragging')?.classList.remove('dragging');
+}
+
+/** "Newest first" over the Pinned list: back in the order of the pins, the newest first, with Undo. */
+async function pinnedNewestFirst() {
+    const before = (state.pinned?.items ?? []).map(p => p.firstId);
+    try {
+        await api.newestPinFirst();
+    } catch (e) {
+        toast(e.message, 'error');
+        return;
+    }
+    await showPinnedAgain();
+    el.pinnedList.querySelector('.side-item')?.focus(); // the button is gone with the order: the keys go to the list
+    undoToast(PINNED_NEWEST_TEXT, () => restorePinnedOrder(before));
+}
+
+/** Undo of "Newest first": the order there was, for the conversations still pinned. */
+async function restorePinnedOrder(ids) {
+    const pinned = new Set((state.pinned?.items ?? []).map(p => p.firstId));
+    const order = ids.filter(id => pinned.has(id));
+    if (order.length) await api.orderPinned(order).catch(e => toast(e.message, 'error'));
+    await showPinnedAgain();
 }
 
 // ---------------------------------------------------------------- continue reading
@@ -12773,6 +12979,16 @@ function bind() {
     el.notesList.addEventListener('click', onSidebarClick);
     el.savedList.addEventListener('click', onSavedClick);
     el.pinnedList.addEventListener('click', onPinnedClick);
+    // the Pinned list in your own order: Alt+arrows, a drag with the mouse, and "Newest first"
+    el.pinnedList.addEventListener('keydown', onPinnedKey);
+    el.pinnedList.addEventListener('dragstart', onPinnedDragStart);
+    el.pinnedList.addEventListener('dragover', onPinnedDragOver);
+    el.pinnedList.addEventListener('drop', onPinnedDrop);
+    el.pinnedList.addEventListener('dragend', endPinnedDrag);
+    el.pinnedList.addEventListener('dragleave', e => {
+        if (!el.pinnedList.contains(e.relatedTarget)) clearPinnedDrop();
+    });
+    el.pinnedNewest.addEventListener('click', pinnedNewestFirst);
     el.templatesList.addEventListener('click', onTemplateClick);
     el.addTemplate.addEventListener('click', () => openTemplateForm());
     el.saveSearch.addEventListener('click', () => openSaveSearchForm());
@@ -13389,6 +13605,10 @@ const SHORTCUTS = [
     { where: 'In the Starred list', keys: [
         { keys: ['Alt+ArrowUp', 'Alt+ArrowDown'],
             what: 'Move the chat up or down in your order; with Shift, to the top or the bottom' },
+    ] },
+    { where: 'In the Pinned list of the sidebar', keys: [
+        { keys: ['Alt+ArrowUp', 'Alt+ArrowDown'],
+            what: 'Move the pinned conversation up or down; with Shift, to the top or the bottom' },
     ] },
     { where: 'In an open chat', keys: [
         { keys: ['S'], what: 'Star the answer, or remove its star' },
@@ -14778,5 +14998,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     answerSections, readerSectionsHtml, SECTION_NAME, sectionAt, sectionItemsHtml, sectionsLabel,
     chatTitle, listedQuestion, questionHeadingHtml, questionNameFormHtml, QUESTION_NAME_MAX, QUESTION_NAME_TITLE,
     pinButtonState, pinnedToTopText, pinnedName, pinnedSideTitle, pinnedOpening, unpinButtonHtml,
+    PINNED_NEWEST_TEXT, pinMovedText, pinnedDropAfter, pinnedDropPlace, pinnedReordered, pinnedTarget,
+    pinOrderButtonsHtml, pinsInOwnOrder,
     CHECKLIST_SHOWS, checklistCardHtml, checklistItemHtml, checklistProgress, checklistSideTitle, checklistsEmptyHtml,
     checklistsStats, checklistTextHtml, pairChecklist };

@@ -4,6 +4,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,7 +30,7 @@ class ConversationRepository {
     private static final String GROUPED = """
             with scoped as (
                 select p.id, p.workspace_id, p.conversation_id, p.conversation_title, p.source, p.created_at,
-                       p.starred_at, p.pinned_at,
+                       p.starred_at, p.pinned_at, p.pin_rank,
                        case when p.conversation_id is null
                              and p.created_at - lag(p.created_at) over chats > interval '60 minutes'
                             then 1 else 0 end as starts
@@ -51,12 +52,31 @@ class ConversationRepository {
                             filter (where k.conversation_title is not null))[1] as title,
                        (array_agg(k.source order by k.created_at, k.id))[1] as source,
                        max(k.pinned_at) as pinned_at,
+                       min(k.pin_rank) filter (where k.pinned_at is not null) as pin_rank,
                        array_agg(k.id) as ids
                 from keyed k
                 group by k.workspace_id, k.conversation_id,
                          case when k.conversation_id is null then coalesce(k.source, '') end,
                          case when k.conversation_id is null then k.session end
             )""";
+
+    /**
+     * The order of the pinned conversations: their places (the lowest of their chats'), then the ones without a
+     * place (pinned before there were places, or after "newest pin first"), the newest pin first.
+     */
+    private static final String PINNED_ORDER = "g.pin_rank asc nulls last, g.pinned_at desc, g.first_id desc";
+
+    /**
+     * The chats that can be in a pinned conversation (the partial index finds the pinned ones): those of a pinned
+     * conversation id, and the chats without one of the workspace and AI tool of a pinned chat without one, all of
+     * them, so that a session reads as it does in the list.
+     */
+    private static final String PINNED_SCOPE = " and (p.conversation_id is not null and (p.workspace_id,"
+            + " p.conversation_id) in (select h.workspace_id, h.conversation_id from prompt_entry h"
+            + " where h.pinned_at is not null and h.conversation_id is not null)"
+            + " or p.conversation_id is null and (p.workspace_id, coalesce(p.source, '')) in ("
+            + "select h.workspace_id, coalesce(h.source, '') from prompt_entry h"
+            + " where h.pinned_at is not null and h.conversation_id is null))";
 
     private final JdbcClient jdbc;
 
@@ -66,7 +86,8 @@ class ConversationRepository {
 
     /**
      * One page of the conversations that have every term in their name or their first question, ignoring case
-     * (nothing in a term is special: "%" is a percent), in the order asked for, those pinned to the top first.
+     * (nothing in a term is special: "%" is a percent), in the order asked for, those pinned to the top first (in
+     * the Pinned list's order).
      * {@code aiTools}: the page an AI tool reads, without the chats of the workspaces hidden from it, and in the
      * order asked for only: the pins are this app's own.
      */
@@ -86,25 +107,53 @@ class ConversationRepository {
         }
         String scope = (workspaceId == null ? "" : " and p.workspace_id = :ws")
                 + (aiTools ? " and " + com.kvn.promptstore.workspace.AiHidden.readableChat("p") : "");
-        String sql = select(scope, where.toString(), (aiTools ? "" : "g.pinned_at is null, ") + order.sql);
+        String pinnedFirst = "g.pinned_at is null, g.pin_rank asc nulls last, g.pinned_at desc nulls last, ";
+        String sql = select(scope, where.toString(), (aiTools ? "" : pinnedFirst) + order.sql);
         return jdbc.sql(sql).params(params).query(ConversationRepository::row).list();
     }
 
     /**
-     * The conversations pinned to the top, the newest pin first, at most {@code limit}. Only the chats that can be
-     * in one are grouped (the partial index finds the pinned ones): those of a pinned conversation id, and the chats
-     * without one of the workspace and AI tool of a pinned chat without one, all of them, so that a session reads as
-     * it does in the list.
+     * The conversations pinned to the top, in their order (their places, then the newest pin first), at most
+     * {@code limit}. Only the chats that can be in one are grouped ({@link #PINNED_SCOPE}).
      */
     List<Row> pinned(int limit) {
-        String scope = " and (p.conversation_id is not null and (p.workspace_id, p.conversation_id) in ("
-                + "select h.workspace_id, h.conversation_id from prompt_entry h"
-                + " where h.pinned_at is not null and h.conversation_id is not null)"
-                + " or p.conversation_id is null and (p.workspace_id, coalesce(p.source, '')) in ("
-                + "select h.workspace_id, coalesce(h.source, '') from prompt_entry h"
-                + " where h.pinned_at is not null and h.conversation_id is null))";
-        String sql = select(scope, "g.pinned_at is not null", "g.pinned_at desc, g.first_id desc");
+        String sql = select(PINNED_SCOPE, "g.pinned_at is not null", PINNED_ORDER);
         return jdbc.sql(sql).params(Map.of("limit", limit, "offset", 0)).query(ConversationRepository::row).list();
+    }
+
+    /**
+     * Every pinned conversation in its order, as the ids of its chats (those of a session as it reads, the ones
+     * saved after it was pinned too), locking the pinned chats so that two orders made at once don't mix.
+     */
+    List<List<Long>> pinnedChats() {
+        jdbc.sql("select id from prompt_entry where pinned_at is not null for update").query(Long.class).list();
+        String sql = GROUPED.formatted(PINNED_SCOPE) + """
+
+                select g.ids from grouped g where g.pinned_at is not null order by %s""".formatted(PINNED_ORDER);
+        return jdbc.sql(sql).query((rs, n) -> Arrays.asList((Long[]) rs.getArray("ids").getArray())).list();
+    }
+
+    /**
+     * Gives the pinned ones of these chats these places (one for each chat, lowest first), writing only the places
+     * that change.
+     */
+    void placePinned(List<Long> ids, List<Long> places) {
+        jdbc.sql("""
+                update prompt_entry p set pin_rank = v.place
+                from unnest(cast(:ids as bigint[]), cast(:places as bigint[])) as v(id, place)
+                where p.id = v.id and p.pinned_at is not null and p.pin_rank is distinct from v.place""")
+                .param("ids", ids.toArray(Long[]::new)).param("places", places.toArray(Long[]::new)).update();
+    }
+
+    /** Takes every pinned conversation's place away: the Pinned list goes back to the newest pin first. */
+    void clearPinPlaces() {
+        jdbc.sql("update prompt_entry set pin_rank = null where pin_rank is not null").update();
+    }
+
+    /** Whether a chat with this id is here (not deleted). */
+    boolean chatExists(long id) {
+        return jdbc.sql("select exists (select 1 from prompt_entry where id = ?)").param(id).query(Boolean.class)
+                .single();
     }
 
     /** The conversations of the chats in {@code scope}, those {@code where} holds, in {@code order}, one page. */

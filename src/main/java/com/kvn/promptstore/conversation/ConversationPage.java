@@ -20,7 +20,7 @@ public record ConversationPage(List<Item> items, long total, int page, int size)
             Instant lastAt, List<String> tags, Instant pinnedAt) {
     }
 
-    /** The conversations pinned to the top, the newest pin first, and how many there are. */
+    /** The conversations pinned to the top in their order (else the newest pin first), and how many there are. */
     public record Pinned(List<Item> items, long total) {
     }
 }

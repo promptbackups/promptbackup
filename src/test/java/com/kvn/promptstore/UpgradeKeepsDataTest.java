@@ -461,4 +461,37 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 .query(Long.class).single())
                 .as("nothing ticked, and not read yet: the background job reads them after the update").isEqualTo(2);
     }
+
+    /** The last migration before the pinned conversations could be put in an order of one's own. */
+    private static final String BEFORE_PIN_ORDER = "39";
+
+    @Test
+    void conversationsPinnedBeforeThereWasAnOrderStayPinnedNewestPinFirst() {
+        DataSource ds = freshDatabase("upgrade39");
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_PIN_ORDER).load()
+                .migrate();
+        JdbcClient db = JdbcClient.create(ds);
+        db.sql("insert into workspace(name) values ('garden')").update();
+        db.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, conversation_id, content_hash, pinned_at)
+                select id, 'Plan the beds', '- [ ] Buy seeds', 'c-beds', 'h1', timestamptz '2026-12-10 08:00+00'
+                from workspace
+                union all
+                select id, 'Prune the roses', 'In March.', 'c-roses', 'h2', timestamptz '2026-12-10 09:00+00'
+                from workspace
+                union all
+                select id, 'What is mulch?', 'A layer on the soil.', null, 'h3', null
+                from workspace""").update();
+        String select = "select id, workspace_id, prompt, response, model, source, conversation_id, tags, created_at, "
+                + "updated_at, starred_at, conversation_title, chapter, remind_on, set_aside_at, ai_hidden_at, "
+                + "ai_pinned_at, question_name, pinned_at, checklist_items, checklist_open, checklist_ticks, "
+                + "checklist_version from prompt_entry order by id";
+        String before = db.sql(select).query().listOfRows().toString();
+
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+
+        assertThat(db.sql(select).query().listOfRows().toString()).as("no chat changes").isEqualTo(before);
+        assertThat(db.sql("select count(*) from prompt_entry where pin_rank is null").query(Long.class).single())
+                .as("no places yet: the pins follow the order they were made in, the newest first").isEqualTo(3);
+    }
 }

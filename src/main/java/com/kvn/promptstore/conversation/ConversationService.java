@@ -1,11 +1,18 @@
 package com.kvn.promptstore.conversation;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.kvn.promptstore.search.SearchCriteria;
 import com.kvn.promptstore.support.SearchTerms;
 import com.kvn.promptstore.web.BadRequestException;
+import com.kvn.promptstore.web.ConflictException;
+import com.kvn.promptstore.web.NotFoundException;
 
 /**
  * The conversations list: a whole history seen the way people know it from an AI tool's sidebar, one entry per
@@ -20,6 +27,8 @@ public class ConversationService {
     public static final int QUESTION_PREVIEW = 200;
     /** The most conversations pinned to the top that the sidebar lists. */
     public static final int PINNED_MOST = 100;
+    /** The most conversations one order of the Pinned list may name. */
+    public static final int ORDER_MOST = 1000;
 
     /** The orders the list can be in; the first is the one used when none is asked for. */
     enum Order {
@@ -94,13 +103,87 @@ public class ConversationService {
     }
 
     /**
-     * The conversations pinned to the top (each once: a conversation, a session as it reads, or a chat alone), the
-     * newest pin first, at most {@value #PINNED_MOST}.
+     * The conversations pinned to the top (each once: a conversation, a session as it reads, or a chat alone), in
+     * their order (the one their user set, a new pin on top; else the newest pin first), at most
+     * {@value #PINNED_MOST}.
      */
     @Transactional(readOnly = true)
     public ConversationPage.Pinned pinned() {
         List<ConversationRepository.Row> rows = repository.pinned(PINNED_MOST);
         return new ConversationPage.Pinned(rows.stream().map(ConversationRepository.Row::item).toList(),
                 rows.isEmpty() ? 0 : rows.getFirst().total());
+    }
+
+    /** What setting the order of the Pinned list did: how many pinned conversations it holds. */
+    public record PinnedOrder(long total) {
+    }
+
+    /**
+     * Puts the pinned conversations in this order, each named by any chat of it (a chat saved into it after it was
+     * pinned too); the pinned ones not named follow, in the order they were in. The Pinned list and the conversations
+     * list show them so until a new pin goes on top, one is unpinned, or {@link #newestPinFirst} takes the order away.
+     * Not an edit. A chat that isn't here: 404; one not in a pinned conversation (unpinned meanwhile): 409; a
+     * conversation named twice, none or more than {@value #ORDER_MOST}: 400.
+     */
+    @Transactional
+    public PinnedOrder orderPinned(List<Long> order) {
+        if (order == null || order.isEmpty()) {
+            throw new BadRequestException("Name the pinned conversations in the order you want them: a chat of each");
+        }
+        if (order.size() > ORDER_MOST) {
+            throw new BadRequestException("An order names at most " + ORDER_MOST + " pinned conversations");
+        }
+        List<List<Long>> pinned = repository.pinnedChats();
+        Map<Long, Integer> conversationOf = new HashMap<>();
+        for (int i = 0; i < pinned.size(); i++) {
+            for (Long id : pinned.get(i)) {
+                conversationOf.put(id, i);
+            }
+        }
+        List<Integer> placed = new ArrayList<>();
+        Set<Integer> named = new HashSet<>();
+        for (Long id : order) {
+            if (id == null) {
+                throw new BadRequestException("An order names chats by their ids: one is missing");
+            }
+            Integer at = conversationOf.get(id);
+            if (at == null) {
+                if (!repository.chatExists(id)) {
+                    throw new NotFoundException("Prompt #" + id + " doesn't exist; it may have been deleted");
+                }
+                throw new ConflictException("Prompt #" + id + " isn't in a pinned conversation (any more): load the"
+                        + " Pinned list again");
+            }
+            if (!named.add(at)) {
+                throw new BadRequestException("Prompt #" + id + " is in a conversation the order already names: name"
+                        + " each pinned conversation once");
+            }
+            placed.add(at);
+        }
+        for (int i = 0; i < pinned.size(); i++) {
+            if (!named.contains(i)) {
+                placed.add(i);
+            }
+        }
+        List<Long> ids = new ArrayList<>();
+        List<Long> places = new ArrayList<>();
+        for (int place = 0; place < placed.size(); place++) {
+            for (Long id : pinned.get(placed.get(place))) {
+                ids.add(id);
+                places.add(place + 1L);
+            }
+        }
+        repository.placePinned(ids, places);
+        return new PinnedOrder(pinned.size());
+    }
+
+    /**
+     * Takes the order of the Pinned list away: it goes back to the newest pin first (a new pin still goes on top, and
+     * an order can be set again). Again is fine.
+     */
+    @Transactional
+    public PinnedOrder newestPinFirst() {
+        repository.clearPinPlaces();
+        return new PinnedOrder(repository.pinnedChats().size());
     }
 }

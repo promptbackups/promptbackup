@@ -91,7 +91,8 @@ class BackupRepository {
                 select id, workspace_id, prompt, response, model, source, conversation_id, tags, created_at, updated_at,
                        auto_tags, tagged_version, starred_at, conversation_title, chapter, remind_on,
                        case when starred_at is not null then star_rank end as star_rank, set_aside_at, ai_hidden_at,
-                       ai_pinned_at, question_name, pinned_at, checklist_ticks::text as checklist_ticks
+                       ai_pinned_at, question_name, pinned_at, checklist_ticks::text as checklist_ticks,
+                       case when pinned_at is not null then pin_rank end as pin_rank
                 from prompt_entry order by id""")
                 .query((rs, n) -> new PromptRow(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("prompt"),
                         rs.getString("response"), rs.getString("model"), rs.getString("source"),
@@ -101,7 +102,7 @@ class BackupRepository {
                         rs.getObject("remind_on", java.time.LocalDate.class), rs.getObject("star_rank", Long.class),
                         instant(rs, "set_aside_at"), instant(rs, "ai_hidden_at"), instant(rs, "ai_pinned_at"),
                         rs.getString("question_name"), instant(rs, "pinned_at"),
-                        ticks(rs.getString("checklist_ticks"))))
+                        ticks(rs.getString("checklist_ticks")), rs.getObject("pin_rank", Long.class)))
                 .list();
     }
 
@@ -145,11 +146,12 @@ class BackupRepository {
                 insert into prompt_entry(workspace_id, prompt, response, model, source, conversation_id, tags,
                                          content_hash, created_at, updated_at, auto_tags, tagged_version, starred_at,
                                          conversation_title, chapter, remind_on, star_rank, set_aside_at,
-                                         ai_hidden_at, ai_pinned_at, question_name, pinned_at, checklist_ticks)
+                                         ai_hidden_at, ai_pinned_at, question_name, pinned_at, checklist_ticks,
+                                         pin_rank)
                 values (?, ?, ?, ?, coalesce(?, 'manual'), ?, ?::text[], ?, coalesce(cast(? as timestamptz), now()),
                         coalesce(cast(? as timestamptz), now()), ?::text[], ?, cast(? as timestamptz), ?, ?,
                         cast(? as date), cast(? as bigint), cast(? as timestamptz), cast(? as timestamptz),
-                        cast(? as timestamptz), ?, cast(? as timestamptz), cast(? as jsonb))
+                        cast(? as timestamptz), ?, cast(? as timestamptz), cast(? as jsonb), cast(? as bigint))
                 on conflict (workspace_id, content_hash) do nothing
                 returning id""")
                 .params(workspaceId, p.prompt(), p.response() == null ? "" : p.response(), p.model(), p.source(),
@@ -157,7 +159,7 @@ class BackupRepository {
                         array(p.autoTags()), p.taggedVersion() == null ? 0 : p.taggedVersion(), odt(p.starredAt()),
                         p.conversationTitle(), p.chapter(), p.remindOn(), p.starRank(), odt(p.setAsideAt()),
                         odt(p.aiHiddenAt()), odt(p.aiPinnedAt()), p.questionName(), odt(p.pinnedAt()),
-                        ticksJson(p.checklistTicks()))
+                        ticksJson(p.checklistTicks()), p.pinRank())
                 .query(Long.class).optional();
     }
 
@@ -171,10 +173,13 @@ class BackupRepository {
                 where id = ? and checklist_ticks is null""").params(ticksJson(ticks), id).update();
     }
 
-    /** An imported pin to the top for a chat that was already here: added when it isn't pinned, never taken off. */
-    void addPinned(long id, Instant pinnedAt) {
-        jdbc.sql("update prompt_entry set pinned_at = ? where id = ? and pinned_at is null")
-                .params(odt(pinnedAt), id).update();
+    /**
+     * An imported pin to the top for a chat that was already here, with its place in the Pinned list: added when it
+     * isn't pinned, never taken off or moved.
+     */
+    void addPinned(long id, Instant pinnedAt, Long pinRank) {
+        jdbc.sql("update prompt_entry set pinned_at = ?, pin_rank = ? where id = ? and pinned_at is null")
+                .params(odt(pinnedAt), pinRank, id).update();
     }
 
     /** An imported hiding from AI tools for a chat that was already here: added when it isn't hidden, never shown. */

@@ -5745,7 +5745,7 @@ test('Hide from AI tools: wired up: the sidebar\'s mark, the note and its button
     assert.match(app, /hideWorkspaceFromAi: id => request\('PUT', `\/api\/workspaces\/\$\{id\}\/ai-hidden`\)/);
     assert.match(app, /showWorkspaceToAi: id => request\('DELETE', `\/api\/workspaces\/\$\{id\}\/ai-hidden`\)/);
     // the sidebar: the mark after the name of a hidden workspace, and its name's tooltip says so too
-    assert.match(app, /sub = false, addNotebook = false, icon = null, editLabel = 'Rename', archive = null, aiHidden = false,\s*color = '', room = false, unpin = false \}\)/);
+    assert.match(app, /sub = false, addNotebook = false, icon = null, editLabel = 'Rename', archive = null, aiHidden = false,\s*color = '', room = false, unpin = false, order = null \}\)/);
     assert.match(app, /<span class="name" title="\$\{escapeHtml\(title\)\}">\$\{escapeHtml\(name\)\}<\/span>\$\{aiHidden \? aiHiddenMark\(\) : ''\}`/);
     assert.match(app, /archive: isArchived \? 'restore' : 'archive', sub: isArchived, editLabel: 'Edit',\s*aiHidden: Boolean\(w\.aiHiddenAt\), color: w\.color, room: colored,/);
     assert.match(app, /\$\{isArchived \? ' \(archived\)' : ''\}\$\{w\.aiHiddenAt \? ' \(hidden from AI tools\)' : ''\}`/);
@@ -6912,12 +6912,12 @@ test('Pin to top: the sidebar\'s Pinned list, the buttons, T and Quick actions',
     // the list loads with the workspaces, at the top of the sidebar, hidden while nothing is pinned
     assert.match(functionSource(app, 'async function refreshWorkspaces('),
         /api\.pinnedConversations\(\)\.catch\(\(\) => state\.pinned\)/);
-    assert.match(page, /<section class="side-section" id="pinned-section" hidden>\s*<div class="side-title"><span>Pinned<\/span><\/div>\s*<ul class="side-list" id="pinned-list"><\/ul>\s*<\/section>\s*<section class="side-section">\s*<div class="side-title">\s*<span>Workspaces<\/span>/);
+    assert.match(page, /<section class="side-section" id="pinned-section" hidden>\s*<div class="side-title">\s*<span>Pinned<\/span>\s*<button [^>]*id="pinned-newest"[^>]*>Newest first<\/button>\s*<\/div>\s*<ul class="side-list" id="pinned-list"><\/ul>\s*<\/section>\s*<section class="side-section">\s*<div class="side-title">\s*<span>Workspaces<\/span>/);
     const sidebar = functionSource(app, 'function renderSidebar(');
     assert.match(sidebar, /el\.pinnedSection\.hidden = !state\.pinned\?\.items\?\.length;/);
     assert.match(sidebar, /sideItem\(\{ name: pinnedName\(p\), count: null, unpin: true, color: wsColorOf\(p\.workspace\),/);
-    assert.match(sidebar, /title: pinnedSideTitle\(p\), active: false, data: \{ pinned: p\.firstId \} \}\)/);
-    assert.match(functionSource(app, 'function sideItem('), /<span class="side-actions">\$\{\s*unpin \? unpinButtonHtml\(name\) : ''\}/);
+    assert.match(sidebar, /title: pinnedSideTitle\(p\), active: false, data: \{ pinned: p\.firstId \},/);
+    assert.match(functionSource(app, 'function sideItem('), /<span class="side-actions">\$\{\s*order \? pinOrderButtonsHtml\(name, order\.at, order\.total\) : ''\}\$\{\s*unpin \? unpinButtonHtml\(name\) : ''\}/);
     assert.equal(render.unpinButtonHtml('Beds <& paths>'), '<button class="icon-btn" data-action="unpin" '
         + 'title="Unpin from the top: the conversation stays" aria-label="Unpin Beds &lt;&amp; paths&gt; from the '
         + 'top">×</button>');
@@ -6989,6 +6989,138 @@ test('Pin to top: the sidebar\'s Pinned list, the buttons, T and Quick actions',
     assert.match(STYLES, /\.detail-meta \.pin-btn \+ \.ai-pin-btn \{ margin-left: 0; \}/);
     assert.match(STYLES, /\.top-pinned-mark \{[^}]*margin-right: 6px;[^}]*color: var\(--teal-700\); \}/,
         'the mark on a card: apart from the conversation\'s icon, in the teal of the other marks');
+});
+
+test('Pinned order: the buttons, where a move goes, and what a screen reader hears', () => {
+    const { pinOrderButtonsHtml, pinnedTarget, pinnedReordered, pinMovedText, pinnedDropAfter, pinnedDropPlace } = render;
+    const middle = pinOrderButtonsHtml('Beds <& paths>', 1, 3, false);
+    assert.ok(middle.startsWith('<button class="icon-btn" data-action="pin-up" title="Move up (Alt+↑); with Shift, '
+        + 'to the top" aria-label="Move Beds &lt;&amp; paths&gt; up" aria-keyshortcuts="Alt+ArrowUp"><svg'), middle);
+    assert.ok(middle.includes('<button class="icon-btn" data-action="pin-down" title="Move down (Alt+↓); with Shift, '
+        + 'to the bottom" aria-label="Move Beds &lt;&amp; paths&gt; down" aria-keyshortcuts="Alt+ArrowDown"><svg'), middle);
+    assert.ok(!middle.includes('aria-disabled'), 'room both ways');
+    assert.match(pinOrderButtonsHtml('Beds', 0, 3, false), /data-action="pin-up"[^>]* aria-disabled="true">/, 'the top');
+    assert.match(pinOrderButtonsHtml('Beds', 2, 3, false), /data-action="pin-down"[^>]* aria-disabled="true">/,
+        'the bottom');
+    assert.equal(pinOrderButtonsHtml('Beds', 2, 3, false).match(/aria-disabled/g).length, 1);
+    assert.match(pinOrderButtonsHtml('Beds', 1, 3, true), /title="Move up \(⌥↑\); with Shift, to the top"/, 'a Mac');
+
+    assert.equal(pinnedTarget(2, 5, 'up'), 1);
+    assert.equal(pinnedTarget(2, 5, 'down'), 3);
+    assert.equal(pinnedTarget(2, 5, 'top'), 0);
+    assert.equal(pinnedTarget(2, 5, 'bottom'), 4);
+    assert.equal(pinnedTarget(0, 5, 'up'), 0, 'no further than the top');
+    assert.equal(pinnedTarget(4, 5, 'down'), 4, 'no further than the bottom');
+
+    const ids = [11, 12, 13, 14];
+    assert.deepEqual(pinnedReordered(ids, 3, 0), [14, 11, 12, 13]);
+    assert.deepEqual(pinnedReordered(ids, 0, 2), [12, 13, 11, 14]);
+    assert.deepEqual(pinnedReordered(ids, 1, 2), [11, 13, 12, 14]);
+    assert.deepEqual(ids, [11, 12, 13, 14], 'the list itself stays as it was');
+
+    assert.equal(pinMovedText('up', 3, 2, 5), 'Moved up: 2 of 5');
+    assert.equal(pinMovedText('down', 3, 4, 5), 'Moved down: 4 of 5');
+    assert.equal(pinMovedText('top', 4, 1, 5), 'Moved to the top: 1 of 5');
+    assert.equal(pinMovedText('bottom', 1, 5, 5), 'Moved to the bottom: 5 of 5');
+    assert.equal(pinMovedText('up', 1, 1, 5), 'Already at the top');
+    assert.equal(pinMovedText('bottom', 5, 5, 5), 'Already at the bottom');
+    assert.equal(pinMovedText('drag', 4, 2, 5), 'Moved to 2 of 5');
+
+    const rect = { top: 100, height: 30 };
+    assert.equal(pinnedDropAfter(rect, 110), false, 'the upper half: before it');
+    assert.equal(pinnedDropAfter(rect, 120), true, 'the lower half: after it');
+    assert.equal(pinnedDropPlace(3, 0, false), 0, 'dragged up, before the first');
+    assert.equal(pinnedDropPlace(0, 2, true), 2, 'dragged down, after the third');
+    assert.equal(pinnedDropPlace(0, 2, false), 1, 'dragged down, before the third');
+    assert.equal(pinnedDropPlace(2, 1, true), 2, 'dropped just after the one above it: no move');
+});
+
+test('Pinned order: "Newest first" shows only while the order is your own', () => {
+    const { pinsInOwnOrder, PINNED_NEWEST_TEXT } = render;
+    const a = { firstId: 4, pinnedAt: '2026-12-10T08:00:00Z' };
+    const b = { firstId: 7, pinnedAt: '2026-12-10T09:00:00.25Z' };
+    const c = { firstId: 9, pinnedAt: '2026-12-10T09:00:00Z' };
+    assert.equal(pinsInOwnOrder([b, c, a]), false, 'the newest pin first');
+    assert.equal(pinsInOwnOrder([c, b, a]), true);
+    assert.equal(pinsInOwnOrder([a, b, c]), true);
+    assert.equal(pinsInOwnOrder([a]), false);
+    assert.equal(pinsInOwnOrder([]), false);
+    const same = { firstId: 2, pinnedAt: '2026-12-10T08:00:00Z' };
+    assert.equal(pinsInOwnOrder([a, same]), false, 'pinned at the same moment: the later chat first, as the list does');
+    assert.equal(pinsInOwnOrder([same, a]), true);
+    assert.equal(PINNED_NEWEST_TEXT,
+        'The pinned conversations are back in the order you pinned them, the newest first');
+});
+
+test('Pinned order: the sidebar\'s buttons, Alt+arrows, dragging and Newest first are wired', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    assert.ok(app.includes("orderPinned: order => request('PUT', '/api/conversations/pinned/order', { order }),"));
+    assert.ok(app.includes("newestPinFirst: () => request('DELETE', '/api/conversations/pinned/order'),"));
+    assert.match(page, /<button type="button" class="text-btn side-title-btn" id="pinned-newest" hidden\s+title="Put the pinned conversations back in the order you pinned them, the newest first">Newest first<\/button>/);
+    assert.match(app, /pinnedNewest: \$\('#pinned-newest'\),/);
+    const sidebar = functionSource(app, 'function renderSidebar(');
+    assert.match(sidebar, /el\.pinnedNewest\.hidden = !pinsInOwnOrder\(pinned\);/);
+    assert.match(sidebar, /el\.pinnedList\.replaceChildren\(\.\.\.pinned\.map\(\(p, i\) =>/);
+    assert.match(sidebar, /order: pinned\.length > 1 \? \{ at: i, total: pinned\.length \} : null \}\)\)\);/,
+        'one pinned alone has nowhere to go');
+    const side = functionSource(app, 'function sideItem(');
+    assert.match(side, /unpin = false, order = null \}\) \{/);
+    assert.match(side, /if \(order\) li\.draggable = true;/);
+    assert.match(side, /order \? pinOrderButtonsHtml\(name, order\.at, order\.total\) : ''\}\$\{\s*unpin \? unpinButtonHtml\(name\) : ''\}/,
+        'before the ×');
+    const click = functionSource(app, 'function onPinnedClick(');
+    assert.match(click, /const move = event\.target\.closest\('\[data-action="pin-up"\], \[data-action="pin-down"\]'\);/);
+    assert.match(click, /if \(move\) return movePinnedFrom\(move, pinned, event\.shiftKey, event\.detail === 0\);/,
+        'Shift: to an end; a press from the keyboard keeps its focus ring');
+    assert.ok(click.indexOf('unpinFromSidebar') < click.indexOf('movePinnedFrom'));
+    assert.ok(click.indexOf('movePinnedFrom') < click.indexOf('openPinned(pinned)'), 'a move opens nothing');
+    const from = functionSource(app, 'function movePinnedFrom(');
+    assert.match(from, /const way = shift \? \(up \? 'top' : 'bottom'\) : \(up \? 'up' : 'down'\);/);
+    assert.match(from, /focusOn: `\[data-action="\$\{button\.dataset\.action\}"\]`, keyboard/);
+    const key = functionSource(app, 'function onPinnedKey(');
+    assert.match(key, /if \(!event\.altKey \|\| event\.ctrlKey \|\| event\.metaKey \|\| \(event\.key !== 'ArrowUp' && event\.key !== 'ArrowDown'\)\) \{/);
+    assert.match(key, /event\.preventDefault\(\);/);
+    assert.match(key, /event\.shiftKey \? \(up \? 'top' : 'bottom'\) : \(up \? 'up' : 'down'\)/);
+    assert.match(key, /\{ focusOn: action \? `\[data-action="\$\{action\}"\]` : null, keyboard: true \}/,
+        'the keys stay on the entry, or on the button they were on');
+    const move = functionSource(app, 'async function movePinned(');
+    assert.match(move, /if \(from < 0 \|\| pinMoving\) return;/, 'one move at a time');
+    assert.match(move, /if \(way !== 'drag'\) sayInList\(pinMovedText\(way, from \+ 1, from \+ 1, ids\.length\)\);/,
+        'at an end it only says so');
+    assert.match(move, /await api\.orderPinned\(pinnedReordered\(ids, from, target\)\);/);
+    assert.match(move, /await showPinnedAgain\(\);/, 'shown again also after a refusal: as the list is now');
+    assert.match(move, /\(control \?\? entry\)\?\.focus\(\{ focusVisible: keyboard \}\);/);
+    assert.match(move, /entry\?\.classList\.add\('moved'\);/);
+    assert.match(move, /sayInList\(pinMovedText\(way, from \+ 1, target \+ 1, ids\.length\)\);/);
+    assert.match(functionSource(app, 'async function showPinnedAgain('),
+        /state\.pinned = await api\.pinnedConversations\(\)\.catch\(\(\) => state\.pinned\);\s*if \(state\.view === 'conversations'\) await runSearch\(\{ keepSelection: true \}\);\s*else renderSidebar\(\);/,
+        'the conversations list follows the order');
+    for (const [type, handler] of [['keydown', 'onPinnedKey'], ['dragstart', 'onPinnedDragStart'],
+        ['dragover', 'onPinnedDragOver'], ['drop', 'onPinnedDrop'], ['dragend', 'endPinnedDrag']]) {
+        assert.ok(app.includes(`el.pinnedList.addEventListener('${type}', ${handler});`), type);
+    }
+    assert.match(app, /el\.pinnedNewest\.addEventListener\('click', pinnedNewestFirst\);/);
+    const over = functionSource(app, 'function onPinnedDragOver(');
+    assert.match(over, /if \(pinDrag === null \|\| !item\) return;\s*event\.preventDefault\(\);/, 'only a pinned one');
+    assert.match(over, /item\.classList\.add\(pinnedDropAfter\(item\.getBoundingClientRect\(\), event\.clientY\) \? 'drop-after' : 'drop-before'\);/);
+    const drop = functionSource(app, 'function onPinnedDrop(');
+    assert.match(drop, /const to = pinnedDropPlace\(ids\.indexOf\(dragged\), ids\.indexOf\(Number\(item\.dataset\.pinned\)\),/);
+    assert.match(drop, /movePinned\(dragged, 'drag', \{ to \}\);/);
+    const newest = functionSource(app, 'async function pinnedNewestFirst(');
+    assert.match(newest, /await api\.newestPinFirst\(\);/);
+    assert.match(newest, /undoToast\(PINNED_NEWEST_TEXT, \(\) => restorePinnedOrder\(before\)\);/, 'with Undo');
+    assert.match(newest, /el\.pinnedList\.querySelector\('\.side-item'\)\?\.focus\(\);/, 'the keys are not lost');
+    const undo = functionSource(app, 'async function restorePinnedOrder(');
+    assert.match(undo, /const order = ids\.filter\(id => pinned\.has\(id\)\);/, 'only the ones still pinned');
+    assert.match(undo, /if \(order\.length\) await api\.orderPinned\(order\)/);
+    assert.match(app, /\{ where: 'In the Pinned list of the sidebar', keys: \[\s*\{ keys: \['Alt\+ArrowUp', 'Alt\+ArrowDown'\],\s*what: 'Move the pinned conversation up or down; with Shift, to the top or the bottom' \},/);
+    assert.match(STYLES, /\.side-actions \.icon-btn\[aria-disabled="true"\] \{ opacity: \.35; cursor: default; \}/);
+    assert.match(STYLES, /\.side-item\.drop-before \{ box-shadow: inset 0 2px 0 var\(--teal-600\); \}/);
+    assert.match(STYLES, /\.side-item\.drop-after \{ box-shadow: inset 0 -2px 0 var\(--teal-600\); \}/);
+    assert.match(STYLES, /\.side-item\.moved \{ animation: card-moved 1\.2s ease-out; \}/);
+    assert.match(STYLES, /@media \(prefers-reduced-motion: reduce\) \{\s*\.side-item\.moved \{ animation: none; \}/);
+    assert.match(STYLES, /\.side-title-btn \{[^}]*text-transform: none; \}/, 'not in capitals like the title');
 });
 
 test('Checklists: what the progress line, the list and the sidebar say', () => {

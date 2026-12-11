@@ -48,7 +48,7 @@ class PromptRepository {
         return jdbc.sql("""
                 insert into prompt_entry(workspace_id, prompt, response, model, source, conversation_id,
                                          conversation_title, tags, auto_tags, tagged_version, content_hash, created_at,
-                                         updated_at, ai_hidden_at, ai_pinned_at, pinned_at)
+                                         updated_at, ai_hidden_at, ai_pinned_at, pinned_at, pin_rank)
                 values (?, ?, ?, ?, ?, ?, ?, ?::text[], ?::text[], ?, ?, coalesce(cast(? as timestamptz), now()),
                         coalesce(cast(? as timestamptz), now()),
                         (select min(h.ai_hidden_at) from prompt_entry h where h.workspace_id = ?
@@ -56,12 +56,15 @@ class PromptRepository {
                         (select min(h.ai_pinned_at) from prompt_entry h where h.workspace_id = ?
                                 and h.conversation_id = ? and h.ai_pinned_at is not null),
                         (select min(h.pinned_at) from prompt_entry h where h.workspace_id = ?
+                                and h.conversation_id = ? and h.pinned_at is not null),
+                        (select min(h.pin_rank) from prompt_entry h where h.workspace_id = ?
                                 and h.conversation_id = ? and h.pinned_at is not null))
                 on conflict (workspace_id, content_hash) do nothing
                 returning id""")
                 .params(workspaceId, prompt, response, model, source, conversationId, conversationTitle,
                         array(tags.all()), array(tags.auto()), tags.version(), hash, created, created, workspaceId,
-                        conversationId, workspaceId, conversationId, workspaceId, conversationId)
+                        conversationId, workspaceId, conversationId, workspaceId, conversationId, workspaceId,
+                        conversationId)
                 .query(Long.class).optional();
     }
 
@@ -495,11 +498,20 @@ class PromptRepository {
 
     /**
      * Pins these chats to the top ({@code pin} false: unpins them): all of them take the time the first of them was
-     * pinned, else now. How many there were.
+     * pinned, else now, and its place in the Pinned list, else the top one (above every placed pin). Unpinned, they
+     * keep no place: pinned again, they go on top. How many there were.
      */
     int pinToTop(List<Long> ids, boolean pin) {
-        String at = pin ? "coalesce((select min(pinned_at) from prompt_entry where id = any(:ids)), now())" : "null";
-        return jdbc.sql("update prompt_entry set pinned_at = " + at + " where id = any(:ids)")
+        String set = pin ? """
+                pin_rank = case when exists (select 1 from prompt_entry h where h.id = any(:ids)
+                                                 and h.pinned_at is not null)
+                                then (select min(h.pin_rank) from prompt_entry h where h.id = any(:ids)
+                                          and h.pinned_at is not null)
+                                else (select coalesce(min(h.pin_rank), 0) - 1 from prompt_entry h
+                                      where h.pinned_at is not null) end,
+                pinned_at = coalesce((select min(pinned_at) from prompt_entry where id = any(:ids)), now())"""
+                : "pinned_at = null, pin_rank = null";
+        return jdbc.sql("update prompt_entry set " + set + " where id = any(:ids)")
                 .param("ids", ids.toArray(Long[]::new)).update();
     }
 

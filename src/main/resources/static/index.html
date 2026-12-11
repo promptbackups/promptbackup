@@ -85,7 +85,11 @@
             <button type="button" class="btn btn-outline btn-sm" id="side-close" aria-label="Close the sidebar">Close</button>
         </div>
         <section class="side-section" id="pinned-section" hidden>
-            <div class="side-title"><span>Pinned</span></div>
+            <div class="side-title">
+                <span>Pinned</span>
+                <button type="button" class="text-btn side-title-btn" id="pinned-newest" hidden
+                        title="Put the pinned conversations back in the order you pinned them, the newest first">Newest first</button>
+            </div>
             <ul class="side-list" id="pinned-list"></ul>
         </section>
         <section class="side-section">

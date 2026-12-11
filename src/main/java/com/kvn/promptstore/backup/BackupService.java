@@ -123,7 +123,7 @@ public class BackupService {
         return new PromptRow(p.id(), p.workspaceId(), p.prompt(), p.response(), p.model(), p.source(), p.conversationId(),
                 p.tags(), p.createdAt(), p.updatedAt(), s.auto(), s.version(), p.starredAt(), p.conversationTitle(),
                 p.chapter(), p.remindOn(), p.starRank(), p.setAsideAt(), p.aiHiddenAt(), p.aiPinnedAt(),
-                p.questionName(), p.pinnedAt(), p.checklistTicks());
+                p.questionName(), p.pinnedAt(), p.checklistTicks(), p.pinRank());
     }
 
     static NoteRow withTagState(NoteRow n, List<String> auto, Short version) {
@@ -240,7 +240,8 @@ public class BackupService {
                     PromptService.cutChapter(p.chapter()), p.remindOn(),
                     p.starredAt() == null ? null : p.starRank(), // a place means something only with a star
                     p.setAsideAt(), p.aiHiddenAt(), p.aiPinnedAt(), PromptService.cutQuestionName(p.questionName()),
-                    p.pinnedAt(), Checklists.clean(p.checklistTicks()));
+                    p.pinnedAt(), Checklists.clean(p.checklistTicks()),
+                    p.pinnedAt() == null ? null : p.pinRank()); // a place means something only with a pin
             clean = withTagState(clean, p.autoTags(), p.taggedVersion());
             var inserted = repository.insertPrompt(ws.id(), clean, hash);
             if (inserted.isPresent()) {
@@ -275,7 +276,7 @@ public class BackupService {
                         repository.addAiPinned(id, p.aiPinnedAt());
                     }
                     if (p.pinnedAt() != null) {
-                        repository.addPinned(id, p.pinnedAt());
+                        repository.addPinned(id, p.pinnedAt(), p.pinRank());
                     }
                     if (!ticks.isEmpty()) {
                         repository.addChecklistTicks(id, ticks);

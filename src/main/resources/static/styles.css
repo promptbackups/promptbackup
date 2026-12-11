@@ -829,6 +829,18 @@ dialog.modal.full .template-preview { max-height: none; }
     .card.moved { animation: none; }
 }
 .star-filter { margin: 2px 8px 6px; }
+/* the Pinned list in your own order: Move up and Move down beside the ×, dimmed at the ends; dragged with the mouse,
+   a line shows where it will go; the one that just moved gets the ring that fades */
+.side-actions .icon-btn[aria-disabled="true"] { opacity: .35; cursor: default; }
+.side-actions .icon-btn[aria-disabled="true"]:hover { background: transparent; }
+.side-item.dragging { opacity: .5; }
+.side-item.drop-before { box-shadow: inset 0 2px 0 var(--teal-600); }
+.side-item.drop-after { box-shadow: inset 0 -2px 0 var(--teal-600); }
+.side-item.moved { animation: card-moved 1.2s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+    .side-item.moved { animation: none; }
+}
+.side-title-btn { padding: 1px 6px; font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; }
 kbd { padding: 0 5px; border: 1px solid var(--teal-200); border-bottom-width: 2px; border-radius: 4px; font: 600 12px var(--mono); }
 
 /* ---------- related answers, under the open answer: compact rows, the question first ---------- */
