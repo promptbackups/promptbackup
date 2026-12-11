@@ -7258,7 +7258,8 @@ test('Checklists: wired into the list, the sidebar, the open chat, the reader an
     assert.match(shown, /document\.querySelectorAll\(`input\[data-tick\]\[data-id="\$\{id\}"\]\[data-position="\$\{position\}"\]`\)/);
     assert.match(shown, /box\.checked = done;\s*box\.closest\('\.checklist-item'\)\?\.classList\.toggle\('done', done\);/);
     assert.match(shown, /line\.textContent = checklistProgress\(open, total\);/);
-    assert.match(shown, /item\.done = done;\s*listed\.open = open;/, 'the list drawn again keeps the tick');
+    assert.match(shown, /item\.done = done;\s*item\.tickedBy = tickedBy;\s*item\.tickedAt = at;\s*listed\.open = open;/,
+        'the list drawn again keeps the tick, and who made it');
     const click = functionSource(app, 'function onChecklistCardClick(');
     assert.match(click, /if \(event\.target\.closest\('a, input, label'\)\) return;/, 'ticking is not opening');
     assert.match(click, /openPrompt\(Number\(card\.dataset\.id\), \{ checklist: true \}\);/);
@@ -7280,8 +7281,8 @@ test('Checklists: wired into the list, the sidebar, the open chat, the reader an
     assert.match(click, /if \(event\.target\.closest\('\[data-act\]'\)\?\.dataset\.act !== 'open-answer'\) return;/);
     assert.match(app, /travel = false, passage = null, resume = null, checklist = false \} = \{\}\) \{/);
     assert.match(functionSource(app, 'function checklistBoxName('),
-        /copy\.querySelectorAll\('input, ul, ol, pre, table, blockquote'\)\.forEach\(n => n\.remove\(\)\);/,
-        'a box is named by its own words, not its sub-items');
+        /copy\.querySelectorAll\('input, ul, ol, pre, table, blockquote, \.checklist-by'\)\.forEach\(n => n\.remove\(\)\);/,
+        'a box is named by its own words, not its sub-items (nor who ticked it)');
     assert.match(enable, /if \(!inputs\.length\) return null;/, 'an answer without boxes asks for nothing');
     assert.match(enable, /\s+return list;$/, 'the open chat lands on the list once it is ready');
     assert.match(tick, /const done = input\.checked;/);
@@ -7455,6 +7456,78 @@ test('Keep beside: the panel at the right of the popup, a sheet over a narrow wi
         assert.doesNotMatch(rule, /#[0-9a-f]{3,6}\b/i, `only the theme's colours, right in light and dark: ${rule}`);
     }
     assert.equal(render.BESIDE_SHEET_QUERY, '(max-width: 900px)', 'the same width as the stylesheet');
+});
+
+test('Checklists: an item an AI tool ticked says which one and when; your own tick says nothing', () => {
+    const { tickedByText, checklistItemHtml } = render;
+    const now = Date.parse('2026-12-11T10:00:00Z');
+    assert.equal(tickedByText({ done: true, tickedBy: 'Claude Code', tickedAt: '2026-12-11T09:55:00Z' }, now),
+        'Ticked off by Claude Code, 5 minutes ago');
+    assert.equal(tickedByText({ done: false, tickedBy: 'GitHub Copilot', tickedAt: '2026-12-11T09:59:59Z' }, now),
+        'Unticked by GitHub Copilot, just now');
+    assert.equal(tickedByText({ done: true, tickedBy: 'Cursor', tickedAt: '2026-12-09T09:00:00Z' }, now),
+        'Ticked off by Cursor, 2 days ago');
+    assert.equal(tickedByText({ done: true, tickedBy: null, tickedAt: '2026-12-11T09:00:00Z' }, now), '',
+        'your own tick');
+    assert.equal(tickedByText({ done: true }, now), '', 'as the answer wrote it');
+    assert.equal(tickedByText({ done: true, tickedBy: '  an AI\ntool ', tickedAt: 'not a date' }, now),
+        'Ticked off by an AI tool', 'no time it can read: no time');
+    assert.equal(tickedByText({ done: true, tickedBy: 'Zed', tickedAt: '2026-12-11T10:00:09Z' }, now),
+        'Ticked off by Zed, just now', 'a clock a little ahead');
+    const item = { position: 2, text: 'Sow', done: true, key: 'abcd1234', tickedBy: 'Claude <Code>',
+        tickedAt: '2026-12-11T09:00:00Z' };
+    const html = checklistItemHtml(12, item);
+    assert.match(html, /<\/label><span class="checklist-by" id="cl-by-12-2">Ticked off by Claude &lt;Code&gt;, /);
+    assert.match(html, /<input type="checkbox" data-tick data-id="12" data-position="2" data-key="abcd1234" checked aria-describedby="cl-by-12-2">/,
+        'a screen reader reads it with the box');
+    const own = checklistItemHtml(12, { ...item, tickedBy: null });
+    assert.ok(!own.includes('checklist-by') && !own.includes('aria-describedby'), own);
+});
+
+test('Checklists: the label in an open answer and on the cards, gone once you tick the item yourself', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const mark = functionSource(app, 'function markTickedBy(');
+    assert.match(mark, /const li = input\.closest\('li'\);\s*li\?\.querySelector\(':scope > \.checklist-by'\)\?\.remove\(\);\s*input\.removeAttribute\('aria-describedby'\);/,
+        'an older label goes first');
+    assert.match(mark, /const by = tickedByText\(item\);\s*if \(!li \|\| !by\) return;/);
+    assert.match(mark, /label\.className = 'checklist-by';\s*label\.id = `tick-by-\$\{\+\+tickedByLabels\}`;\s*label\.textContent = by;/,
+        'its words as text, an id of its own wherever the item shows');
+    assert.match(mark, /li\.insertBefore\(label, li\.querySelector\(':scope > ul, :scope > ol'\)\);/,
+        'after the item\'s words, before its sub-items');
+    assert.match(mark, /input\.setAttribute\('aria-describedby', label\.id\);/);
+    const enable = functionSource(app, 'async function enableChecklist(');
+    assert.match(enable, /input\.setAttribute\('aria-label', checklistBoxName\(input\.closest\('li'\)\)\);\s*markTickedBy\(input, item\);/);
+    assert.match(functionSource(app, 'function checklistBoxName('),
+        /copy\.querySelectorAll\('input, ul, ol, pre, table, blockquote, \.checklist-by'\)\.forEach\(n => n\.remove\(\)\);/,
+        'the label is not part of the box\'s name');
+    const shown = functionSource(app, 'function showTicked(');
+    assert.match(shown, /function showTicked\(\{ id, position, done, open, total, tickedBy = null \}\) \{/);
+    assert.match(shown, /const at = tickedBy \? new Date\(\)\.toISOString\(\) : null;/);
+    assert.match(shown, /box\.closest\('\.checklist-item'\)\?\.classList\.toggle\('done', done\);\s*markTickedBy\(box, \{ done, tickedBy, tickedAt: at \}\);/,
+        'your own tick takes the AI tool\'s label off every copy of the item');
+    assert.match(shown, /item\.done = done;\s*item\.tickedBy = tickedBy;\s*item\.tickedAt = at;\s*listed\.open = open;/);
+    assert.match(app, /^let tickedByLabels = 0;$/m);
+    const rule = STYLES.match(/\.checklist-by \{[^}]*\}/)?.[0] ?? '';
+    assert.match(rule, /color: var\(--muted\);/, rule);
+    assert.match(rule, /font-size: 12px;/, rule);
+    assert.doesNotMatch(rule, /#[0-9a-f]{3,6}\b/i, 'only the theme\'s colours');
+    assert.ok(STYLES.includes('.checklist-item > .checklist-by { display: block; margin: -2px 0 3px 25px; }'),
+        'on a card: under the words, in line with them');
+});
+
+test('Read by AI tools: what list_checklists and tick_checklist_item did, in words', () => {
+    const what = (tool, asked = {}) => aiReadWhat({ tool, asked });
+    assert.equal(what('list_checklists'), 'looked at what is left on your checklists');
+    assert.equal(what('list_checklists', { state: 'all', workspace: 'garden' }), 'looked at every item of your checklists in garden');
+    assert.equal(what('list_checklists', { query: 'seeds' }), 'looked at what is left on your checklists for “seeds”');
+    assert.equal(what('list_checklists', { id: 12 }), 'read the checklist of an answer');
+    assert.equal(what('tick_checklist_item', { id: 12, position: 0, done: true }), 'ticked off an item of a checklist');
+    assert.equal(what('tick_checklist_item', { id: 12, position: 0, done: false }), 'unticked an item of a checklist');
+    const given = (tool, found, n) => aiReadGiven({ tool, found, given: n });
+    assert.equal(given('list_checklists', 7, 5), 'Given the checklists of 5 of 7 answers');
+    assert.equal(given('list_checklists', 1, 1), 'Given the checklist of 1 answer');
+    assert.equal(given('list_checklists', 0, 0), 'Nothing found');
+    assert.equal(given('tick_checklist_item', 1, 1), 'Changed only the tick, never the answer');
 });
 
 console.log(`\n${passed} passed`);

@@ -9,8 +9,11 @@ public final class ChecklistView {
     private ChecklistView() {
     }
 
-    /** An item as its answer shows it: done by its user's tick, else as the answer wrote it. */
-    public record Item(int position, String text, boolean done, String key) {
+    /**
+     * An item as its answer shows it: done by its tick, else as the answer wrote it. A ticked item has
+     * {@code tickedAt}; {@code tickedBy} is the AI tool that ticked it, by its name (null: its user did, or nobody).
+     */
+    public record Item(int position, String text, boolean done, String key, String tickedBy, Instant tickedAt) {
     }
 
     /** The checklist of one answer: how many items, how many not done, and the items in the answer's order. */
@@ -33,8 +36,11 @@ public final class ChecklistView {
     public record Summary(long open, long answers, long total, long pending) {
     }
 
-    /** An item ticked or unticked: what it is now and how many of the answer's items are left. */
-    public record Ticked(long id, int position, boolean done, int open, int total) {
+    /**
+     * An item ticked or unticked: its words, what it is now and how many of the answer's items are left;
+     * {@code tickedBy} as for {@link Item}.
+     */
+    public record Ticked(long id, int position, String text, boolean done, int open, int total, String tickedBy) {
     }
 
     /** A tick: the item's key (from the checklist) and whether it is done. */

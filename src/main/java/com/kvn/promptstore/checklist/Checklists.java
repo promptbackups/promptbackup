@@ -25,6 +25,8 @@ public final class Checklists {
     public static final int MAX_ITEMS = 500;
     /** How much of an item's words the lists carry (code points). */
     public static final int TEXT_CHARS = 300;
+    /** The most characters of the name of the AI tool that ticked an item. */
+    public static final int BY_CHARS = 60;
 
     /** An item: its place among the answer's items (0 = first), its words, whether the AI wrote it as done. */
     public record Item(int position, String text, boolean written, String key) {
@@ -97,18 +99,26 @@ public final class Checklists {
         }
     }
 
-    /** Whether each item is done: its user's tick while it still names the item, else as the answer wrote it. */
+    /** Whether each item is done: its tick while it still names the item, else as the answer wrote it. */
     public static boolean[] done(List<Item> items, List<ChecklistTick> ticks) {
         boolean[] done = new boolean[items.size()];
+        ChecklistTick[] applied = applied(items, ticks);
         for (Item item : items) {
-            done[item.position()] = item.written();
-        }
-        for (ChecklistTick tick : ticks == null ? List.<ChecklistTick>of() : ticks) {
-            if (names(items, tick.position(), tick.key())) {
-                done[tick.position()] = tick.done();
-            }
+            ChecklistTick tick = applied[item.position()];
+            done[item.position()] = tick == null ? item.written() : tick.done();
         }
         return done;
+    }
+
+    /** The tick that counts for each item (the last one that still names it), or null where it is as written. */
+    public static ChecklistTick[] applied(List<Item> items, List<ChecklistTick> ticks) {
+        ChecklistTick[] applied = new ChecklistTick[items.size()];
+        for (ChecklistTick tick : ticks == null ? List.<ChecklistTick>of() : ticks) {
+            if (names(items, tick.position(), tick.key())) {
+                applied[tick.position()] = tick;
+            }
+        }
+        return applied;
     }
 
     /** How many items are not done. */
@@ -143,7 +153,7 @@ public final class Checklists {
             items.stream().filter(i -> i.key().equals(tick.key()) && !taken.contains(i.position())).findFirst()
                     .ifPresent(i -> {
                         taken.add(i.position());
-                        kept.add(new ChecklistTick(i.position(), tick.key(), tick.done(), tick.at()));
+                        kept.add(new ChecklistTick(i.position(), tick.key(), tick.done(), tick.at(), tick.by()));
                     });
         }
         return kept;
@@ -155,11 +165,17 @@ public final class Checklists {
      */
     static List<ChecklistTick> set(List<Item> items, List<ChecklistTick> ticks, int position, boolean done,
             java.time.Instant at) {
+        return set(items, ticks, position, done, at, null);
+    }
+
+    /** The same, ticked by the AI tool {@code by} (null: by its user). */
+    static List<ChecklistTick> set(List<Item> items, List<ChecklistTick> ticks, int position, boolean done,
+            java.time.Instant at, String by) {
         List<ChecklistTick> next = new ArrayList<>(carry(items, ticks));
         next.removeIf(t -> t.position() == position);
         Item item = items.get(position);
         if (done != item.written()) {
-            next.add(new ChecklistTick(position, item.key(), done, at));
+            next.add(new ChecklistTick(position, item.key(), done, at, by(by)));
         }
         next.sort(Comparator.comparingInt(ChecklistTick::position));
         return next;
@@ -172,7 +188,18 @@ public final class Checklists {
         }
         Set<Integer> places = new HashSet<>();
         return ticks.stream().filter(t -> t != null && t.key() != null && t.key().matches("[0-9a-f]{8}")
-                && t.position() >= 0 && t.position() < MAX_ITEMS && places.add(t.position())).toList();
+                && t.position() >= 0 && t.position() < MAX_ITEMS && places.add(t.position()))
+                .map(t -> new ChecklistTick(t.position(), t.key(), t.done(), t.at(), by(t.by()))).toList();
+    }
+
+    /** The name of the AI tool that ticked an item, on one line, cut at {@value #BY_CHARS} characters; null: none. */
+    static String by(String name) {
+        if (name == null || name.isBlank()) {
+            return null;
+        }
+        String line = name.strip().replaceAll("\\s+", " ");
+        return line.length() <= BY_CHARS ? line : line.substring(0, line.offsetByCodePoints(0,
+                line.codePointCount(0, BY_CHARS)));
     }
 
     private static boolean names(List<Item> items, int position, String key) {

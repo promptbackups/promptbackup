@@ -1,6 +1,6 @@
 """MCP smoke test over both transports: python scripts/mcp-smoke-test.py [http://localhost:18080]
 
-1. Streamable HTTP (stateless) at /mcp: initialize, tools/list (the 16 tools), backup_prompt, search_prompts.
+1. Streamable HTTP (stateless) at /mcp: initialize, tools/list (the 18 tools), backup_prompt, search_prompts.
 2. SSE at /sse + /mcp/message: endpoint event, initialize, tools/list.
 3. A foreign Origin is refused (403).
 Creates its own workspace and deletes it afterwards.
@@ -19,7 +19,8 @@ from pb_client import BASE, check, request, run  # noqa: E402
 WS = f"mcp-smoke-{uuid.uuid4().hex[:8]}"
 EXPECTED_TOOLS = {"backup_prompt", "search_prompts", "get_prompt", "list_workspaces", "save_note", "search_notes",
                   "get_note", "promote_prompt_to_note", "list_notebooks", "star_prompt", "get_conversation",
-                  "list_conversations", "search_code", "search_highlights", "set_reminder", "suggest_change"}
+                  "list_conversations", "search_code", "search_highlights", "set_reminder", "suggest_change",
+                  "list_checklists", "tick_checklist_item"}
 STREAMABLE_HEADERS = {"Accept": "application/json, text/event-stream"}
 
 

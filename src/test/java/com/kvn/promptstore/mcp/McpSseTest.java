@@ -28,7 +28,8 @@ class McpSseTest extends ApiTestSupport {
         try (McpSyncClient client = McpClient.sync(transport).requestTimeout(Duration.ofSeconds(30)).build()) {
             McpSchema.InitializeResult init = client.initialize();
             assertThat(init.serverInfo().name()).isEqualTo("prompt-backup");
-            assertThat(client.listTools().tools()).hasSize(16); // the same tools as /mcp, highlights included
+            assertThat(client.listTools().tools()).extracting(McpSchema.Tool::name).hasSize(18)
+                    .contains("search_highlights", "list_checklists", "tick_checklist_item"); // the same tools as /mcp
 
             McpSchema.CallToolResult result = client.callTool(McpSchema.CallToolRequest.builder("backup_prompt")
                     .arguments(Map.of("workspace", "sse-ws", "prompt", "via sse", "response", "ok\r\n")).build());

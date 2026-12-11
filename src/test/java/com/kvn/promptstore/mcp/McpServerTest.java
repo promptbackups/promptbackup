@@ -54,12 +54,12 @@ class McpServerTest extends ApiTestSupport {
     }
 
     @Test
-    void listsAllSixteenTools() {
+    void listsAllEighteenTools() {
         List<String> names = client.listTools().tools().stream().map(McpSchema.Tool::name).toList();
         assertThat(names).containsExactlyInAnyOrder("backup_prompt", "search_prompts", "get_prompt", "list_workspaces",
                 "list_notebooks", "save_note", "search_notes", "get_note", "promote_prompt_to_note", "star_prompt",
                 "set_reminder", "search_code", "list_conversations", "get_conversation", "suggest_change",
-                "search_highlights");
+                "search_highlights", "list_checklists", "tick_checklist_item");
     }
 
     @Test

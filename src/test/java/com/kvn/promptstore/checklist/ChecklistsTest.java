@@ -24,6 +24,39 @@ class ChecklistsTest {
     }
 
     @Test
+    void anAiToolsTickKeepsItsNameThroughAnEditAndABackupAndAUsersTickIsWrittenAsBefore() {
+        List<Checklists.Item> items = Checklists.read("- [ ] Buy seeds\n- [ ] Sow the beans\n");
+        List<ChecklistTick> ticks = Checklists.set(items, List.of(), 1, true, AT, "Claude Code");
+        assertThat(ticks).extracting(ChecklistTick::by).containsExactly("Claude Code");
+        assertThat(Checklists.applied(items, ticks)).extracting(t -> t == null ? null : t.by())
+                .containsExactly(null, "Claude Code");
+
+        List<Checklists.Item> edited = Checklists.read("- [ ] Plan it\n- [ ] Buy seeds\n- [ ] Sow the beans\n");
+        List<ChecklistTick> carried = Checklists.carry(edited, ticks);
+        assertThat(carried).extracting(ChecklistTick::position, ChecklistTick::by)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(2, "Claude Code"));
+        assertThat(Checklists.set(edited, carried, 2, true, AT)).as("the user ticks it again: the user's tick now")
+                .extracting(ChecklistTick::by).containsOnlyNulls();
+
+        String key = Checklists.key("Buy seeds");
+        assertThat(Checklists.clean(List.of(new ChecklistTick(0, key, true, AT, "  Claude\n Code  "))))
+                .extracting(ChecklistTick::by).containsExactly("Claude Code");
+        assertThat(Checklists.clean(List.of(new ChecklistTick(0, key, true, AT, "x".repeat(100))))).first()
+                .extracting(t -> t.by().length()).isEqualTo(Checklists.BY_CHARS);
+        assertThat(Checklists.clean(List.of(new ChecklistTick(0, key, true, AT, " \n ")))).first()
+                .extracting(ChecklistTick::by).isNull();
+
+        tools.jackson.databind.json.JsonMapper json = tools.jackson.databind.json.JsonMapper.builder().build();
+        assertThat(json.writeValueAsString(tick(0, "Buy seeds", true))).as("a user's tick, as stored before")
+                .doesNotContain("by");
+        String byAi = json.writeValueAsString(ticks.getFirst());
+        assertThat(byAi).contains("\"by\":\"Claude Code\"");
+        assertThat(json.readValue(byAi, ChecklistTick.class)).isEqualTo(ticks.getFirst());
+        assertThat(json.readValue("{\"position\":0,\"key\":\"" + key + "\",\"done\":true,\"at\":\"2026-12-10T09:00:00Z\"}",
+                ChecklistTick.class)).as("a tick from before").isEqualTo(tick(0, "Buy seeds", true));
+    }
+
+    @Test
     void readsEveryKindOfChecklistItemInTheOrderTheyAreDrawn() {
         String answer = """
                 Plan:

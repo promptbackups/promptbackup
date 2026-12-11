@@ -82,7 +82,9 @@ privately ([SECURITY.md](SECURITY.md)).
   so a plan from last week is not lost in a long chat; **Open answer** opens it at its first item left; **Every
   checklist** shows the finished ones too, a workspace picked shows its own, and the box over the list finds one by
   its words; the answer stays exactly as it was saved: the ticks are kept beside it, a tick goes along with its item
-  when the answer is edited, and backups and Recently deleted keep them; an example in a code block is not an item),
+  when the answer is edited, and backups and Recently deleted keep them; an example in a code block is not an item;
+  an AI tool connected to PromptBackup can read what is left (`list_checklists`) and tick off what it finished
+  (`tick_checklist_item`), and such an item says which tool ticked it and when, until you tick it yourself),
   **Recently deleted** (a deleted chat waits there 30 days: **Undo**, or `Ctrl+Z`, right after deleting, or
   **Restore** it later with its star, tags and highlights; **Restore all** brings back every one its search finds;
   Delete forever and Empty are final),
@@ -365,7 +367,7 @@ everywhere. Details: [integrations/claude-code](integrations/claude-code/README.
 
 The instruction files tell the agent to call `backup_prompt` after every answer with the prompt and its full answer
 verbatim (identical exchanges are deduplicated per workspace), to save notes only when asked, and to use the search
-tools for recall. Sixteen tools: `backup_prompt`, `search_prompts`, `get_prompt`, `list_workspaces`, `list_notebooks`,
+tools for recall. Eighteen tools: `backup_prompt`, `search_prompts`, `get_prompt`, `list_workspaces`, `list_notebooks`,
 `save_note`, `search_notes`, `get_note`, `promote_prompt_to_note`, `star_prompt`, `set_reminder` (the day the user
 wants to come back to an answer: `on` yyyy-MM-dd or `days` from today, `remove: true` takes it off), `search_code` (code blocks of earlier
 answers, exactly, so an agent can reuse them), `search_highlights` (the passages the user marked, newest first, word
@@ -378,7 +380,10 @@ where it left off) and `suggest_change` (a change to the user's chats for them t
 workspace, name a conversation, delete chats, mark a passage of a chat as a decision, an open question or a dead end
 (`mark`: its words as `quote`, found in the chat whatever markdown lies between them, with a `note`), or say marks no
 longer hold (`outdated`: the `id` each mark carries), with why; it changes nothing until the user applies it under
-Suggestions) — no tools that move or delete chats (that is the user's to do, in the app or its API). A chat that
+Suggestions), `list_checklists` and `tick_checklist_item` (what is left on the checklists in the user's answers, each
+item with its place and `key`, and ticking one off once it is done: only the tick changes, never the answer, and the
+app shows which AI tool ticked it; paged, at most 20 answers and 50 items of each at a time) — no tools that move or
+delete chats (that is the user's to do, in the app or its API). A chat that
 `search_prompts`, `get_prompt` or `get_conversation` gives carries `marks`: the passages its user marked in it, each
 with its `id`, a `decision`, `question`, `dead_end` or `highlight`, word for word (cut to 300 characters) with the user's note, in
 the order of its text (a search result carries up to five, its decisions, open questions and dead ends before plain
@@ -441,7 +446,7 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | POST | `/api/prompts/{id}/star/move` | `{to, workspaceId}`: `to` is `up`, `down`, `top` or `bottom`, among the starred chats of `workspaceId` (or of every workspace without it) → `{id, position, total}` (1 = the top); a new star goes on top, and `search?starred=true` lists them in this order (`sort=custom` asks for it anywhere: the starred first); not starred → 409; not an edit |
 | PUT / DELETE | `/api/prompts/{id}/reminder` | `{on}` (yyyy-MM-dd, at most 10 years ahead; missing or not a day → 400) → `{id, remindOn}`: the day to come back to the chat, from then on due / takes it off → 204 (again is fine); `remindOn` is also on the chat and on search results; not an edit |
 | GET | `/api/prompts/reminders` | `q` (words that must all be in the question, the answer or the conversation's name, ignoring case), `today` (the page's day, yyyy-MM-dd; else this PC's) → `{items, total, due, today}`: every chat with a reminder (the first 500), the oldest day first, so the due ones (`remindOn` ≤ `today`) lead; `/api/prompts/reminders/summary?today=` → `{count, due}` for the sidebar |
-| GET | `/api/prompts/{id}/checklist` | → `{id, total, open, items: [{position, text, done, key}]}`: the checklist items of the answer (`- [ ] step`, `1. [x] step`, nested or quoted; not in code blocks), in the order the answer view draws their boxes, each done by its tick here, else as the answer wrote it; `key` names the item's words; none for an answer without one |
+| GET | `/api/prompts/{id}/checklist` | → `{id, total, open, items: [{position, text, done, key, tickedBy, tickedAt}]}`: the checklist items of the answer (`- [ ] step`, `1. [x] step`, nested or quoted; not in code blocks), in the order the answer view draws their boxes, each done by its tick here, else as the answer wrote it; `key` names the item's words; `tickedAt` when it was ticked, `tickedBy` the AI tool that ticked it (null: you, or nobody); none for an answer without one |
 | PUT | `/api/prompts/{id}/checklist/{position}` | `{key, done}` → `{id, position, done, open, total}`: ticks the item off (`done: true`) or unticks it; the answer's text is never changed and it is not an edit; `key` must still name the item at that place (else 409: the answer was edited since); no such item → 404 |
 | GET | `/api/checklists` | `q` (words that must all be in the question, the answer or the conversation's name, ignoring case), `workspaceId`, `state` (`open`, the default: only answers with items left; `all`), `page, size` (≤100) → `{items: [{id, workspaceId, workspace, question, questionName, conversationTitle, model, createdAt, total, open, items}], total, page, size, tookMs}`, the newest answer first; `/api/checklists/summary` → `{open, answers, total, pending}` for the sidebar (`pending`: answers saved before 1.16.0 or restored, counted in the background) |
 | GET | `/api/prompts/{id}/related` | `limit` (1..20, default 5) → earlier answers to similar questions, most shared distinctive words first; the same conversation is left out |

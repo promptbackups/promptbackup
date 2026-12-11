@@ -20,6 +20,11 @@ The `prompt-backup` MCP server keeps every chat turn verbatim, per workspace, pl
 - When the user asks to be reminded of an answer or to come back to it later, call `set_reminder` with its id and the
   day: `on` (yyyy-MM-dd) or `days` from today (1 = tomorrow, 7 = in a week); `remove: true` takes it off. From that
   day on it waits under Reminders in PromptBackup.
+- When the user asks to carry on with a plan or to-do list from an earlier chat, or what is left to do, call
+  `list_checklists` (`workspace` = the project) for the items left on the checklists (`- [ ] step`) in their
+  answers; once you have done an item, tick it off with `tick_checklist_item` (the answer's `id`, the item's
+  `position` and `key`, from the list). Only the tick changes, never the answer, and the user sees that you
+  ticked it.
 - When the user asks to tidy up, sort or clean up their chats, find them (`search_prompts`, `list_conversations`) and
   call `suggest_change` once per group: `move` (ids, `workspace`), `rename` (one id of the conversation, `name`) or
   `delete` (ids), with `why` in one short sentence. It changes nothing: the user applies or dismisses each suggestion

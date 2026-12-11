@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import com.kvn.promptstore.workspace.AiHidden;
 
 @Repository
 class ChecklistRepository {
@@ -75,25 +76,38 @@ class ChecklistRepository {
             String conversationTitle, String model, Instant createdAt, String response, String ticks) {
     }
 
-    List<Row> list(List<String> terms, Long workspaceId, boolean open, int limit, long offset, int questionChars) {
+    /** {@code forAiTools}: without the answers hidden from AI tools (their workspace, or their conversation). */
+    List<Row> list(List<String> terms, Long workspaceId, boolean open, int limit, long offset, int questionChars,
+            boolean forAiTools) {
         String sql = """
                 select p.id, p.workspace_id, w.name as workspace, left(p.prompt, %d) as question, p.question_name,
                        p.conversation_title, p.model, p.created_at, p.response, p.checklist_ticks::text as ticks
                 from prompt_entry p join workspace w on w.id = p.workspace_id
                 where %s
                 order by p.created_at desc, p.id desc
-                limit :limit offset :offset""".formatted(questionChars, where(terms, workspaceId, open));
+                limit :limit offset :offset""".formatted(questionChars, where(terms, workspaceId, open, forAiTools));
         return bind(jdbc.sql(sql), terms, workspaceId).param("limit", limit).param("offset", offset)
-                .query((rs, n) -> new Row(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("workspace"),
-                        rs.getString("question"), rs.getString("question_name"), rs.getString("conversation_title"),
-                        rs.getString("model"), instant(rs, "created_at"), rs.getString("response"),
-                        rs.getString("ticks")))
-                .list();
+                .query(ChecklistRepository::row).list();
     }
 
-    long count(List<String> terms, Long workspaceId, boolean open) {
-        return bind(jdbc.sql("select count(*) from prompt_entry p where " + where(terms, workspaceId, open)), terms,
-                workspaceId).query(Long.class).single();
+    long count(List<String> terms, Long workspaceId, boolean open, boolean forAiTools) {
+        return bind(jdbc.sql("select count(*) from prompt_entry p where " + where(terms, workspaceId, open,
+                forAiTools)), terms, workspaceId).query(Long.class).single();
+    }
+
+    /** One answer as the list has it, whether it has a checklist or not. */
+    Optional<Row> row(long id, int questionChars) {
+        return jdbc.sql("""
+                select p.id, p.workspace_id, w.name as workspace, left(p.prompt, %d) as question, p.question_name,
+                       p.conversation_title, p.model, p.created_at, p.response, p.checklist_ticks::text as ticks
+                from prompt_entry p join workspace w on w.id = p.workspace_id
+                where p.id = ?""".formatted(questionChars)).param(id).query(ChecklistRepository::row).optional();
+    }
+
+    private static Row row(ResultSet rs, int n) throws SQLException {
+        return new Row(rs.getLong("id"), rs.getLong("workspace_id"), rs.getString("workspace"),
+                rs.getString("question"), rs.getString("question_name"), rs.getString("conversation_title"),
+                rs.getString("model"), instant(rs, "created_at"), rs.getString("response"), rs.getString("ticks"));
     }
 
     /** Items not done, the answers that have some, and every answer with a checklist. */
@@ -109,10 +123,13 @@ class ChecklistRepository {
     }
 
     /** Each term must be in the question, the answer or the conversation's name, ignoring case; nothing is special. */
-    private static String where(List<String> terms, Long workspaceId, boolean open) {
+    private static String where(List<String> terms, Long workspaceId, boolean open, boolean forAiTools) {
         StringBuilder sql = new StringBuilder("p.checklist_items > 0");
         if (open) {
             sql.append(" and p.checklist_open > 0");
+        }
+        if (forAiTools) {
+            sql.append(" and ").append(AiHidden.readableChat("p"));
         }
         if (workspaceId != null) {
             sql.append(" and p.workspace_id = :ws");

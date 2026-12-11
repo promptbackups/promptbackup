@@ -10,7 +10,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.core.env.Environment;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
+import com.kvn.promptstore.airead.AiClients;
 import com.kvn.promptstore.airead.AiReadService;
+import com.kvn.promptstore.checklist.ChecklistService;
+import com.kvn.promptstore.checklist.ChecklistView;
 import com.kvn.promptstore.code.CodePage;
 import com.kvn.promptstore.code.CodeQuery;
 import com.kvn.promptstore.code.CodeService;
@@ -84,13 +87,15 @@ public class PromptBackupTools {
     private final HighlightService highlights;
     private final AiHidden aiHidden;
     private final AiReadService reads;
+    private final ChecklistService checklists;
     private final Environment environment;
     private final JsonMapper json;
 
     PromptBackupTools(PromptService prompts, NoteService notes, WorkspaceService workspaces, NotebookService notebooks,
             CodeService code, ConversationService conversations, SuggestionService suggestions,
-            HighlightService highlights, AiHidden aiHidden, AiReadService reads, Environment environment,
-            JsonMapper json) {
+            HighlightService highlights, AiHidden aiHidden, AiReadService reads, ChecklistService checklists,
+            Environment environment, JsonMapper json) {
+        this.checklists = checklists;
         this.prompts = prompts;
         this.notes = notes;
         this.workspaces = workspaces;
@@ -313,6 +318,128 @@ public class PromptBackupTools {
                     "in", "prompt".equals(h.field()) ? "question" : "answer", "question", h.promptPreview(),
                     "conversation", h.conversationTitle(), "workspace", h.workspace(), "source", h.source()))
                     .toList()));
+        });
+    }
+
+    /** The answers list_checklists gives at a time, by default and at most. */
+    static final int CHECKLISTS_DEFAULT = 5;
+    static final int CHECKLISTS_MOST = 20;
+    /** The most items of one answer a list gives; with the answer's id, every item. */
+    static final int ITEMS_IN_LIST = 50;
+    /** Who ticked an item, for an AI tool whose name PromptBackup doesn't know. */
+    static final String SOME_AI_TOOL = "an AI tool";
+
+    @McpTool(name = "list_checklists", title = "Read what's left on the user's checklists",
+            description = """
+                    Read the checklists in the user's saved answers (to-do lists written as "- [ ] step"), newest \
+                    first: for each answer its id, workspace, conversation and question, itemCount and how many are \
+                    left, and its items, each with its position, words (text), done and key (what \
+                    tick_checklist_item needs). By default only the items left to do, of the answers that have \
+                    some; state=all gives every item of every checklist. Use it when the user asks to carry on with \
+                    a plan or to-do list from an earlier chat, or what is left to do in a project (workspace = the \
+                    project's folder name); then do the items and tick them off with tick_checklist_item. An item \
+                    someone ticked has tickedBy (the AI tool's name, or user) and tickedAt. A list gives `limit` \
+                    answers at a time (next: the page to ask for next) and at most 50 items of an answer \
+                    (checklistMore: how many more); id gives one answer's whole checklist.""",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = true, destructiveHint = false, idempotentHint = true,
+                    openWorldHint = false))
+    public String listChecklists(
+            @McpToolParam(required = false, description = "Limit to this workspace name, e.g. the project's folder "
+                    + "name") String workspace,
+            @McpToolParam(required = false, description = "Words that must all be in the question, the answer or the "
+                    + "conversation's name, in any case") String query,
+            @McpToolParam(required = false, description = "open (default: only the items left to do) or all (every "
+                    + "item, done or not)") String state,
+            @McpToolParam(required = false, description = "The id of one answer (from a list, search_prompts or "
+                    + "get_conversation): its whole checklist") Long id,
+            @McpToolParam(required = false, description = "Answers at a time, default 5, max 20") Integer limit,
+            @McpToolParam(required = false, description = "Page: 0 = the first (default); next from the previous "
+                    + "list") Integer page,
+            McpTransportContext context) {
+        return ToolErrors.plain("listChecklists", () -> {
+            Map<String, Object> asked = compact("workspace", workspace, "query", query, "state", state, "id", id,
+                    "limit", limit, "page", page);
+            boolean all = "all".equals(state);
+            if (state != null && !state.isBlank() && !all && !"open".equals(state)) {
+                throw new com.kvn.promptstore.web.BadRequestException("state must be open (the items left to do) or "
+                        + "all (every item, done or not), not \"" + state + "\"");
+            }
+            if (id != null) {
+                readableChat(id);
+                ChecklistView.Listed one = checklists.listed(id);
+                read(context, "list_checklists", asked, 1, List.of(id), List.of());
+                return json.writeValueAsString(Map.of("total", 1, "items",
+                        List.of(checklistAnswer(one, all, Integer.MAX_VALUE))));
+            }
+            Optional<Long> workspaceId = workspaceFilter(workspace);
+            if (workspaceId.isEmpty()) {
+                return nothingFound(context, "list_checklists", asked);
+            }
+            int size = limit == null || limit <= 0 ? CHECKLISTS_DEFAULT : Math.min(limit, CHECKLISTS_MOST);
+            int from = page == null || page < 0 ? 0 : page;
+            ChecklistView.Page found = checklists.list(query, workspaceId.get() < 0 ? null : workspaceId.get(),
+                    all ? "all" : "open", from, size, true);
+            read(context, "list_checklists", asked, found.total(),
+                    found.items().stream().map(ChecklistView.Listed::id).toList(), List.of());
+            return json.writeValueAsString(compact("total", found.total(), "items", found.items().stream()
+                    .map(a -> checklistAnswer(a, all, ITEMS_IN_LIST)).toList(),
+                    "next", (long) (from + 1) * size < found.total() ? from + 1 : null));
+        });
+    }
+
+    /** An answer's checklist as an AI tool reads it: the items left to do (all: every item), at most {@code most}. */
+    private static Map<String, Object> checklistAnswer(ChecklistView.Listed a, boolean all, int most) {
+        List<ChecklistView.Item> shown = a.items().stream().filter(i -> all || !i.done()).toList();
+        return compact("id", a.id(), "workspace", a.workspace(), "conversation", a.conversationTitle(),
+                "questionName", a.questionName(), "question", a.question(), "createdAt", a.createdAt().toString(),
+                "itemCount", a.total(), "left", a.open(),
+                "checklist", shown.stream().limit(most).map(i -> compact("position", i.position(), "text", i.text(),
+                        "done", i.done(), "key", i.key(),
+                        "tickedBy", i.tickedBy() != null ? i.tickedBy() : i.tickedAt() != null ? "user" : null,
+                        "tickedAt", i.tickedAt() == null ? null : i.tickedAt().toString())).toList(),
+                "checklistMore", shown.size() > most ? shown.size() - most : null);
+    }
+
+    @McpTool(name = "tick_checklist_item", title = "Tick off an item of a checklist",
+            description = """
+                    Tick off an item of a checklist in the user's saved answers once you have done it, so the user \
+                    sees what is left under Checklists in PromptBackup; done=false unticks it. Give the answer's id, \
+                    the item's position and its key, all from list_checklists. Only the tick changes, never the \
+                    answer's text, and the user sees that you ticked it and when. If the answer was edited and the \
+                    item at that position has other words now, nothing is ticked: read the checklist again with \
+                    list_checklists. Tick off only what is really done.""",
+            annotations = @McpTool.McpAnnotations(readOnlyHint = false, destructiveHint = false, idempotentHint = true,
+                    openWorldHint = false))
+    public String tickChecklistItem(
+            @McpToolParam(description = "The answer's id (from list_checklists)") long id,
+            @McpToolParam(description = "The item's position (from list_checklists; 0 = the answer's first item)")
+            int position,
+            @McpToolParam(description = "The item's key (from list_checklists): it names the item by its words")
+            String key,
+            @McpToolParam(required = false, description = "true (default) ticks it off as done; false unticks it")
+            Boolean done,
+            McpTransportContext context) {
+        return ToolErrors.plain("tickChecklistItem", () -> {
+            if (key == null || key.isBlank()) {
+                throw new com.kvn.promptstore.web.BadRequestException(
+                        "key is required: the item's key, as list_checklists gives it");
+            }
+            readableChat(id);
+            boolean tick = !Boolean.FALSE.equals(done);
+            String by = Optional.ofNullable(AiClients.name(McpRequestHeaders.userAgent(context))).orElse(SOME_AI_TOOL);
+            ChecklistView.Ticked ticked;
+            try {
+                ticked = checklists.tick(id, position, key, tick, by);
+            } catch (com.kvn.promptstore.web.ConflictException e) {
+                throw new com.kvn.promptstore.web.ConflictException(e.getMessage() + " with list_checklists.");
+            }
+            read(context, "tick_checklist_item", compact("id", id, "position", position, "done", tick), 1,
+                    List.of(id), List.of());
+            String left = ticked.open() > 0
+                    ? ticked.open() + " of " + ticked.total() + (ticked.total() == 1 ? " item" : " items") + " left"
+                    : ticked.total() == 1 ? "the checklist is done" : "all " + ticked.total() + " items are done";
+            return (tick ? "Ticked off item " : "Unticked item ") + position + " of chat #" + id + " (“"
+                    + Text.truncate(ticked.text(), 80) + "”): " + left + ".";
         });
     }
 

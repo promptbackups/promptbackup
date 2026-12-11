@@ -6254,11 +6254,51 @@ function checklistTextHtml(text) {
     return markdown(words).trim().replace(/^<p>([\s\S]*)<\/p>$/, '$1');
 }
 
-/** A checklist item on a card: a box to tick it off, labelled by its words. */
+/**
+ * A checklist item on a card: a box to tick it off, labelled by its words; an item an AI tool ticked says which one
+ * and when, under its words.
+ */
 function checklistItemHtml(id, item) {
+    const by = tickedByText(item);
+    const byId = `cl-by-${id}-${item.position}`;
     return `<li class="checklist-item${item.done ? ' done' : ''}"><label><input type="checkbox" data-tick data-id="${id
-        }" data-position="${item.position}" data-key="${escapeHtml(item.key)}"${item.done ? ' checked' : ''}>
-        <span class="checklist-text">${checklistTextHtml(item.text)}</span></label></li>`;
+        }" data-position="${item.position}" data-key="${escapeHtml(item.key)}"${item.done ? ' checked' : ''}${
+        by ? ` aria-describedby="${byId}"` : ''}>
+        <span class="checklist-text">${checklistTextHtml(item.text)}</span></label>${
+        by ? `<span class="checklist-by" id="${byId}">${escapeHtml(by)}</span>` : ''}</li>`;
+}
+
+/**
+ * Who ticked an item, when an AI tool did (tick_checklist_item): "Ticked off by Claude Code, 5 minutes ago",
+ * "Unticked by Cursor, just now"; nothing for your own tick, or an item as the answer wrote it.
+ */
+function tickedByText(item, now = Date.now()) {
+    const by = oneLine(item?.tickedBy);
+    if (!by) return '';
+    const at = Date.parse(item.tickedAt ?? '');
+    const when = Number.isNaN(at) ? '' : `, ${agoText(Math.max(0, now - at))}`;
+    return `${item.done ? 'Ticked off' : 'Unticked'} by ${by}${when}`;
+}
+
+/** How many labels of who ticked an item were drawn: each gets an id of its own, wherever its item shows. */
+let tickedByLabels = 0;
+
+/**
+ * The label of who ticked an item, after its words (before its sub-items), read with its box by a screen reader; an
+ * older one goes first, and your own tick has none.
+ */
+function markTickedBy(input, item) {
+    const li = input.closest('li');
+    li?.querySelector(':scope > .checklist-by')?.remove();
+    input.removeAttribute('aria-describedby');
+    const by = tickedByText(item);
+    if (!li || !by) return;
+    const label = document.createElement('span');
+    label.className = 'checklist-by';
+    label.id = `tick-by-${++tickedByLabels}`;
+    label.textContent = by;
+    li.insertBefore(label, li.querySelector(':scope > ul, :scope > ol'));
+    input.setAttribute('aria-describedby', label.id);
 }
 
 /**
@@ -6329,7 +6369,7 @@ function pairChecklist(count, items, cut = false) {
 /** An item's words in an answer, for its box's name: the first part of the item, on one line. */
 function checklistBoxName(li) {
     const copy = li.cloneNode(true);
-    copy.querySelectorAll('input, ul, ol, pre, table, blockquote').forEach(n => n.remove());
+    copy.querySelectorAll('input, ul, ol, pre, table, blockquote, .checklist-by').forEach(n => n.remove());
     return cutAtWord(oneLine(copy.textContent), 200) || 'Checklist item';
 }
 
@@ -6353,6 +6393,7 @@ async function enableChecklist(box, id, { cut = false } = {}) {
         input.checked = item.done;
         Object.assign(input.dataset, { tick: '', id, position: item.position, key: item.key });
         input.setAttribute('aria-label', checklistBoxName(input.closest('li')));
+        markTickedBy(input, item);
     });
     return list;
 }
@@ -6377,11 +6418,16 @@ async function tickItem(input) {
     renderSidebar();
 }
 
-/** Every box of the item on the page (the list, the open chat, the reader) and every count of its answer follow. */
-function showTicked({ id, position, done, open, total }) {
+/**
+ * Every box of the item on the page (the list, the open chat, the reader) and every count of its answer follow; your
+ * own tick takes off the label of an AI tool's.
+ */
+function showTicked({ id, position, done, open, total, tickedBy = null }) {
+    const at = tickedBy ? new Date().toISOString() : null;
     document.querySelectorAll(`input[data-tick][data-id="${id}"][data-position="${position}"]`).forEach(box => {
         box.checked = done;
         box.closest('.checklist-item')?.classList.toggle('done', done);
+        markTickedBy(box, { done, tickedBy, tickedAt: at });
     });
     document.querySelectorAll(`[data-progress="${id}"]`).forEach(line => {
         line.textContent = checklistProgress(open, total);
@@ -6390,6 +6436,8 @@ function showTicked({ id, position, done, open, total }) {
     const item = listed?.items.find(i => i.position === position);
     if (!item) return;
     item.done = done;
+    item.tickedBy = tickedBy;
+    item.tickedAt = at;
     listed.open = open;
 }
 
@@ -6901,6 +6949,12 @@ function aiReadWhat(read) {
         case 'get_note': return 'read a note';
         case 'list_workspaces': return 'listed your workspaces';
         case 'list_notebooks': return `listed your notebooks${where}`;
+        case 'list_checklists':
+            if (asked.id) return 'read the checklist of an answer';
+            return `looked at ${asked.state === 'all' ? 'every item of' : 'what is left on'} your checklists${words}${
+                where}`;
+        case 'tick_checklist_item':
+            return asked.done === false ? 'unticked an item of a checklist' : 'ticked off an item of a checklist';
         default: return `used ${read.tool}`;
     }
 }
@@ -6935,6 +6989,9 @@ function aiReadGiven(read) {
         case 'list_notebooks':
             return found === 1 ? 'Given the name of 1 notebook and how many notes it holds'
                 : `Given the names of ${plural(found, 'notebook')} and how many notes each holds`;
+        case 'list_checklists':
+            return `Given the ${given === 1 ? 'checklist' : 'checklists'} of ${partOf(given, found, 'answer')}`;
+        case 'tick_checklist_item': return 'Changed only the tick, never the answer';
         default: return `Given ${plural(given, 'chat or note', 'chats and notes')}`;
     }
 }
@@ -15390,6 +15447,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     PINNED_NEWEST_TEXT, pinMovedText, pinnedDropAfter, pinnedDropPlace, pinnedReordered, pinnedTarget,
     pinOrderButtonsHtml, pinsInOwnOrder,
     CHECKLIST_SHOWS, checklistCardHtml, checklistItemHtml, checklistProgress, checklistSideTitle, checklistsEmptyHtml,
+    tickedByText,
     checklistsStats, checklistTextHtml, pairChecklist,
     BESIDE_KEY, BESIDE_MAX, BESIDE_MIN, BESIDE_SHEET_QUERY, BESIDE_START, BESIDE_WIDTH_KEY, besideGoneText,
     besideHeadHtml, besideKept, besideKeyWidth, besideTakesEscape, besideTitle, besideWidth, keepBesideTitle };

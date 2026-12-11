@@ -19,8 +19,8 @@ import com.kvn.promptstore.web.BadRequestException;
 
 /**
  * What AI tools read: each search or read an AI tool makes through PromptBackup's MCP tools is noted down, so its user
- * can see when, which tool, what it asked and which chats and notes it was given. Saving and changing are not reads.
- * The list stays on this computer, is never in a backup, and keeps {@value #KEEP_DAYS} days ({@link AiReadPurge}).
+ * can see when, which tool, what it asked and which chats and notes it was given. Saving and changing are not reads,
+ * but a tick an AI tool makes on a checklist (tick_checklist_item) is listed too, as the answer it ticked. The list stays on this computer, is never in a backup, and keeps {@value #KEEP_DAYS} days ({@link AiReadPurge}).
  */
 @Service
 public class AiReadService {

@@ -78,6 +78,15 @@ public class ChecklistService {
      */
     @Transactional
     public ChecklistView.Ticked tick(long id, int position, String key, Boolean done) {
+        return tick(id, position, key, done, null);
+    }
+
+    /**
+     * The same, by the AI tool named {@code by} (null: by its user), which the item then shows. An AI tool's tick goes
+     * through tick_checklist_item, after the chat was found readable for AI tools.
+     */
+    @Transactional
+    public ChecklistView.Ticked tick(long id, int position, String key, Boolean done, String by) {
         if (key == null || key.isBlank()) {
             throw new BadRequestException("key is required: the item's key, as GET /api/prompts/" + id
                     + "/checklist gives it");
@@ -95,10 +104,12 @@ public class ChecklistService {
             throw new ConflictException("Item " + position + " of chat #" + id + " has other words now: the answer was"
                     + " edited. Read its checklist again");
         }
-        List<ChecklistTick> ticks = Checklists.set(items, ticks(answer.ticks()), position, done, Instant.now());
+        List<ChecklistTick> ticks = Checklists.set(items, ticks(answer.ticks()), position, done, Instant.now(), by);
         int open = Checklists.open(items, ticks);
         repository.store(id, items.size(), open, json(ticks), Checklists.VERSION);
-        return new ChecklistView.Ticked(id, position, done, open, items.size());
+        ChecklistTick kept = Checklists.applied(items, ticks)[position];
+        return new ChecklistView.Ticked(id, position, items.get(position).text(), done, open, items.size(),
+                kept == null ? null : kept.by());
     }
 
     /**
@@ -107,6 +118,15 @@ public class ChecklistService {
      */
     @Transactional(readOnly = true)
     public ChecklistView.Page list(String q, Long workspaceId, String state, int page, int size) {
+        return list(q, workspaceId, state, page, size, false);
+    }
+
+    /**
+     * The same; {@code forAiTools}: without the answers the user hid from AI tools (their workspace or their
+     * conversation), as list_checklists gives them.
+     */
+    @Transactional(readOnly = true)
+    public ChecklistView.Page list(String q, Long workspaceId, String state, int page, int size, boolean forAiTools) {
         if (size < 1 || size > PAGE_MOST) {
             throw new BadRequestException("size must be 1 to " + PAGE_MOST);
         }
@@ -121,15 +141,26 @@ public class ChecklistService {
         List<String> terms = SearchTerms.of(q);
         long offset = (long) page * size;
         List<ChecklistView.Listed> items = new ArrayList<>();
-        for (ChecklistRepository.Row row : repository.list(terms, workspaceId, open, size, offset, QUESTION_CHARS)) {
-            List<ChecklistView.Item> list = items(Checklists.read(row.response()), ticks(row.ticks()));
-            items.add(new ChecklistView.Listed(row.id(), row.workspaceId(), row.workspace(), row.question(),
-                    row.questionName(), row.conversationTitle(), row.model(), row.createdAt(), list.size(), open(list),
-                    list));
+        for (ChecklistRepository.Row row : repository.list(terms, workspaceId, open, size, offset, QUESTION_CHARS,
+                forAiTools)) {
+            items.add(listed(row));
         }
         long total = items.size() < size && (page == 0 || !items.isEmpty()) ? offset + items.size()
-                : repository.count(terms, workspaceId, open);
+                : repository.count(terms, workspaceId, open, forAiTools);
         return new ChecklistView.Page(items, total, page, size, (System.nanoTime() - start) / 1_000_000);
+    }
+
+    /** One answer as the list shows it, with or without a checklist (list_checklists with its id). */
+    @Transactional(readOnly = true)
+    public ChecklistView.Listed listed(long id) {
+        return listed(repository.row(id, QUESTION_CHARS).orElseThrow(() -> notFound(id)));
+    }
+
+    private ChecklistView.Listed listed(ChecklistRepository.Row row) {
+        List<ChecklistView.Item> list = items(Checklists.read(row.response()), ticks(row.ticks()));
+        return new ChecklistView.Listed(row.id(), row.workspaceId(), row.workspace(), row.question(),
+                row.questionName(), row.conversationTitle(), row.model(), row.createdAt(), list.size(), open(list),
+                list);
     }
 
     /** The sidebar's counts. */
@@ -150,9 +181,12 @@ public class ChecklistService {
     }
 
     private static List<ChecklistView.Item> items(List<Checklists.Item> items, List<ChecklistTick> ticks) {
-        boolean[] done = Checklists.done(items, ticks);
-        return items.stream().map(i -> new ChecklistView.Item(i.position(), i.text(), done[i.position()], i.key()))
-                .toList();
+        ChecklistTick[] applied = Checklists.applied(items, ticks);
+        return items.stream().map(i -> {
+            ChecklistTick tick = applied[i.position()];
+            return new ChecklistView.Item(i.position(), i.text(), tick == null ? i.written() : tick.done(), i.key(),
+                    tick == null ? null : tick.by(), tick == null ? null : tick.at());
+        }).toList();
     }
 
     private static int open(List<ChecklistView.Item> items) {

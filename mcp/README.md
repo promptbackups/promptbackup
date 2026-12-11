@@ -45,6 +45,8 @@ Most tools offer MCP tools only in **Agent** mode and ask once to start or trust
 | `star_prompt` | star a backed-up answer (`id`) so it waits in the Starred view; `starred: false` removes the star |
 | `set_reminder` | the day to come back to a backed-up answer (`id`): `on` (yyyy-MM-dd) or `days` from today; from that day on it waits under Reminders; `remove: true` takes it off |
 | `suggest_change` | a change to the user's chats for them to approve: `action` `move` (`ids`, `workspace`), `rename` (one id of the conversation, `name`), `delete` (`ids`), `mark` (the chat's id in `ids`, `kind` decision, question or dead_end, its words as `quote`, an optional `note`) or `outdated` (`marks`: the `id` of each mark that no longer holds), `why`; it changes nothing until the user applies it under Suggestions |
+| `list_checklists` | the items left on the checklists (`- [ ] step`) in the user's answers, newest first, each with its `position`, `text` and `key`; optional `workspace`, `query`, `state` (`open`, the default, or `all`), `id` (one answer's whole checklist), `limit` (≤ 20 answers; at most 50 items of each, `checklistMore`), `page` (`next`); an item someone ticked has `tickedBy` (the AI tool, or `user`) and `tickedAt` |
+| `tick_checklist_item` | ticks an item off (`id`, `position`, `key` from `list_checklists`; `done: false` unticks it); only the tick changes, never the answer; if the answer was edited and the item has other words now, nothing is ticked; the app shows which AI tool ticked it and when |
 | `search_notes` / `get_note` | optional `query` (none = newest), `workspace`, `notebook`, `tags`, `limit`, `page` / full note by `id` |
 
 ## Check it
