@@ -669,6 +669,8 @@ function query(params) {
 
 const api = {
     workspaces: () => request('GET', '/api/workspaces'),
+    orderWorkspaces: order => request('PUT', '/api/workspaces/order', { order }),
+    workspacesAZ: () => request('DELETE', '/api/workspaces/order'),
     createWorkspace: body => request('POST', '/api/workspaces', body),
     updateWorkspace: (id, body) => request('PUT', `/api/workspaces/${id}`, body),
     archiveWorkspace: id => request('PUT', `/api/workspaces/${id}/archive`),
@@ -1283,6 +1285,7 @@ const el = typeof document === 'undefined' ? {} : {
     tidyAll: $('#tidy-all'), tidyMove: $('#tidy-move'), tidyDelete: $('#tidy-delete'), tidyPicked: $('#tidy-picked'),
     noteOrder: $('#note-order'), pinnedSection: $('#pinned-section'), pinnedList: $('#pinned-list'),
     pinnedNewest: $('#pinned-newest'),
+    workspacesAz: $('#workspaces-az'),
     savedSection: $('#saved-section'), savedList: $('#saved-list'), saveSearch: $('#save-search'),
     gather: $('#gather-highlights'),
     continueHighlights: $('#continue-highlights'),
@@ -2069,7 +2072,7 @@ function sideItem({ name, count, active, data, folder = false, actions = false, 
     li.innerHTML = `${icon ? ICONS[icon] : folder ? ICONS.folder : ''}${wsDotHtml(color, room)}`
         + `<span class="name" title="${escapeHtml(title)}">${escapeHtml(name)}</span>${aiHidden ? aiHiddenMark() : ''}`
         + (actions || addNotebook || unpin ? `<span class="side-actions">${
-            order ? pinOrderButtonsHtml(name, order.at, order.total) : ''}${
+            order ? pinOrderButtonsHtml(name, order.at, order.total, MAC, order.action) : ''}${
             unpin ? unpinButtonHtml(name) : ''}${addNotebook
             ? `<button class="icon-btn" data-action="add-notebook" title="New notebook" aria-label="New notebook in ${escapeHtml(name)}">+</button>` : ''}${archive === 'archive' ? `
               <button class="icon-btn" data-action="archive" title="Archive: out of this list, nothing deleted" aria-label="Archive ${escapeHtml(name)}">${ICONS.archive}</button>` : ''}${archive === 'restore' ? `
@@ -2300,6 +2303,93 @@ function workspaceSavedText({ isNew = false, name, hid = false, shown = false })
     return 'Workspace saved';
 }
 
+// ---------------------------------------------------------------- the sidebar's sections, folded away
+
+/** The sidebar's sections that fold away from their headings, by the name each is kept under, in the sidebar's order. */
+const SIDE_FOLDS = ['pinned', 'workspaces', 'saved', 'templates', 'notes'];
+
+/** What each section's heading shows, or folds away. */
+const SIDE_FOLD_WHAT = { pinned: 'the pinned conversations', workspaces: 'the workspaces',
+    saved: 'the saved searches', templates: 'the templates', notes: 'your notes' };
+
+/** Where this browser keeps the folded sections (on this PC, like the theme). */
+const SIDE_FOLDS_KEY = 'promptbackup.sideFolds';
+
+/** The sections folded on this PC; every one open at first, or when what was kept can't be read. */
+function storedFolds(storage = globalThis.localStorage) {
+    try {
+        const kept = JSON.parse(storage?.getItem(SIDE_FOLDS_KEY) ?? '[]');
+        return new Set(Array.isArray(kept) ? SIDE_FOLDS.filter(name => kept.includes(name)) : []);
+    } catch {
+        return new Set(); // storage switched off or spoilt: every section open, as at first
+    }
+}
+
+function storeFolds(folded, storage = globalThis.localStorage) {
+    const kept = SIDE_FOLDS.filter(name => folded.has(name));
+    try {
+        if (kept.length) storage?.setItem(SIDE_FOLDS_KEY, JSON.stringify(kept));
+        else storage?.removeItem(SIDE_FOLDS_KEY);
+    } catch {
+        // storage switched off: this page keeps it until it closes
+    }
+}
+
+/**
+ * A section's heading button, open or folded: {@code expanded} for aria-expanded, its {@code title}, and the
+ * {@code count} it shows beside the name while folded (how many the section holds; null while open).
+ */
+function sideFoldState(name, folded, count) {
+    const what = SIDE_FOLD_WHAT[name];
+    return { expanded: String(!folded), title: folded ? `Show ${what}` : `Fold away ${what}`,
+        count: folded ? String(count) : null };
+}
+
+const sideFolds = { folded: null }; // read from this PC when the sidebar is first drawn
+
+function foldedSections() {
+    sideFolds.folded ??= storedFolds();
+    return sideFolds.folded;
+}
+
+/**
+ * The headings of the sections that fold, as the sidebar is drawn ({@code counts}: how many each holds): a folded
+ * section's list is hidden, with whatever else its heading names in aria-controls and the buttons beside the heading,
+ * and the heading says how many it holds.
+ */
+function renderFolds(counts) {
+    const folded = foldedSections();
+    document.querySelectorAll('.side-fold').forEach(button => {
+        const name = button.dataset.fold;
+        const shut = folded.has(name);
+        const s = sideFoldState(name, shut, counts[name] ?? 0);
+        button.setAttribute('aria-expanded', s.expanded);
+        button.title = s.title;
+        const count = button.querySelector('.count');
+        count.hidden = s.count === null;
+        count.textContent = s.count ?? '';
+        const [list, ...more] = button.getAttribute('aria-controls').split(' ')
+            .map(id => document.getElementById(id));
+        if (list) list.hidden = shut;
+        if (shut) {
+            more.forEach(e => { if (e) e.hidden = true; });
+            button.closest('.side-title').querySelectorAll('.side-title-btn').forEach(b => { b.hidden = true; });
+        }
+    });
+}
+
+/** A heading clicked (or Enter or Space on it): its section folds away or opens again, and this PC remembers. */
+function toggleFold(event) {
+    const button = event.target.closest('.side-fold');
+    if (!button) return;
+    const folded = foldedSections();
+    const name = button.dataset.fold;
+    if (folded.has(name)) folded.delete(name);
+    else folded.add(name);
+    storeFolds(folded);
+    renderSidebar();
+}
+
 /** Whether the Archived fold is open: as last chosen, else open while an archived workspace is on screen. */
 const archiveUi = { open: null };
 
@@ -2417,9 +2507,9 @@ function renderSidebar() {
         + `${isArchived ? ' (archived)' : ''}${w.aiHiddenAt ? ' (hidden from AI tools)' : ''}`;
     // once one has a colour, the others keep the room of its dot: the names line up
     const colored = state.workspaces.some(w => WS_COLORS.includes(w.color));
-    const workspaceItem = (w, isArchived = false) => sideItem({ name: w.name, count: w.promptCount, actions: true,
-        archive: isArchived ? 'restore' : 'archive', sub: isArchived, editLabel: 'Edit',
-        aiHidden: Boolean(w.aiHiddenAt), color: w.color, room: colored, title: workspaceTitle(w, isArchived),
+    const workspaceItem = (w, isArchived = false, order = null) => sideItem({ name: w.name, count: w.promptCount,
+        actions: true, archive: isArchived ? 'restore' : 'archive', sub: isArchived, editLabel: 'Edit',
+        aiHidden: Boolean(w.aiHiddenAt), color: w.color, room: colored, title: workspaceTitle(w, isArchived), order,
         active: (prompts || code || marked || conversations || checklists) && state.workspaceId === w.id,
         data: { view: 'prompts', ws: w.id } });
 
@@ -2471,9 +2561,12 @@ function renderSidebar() {
             count: state.trash?.count ?? 0, icon: 'trash',
             title: `Chats you deleted: they stay ${state.trash?.keepDays ?? 30} days, so you can bring them back`,
             active: state.view === 'trash', data: { view: 'trash', ws: '' } })] : []),
-        ...listed.map(w => workspaceItem(w)),
+        // the workspaces in use, in your order (Move up and down, Alt+arrows, a drag; else by name)
+        ...listed.map((w, i) => workspaceItem(w, false,
+            listed.length > 1 ? { at: i, total: listed.length, action: 'ws' } : null)),
         ...(archived.length ? [archivedToggle(archived.length, archivedOpen)] : []),
         ...(archivedOpen ? archived.map(w => workspaceItem(w, true)) : []));
+    el.workspacesAz.hidden = !workspacesInOwnOrder(state.workspaces);
 
     // the conversations pinned to the top, in your order (Move up and down, Alt+arrows, a drag; else the newest pin
     // first): one click opens each where it was being read; "Newest first" while the order is your own
@@ -2508,6 +2601,9 @@ function renderSidebar() {
                 actions: true, kind: 'notebook', active: notes && state.notebookId === nb.id,
                 data: { view: 'notes', ws: w.id, notebook: nb.id } }))];
         }));
+    // a folded section shows only its heading, with how many it holds
+    renderFolds({ pinned: pinned.length, workspaces: state.workspaces.length,
+        saved: state.savedSearches.length, templates: state.templates.length, notes: totalNotes });
     updateSaveButton();
     renderArchivedNote();
     renderAiHiddenNote();
@@ -2556,6 +2652,10 @@ function onSidebarClick(event) {
     const action = event.target.closest('[data-action]')?.dataset.action;
     const wsId = item.dataset.ws ? Number(item.dataset.ws) : null;
     const notebookId = item.dataset.notebook ? Number(item.dataset.notebook) : null;
+    if (action === 'ws-up' || action === 'ws-down') {
+        return moveWorkspaceFrom(event.target.closest('[data-action]'), wsId, event.shiftKey,
+            event.detail === 0);
+    }
     if (notebookId && action === 'edit') return openNotebookForm(state.notebooks.find(n => n.id === notebookId));
     if (notebookId && action === 'delete') return deleteNotebook(state.notebooks.find(n => n.id === notebookId));
     if (action === 'add-notebook') return openNewNotebookForm(state.workspaces.find(w => w.id === wsId));
@@ -8064,10 +8164,11 @@ const PINNED_NEWEST_TEXT = 'The pinned conversations are back in the order you p
 
 /**
  * A pinned conversation's Move up and Move down in the sidebar, at {@code at} (0 = the top) of the {@code total}
- * pinned, dimmed at the ends, with their keys on them for a screen reader.
+ * pinned, dimmed at the ends, with their keys on them for a screen reader; {@code action} names the list ("pin", or
+ * "ws" for the workspaces).
  */
-function pinOrderButtonsHtml(name, at, total, mac = MAC) {
-    const button = (way, arrow, keys, end, edge) => `<button class="icon-btn" data-action="pin-${way}" `
+function pinOrderButtonsHtml(name, at, total, mac = MAC, action = 'pin') {
+    const button = (way, arrow, keys, end, edge) => `<button class="icon-btn" data-action="${action}-${way}" `
         + `title="Move ${way} (${mac ? '⌥' : 'Alt+'}${arrow}); with Shift, to the ${edge}" `
         + `aria-label="Move ${escapeHtml(name)} ${way}" aria-keyshortcuts="${keys}"${
             end ? ' aria-disabled="true"' : ''}>${ICONS[way]}</button>`;
@@ -8251,6 +8352,172 @@ async function restorePinnedOrder(ids) {
     const order = ids.filter(id => pinned.has(id));
     if (order.length) await api.orderPinned(order).catch(e => toast(e.message, 'error'));
     await showPinnedAgain();
+}
+
+// ---------------------------------------------------------------- the workspaces in your own order
+
+/** What "Back to A–Z" says once the workspaces are listed by name again. */
+const WORKSPACES_AZ_TEXT = 'The workspaces are back in A–Z order, by name';
+
+/** Whether the workspaces are in an order of their user's own, else they are listed by name. */
+function workspacesInOwnOrder(workspaces) {
+    return workspaces.some(w => w.listRank !== null && w.listRank !== undefined);
+}
+
+/**
+ * What a screen reader hears after workspace {@code name} moved ({@code way}: up, down, top, bottom, or drag) from
+ * place {@code from} to {@code position} (1 = the top) of {@code total}: where it is now, or that it can go no
+ * further that way.
+ */
+function wsMovedText(name, way, from, position, total) {
+    if (position === from) return `${name} is already at the ${way === 'up' || way === 'top' ? 'top' : 'bottom'}`;
+    return `Moved ${name} to ${position} of ${total}`;
+}
+
+/** The ids of the workspaces in the sidebar's list, in its order; the archived ones follow them. */
+function listedWorkspaceIds() {
+    return workspaceGroups(state.workspaces).listed.map(w => w.id);
+}
+
+/** The workspaces loaded again, in their order now; the sidebar and every workspace menu follow it. */
+async function showWorkspacesAgain() {
+    state.workspaces = await api.workspaces().catch(() => state.workspaces);
+    renderSidebar();
+}
+
+let wsMoving = false; // one move at a time: a key held down waits for the list to catch up
+
+/**
+ * Moves workspace {@code id} up, down, to the top or the bottom of the sidebar's list (dragged: to place {@code to})
+ * and shows the list again, with the keyboard on the same control of it ({@code focusOn}, else the entry), a ring
+ * that fades round it, and the status line saying where it went. At an end it only says so.
+ */
+async function moveWorkspace(id, way, { to = null, focusOn = null, keyboard = false } = {}) {
+    const ids = listedWorkspaceIds();
+    const from = ids.indexOf(id);
+    if (from < 0 || wsMoving) return;
+    const name = state.workspaces.find(w => w.id === id)?.name ?? '';
+    const target = to ?? pinnedTarget(from, ids.length, way);
+    if (target === from) {
+        if (way !== 'drag') sayInList(wsMovedText(name, way, from + 1, from + 1, ids.length));
+        return;
+    }
+    wsMoving = true;
+    let moved = false;
+    try {
+        await api.orderWorkspaces(pinnedReordered(ids, from, target));
+        moved = true;
+    } catch (e) {
+        toast(e.message, 'error'); // say why; the list is shown again as it is now
+    }
+    try {
+        await showWorkspacesAgain();
+        const entry = el.workspaceList.querySelector(`.side-item[data-ws="${id}"]`);
+        const control = focusOn ? entry?.querySelector(focusOn) : null;
+        (control ?? entry)?.focus({ focusVisible: keyboard });
+        if (moved) {
+            entry?.classList.add('moved');
+            entry?.addEventListener('animationend', () => entry.classList.remove('moved'), { once: true });
+            sayInList(wsMovedText(name, way, from + 1, target + 1, ids.length));
+        }
+    } finally {
+        wsMoving = false;
+    }
+}
+
+/** A workspace's Move up or Move down, clicked or pressed (with Shift: to the top or the bottom). */
+function moveWorkspaceFrom(button, id, shift, keyboard) {
+    const up = button.dataset.action === 'ws-up';
+    const way = shift ? (up ? 'top' : 'bottom') : (up ? 'up' : 'down');
+    return moveWorkspace(id, way, { focusOn: `[data-action="${button.dataset.action}"]`, keyboard });
+}
+
+/** The workspace entry an event happened on, if it is one of the order: in use (not archived), with others. */
+function orderedWorkspaceItem(target) {
+    return target.closest?.('.side-item[draggable="true"][data-ws]') ?? null;
+}
+
+/** Alt+Up and Alt+Down (Option on a Mac) on a workspace or its buttons: moves it; with Shift, to an end. */
+function onWorkspaceKey(event) {
+    if (!event.altKey || event.ctrlKey || event.metaKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) {
+        return;
+    }
+    const item = orderedWorkspaceItem(event.target);
+    if (!item) return;
+    event.preventDefault();
+    const up = event.key === 'ArrowUp';
+    const action = event.target.dataset?.action;
+    moveWorkspace(Number(item.dataset.ws), event.shiftKey ? (up ? 'top' : 'bottom') : (up ? 'up' : 'down'),
+        { focusOn: action ? `[data-action="${action}"]` : null, keyboard: true });
+}
+
+let wsDrag = null; // the id of the workspace being dragged
+
+/** A workspace picked up with the mouse, to drop in another place of the list. */
+function onWorkspaceDragStart(event) {
+    const item = orderedWorkspaceItem(event.target);
+    if (!item) return;
+    wsDrag = Number(item.dataset.ws);
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', item.querySelector('.name')?.textContent ?? '');
+    item.classList.add('dragging');
+}
+
+/** While dragging over the list: a line before or after the workspace under the pointer shows where it would go. */
+function onWorkspaceDragOver(event) {
+    const item = orderedWorkspaceItem(event.target);
+    if (wsDrag === null || !item) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    clearWorkspaceDrop();
+    if (Number(item.dataset.ws) === wsDrag) return;
+    item.classList.add(pinnedDropAfter(item.getBoundingClientRect(), event.clientY) ? 'drop-after' : 'drop-before');
+}
+
+/** Dropped on a workspace: the dragged one goes before it (the upper half) or after it. */
+function onWorkspaceDrop(event) {
+    const item = orderedWorkspaceItem(event.target);
+    const dragged = wsDrag;
+    endWorkspaceDrag();
+    if (dragged === null || !item) return;
+    event.preventDefault();
+    const ids = listedWorkspaceIds();
+    const to = pinnedDropPlace(ids.indexOf(dragged), ids.indexOf(Number(item.dataset.ws)),
+        pinnedDropAfter(item.getBoundingClientRect(), event.clientY));
+    moveWorkspace(dragged, 'drag', { to });
+}
+
+function clearWorkspaceDrop() {
+    el.workspaceList.querySelectorAll('.drop-before, .drop-after')
+        .forEach(item => item.classList.remove('drop-before', 'drop-after'));
+}
+
+function endWorkspaceDrag() {
+    wsDrag = null;
+    clearWorkspaceDrop();
+    el.workspaceList.querySelector('.dragging')?.classList.remove('dragging');
+}
+
+/** "Back to A–Z" over the workspaces: listed by name again, with Undo. */
+async function workspacesByName() {
+    const before = state.workspaces.map(w => w.id);
+    try {
+        await api.workspacesAZ();
+    } catch (e) {
+        toast(e.message, 'error');
+        return;
+    }
+    await showWorkspacesAgain();
+    el.workspaceList.querySelector('.side-item[draggable="true"]')?.focus(); // the button is gone with the order
+    undoToast(WORKSPACES_AZ_TEXT, () => restoreWorkspaceOrder(before));
+}
+
+/** Undo of "Back to A–Z": the order there was, for the workspaces still here. */
+async function restoreWorkspaceOrder(ids) {
+    const here = new Set(state.workspaces.map(w => w.id));
+    const order = ids.filter(id => here.has(id));
+    if (order.length) await api.orderWorkspaces(order).catch(e => toast(e.message, 'error'));
+    await showWorkspacesAgain();
 }
 
 // ---------------------------------------------------------------- continue reading
@@ -13732,6 +13999,18 @@ function bind() {
         if (!el.pinnedList.contains(e.relatedTarget)) clearPinnedDrop();
     });
     el.pinnedNewest.addEventListener('click', pinnedNewestFirst);
+    // the workspaces in your own order: Alt+arrows, a drag with the mouse, and "Back to A–Z"
+    el.workspaceList.addEventListener('keydown', onWorkspaceKey);
+    el.workspaceList.addEventListener('dragstart', onWorkspaceDragStart);
+    el.workspaceList.addEventListener('dragover', onWorkspaceDragOver);
+    el.workspaceList.addEventListener('drop', onWorkspaceDrop);
+    el.workspaceList.addEventListener('dragend', endWorkspaceDrag);
+    el.workspaceList.addEventListener('dragleave', e => {
+        if (!el.workspaceList.contains(e.relatedTarget)) clearWorkspaceDrop();
+    });
+    el.workspacesAz.addEventListener('click', workspacesByName);
+    // the sidebar's sections fold away from their headings
+    document.querySelectorAll('.side-fold').forEach(b => b.addEventListener('click', toggleFold));
     el.templatesList.addEventListener('click', onTemplateClick);
     el.addTemplate.addEventListener('click', () => openTemplateForm());
     el.saveSearch.addEventListener('click', () => openSaveSearchForm());
@@ -14380,6 +14659,10 @@ const SHORTCUTS = [
     { where: 'In the Pinned list of the sidebar', keys: [
         { keys: ['Alt+ArrowUp', 'Alt+ArrowDown'],
             what: 'Move the pinned conversation up or down; with Shift, to the top or the bottom' },
+    ] },
+    { where: 'In the workspaces of the sidebar', keys: [
+        { keys: ['Alt+ArrowUp', 'Alt+ArrowDown'],
+            what: 'Move the workspace up or down in your order; with Shift, to the top or the bottom' },
     ] },
     { where: 'In an open chat', keys: [
         { keys: ['S'], what: 'Star the answer, or remove its star' },
@@ -15783,7 +16066,8 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     chatTitle, listedQuestion, questionHeadingHtml, questionNameFormHtml, QUESTION_NAME_MAX, QUESTION_NAME_TITLE,
     pinButtonState, pinnedToTopText, pinnedName, pinnedSideTitle, pinnedOpening, unpinButtonHtml,
     PINNED_NEWEST_TEXT, pinMovedText, pinnedDropAfter, pinnedDropPlace, pinnedReordered, pinnedTarget,
-    pinOrderButtonsHtml, pinsInOwnOrder,
+    pinOrderButtonsHtml, pinsInOwnOrder, SIDE_FOLDS, SIDE_FOLDS_KEY, sideFoldState, storedFolds, storeFolds,
+    wsMovedText, workspacesInOwnOrder, WORKSPACES_AZ_TEXT,
     CHECKLIST_SHOWS, checklistCardHtml, checklistItemHtml, checklistProgress, checklistSideTitle, checklistsEmptyHtml,
     tickedByText,
     checklistsStats, checklistTextHtml, pairChecklist,

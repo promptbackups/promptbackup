@@ -13,7 +13,7 @@ import org.springframework.stereotype.Repository;
 class WorkspaceRepository {
 
     private static final String COUNTS = """
-            select w.id, w.name, w.description, w.path, w.created_at, w.archived_at, w.ai_hidden_at, w.color,
+            select w.id, w.name, w.description, w.path, w.created_at, w.archived_at, w.ai_hidden_at, w.color, w.list_rank,
                    (select count(*) from prompt_entry p where p.workspace_id = w.id) as prompt_count,
                    (select count(*) from note n where n.workspace_id = w.id) as note_count,
                    (select count(*) from prompt_entry p where p.workspace_id = w.id and p.starred_at is not null)
@@ -44,10 +44,63 @@ class WorkspaceRepository {
         this.jdbc = jdbc;
     }
 
+    /**
+     * The user's order: by place, then (no place: no order of one's own) by name in any case, the numbers in a name in
+     * number order ("course 9" before "course 10").
+     */
+    private static final String ORDER = "w.list_rank nulls last, pb_natural_key(w.name), lower(w.name), w.id";
+
+    /** The place after the last one, or none while the workspaces have no order of their own. */
+    private static final String NEXT_PLACE = "(select max(list_rank) + 1 from workspace)";
+
     List<Workspace> findAll() {
-        // by name in any case, the numbers in a name in number order ("course 9" before "course 10")
-        return jdbc.sql(LIST + " order by pb_natural_key(w.name), lower(w.name), w.id").query(WorkspaceRepository::map)
-                .list();
+        return jdbc.sql(LIST + " order by " + ORDER).query(WorkspaceRepository::map).list();
+    }
+
+    /** Every workspace's id in the user's order, each row locked until the transaction ends. */
+    List<Long> lockIdsInOrder() {
+        return jdbc.sql("select w.id from workspace w order by " + ORDER + " for update").query(Long.class).list();
+    }
+
+    /** Places 1, 2, 3 ... in this order, writing only the places that change. */
+    void place(List<Long> ids) {
+        Long[] places = java.util.stream.LongStream.rangeClosed(1, ids.size()).boxed().toArray(Long[]::new);
+        jdbc.sql("""
+                update workspace w set list_rank = v.place
+                from unnest(cast(:ids as bigint[]), cast(:places as bigint[])) as v(id, place)
+                where w.id = v.id and w.list_rank is distinct from v.place""")
+                .param("ids", ids.toArray(Long[]::new)).param("places", places).update();
+    }
+
+    /** These go after every other workspace, in this order. */
+    void placeAtTheEnd(List<Long> ids) {
+        Long[] list = ids.toArray(Long[]::new);
+        jdbc.sql("""
+                update workspace w set list_rank = top.place + v.n
+                from unnest(cast(:ids as bigint[])) with ordinality as v(id, n),
+                     (select coalesce(max(list_rank), 0) as place from workspace
+                      where not (id = any(cast(:ids as bigint[])))) top
+                where w.id = v.id""").param("ids", list).update();
+    }
+
+    /** Its place, or none. */
+    void place(long id, Long place) {
+        jdbc.sql("update workspace set list_rank = cast(? as bigint) where id = ?").param(place).param(id).update();
+    }
+
+    /** No order of one's own any more: listed by name. */
+    void clearPlaces() {
+        jdbc.sql("update workspace set list_rank = null where list_rank is not null").update();
+    }
+
+    /** Whether the workspaces are in an order of one's own. */
+    boolean inOwnOrder() {
+        return jdbc.sql("select exists (select 1 from workspace where list_rank is not null)").query(Boolean.class)
+                .single();
+    }
+
+    long count() {
+        return jdbc.sql("select count(*) from workspace").query(Long.class).single();
     }
 
     Optional<Workspace> findById(long id) {
@@ -58,14 +111,19 @@ class WorkspaceRepository {
         return jdbc.sql(SELECT + " where lower(w.name) = lower(?)").param(name).query(WorkspaceRepository::map).optional();
     }
 
+    /** A new workspace: at the end of the user's order, if there is one. */
     long insert(String name, String description, String path) {
-        return jdbc.sql("insert into workspace(name, description, path) values (?, ?, ?) returning id")
-                .params(name, description, path).query(Long.class).single();
+        return jdbc.sql("insert into workspace(name, description, path, list_rank) values (?, ?, ?, " + NEXT_PLACE
+                + ") returning id").params(name, description, path).query(Long.class).single();
     }
 
-    /** Inserts unless a workspace with this name (case-insensitively) exists or is being created concurrently. */
+    /**
+     * Inserts unless a workspace with this name (case-insensitively) exists or is being created concurrently; at the
+     * end of the user's order, if there is one.
+     */
     java.util.Optional<Long> insertIfAbsent(String name, String path) {
-        return jdbc.sql("insert into workspace(name, path) values (?, ?) on conflict ((lower(name))) do nothing returning id")
+        return jdbc.sql("insert into workspace(name, path, list_rank) values (?, ?, " + NEXT_PLACE
+                + ") on conflict ((lower(name))) do nothing returning id")
                 .params(name, path).query(Long.class).optional();
     }
 
@@ -119,7 +177,8 @@ class WorkspaceRepository {
                 rs.getLong("prompt_count"), rs.getLong("note_count"), rs.getLong("starred_count"),
                 rs.getObject("code_count", Long.class), rs.getObject("highlight_count", Long.class),
                 instant(rs.getObject("archived_at", OffsetDateTime.class)),
-                instant(rs.getObject("ai_hidden_at", OffsetDateTime.class)), rs.getString("color"));
+                instant(rs.getObject("ai_hidden_at", OffsetDateTime.class)), rs.getString("color"),
+                rs.getObject("list_rank", Long.class));
     }
 
     private static Instant instant(OffsetDateTime at) {

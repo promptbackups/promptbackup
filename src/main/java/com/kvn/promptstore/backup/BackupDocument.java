@@ -23,11 +23,12 @@ public record BackupDocument(String format, Integer version, Instant exportedAt,
 
     /**
      * {@code archivedAt}: when it was taken out of the sidebar's list, null while in it; {@code aiHiddenAt}: when the
-     * user hid it from AI tools, null while they read it; {@code color}: the colour its user gave it, null for none
-     * (all three absent in older files).
+     * user hid it from AI tools, null while they read it; {@code color}: the colour its user gave it, null for none;
+     * {@code listRank}: its place in its user's own order of the workspaces, lowest first, null while they were
+     * listed by name (all four absent in older files).
      */
     public record WorkspaceRow(long id, String name, String description, String path, Instant createdAt,
-            Instant archivedAt, Instant aiHiddenAt, String color) {
+            Instant archivedAt, Instant aiHiddenAt, String color, Long listRank) {
     }
 
     /** {@code noteOrder}: how it lists its notes, null for the usual order (absent in older files). */

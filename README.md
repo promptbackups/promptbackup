@@ -94,6 +94,13 @@ privately ([SECURITY.md](SECURITY.md)).
   **Archive** a workspace you're done with (the box beside its name in the sidebar, or Quick actions: it moves under
   **Archived** at the end of the list, with **Undo**; nothing in it changes, its chats still turn up in searches, and a
   new chat or note saved to it brings it back; **Restore** puts it back by hand),
+  **Workspaces in your own order** (the arrows beside each in the sidebar, `Alt+↑` and `Alt+↓` on one, with `Shift` to
+  the top or the bottom, or a drag to its place; a screen reader hears where it went, e.g. "Moved Kafka to 2 of 8"):
+  the sidebar and every place that picks a workspace (the names offered under a workspace box, as in Move or a new
+  note, and Your year) list them in that order, a new workspace goes to the end, and **Back to A–Z** over the list puts them back by name (with Undo); backups keep the
+  order, and a restore never changes one made here,
+  **Fold away a section of the sidebar** (click its heading, or `Enter` on it: Pinned, Workspaces, Saved searches,
+  Templates and My Notes): a folded section shows only its heading and how many it holds, and this PC remembers it,
   **Hide from AI tools** (for a workspace of private chats, such as health questions or a client's work: tick it in
   the workspace's **Edit** (✎ beside its name), or choose it in Quick actions; then Claude Code, GitHub Copilot and
   any other AI tool connected to PromptBackup can't find or read its chats and notes, so none of it goes into what
@@ -432,8 +439,9 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 
 | Method | Path | Notes |
 |--------|------|-------|
-| GET | `/api/workspaces`, `/api/workspaces/{id}` | alphabetical, with `promptCount`, `noteCount`, `starredCount`, `path`, `archivedAt` (null while in the sidebar's list; the list also `codeCount` and `highlightCount`), `aiHiddenAt` (null while AI tools may read it) |
-| POST / PUT / DELETE | `/api/workspaces[/{id}]` | `{name, description, path}` (name ≤255, unique ignoring case); delete cascades |
+| GET | `/api/workspaces`, `/api/workspaces/{id}` | in the user's own order, else by name (numbers in a name in number order); `listRank`: the place in that order, null while they are listed by name; with `promptCount`, `noteCount`, `starredCount`, `path`, `archivedAt` (null while in the sidebar's list; the list also `codeCount` and `highlightCount`), `aiHiddenAt` (null while AI tools may read it) |
+| POST / PUT / DELETE | `/api/workspaces[/{id}]` | `{name, description, path}` (name ≤255, unique ignoring case; a new one goes to the end of the user's order, if there is one); delete cascades |
+| PUT / DELETE | `/api/workspaces/order` | PUT `{order: [workspace id, …]}` → `{total}`: those named take the first places, the rest (archived ones too) follow as they were; 404 no such workspace, 400 one named twice, none or more than 10,000. DELETE → `{total}`: "Back to A–Z", listed by name again |
 | PUT / DELETE | `/api/workspaces/{id}/archive` | archive (out of the sidebar's list, nothing in it changes; again keeps the first time) / restore; a new chat or note saved to an archived workspace restores it |
 | PUT / DELETE | `/api/workspaces/{id}/ai-hidden` | hide from AI tools (the MCP tools find and read nothing in it, and a chat or note of it asked for by its id is missing; saving to it still works; again keeps the first time) / let AI tools read it again; backups keep it, and a restore never lets AI tools read a workspace either side hid |
 | POST | `/api/prompts` | `{workspace or workspaceId, workspacePath, prompt, response, model, source, tags, conversationId, conversationTitle, capturedAt}` → 201 `Backed up` / 200 `Already backed up` (`conversationTitle`: the conversation's name, ≤200 characters, kept only with a `conversationId`; it also names the conversation's chats that have none, and an exchange sent without one takes the conversation's name) |

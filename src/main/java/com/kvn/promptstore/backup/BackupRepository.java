@@ -49,11 +49,11 @@ class BackupRepository {
     }
 
     List<WorkspaceRow> workspaces() {
-        return jdbc.sql("select id, name, description, path, created_at, archived_at, ai_hidden_at, color"
+        return jdbc.sql("select id, name, description, path, created_at, archived_at, ai_hidden_at, color, list_rank"
                 + " from workspace order by id")
                 .query((rs, n) -> new WorkspaceRow(rs.getLong("id"), rs.getString("name"), rs.getString("description"),
                         rs.getString("path"), instant(rs, "created_at"), instant(rs, "archived_at"),
-                        instant(rs, "ai_hidden_at"), rs.getString("color")))
+                        instant(rs, "ai_hidden_at"), rs.getString("color"), rs.getObject("list_rank", Long.class)))
                 .list();
     }
 

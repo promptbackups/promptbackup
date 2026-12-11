@@ -87,7 +87,7 @@
         </div>
         <section class="side-section" id="pinned-section" hidden>
             <div class="side-title">
-                <span>Pinned</span>
+                <button type="button" class="side-fold" data-fold="pinned" aria-expanded="true" aria-controls="pinned-list"><span class="chevron" aria-hidden="true">›</span><span class="side-fold-name">Pinned</span><span class="count" hidden></span></button>
                 <button type="button" class="text-btn side-title-btn" id="pinned-newest" hidden
                         title="Put the pinned conversations back in the order you pinned them, the newest first">Newest first</button>
             </div>
@@ -95,20 +95,24 @@
         </section>
         <section class="side-section">
             <div class="side-title">
-                <span>Workspaces</span>
+                <button type="button" class="side-fold" data-fold="workspaces" aria-expanded="true" aria-controls="workspace-list"><span class="chevron" aria-hidden="true">›</span><span class="side-fold-name">Workspaces</span><span class="count" hidden></span></button>
+                <button type="button" class="text-btn side-title-btn" id="workspaces-az" hidden
+                        title="List the workspaces by name again, A to Z">Back to A–Z</button>
                 <button class="icon-btn" id="add-workspace" title="New workspace" aria-label="New workspace">+</button>
             </div>
             <ul class="side-list" id="workspace-list"></ul>
         </section>
 
         <section class="side-section" id="saved-section" hidden>
-            <div class="side-title"><span>Saved searches</span></div>
+            <div class="side-title">
+                <button type="button" class="side-fold" data-fold="saved" aria-expanded="true" aria-controls="saved-list"><span class="chevron" aria-hidden="true">›</span><span class="side-fold-name">Saved searches</span><span class="count" hidden></span></button>
+            </div>
             <ul class="side-list" id="saved-list"></ul>
         </section>
 
         <section class="side-section" id="templates-section">
             <div class="side-title">
-                <span>Templates</span>
+                <button type="button" class="side-fold" data-fold="templates" aria-expanded="true" aria-controls="templates-list templates-hint"><span class="chevron" aria-hidden="true">›</span><span class="side-fold-name">Templates</span><span class="count" hidden></span></button>
                 <button class="icon-btn" id="add-template" title="New template" aria-label="New template">+</button>
             </div>
             <ul class="side-list" id="templates-list"></ul>
@@ -118,7 +122,7 @@
 
         <section class="side-section">
             <div class="side-title">
-                <span>My Notes</span>
+                <button type="button" class="side-fold" data-fold="notes" aria-expanded="true" aria-controls="notes-list"><span class="chevron" aria-hidden="true">›</span><span class="side-fold-name">My Notes</span><span class="count" hidden></span></button>
                 <button class="icon-btn" id="add-note" title="New note" aria-label="New note">+</button>
             </div>
             <ul class="side-list" id="notes-list"></ul>

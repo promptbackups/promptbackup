@@ -6914,12 +6914,12 @@ test('Pin to top: the sidebar\'s Pinned list, the buttons, T and Quick actions',
     // the list loads with the workspaces, at the top of the sidebar, hidden while nothing is pinned
     assert.match(functionSource(app, 'async function refreshWorkspaces('),
         /api\.pinnedConversations\(\)\.catch\(\(\) => state\.pinned\)/);
-    assert.match(page, /<section class="side-section" id="pinned-section" hidden>\s*<div class="side-title">\s*<span>Pinned<\/span>\s*<button [^>]*id="pinned-newest"[^>]*>Newest first<\/button>\s*<\/div>\s*<ul class="side-list" id="pinned-list"><\/ul>\s*<\/section>\s*<section class="side-section">\s*<div class="side-title">\s*<span>Workspaces<\/span>/);
+    assert.match(page, /<section class="side-section" id="pinned-section" hidden>\s*<div class="side-title">\s*<button type="button" class="side-fold" data-fold="pinned"[^>]*>.*?>Pinned<\/span>.*?<\/button>\s*<button [^>]*id="pinned-newest"[^>]*>Newest first<\/button>\s*<\/div>\s*<ul class="side-list" id="pinned-list"><\/ul>\s*<\/section>\s*<section class="side-section">\s*<div class="side-title">\s*<button type="button" class="side-fold" data-fold="workspaces"[^>]*>.*?>Workspaces<\/span>/);
     const sidebar = functionSource(app, 'function renderSidebar(');
     assert.match(sidebar, /el\.pinnedSection\.hidden = !state\.pinned\?\.items\?\.length;/);
     assert.match(sidebar, /sideItem\(\{ name: pinnedName\(p\), count: null, unpin: true, color: wsColorOf\(p\.workspace\),/);
     assert.match(sidebar, /title: pinnedSideTitle\(p\), active: false, data: \{ pinned: p\.firstId \},/);
-    assert.match(functionSource(app, 'function sideItem('), /<span class="side-actions">\$\{\s*order \? pinOrderButtonsHtml\(name, order\.at, order\.total\) : ''\}\$\{\s*unpin \? unpinButtonHtml\(name\) : ''\}/);
+    assert.match(functionSource(app, 'function sideItem('), /<span class="side-actions">\$\{\s*order \? pinOrderButtonsHtml\(name, order\.at, order\.total, MAC, order\.action\) : ''\}\$\{\s*unpin \? unpinButtonHtml\(name\) : ''\}/);
     assert.equal(render.unpinButtonHtml('Beds <& paths>'), '<button class="icon-btn" data-action="unpin" '
         + 'title="Unpin from the top: the conversation stays" aria-label="Unpin Beds &lt;&amp; paths&gt; from the '
         + 'top">×</button>');
@@ -7069,7 +7069,7 @@ test('Pinned order: the sidebar\'s buttons, Alt+arrows, dragging and Newest firs
     const side = functionSource(app, 'function sideItem(');
     assert.match(side, /unpin = false, order = null \}\) \{/);
     assert.match(side, /if \(order\) li\.draggable = true;/);
-    assert.match(side, /order \? pinOrderButtonsHtml\(name, order\.at, order\.total\) : ''\}\$\{\s*unpin \? unpinButtonHtml\(name\) : ''\}/,
+    assert.match(side, /order \? pinOrderButtonsHtml\(name, order\.at, order\.total, MAC, order\.action\) : ''\}\$\{\s*unpin \? unpinButtonHtml\(name\) : ''\}/,
         'before the ×');
     const click = functionSource(app, 'function onPinnedClick(');
     assert.match(click, /const move = event\.target\.closest\('\[data-action="pin-up"\], \[data-action="pin-down"\]'\);/);
@@ -7804,6 +7804,185 @@ test('Tidy up: its styles take the theme\'s colours only, so the dark theme suit
     assert.ok(colours >= 4, `${colours} colours checked`);
     // on, the Tidy up button looks pressed, like the other buttons that stay on
     assert.match(STYLES, /\.tidy-btn\[aria-pressed="true"\] \{ border-color: var\(--fill\); background: var\(--fill\); color: var\(--on-fill\); \}/);
+});
+
+test('Sidebar folds: what a heading says, open or folded, and what this PC remembers', () => {
+    const { SIDE_FOLDS, SIDE_FOLDS_KEY, sideFoldState, storedFolds, storeFolds } = render;
+    assert.deepEqual(SIDE_FOLDS, ['pinned', 'workspaces', 'saved', 'templates', 'notes']);
+    assert.equal(SIDE_FOLDS_KEY, 'promptbackup.sideFolds');
+    assert.deepEqual(sideFoldState('workspaces', false, 12),
+        { expanded: 'true', title: 'Fold away the workspaces', count: null }, 'open: no count beside the heading');
+    assert.deepEqual(sideFoldState('workspaces', true, 12),
+        { expanded: 'false', title: 'Show the workspaces', count: '12' }, 'folded: how many it holds');
+    assert.equal(sideFoldState('pinned', true, 3).title, 'Show the pinned conversations');
+    assert.equal(sideFoldState('saved', false, 0).title, 'Fold away the saved searches');
+    assert.equal(sideFoldState('templates', true, 0).count, '0');
+    assert.equal(sideFoldState('notes', true, 41).title, 'Show your notes');
+
+    const kept = new Map();
+    const storage = { getItem: k => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)),
+        removeItem: k => kept.delete(k) };
+    assert.deepEqual([...storedFolds(storage)], [], 'at first every section is open');
+    storeFolds(new Set(['notes', 'pinned']), storage);
+    assert.equal(kept.get(SIDE_FOLDS_KEY), '["pinned","notes"]', 'in the sidebar\'s order');
+    assert.deepEqual([...storedFolds(storage)], ['pinned', 'notes']);
+    storeFolds(new Set(), storage);
+    assert.equal(kept.has(SIDE_FOLDS_KEY), false, 'nothing folded: nothing kept');
+    kept.set(SIDE_FOLDS_KEY, '["notes","filters","bogus"]');
+    assert.deepEqual([...storedFolds(storage)], ['notes'], 'only the sections that fold');
+    kept.set(SIDE_FOLDS_KEY, '{not json');
+    assert.deepEqual([...storedFolds(storage)], [], 'spoilt: every section open');
+    kept.set(SIDE_FOLDS_KEY, '{"notes":true}');
+    assert.deepEqual([...storedFolds(storage)], []);
+    const off = { getItem() { throw new Error('off'); }, setItem() { throw new Error('off'); },
+        removeItem() { throw new Error('off'); } };
+    assert.deepEqual([...storedFolds(off)], [], 'storage switched off');
+    storeFolds(new Set(['notes']), off); // and nothing thrown
+});
+
+test('Sidebar folds: the five headings are buttons that fold their own list away', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    for (const [fold, name, controls] of [['pinned', 'Pinned', 'pinned-list'],
+        ['workspaces', 'Workspaces', 'workspace-list'], ['saved', 'Saved searches', 'saved-list'],
+        ['templates', 'Templates', 'templates-list templates-hint'], ['notes', 'My Notes', 'notes-list']]) {
+        assert.ok(page.includes(`<button type="button" class="side-fold" data-fold="${fold}" aria-expanded="true" `
+            + `aria-controls="${controls}"><span class="chevron" aria-hidden="true">›</span><span `
+            + `class="side-fold-name">${name}</span><span class="count" hidden></span></button>`), fold);
+    }
+    assert.equal(page.match(/class="side-fold"/g).length, 5, 'Filters stays open');
+    assert.ok(!/<span>(Pinned|Workspaces|Saved searches|Templates|My Notes)<\/span>/.test(page), 'no plain titles left');
+
+    const folds = functionSource(app, 'function renderFolds(');
+    assert.match(folds, /const s = sideFoldState\(name, shut, counts\[name\] \?\? 0\);/);
+    assert.match(folds, /button\.setAttribute\('aria-expanded', s\.expanded\);/);
+    assert.match(folds, /count\.hidden = s\.count === null;/);
+    assert.match(folds, /const \[list, \.\.\.more\] = button\.getAttribute\('aria-controls'\)\.split\(' '\)/);
+    assert.match(folds, /if \(list\) list\.hidden = shut;/, 'open again: the list shows');
+    assert.match(folds, /more\.forEach\(e => \{ if \(e\) e\.hidden = true; \}\);/, 'the templates hint only hides');
+    assert.match(folds, /querySelectorAll\('\.side-title-btn'\)\.forEach\(b => \{ b\.hidden = true; \}\);/,
+        'Newest first and Back to A–Z go with the list');
+    const sidebar = functionSource(app, 'function renderSidebar(');
+    assert.match(sidebar, /renderFolds\(\{ pinned: pinned\.length, workspaces: state\.workspaces\.length,\s*saved: state\.savedSearches\.length, templates: state\.templates\.length, notes: totalNotes \}\);/);
+    assert.ok(sidebar.indexOf('renderFolds(') > sidebar.indexOf('el.templatesHint.hidden'),
+        'after the hint and the title buttons are set for an open section');
+    const toggle = functionSource(app, 'function toggleFold(');
+    assert.match(toggle, /if \(folded\.has\(name\)\) folded\.delete\(name\);\s*else folded\.add\(name\);/);
+    assert.match(toggle, /storeFolds\(folded\);\s*renderSidebar\(\);/);
+    assert.match(functionSource(app, 'function foldedSections('), /sideFolds\.folded \?\?= storedFolds\(\);/,
+        'read from this PC once, when the sidebar is first drawn');
+    assert.match(app, /document\.querySelectorAll\('\.side-fold'\)\.forEach\(b => b\.addEventListener\('click', toggleFold\)\);/);
+    assert.match(STYLES, /\.side-fold \{[^}]*margin-right: auto;[^}]*text-transform: inherit;[^}]*\}/,
+        'the heading\'s own look, the buttons beside it on the right');
+    assert.match(STYLES, /\.side-fold \.chevron \{[^}]*transform: rotate\(90deg\);[^}]*\}/, 'open: pointing down');
+    assert.match(STYLES, /\.side-fold\[aria-expanded="false"\] \.chevron \{ transform: none; \}/);
+    assert.match(STYLES, /@media \(prefers-reduced-motion: reduce\) \{ \.side-fold \.chevron \{ transition: none; \} \}/);
+});
+
+test('Workspace order: the buttons, where a move goes and what a screen reader hears', () => {
+    const { pinOrderButtonsHtml, wsMovedText, workspacesInOwnOrder, WORKSPACES_AZ_TEXT } = render;
+    const middle = pinOrderButtonsHtml('Kafka <& co>', 1, 3, false, 'ws');
+    assert.ok(middle.startsWith('<button class="icon-btn" data-action="ws-up" title="Move up (Alt+↑); with Shift, '
+        + 'to the top" aria-label="Move Kafka &lt;&amp; co&gt; up" aria-keyshortcuts="Alt+ArrowUp"><svg'), middle);
+    assert.ok(middle.includes('data-action="ws-down" title="Move down (Alt+↓); with Shift, to the bottom" '
+        + 'aria-label="Move Kafka &lt;&amp; co&gt; down"'), middle);
+    assert.match(pinOrderButtonsHtml('Kafka', 0, 3, false, 'ws'), /data-action="ws-up"[^>]* aria-disabled="true">/);
+    assert.match(pinOrderButtonsHtml('Beds', 1, 3, false), /data-action="pin-up"/, 'the Pinned list as before');
+
+    assert.equal(wsMovedText('Kafka', 'up', 3, 2, 8), 'Moved Kafka to 2 of 8');
+    assert.equal(wsMovedText('Kafka', 'down', 3, 4, 8), 'Moved Kafka to 4 of 8');
+    assert.equal(wsMovedText('Kafka', 'top', 5, 1, 8), 'Moved Kafka to 1 of 8');
+    assert.equal(wsMovedText('Kafka', 'bottom', 5, 8, 8), 'Moved Kafka to 8 of 8');
+    assert.equal(wsMovedText('Kafka', 'drag', 6, 2, 8), 'Moved Kafka to 2 of 8');
+    assert.equal(wsMovedText('Kafka', 'up', 1, 1, 8), 'Kafka is already at the top');
+    assert.equal(wsMovedText('Kafka', 'top', 1, 1, 8), 'Kafka is already at the top');
+    assert.equal(wsMovedText('Kafka', 'down', 8, 8, 8), 'Kafka is already at the bottom');
+    assert.equal(wsMovedText('Kafka', 'bottom', 8, 8, 8), 'Kafka is already at the bottom');
+
+    assert.equal(workspacesInOwnOrder([{ listRank: null }, { listRank: null }]), false, 'by name');
+    assert.equal(workspacesInOwnOrder([{}, {}]), false, 'from an app before the order');
+    assert.equal(workspacesInOwnOrder([{ listRank: 2 }, { listRank: 1 }]), true);
+    assert.equal(workspacesInOwnOrder([]), false);
+    assert.equal(WORKSPACES_AZ_TEXT, 'The workspaces are back in A–Z order, by name');
+});
+
+test('Workspace order: Move up and down, Alt+arrows, dragging and Back to A–Z are wired', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    assert.ok(app.includes("orderWorkspaces: order => request('PUT', '/api/workspaces/order', { order }),"));
+    assert.ok(app.includes("workspacesAZ: () => request('DELETE', '/api/workspaces/order'),"));
+    assert.match(page, /<button type="button" class="text-btn side-title-btn" id="workspaces-az" hidden\s+title="List the workspaces by name again, A to Z">Back to A–Z<\/button>\s*<button class="icon-btn" id="add-workspace"/);
+    assert.match(app, /workspacesAz: \$\('#workspaces-az'\),/);
+
+    const sidebar = functionSource(app, 'function renderSidebar(');
+    assert.match(sidebar, /const workspaceItem = \(w, isArchived = false, order = null\) => sideItem\(\{/);
+    assert.match(sidebar, /room: colored, title: workspaceTitle\(w, isArchived\), order,/);
+    assert.match(sidebar, /\.\.\.listed\.map\(\(w, i\) => workspaceItem\(w, false,\s*listed\.length > 1 \? \{ at: i, total: listed\.length, action: 'ws' \} : null\)\),/,
+        'one workspace alone has nowhere to go');
+    assert.match(sidebar, /\.\.\.\(archivedOpen \? archived\.map\(w => workspaceItem\(w, true\)\) : \[\]\)\);/,
+        'archived ones keep no buttons');
+    assert.match(sidebar, /el\.workspacesAz\.hidden = !workspacesInOwnOrder\(state\.workspaces\);/);
+
+    const click = functionSource(app, 'function onSidebarClick(');
+    assert.match(click, /if \(action === 'ws-up' \|\| action === 'ws-down'\) \{\s*return moveWorkspaceFrom\(event\.target\.closest\('\[data-action\]'\), wsId, event\.shiftKey,\s*event\.detail === 0\);/);
+    assert.ok(click.indexOf('moveWorkspaceFrom') < click.indexOf('goTo(item.dataset)'), 'a move opens nothing');
+    const from = functionSource(app, 'function moveWorkspaceFrom(');
+    assert.match(from, /const up = button\.dataset\.action === 'ws-up';/);
+    assert.match(from, /const way = shift \? \(up \? 'top' : 'bottom'\) : \(up \? 'up' : 'down'\);/);
+    const key = functionSource(app, 'function onWorkspaceKey(');
+    assert.match(key, /if \(!event\.altKey \|\| event\.ctrlKey \|\| event\.metaKey \|\| \(event\.key !== 'ArrowUp' && event\.key !== 'ArrowDown'\)\) \{/);
+    assert.match(key, /const item = orderedWorkspaceItem\(event\.target\);\s*if \(!item\) return;\s*event\.preventDefault\(\);/);
+    assert.match(functionSource(app, 'function orderedWorkspaceItem('),
+        /target\.closest\?\.\('\.side-item\[draggable="true"\]\[data-ws\]'\) \?\? null/, 'only the ones in the order');
+
+    const move = functionSource(app, 'async function moveWorkspace(');
+    assert.match(move, /const ids = listedWorkspaceIds\(\);/);
+    assert.match(move, /if \(from < 0 \|\| wsMoving\) return;/, 'one move at a time');
+    assert.match(move, /if \(way !== 'drag'\) sayInList\(wsMovedText\(name, way, from \+ 1, from \+ 1, ids\.length\)\);/);
+    assert.match(move, /await api\.orderWorkspaces\(pinnedReordered\(ids, from, target\)\);/);
+    assert.match(move, /await showWorkspacesAgain\(\);/);
+    assert.match(move, /\(control \?\? entry\)\?\.focus\(\{ focusVisible: keyboard \}\);/);
+    assert.match(move, /entry\?\.classList\.add\('moved'\);/);
+    assert.match(move, /sayInList\(wsMovedText\(name, way, from \+ 1, target \+ 1, ids\.length\)\);/);
+    assert.match(functionSource(app, 'function listedWorkspaceIds('),
+        /return workspaceGroups\(state\.workspaces\)\.listed\.map\(w => w\.id\);/, 'the archived ones follow');
+    assert.match(functionSource(app, 'async function showWorkspacesAgain('),
+        /state\.workspaces = await api\.workspaces\(\)\.catch\(\(\) => state\.workspaces\);\s*renderSidebar\(\);/);
+
+    const over = functionSource(app, 'function onWorkspaceDragOver(');
+    assert.match(over, /if \(wsDrag === null \|\| !item\) return;\s*event\.preventDefault\(\);/);
+    assert.match(over, /item\.classList\.add\(pinnedDropAfter\(item\.getBoundingClientRect\(\), event\.clientY\) \? 'drop-after' : 'drop-before'\);/);
+    const drop = functionSource(app, 'function onWorkspaceDrop(');
+    assert.match(drop, /const to = pinnedDropPlace\(ids\.indexOf\(dragged\), ids\.indexOf\(Number\(item\.dataset\.ws\)\),/);
+    assert.match(drop, /moveWorkspace\(dragged, 'drag', \{ to \}\);/);
+    for (const [type, handler] of [['keydown', 'onWorkspaceKey'], ['dragstart', 'onWorkspaceDragStart'],
+        ['dragover', 'onWorkspaceDragOver'], ['drop', 'onWorkspaceDrop'], ['dragend', 'endWorkspaceDrag']]) {
+        assert.ok(app.includes(`el.workspaceList.addEventListener('${type}', ${handler});`), type);
+    }
+    assert.match(app, /el\.workspacesAz\.addEventListener\('click', workspacesByName\);/);
+
+    const az = functionSource(app, 'async function workspacesByName(');
+    assert.match(az, /const before = state\.workspaces\.map\(w => w\.id\);/);
+    assert.match(az, /await api\.workspacesAZ\(\);/);
+    assert.match(az, /undoToast\(WORKSPACES_AZ_TEXT, \(\) => restoreWorkspaceOrder\(before\)\);/, 'with Undo');
+    assert.match(az, /el\.workspaceList\.querySelector\('\.side-item\[draggable="true"\]'\)\?\.focus\(\);/,
+        'the keys are not lost with the button');
+    const undo = functionSource(app, 'async function restoreWorkspaceOrder(');
+    assert.match(undo, /const order = ids\.filter\(id => here\.has\(id\)\);/, 'only the ones still here');
+    assert.match(undo, /if \(order\.length\) await api\.orderWorkspaces\(order\)/);
+    assert.match(app, /\{ where: 'In the workspaces of the sidebar', keys: \[\s*\{ keys: \['Alt\+ArrowUp', 'Alt\+ArrowDown'\],\s*what: 'Move the workspace up or down in your order; with Shift, to the top or the bottom' \},/);
+});
+
+test('Sidebar folds: their styles take the theme\'s colours only, so the dark theme suits them too', () => {
+    const rules = [...STYLES.matchAll(/(\.side-fold[^{}]*)\{([^}]*)\}/g)];
+    assert.ok(rules.length >= 4, `${rules.length} rules`);
+    for (const [, selector, body] of rules) {
+        for (const [, property, value] of body.matchAll(/([\w-]+)\s*:\s*([^;]+)/g)) {
+            if (!/color|background|border|outline|shadow|fill|stroke/.test(property)) continue;
+            assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|\b(white|black|gr[ae]y|red|green|blue)\b/i.test(value),
+                `${selector.trim()} sets a colour of its own: ${property}: ${value}`);
+        }
+    }
 });
 
 console.log(`\n${passed} passed`);

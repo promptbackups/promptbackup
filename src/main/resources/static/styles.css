@@ -257,6 +257,30 @@ select {
     text-transform: uppercase;
     color: var(--teal-800);
 }
+/* a section's heading folds its list away: a button in the heading's own look, the buttons beside it on the right;
+   folded, it shows how many the section holds */
+.side-fold {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    margin-left: -4px;
+    margin-right: auto;
+    padding: 2px 4px;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    cursor: pointer;
+}
+.side-fold:hover { background: var(--teal-100); }
+.side-fold .chevron { display: inline-block; width: 10px; transform: rotate(90deg); transition: transform .15s; }
+.side-fold[aria-expanded="false"] .chevron { transform: none; }
+.side-fold .count { min-width: 0; padding: 0 6px; font-size: 11px; line-height: 18px; letter-spacing: 0; }
+@media (prefers-reduced-motion: reduce) { .side-fold .chevron { transition: none; } }
 .side-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .side-item {
     display: flex;

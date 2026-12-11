@@ -185,9 +185,20 @@ public class BackupService {
 
         int workspacesCreated = 0;
         Map<Long, Workspace> wsById = new HashMap<>();
+        // the workspaces' order: an order made here is never changed (the ones this restore makes go after it, in the
+        // file's order); while they are listed by name here, the file's order (an older file has none)
+        boolean arrangedHere = workspaces.inOwnOrder();
+        record Made(Long place, long id) {
+        }
+        List<Made> made = new java.util.ArrayList<>();
         for (WorkspaceRow w : wsRows) {
             boolean existed = workspaces.findByName(w.name()).isPresent();
             Workspace ws = workspaces.resolve(null, w.name(), w.path());
+            if (!arrangedHere) {
+                workspaces.placeAsInBackup(ws.id(), w.listRank());
+            } else if (!existed) {
+                made.add(new Made(w.listRank(), ws.id()));
+            }
             repository.fillWorkspaceDetailsIfMissing(ws.id(), blankToNull(w.description()), blankToNull(w.path()));
             if (!existed && w.archivedAt() != null) {
                 // archived as it was, when this restore made it; one in use here is never taken out of the list
@@ -205,6 +216,10 @@ public class BackupService {
             workspacesCreated += existed ? 0 : 1;
             wsById.put(w.id(), ws);
         }
+        workspaces.placeAtTheEnd(made.stream()
+                .sorted(java.util.Comparator.comparing(Made::place,
+                        java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())))
+                .map(Made::id).distinct().toList());
 
         int notebooksCreated = 0;
         Map<Long, Notebook> nbById = new HashMap<>();

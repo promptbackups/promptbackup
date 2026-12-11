@@ -1,7 +1,10 @@
 package com.kvn.promptstore.workspace;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -166,6 +169,64 @@ public class WorkspaceService {
         get(id); // none with this id: 404
         repository.color(id, null);
         return get(id);
+    }
+
+    /** The most workspaces one order may name. */
+    public static final int MOST_IN_ORDER = 10_000;
+
+    /**
+     * Puts the workspaces in an order of the user's own: those named take places 1, 2, 3 ..., and the rest follow as
+     * they were listed (archived ones too: they keep a place for when they come back). Every menu that picks a
+     * workspace lists them in this order; a new workspace goes after the last one. Returns how many there are.
+     */
+    @Transactional
+    public long order(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            throw new BadRequestException("Name the workspaces in the order you want them, the first one first");
+        }
+        if (ids.size() > MOST_IN_ORDER) {
+            throw new BadRequestException("Name at most " + MOST_IN_ORDER + " workspaces in one order (there were "
+                    + ids.size() + ")");
+        }
+        if (ids.contains(null) || new HashSet<>(ids).size() != ids.size()) {
+            throw new BadRequestException("Name each workspace once, by its id");
+        }
+        List<Long> listed = repository.lockIdsInOrder();
+        Set<Long> here = new HashSet<>(listed);
+        ids.stream().filter(id -> !here.contains(id)).findFirst().ifPresent(id -> {
+            throw notFound(id);
+        });
+        Set<Long> named = new HashSet<>(ids);
+        List<Long> order = new ArrayList<>(ids);
+        listed.stream().filter(id -> !named.contains(id)).forEach(order::add);
+        repository.place(order);
+        return order.size();
+    }
+
+    /** "Back to A-Z": no order of the user's own any more, the workspaces are listed by name. */
+    @Transactional
+    public long byName() {
+        repository.clearPlaces();
+        return repository.count();
+    }
+
+    /** Whether the workspaces are in an order of the user's own (a restore never changes it). */
+    public boolean inOwnOrder() {
+        return repository.inOwnOrder();
+    }
+
+    /** A restore into workspaces listed by name: this one takes its place from the file (null: none). */
+    @Transactional
+    public void placeAsInBackup(long id, Long place) {
+        repository.place(id, place);
+    }
+
+    /** A restore onto workspaces in an order of the user's own: the ones it made go after the others, in this order. */
+    @Transactional
+    public void placeAtTheEnd(List<Long> ids) {
+        if (!ids.isEmpty()) {
+            repository.placeAtTheEnd(ids);
+        }
     }
 
     /** New work saved to it (a new chat or note): an archived workspace comes back to the list by itself. */

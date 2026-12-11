@@ -494,4 +494,34 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
         assertThat(db.sql("select count(*) from prompt_entry where pin_rank is null").query(Long.class).single())
                 .as("no places yet: the pins follow the order they were made in, the newest first").isEqualTo(3);
     }
+
+    /** The last migration before the workspaces could be put in an order of one's own. */
+    private static final String BEFORE_WORKSPACE_ORDER = "40";
+
+    @Test
+    void workspacesFromBeforeThereWasAnOrderStayAsTheyWereListedByName() {
+        DataSource ds = freshDatabase("upgrade40");
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_WORKSPACE_ORDER).load()
+                .migrate();
+        JdbcClient db = JdbcClient.create(ds);
+        db.sql("""
+                insert into workspace(name, description, path, archived_at, color)
+                values ('garden', 'Beds and roses', 'C:\\\\garden', null, 'blue'),
+                       ('Kafka', null, null, timestamptz '2026-12-01 08:00+00', null),
+                       ('course 10', null, null, null, null),
+                       ('course 9', null, null, null, 'red')""").update();
+        db.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, content_hash)
+                select id, 'Plan the beds', 'Here is a plan.', 'h1' from workspace where name = 'garden'""").update();
+        String select = "select id, name, description, path, created_at, archived_at, ai_hidden_at, color "
+                + "from workspace order by id";
+        String before = db.sql(select).query().listOfRows().toString();
+
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+
+        assertThat(db.sql(select).query().listOfRows().toString()).as("no workspace changes").isEqualTo(before);
+        assertThat(db.sql("select count(*) from workspace where list_rank is null").query(Long.class).single())
+                .as("no order of one's own yet: still listed by name").isEqualTo(4);
+        assertThat(db.sql("select count(*) from prompt_entry").query(Long.class).single()).isEqualTo(1);
+    }
 }

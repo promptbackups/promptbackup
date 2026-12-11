@@ -1,6 +1,7 @@
 package com.kvn.promptstore.workspace;
 
 import java.util.List;
+import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -22,10 +23,28 @@ class WorkspaceController {
         this.service = service;
     }
 
-    /** Alphabetical, with prompt and note counts. */
+    /** In the user's own order, else by name; with prompt and note counts. */
     @GetMapping
     List<Workspace> list() {
         return service.list();
+    }
+
+    /**
+     * An order of the user's own: the workspaces named take the first places, the rest follow as they were.
+     * {@code total}: how many workspaces there are.
+     */
+    @PutMapping("/order")
+    Map<String, Long> order(@RequestBody OrderRequest request) {
+        return Map.of("total", service.order(request.order()));
+    }
+
+    /** "Back to A-Z": listed by name again. */
+    @DeleteMapping("/order")
+    Map<String, Long> byName() {
+        return Map.of("total", service.byName());
+    }
+
+    record OrderRequest(List<Long> order) {
     }
 
     @GetMapping("/{id}")
