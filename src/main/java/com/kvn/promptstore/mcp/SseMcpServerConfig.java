@@ -54,7 +54,8 @@ class SseMcpServerConfig {
                 .instructions(properties.getInstructions())
                 .capabilities(McpSchema.ServerCapabilities.builder().tools(false).prompts(true).resources(false, true)
                         .build())
-                .tools(new SyncMcpToolProvider(List.of(tools)).getToolSpecifications())
+                .tools(new SyncMcpToolProvider(List.of(tools)).getToolSpecifications().stream()
+                        .map(ToolErrors::once).toList()) // a failed call says its sentence once, as on /mcp
                 .build();
     }
 }
