@@ -142,6 +142,14 @@ privately ([SECURITY.md](SECURITY.md)).
   the same question in another AI tool, or asked again later; **Compare answers**, or `C`, puts two of them next to
   each other with the words only one of them has marked, and `N` and `P` go through the differences; **Compare** in the
   list does the same for any two selected chats),
+  **Keep beside** (over an open answer, on each answer of **Read on one page**, at the foot of an open note, in Quick
+  actions, or `B`): the answer or note in a panel at the right of the popup while the conversation scrolls on the
+  left, drawn as the chat draws it (code with its Copy, math, a checklist to tick); its title opens it in full and
+  **Copy** copies it as stored; it stays while you go through the conversation or open another one, and another
+  **Keep beside** takes its place; drag the line at its edge (or `←` and `→` on it) to make it wider or narrower,
+  remembered in this browser; `F6` goes between the panel and the chat, and `Esc` in it closes it, the keys going
+  back where they were; in a narrow window it is a sheet over the chat; deleted, it closes and says so; what is kept
+  and the width stay in this browser, nothing goes to the server,
   **What's inside** each chat, at the foot of its card (`3 code blocks · Python, SQL`, `2 images`, `1 video`,
   `1 audio clip`, `1 highlight`; a picture or clip in a question shows as a short mark, not its long address), and
   **Contains** in the filters keeps the chats that hold code, images, video, audio or highlights (each with how many

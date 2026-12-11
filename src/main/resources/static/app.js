@@ -1291,6 +1291,7 @@ const el = typeof document === 'undefined' ? {} : {
     modal: $('#modal'), modalBox: $('#modal'), modalTitle: $('#modal-title'), modalBody: $('#modal-body'),
     modalFoot: $('#modal-foot'), modalClose: $('#modal-close'), modalBack: $('#modal-back'),
     modalFull: $('#modal-full'), toasts: $('#toasts'), listenBar: $('#listen-bar'), archivedNote: $('#archived-note'),
+    beside: $('#beside'), besideDivider: $('#beside-divider'),
     aiHiddenNote: $('#ai-hidden-note'),
     continueBar: $('#continue-bar'),
     datalist: $('#workspace-names'),
@@ -8490,6 +8491,8 @@ function readerTurnHtml(turn, timeZone = undefined, { folded = false } = {}) {
                 : ''}>New chapter</button>
             <button type="button" class="text-btn read-aside-btn" data-read-aside="${n}" aria-describedby="read-q-${n
                 }" title="${asideTitle(aside)}">${aside ? 'Bring back' : 'Set aside'}</button>
+            ${turn.response ? `<button type="button" class="text-btn read-beside-btn" data-read-beside="${id}"
+                aria-describedby="read-q-${n}" title="${keepBesideTitle('chat')}">Keep beside</button>` : ''}
             <button type="button" class="text-btn read-open" data-read-open="${id}"
                 aria-describedby="read-q-${n}">Open chat</button>
         </div>
@@ -9425,6 +9428,8 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
         if (remove) return removeChapter(Number(remove.dataset.chapterRemove));
         const aside = e.target.closest('[data-read-aside]');
         if (aside) return toggleAside(Number(aside.dataset.readAside));
+        const keep = e.target.closest('[data-read-beside]');
+        if (keep) return keepBeside({ kind: 'chat', id: Number(keep.dataset.readBeside) });
     });
     filter.addEventListener('input', renderOutline);
     filter.addEventListener('keydown', e => {
@@ -9478,6 +9483,11 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
         openNameForm(focused ? Number(focused.dataset.pos) : reader.current || reader.from);
     });
     // A: the question that has the keys, else the one being read
+    // B: the answer to the question being read, kept beside
+    root.addEventListener('reader-beside', () => {
+        const id = Number(turnAt(reader.current || reader.from)?.dataset.id);
+        if (id) keepBeside({ kind: 'chat', id });
+    });
     root.addEventListener('reader-aside', () => {
         const focused = turnsBox.contains(document.activeElement)
             ? document.activeElement.closest('.read-turn') : null;
@@ -9582,6 +9592,7 @@ function openModal({ title, body, foot = [], narrow = false, form = false, reade
         trailGuard(); // over the first page (a chat opened from a link), Back closes the form, not the app
         trail.changed();
     }
+    besideOnPlace(); // what is kept beside shows beside a chat, a conversation or a note
 }
 
 function closeModal() {
@@ -9712,6 +9723,8 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
             <button class="text-btn" data-listen aria-pressed="false"
             aria-keyshortcuts="K" title="${LISTEN_TITLE}"${globalThis.speechSynthesis && entry.response ? '' : ' hidden'
             }>Listen</button>
+            <button class="text-btn" data-keep-beside aria-keyshortcuts="B"
+            title="${keepBesideTitle('chat')}">Keep beside</button>
             <button class="text-btn" data-copy="response">Copy</button></span></div>
         <ol class="thread-list section-list" id="sections-${entry.id}" aria-label="Sections of the answer"
             hidden></ol>
@@ -9826,6 +9839,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
     });
     body.querySelector('[data-template]').addEventListener('click', () => openTemplateForm(null,
         { body: entry.prompt, back: () => openPrompt(entry.id) }));
+    body.querySelector('[data-keep-beside]').addEventListener('click', () => keepBeside({ kind: 'chat', id: entry.id }));
     body.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', () => {
         navigator.clipboard.writeText(entry[b.dataset.copy]).then(() => toast(`${b.dataset.copy === 'prompt' ? 'Prompt' : 'Response'} copied`));
     }));
@@ -10349,6 +10363,7 @@ async function deletePrompts(ids, fromModal = false) {
         return toast(e.message, 'error');
     }
     if (fromModal) closeModal();
+    besideDeleted('chat', ids);
     undoToast(deletedMessage(moved), () => restoreChats(ids));
     await refreshAll();
     return true;
@@ -11619,6 +11634,8 @@ async function openNote(id, { travel = false, focusTitle = false } = {}) {
             button('Export', 'btn btn-outline', () => openExport({ back: () => openNote(note.id, { focusTitle: true }),
                 load: async () => ({ items: [{ kind: 'note', ...note }], missing: 0 }) }), {
                 title: 'Save this note as a Markdown file, a PDF or a web page' }),
+            button('Keep beside', 'btn btn-outline', () => keepBeside({ kind: 'note', id: note.id }), {
+                'data-keep-beside': '', 'aria-keyshortcuts': 'B', title: keepBesideTitle('note') }),
             button('Copy', 'btn btn-outline', () => navigator.clipboard.writeText(note.content).then(() => toast('Note copied'))),
             button('Edit', 'btn btn-outline', () => openNoteForm(note)),
             button('Close', 'btn btn-primary', closeModal),
@@ -11755,10 +11772,344 @@ async function deleteNotes(ids, fromModal = false) {
         }
         toast(ids.length === 1 ? 'Note deleted' : `Deleted ${ids.length} notes`);
         if (fromModal) closeModal();
+        besideDeleted('note', ids);
         await refreshAll();
     } catch (e) {
         toast(e.message, 'error');
     }
+}
+
+// ---------------------------------------------------------------- Keep beside: an answer or a note in a panel at the side
+
+/** Where this browser keeps what is kept beside the chats ({kind, id}) and the panel's width: nothing goes to the server. */
+const BESIDE_KEY = 'promptbackup.beside';
+const BESIDE_WIDTH_KEY = 'promptbackup.besideWidth';
+/** The panel's width in pixels: to start with, at least and at most; the chat keeps at least 40% of the popup. */
+const BESIDE_START = 420;
+const BESIDE_MIN = 280;
+const BESIDE_MAX = 900;
+const BESIDE_SHARE = 0.6;
+/** How far a key on the panel's edge moves it; with Shift, further. */
+const BESIDE_STEP = 16;
+const BESIDE_BIG_STEP = 80;
+/** Up to this window width the panel is a sheet over the chat, as styles.css says. */
+const BESIDE_SHEET_QUERY = '(max-width: 900px)';
+/** The popup's widest with the panel in it, as styles.css says (dialog.modal.beside-on). */
+const BESIDE_POPUP_MAX = 1700;
+
+/** What is kept beside, as this browser stored it: {kind: 'chat' | 'note', id}; null when nothing (or not that). */
+function besideKept(text) {
+    let kept;
+    try {
+        kept = JSON.parse(text ?? 'null');
+    } catch {
+        return null;
+    }
+    const id = Number(kept?.id);
+    return (kept?.kind === 'chat' || kept?.kind === 'note') && Number.isSafeInteger(id) && id > 0
+        ? { kind: kept.kind, id } : null;
+}
+
+/** The panel's width: as it was left ({@code stored}), else 420; at least 280, at most 900 and 60% of {@code room}. */
+function besideWidth(stored, room) {
+    const most = Math.max(BESIDE_MIN, Math.min(BESIDE_MAX, Math.floor(room * BESIDE_SHARE)));
+    const wanted = Number.parseInt(stored, 10);
+    return Math.min(most, Math.max(BESIDE_MIN, Number.isFinite(wanted) ? wanted : BESIDE_START));
+}
+
+/** A key on the panel's edge: its new width (← wider, → narrower, Home narrowest, End widest); null for other keys. */
+function besideKeyWidth(width, key, shift, room) {
+    const step = shift ? BESIDE_BIG_STEP : BESIDE_STEP;
+    switch (key) {
+        case 'ArrowLeft': return besideWidth(width + step, room); // the edge to the left: a wider panel
+        case 'ArrowRight': return besideWidth(width - step, room);
+        case 'Home': return besideWidth(BESIDE_MIN, room);
+        case 'End': return besideWidth(BESIDE_MAX, room);
+        default: return null;
+    }
+}
+
+/** What the panel calls what it holds: a note's title; a chat's question by the name its user gave it, else its words. */
+function besideTitle(kind, item) {
+    if (kind === 'note') return String(item?.title ?? '').trim() || `Note #${item?.id}`;
+    return String(item?.questionName ?? '').trim() || answerPeek(item?.prompt).line || `Prompt #${item?.id}`;
+}
+
+/**
+ * The top of the panel: its title (which names the panel for a screen reader, and opens what it holds in full), Copy
+ * and ×, and under them where it comes from.
+ */
+function besideHeadHtml(kind, item) {
+    const what = kind === 'note' ? 'note' : 'answer';
+    const place = kind === 'note' ? wsChipHtml(item.workspace, ` › ${escapeHtml(item.notebook ?? '')}`)
+        : wsChipHtml(item.workspace);
+    return `<div class="beside-head">
+        <h3 class="beside-title" id="beside-title"><span class="beside-kicker">Beside you<span class="sr-only">: </span></span><button
+            type="button" class="beside-open" data-beside-open title="Open this ${what} in full">${escapeHtml(
+            besideTitle(kind, item))}</button></h3>
+        <button type="button" class="text-btn" data-beside-copy>Copy</button>
+        <button type="button" class="icon-btn beside-close" data-beside-close aria-label="Close the panel beside you"
+            title="Close the panel (Esc)">×</button>
+    </div>
+    <p class="beside-meta">${place}<span class="card-meta">${meta(formatDate(kind === 'note' ? item.updatedAt
+        : item.createdAt), item.model)}</span></p>`;
+}
+
+/** What is said when what was kept beside is deleted: the panel closes. */
+function besideGoneText(kind) {
+    return `The ${kind === 'note' ? 'note' : 'answer'} kept beside you was deleted, so the panel closed`;
+}
+
+/** What Keep beside does, on an answer or a note. */
+function keepBesideTitle(kind) {
+    return `Keep this ${kind === 'note' ? 'note' : 'answer'} in a panel beside you while you read on (B)`;
+}
+
+/** Whether Escape closes the panel (and not the popup): with the keys in it, or while it is a sheet over the chat. */
+function besideTakesEscape({ shown, sheet, inPanel }) {
+    return Boolean(shown && (sheet || inPanel));
+}
+
+/**
+ * What is kept beside ({kind, id}), the chat or note itself once read, where the keys were before they went into the
+ * panel, its width on screen, and the width picked by hand (for a browser whose storage is switched off).
+ */
+const beside = { kept: null, item: null, back: null, width: BESIDE_START, wanted: null };
+
+function storedBeside() {
+    try {
+        return besideKept(localStorage.getItem(BESIDE_KEY));
+    } catch {
+        return null; // storage switched off: nothing kept from before
+    }
+}
+
+function storeBeside(kept) {
+    try {
+        if (kept) localStorage.setItem(BESIDE_KEY, JSON.stringify(kept));
+        else localStorage.removeItem(BESIDE_KEY);
+    } catch {
+        // storage switched off: kept until the page is loaded again
+    }
+}
+
+function storedBesideWidth() {
+    try {
+        return localStorage.getItem(BESIDE_WIDTH_KEY);
+    } catch {
+        return null;
+    }
+}
+
+function storeBesideWidth(width) {
+    try {
+        localStorage.setItem(BESIDE_WIDTH_KEY, String(width));
+    } catch {
+        // storage switched off: the width lasts until the page is loaded again
+    }
+}
+
+/** How wide the popup is with the panel in it: at most 1700 pixels and 98% of the window. */
+function besidePopupWidth() {
+    return Math.min(BESIDE_POPUP_MAX, Math.round(window.innerWidth * 0.98));
+}
+
+/** Whether the window is narrow enough for the panel to be a sheet over the chat. */
+function besideSheet() {
+    return typeof matchMedia === 'function' && matchMedia(BESIDE_SHEET_QUERY).matches;
+}
+
+/** Whether the panel is on screen. */
+function besideShown() {
+    return el.modal.open && !el.beside.hidden;
+}
+
+/** The panel {@code width} pixels wide, its edge saying so to a screen reader; remembered when picked by hand. */
+function setBesideWidth(width, remember = false) {
+    beside.width = width;
+    el.modal.style.setProperty('--beside-w', `${width}px`);
+    el.besideDivider.setAttribute('aria-valuenow', String(width));
+    el.besideDivider.setAttribute('aria-valuemin', String(BESIDE_MIN));
+    el.besideDivider.setAttribute('aria-valuemax', String(besideWidth(BESIDE_MAX, besidePopupWidth())));
+    el.besideDivider.setAttribute('aria-valuetext', `${width} pixels wide`);
+    if (remember) {
+        beside.wanted = width;
+        storeBesideWidth(width);
+    }
+}
+
+/**
+ * The panel beside a chat, a conversation read on one page or a note in the popup; out of sight (still kept) under a
+ * form or with the popup closed. Over a narrow window it is a sheet, and the chat under it is out of reach.
+ */
+function placeBeside() {
+    const on = Boolean(beside.kept && beside.item && modal.place && el.modal.open);
+    const sheet = on && besideSheet();
+    el.beside.hidden = !on;
+    el.besideDivider.hidden = !on;
+    el.modal.classList.toggle('beside-on', on);
+    [el.modalBody, el.listenBar, el.modalFoot].forEach(node => { node.inert = sheet; });
+    if (on) setBesideWidth(besideWidth(storedBesideWidth() ?? beside.wanted, besidePopupWidth()));
+}
+
+/** A chat, a conversation or a note opened in the popup (or a form over them): the panel beside it, read again. */
+function besideOnPlace() {
+    placeBeside();
+    if (beside.kept && modal.place) loadBeside().then(read => { if (read) placeBeside(); });
+}
+
+/**
+ * Reads what is kept beside and draws it, unless it is as shown already (so the place read in the panel stays);
+ * deleted meanwhile: the panel closes, saying so. True once it is read.
+ */
+async function loadBeside() {
+    const kept = beside.kept;
+    let item;
+    try {
+        item = kept.kind === 'note' ? await api.getNote(kept.id) : await api.getPrompt(kept.id);
+    } catch (e) {
+        if (beside.kept !== kept) return false; // something else was kept meanwhile
+        if (e.status === 404) closeBeside({ message: besideGoneText(kept.kind) });
+        else toast(e.message, 'error');
+        return false;
+    }
+    if (beside.kept !== kept) return false;
+    const changed = beside.item?.id !== item.id || beside.item.updatedAt !== item.updatedAt;
+    beside.item = item;
+    if (changed) renderBeside();
+    return true;
+}
+
+/** Draws what is kept in the panel as the chat draws it: code with its Copy, math, a checklist to tick off. */
+function renderBeside() {
+    const { kind } = beside.kept;
+    const item = beside.item;
+    const shows = `${kind}:${item.id}`;
+    const top = el.beside.dataset.shows === shows ? el.beside.scrollTop : 0; // the same one, changed: read on where it was
+    const inside = el.beside.contains(document.activeElement);
+    el.beside.innerHTML = besideHeadHtml(kind, item);
+    const body = document.createElement('div');
+    body.className = 'beside-body md';
+    const text = kind === 'note' ? item.content : item.response;
+    body.innerHTML = text ? markdown(text) : '<p class="muted">No response stored</p>';
+    if (kind === 'chat') enableChecklist(body, item.id); // ticked here as in the chat
+    addCodeBars(body);
+    el.beside.append(body);
+    el.beside.dataset.shows = shows;
+    el.beside.scrollTop = top;
+    if (inside) el.beside.focus();
+}
+
+/**
+ * Keeps an answer ({kind: 'chat', id}) or a note beside the chats, in place of what was kept: the panel shows it at the
+ * side of the popup, and the keys go into it. Kept already: the keys go into the panel.
+ */
+async function keepBeside(kept, { opener = document.activeElement } = {}) {
+    if (beside.kept?.kind !== kept.kind || beside.kept.id !== kept.id || !beside.item) {
+        beside.kept = kept;
+        beside.item = null;
+        storeBeside(kept);
+        if (!await loadBeside()) return;
+    }
+    if (!el.beside.contains(opener)) beside.back = opener;
+    placeBeside();
+    el.beside.focus();
+}
+
+/** Nothing kept beside any more: the panel goes, the keys back where they were; {@code message}: why, when not asked. */
+function closeBeside({ message = null } = {}) {
+    const inside = el.beside.contains(document.activeElement);
+    beside.kept = null;
+    beside.item = null;
+    storeBeside(null);
+    placeBeside();
+    el.beside.replaceChildren();
+    delete el.beside.dataset.shows;
+    if (inside) focusConversation();
+    beside.back = null;
+    if (message) toast(message);
+}
+
+/** The keys back in the chat, where they were before they went into the panel; else on the popup's title. */
+function focusConversation() {
+    const from = beside.back;
+    if (from?.isConnected && el.modal.contains(from) && !el.beside.contains(from) && !from.closest('[inert]')) {
+        from.focus();
+    } else {
+        el.modalTitle.tabIndex = -1;
+        el.modalTitle.focus();
+    }
+}
+
+/** F6: from the chat into the panel, and back to where the keys were; over a narrow window the sheet keeps them. */
+function switchBesideFocus() {
+    if (el.beside.contains(document.activeElement) && !besideSheet()) return focusConversation();
+    if (!el.beside.contains(document.activeElement)) beside.back = document.activeElement;
+    el.beside.focus();
+}
+
+/** Chats or notes deleted here: the panel holding one of them closes, saying so. */
+function besideDeleted(kind, ids) {
+    if (beside.kept?.kind === kind && ids.map(Number).includes(beside.kept.id)) {
+        closeBeside({ message: besideGoneText(kind) });
+    }
+}
+
+/** The panel's buttons: its title opens what it holds in the popup, Copy copies it as stored, × closes the panel. */
+function onBesideClick(e) {
+    if (!beside.kept || !beside.item) return;
+    const { kind, id } = beside.kept;
+    if (e.target.closest('[data-beside-close]')) {
+        closeBeside();
+    } else if (e.target.closest('[data-beside-copy]')) {
+        navigator.clipboard.writeText((kind === 'note' ? beside.item.content : beside.item.response) ?? '')
+            .then(() => toast(kind === 'note' ? 'Note copied' : 'Response copied'));
+    } else if (e.target.closest('[data-beside-open]')) {
+        if (kind === 'note') openNote(id, { focusTitle: true });
+        else openPrompt(id, { focusTitle: true });
+    }
+}
+
+/** Escape with the keys in the panel, or while it is a sheet over a narrow window: the panel closes, the popup stays. */
+function onBesideEscape(e) {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (besideTakesEscape({ shown: besideShown(), sheet: besideSheet(),
+        inPanel: el.beside.contains(document.activeElement) })) {
+        e.preventDefault();
+        closeBeside();
+    }
+}
+
+/** The panel's edge dragged: the panel as wide as the pointer leaves it, remembered in this browser. */
+function onBesideDrag(e) {
+    if (e.button !== 0 || besideSheet()) return;
+    e.preventDefault();
+    const edge = e.currentTarget;
+    edge.setPointerCapture?.(e.pointerId);
+    edge.focus({ preventScroll: true });
+    el.modal.classList.add('beside-dragging');
+    const right = el.modal.getBoundingClientRect().right;
+    const stop = new AbortController();
+    const follow = move => setBesideWidth(besideWidth(Math.round(right - move.clientX - edge.offsetWidth / 2),
+        besidePopupWidth()));
+    const done = () => {
+        stop.abort();
+        el.modal.classList.remove('beside-dragging');
+        setBesideWidth(beside.width, true);
+    };
+    edge.addEventListener('pointermove', follow, { signal: stop.signal });
+    edge.addEventListener('pointerup', done, { signal: stop.signal });
+    edge.addEventListener('pointercancel', done, { signal: stop.signal });
+}
+
+/** ← and → on the panel's edge: wider or narrower (with Shift, faster); Home and End: the narrowest and the widest. */
+function onBesideDividerKey(e) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const width = besideKeyWidth(beside.width, e.key, e.shiftKey, besidePopupWidth());
+    if (width == null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setBesideWidth(width, true);
 }
 
 // ---------------------------------------------------------------- notebooks
@@ -13073,6 +13424,13 @@ function bind() {
         openPrompt(place.id, { highlightId: place.hl, focusTitle: true });
     });
     el.modalFull.addEventListener('click', toggleFullScreen);
+    // Keep beside: what was kept, the panel's buttons, its edge, and Escape in it
+    beside.kept = storedBeside();
+    el.beside.addEventListener('click', onBesideClick);
+    el.besideDivider.addEventListener('pointerdown', onBesideDrag);
+    el.besideDivider.addEventListener('keydown', onBesideDividerKey);
+    el.modal.addEventListener('keydown', onBesideEscape);
+    window.addEventListener('resize', () => { if (besideShown()) placeBeside(); });
     wireListenBar();
     // a double-click on the title bar does the same, as on a desktop window
     el.modal.querySelector('.modal-head').addEventListener('dblclick', e => {
@@ -13165,6 +13523,14 @@ function bind() {
             e.preventDefault();
             undoAction();
         }
+        // F6: the keys between the panel beside you and the chat
+        if (e.key === 'F6' && !e.ctrlKey && !e.metaKey && !e.altKey && besideShown()) {
+            e.preventDefault();
+            switchBesideFocus();
+            return;
+        }
+        // with the keys in the panel beside you, the chat's own keys (S, M, the arrows ...) leave the chat alone
+        if (el.beside.contains(document.activeElement)) return;
         if (e.key === '/' && !typing && !document.querySelector('dialog[open]')) {
             e.preventDefault();
             el.q.focus();
@@ -13280,6 +13646,19 @@ function bind() {
             if (read) {
                 e.preventDefault();
                 read.click();
+            }
+        }
+        // B: the open answer or note, or the question read on one page, kept beside you in a panel at the side
+        if (e.key.toLowerCase() === 'b' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
+            && !document.querySelector('dialog[open][role="alertdialog"]')) {
+            const reading = document.querySelector('dialog[open] .reader');
+            const keep = document.querySelector('dialog[open] [data-keep-beside]');
+            if (reading) {
+                e.preventDefault();
+                reading.dispatchEvent(new CustomEvent('reader-beside'));
+            } else if (keep) {
+                e.preventDefault();
+                keep.click();
             }
         }
         // T: the conversation of the open chat, or the one read on one page, pinned to the top of the sidebar; again
@@ -13625,6 +14004,7 @@ const SHORTCUTS = [
         { keys: ['ArrowLeft', 'ArrowRight'], what: 'The question before or after it in its conversation' },
         { keys: ['/'], what: 'Find in this conversation: every question and answer of it' },
         { keys: ['R'], what: 'Read its whole conversation on one page' },
+        { keys: ['B'], what: 'Keep the answer beside you, in a panel at the side, while you read on' },
         { keys: ['L'], what: 'Remind me: pick the day to come back to this chat' },
         { keys: ['T'], what: 'Pin its conversation to the top of the sidebar, or unpin it' },
         { keys: ['F2'], what: 'Name the question, or rename it: a short name, listed in place of its first words' },
@@ -13644,6 +14024,14 @@ const SHORTCUTS = [
         { keys: ['K'], what: 'Read the conversation aloud from the question you are reading, or from the words you '
             + 'selected; again to pause' },
         { keys: ['/'], what: 'Filter the questions of the outline' },
+        { keys: ['B'], what: 'Keep the answer you are reading beside you, in a panel at the side' },
+    ] },
+    { where: 'With an answer or a note kept beside you', keys: [
+        { keys: ['B'], what: 'Keep the open answer or note there instead; on the one kept, go into the panel' },
+        { keys: ['F6'], what: 'Move between the panel and the chat' },
+        { keys: ['Escape'], what: 'Close the panel: while in it, or while it covers a narrow window' },
+        { keys: ['ArrowLeft', 'ArrowRight'],
+            what: 'On the line at its edge: make the panel wider or narrower; with Shift, faster' },
     ] },
     { where: 'Comparing two answers', keys: [
         { keys: ['N', 'P'], what: 'The next or the previous difference' },
@@ -13963,6 +14351,7 @@ function windowButtons() {
     });
     take('.modal-head .full', 'head');
     take('.modal-body button[aria-keyshortcuts]', 'body');
+    take('.beside [data-beside-close]', 'body');
     take('.modal-foot button', 'foot');
     return windowOrder(found).map(f => f.button);
 }
@@ -15001,4 +15390,6 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     PINNED_NEWEST_TEXT, pinMovedText, pinnedDropAfter, pinnedDropPlace, pinnedReordered, pinnedTarget,
     pinOrderButtonsHtml, pinsInOwnOrder,
     CHECKLIST_SHOWS, checklistCardHtml, checklistItemHtml, checklistProgress, checklistSideTitle, checklistsEmptyHtml,
-    checklistsStats, checklistTextHtml, pairChecklist };
+    checklistsStats, checklistTextHtml, pairChecklist,
+    BESIDE_KEY, BESIDE_MAX, BESIDE_MIN, BESIDE_SHEET_QUERY, BESIDE_START, BESIDE_WIDTH_KEY, besideGoneText,
+    besideHeadHtml, besideKept, besideKeyWidth, besideTakesEscape, besideTitle, besideWidth, keepBesideTitle };

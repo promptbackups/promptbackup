@@ -1918,3 +1918,89 @@ mtd[columnalign="right"] { text-align: right; text-align: -webkit-right; }
 .ws-color-choice .ws-dot { width: 12px; height: 12px; margin-right: 0; }
 .ws-color-choice input { margin: 0; accent-color: var(--teal-600); }
 .ws-color-row p { margin: 2px 0 0; }
+
+/* ---------- Keep beside: an answer or a note in a panel at the right of the popup, the chat scrolling on the left ---------- */
+dialog.modal.beside-on[open] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto var(--beside-w, 420px);
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+    width: min(1700px, 98vw);
+    height: 92vh;
+}
+dialog.modal.beside-on.full[open] { width: 100%; height: 100%; }
+dialog.modal.beside-on > .modal-head { grid-column: 1 / -1; grid-row: 1; }
+dialog.modal.beside-on > .modal-body { grid-column: 1; grid-row: 2; }
+dialog.modal.beside-on > .listen-bar { grid-column: 1; grid-row: 3; }
+dialog.modal.beside-on > .modal-foot { grid-column: 1; grid-row: 4; }
+/* the line between them: dragged, or moved with the arrow keys */
+.beside-divider {
+    grid-column: 2;
+    grid-row: 2 / -1;
+    width: 8px;
+    background: var(--teal-100);
+    cursor: col-resize;
+    touch-action: none;
+}
+.beside-divider:hover, dialog.modal.beside-dragging .beside-divider { background: var(--teal-500); }
+.beside-divider:focus-visible { outline: 2px solid var(--teal-700); outline-offset: -2px; background: var(--teal-500); }
+dialog.modal.beside-dragging { cursor: col-resize; user-select: none; }
+.beside {
+    grid-column: 3;
+    grid-row: 2 / -1;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    background: var(--white);
+    color: var(--text);
+}
+.beside:focus-visible { outline: 2px solid var(--teal-600); outline-offset: -2px; }
+.beside-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 12px 12px 10px 16px;
+    border-bottom: 1px solid var(--teal-100);
+    background: var(--teal-50);
+}
+.beside-title { flex: 1; min-width: 0; margin: 0; font-size: 14px; font-weight: 600; line-height: 1.4; }
+.beside-kicker {
+    display: block;
+    color: var(--teal-800);
+    font-size: 11px;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+}
+.beside-open {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--teal-900);
+    font: inherit;
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+.beside-open:hover { color: var(--teal-700); text-decoration: underline; }
+.beside-open:focus-visible { outline: 2px solid var(--teal-700); outline-offset: 2px; border-radius: 4px; }
+.beside-head .beside-close { font-size: 18px; line-height: 1; }
+.beside-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; padding: 10px 16px 0; }
+.beside-body { padding: 4px 16px 20px; }
+.beside .md pre > .code-bar { position: static; }
+/* a narrow window: a sheet over the chat (Escape or × closes it) */
+@media (max-width: 900px) {
+    dialog.modal.beside-on[open] { grid-template-columns: minmax(0, 1fr); }
+    dialog.modal.beside-on > .beside {
+        grid-column: 1;
+        grid-row: 2 / -1;
+        z-index: 2;
+        margin-top: 28px;
+        border-top: 1px solid var(--teal-200);
+        border-radius: 12px 12px 0 0;
+        box-shadow: 0 -8px 30px rgba(var(--shade), .3);
+    }
+    dialog.modal.beside-on > .beside .beside-head { border-radius: 12px 12px 0 0; }
+    dialog.modal.beside-on > .beside-divider { display: none; }
+}

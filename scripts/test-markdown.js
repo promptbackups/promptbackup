@@ -4720,7 +4720,8 @@ test('Code bar: on every code block (answers, questions, notes, Compare, Read on
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
     const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
     assert.doesNotMatch(app, /addCopyButtons/, 'the Copy shown only on hover is gone');
-    assert.equal((app.match(/addCodeBars\(/g) ?? []).length, 5, 'drawn where Copy was: four places and the function');
+    assert.equal((app.match(/addCodeBars\(/g) ?? []).length, 6,
+        'drawn where Copy was: four places, the panel beside you, and the function');
     assert.match(app, /pre\.prepend\(fragment\(codeBarHtml\(\{[^)]*\}\)\)\.firstElementChild\);/,
         'the bar heads the block, inside it (fragment() hands back a wrapper)');
     assert.match(app, /node\.parentElement\?\.closest\('button, \.math, \.code-bar'\)/,
@@ -6478,7 +6479,8 @@ test('Workspace colours: wired up in the sidebar, the lists, the open chat and n
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
     // every place that names a workspace puts the dot before its name
     assert.equal((app.match(/<span class="card-ws">\$\{escapeHtml\(/g) ?? []).length, 0, 'no name without its dot');
-    assert.equal((app.match(/wsChipHtml\(/g) ?? []).length, 10, 'nine places, and the function itself');
+    assert.equal((app.match(/wsChipHtml\(/g) ?? []).length, 12,
+        'eleven places (two in the panel beside you: a chat, a note), and the function itself');
     // the edge: chats, notes, code and conversations; highlights keep the colour of their kind, deleted chats grey
     for (const head of ['function promptCard(', 'function noteCard(', 'function codeCard(']) {
         assert.match(functionSource(app, head), /card\.className = [^;]*wsEdgeClass\(wsColorOf\(\w+\.workspace\)\)/, head);
@@ -7294,6 +7296,165 @@ test('Checklists: wired into the list, the sidebar, the open chat, the reader an
     assert.match(STYLES, /\.checklist-item\.done \.checklist-text \{\s*color: var\(--muted\);\s*text-decoration: line-through;/);
     assert.match(STYLES, /\.md li:has\(> input\[data-tick\]:checked\) \{ color: var\(--muted\); \}/);
     assert.match(STYLES, /\.checklist-item label \{\s*display: flex;[^}]*cursor: pointer;\s*\}/, 'the whole line takes the click');
+});
+
+test('Keep beside: what is kept, how wide the panel is, and the keys on its edge', () => {
+    const { besideKept, besideWidth, besideKeyWidth, BESIDE_KEY, BESIDE_WIDTH_KEY, BESIDE_MIN, BESIDE_MAX,
+        BESIDE_START } = render;
+    assert.equal(BESIDE_KEY, 'promptbackup.beside');
+    assert.equal(BESIDE_WIDTH_KEY, 'promptbackup.besideWidth');
+    assert.deepEqual(besideKept('{"kind":"chat","id":42}'), { kind: 'chat', id: 42 });
+    assert.deepEqual(besideKept('{"kind":"note","id":"7"}'), { kind: 'note', id: 7 });
+    for (const bad of [null, '', 'x', 'null', '[]', '{"kind":"workspace","id":1}', '{"kind":"chat","id":0}',
+        '{"kind":"chat","id":-3}', '{"kind":"chat","id":1.5}', '{"kind":"chat"}']) {
+        assert.equal(besideKept(bad), null, String(bad));
+    }
+    assert.deepEqual([BESIDE_MIN, BESIDE_START, BESIDE_MAX], [280, 420, 900]);
+    assert.equal(besideWidth(null, 1600), 420, 'to start with');
+    assert.equal(besideWidth('abc', 1600), 420);
+    assert.equal(besideWidth('600', 1600), 600, 'as it was left');
+    assert.equal(besideWidth(600, 1600), 600);
+    assert.equal(besideWidth('100', 1600), 280, 'never too narrow to read');
+    assert.equal(besideWidth('2000', 3000), 900, 'never wider than 900');
+    assert.equal(besideWidth('800', 1000), 600, 'the chat keeps at least 40% of the popup');
+    assert.equal(besideWidth('500', 400), 280, 'a small window: as narrow as it gets');
+    assert.equal(besideKeyWidth(420, 'ArrowLeft', false, 1600), 436, 'the edge to the left: a wider panel');
+    assert.equal(besideKeyWidth(420, 'ArrowRight', false, 1600), 404);
+    assert.equal(besideKeyWidth(420, 'ArrowLeft', true, 1600), 500, 'with Shift, faster');
+    assert.equal(besideKeyWidth(420, 'ArrowRight', true, 1600), 340);
+    assert.equal(besideKeyWidth(420, 'Home', false, 1600), 280, 'as narrow as it gets');
+    assert.equal(besideKeyWidth(420, 'End', false, 1600), 900, 'as wide as it gets');
+    assert.equal(besideKeyWidth(290, 'ArrowRight', true, 1600), 280, 'kept in bounds');
+    assert.equal(besideKeyWidth(420, 'ArrowUp', false, 1600), null, 'other keys do nothing');
+});
+
+test('Keep beside: the panel\'s heading, its words, and when Escape closes it', () => {
+    const { besideHeadHtml, besideTitle, besideGoneText, keepBesideTitle, besideTakesEscape } = render;
+    const chat = { id: 9, workspace: 'garden', questionName: null, prompt: '```sh\nls\n```\nWhen <do> apples ripen?\nMore',
+        createdAt: '2026-12-05T13:30:00Z', model: 'gpt-5' };
+    assert.equal(besideTitle('chat', chat), 'When <do> apples ripen?', 'its first words, as a folded question shows them');
+    assert.equal(besideTitle('chat', { ...chat, questionName: '  Apples  ' }), 'Apples', 'the name its user gave it');
+    assert.equal(besideTitle('chat', { ...chat, prompt: '' }), 'Prompt #9');
+    assert.equal(besideTitle('note', { id: 3, title: 'Brief' }), 'Brief');
+    assert.equal(besideTitle('note', { id: 3, title: ' ' }), 'Note #3');
+    const head = besideHeadHtml('chat', chat).replace(/\s+/g, ' ');
+    assert.ok(head.includes('<h3 class="beside-title" id="beside-title"><span class="beside-kicker">Beside you<span '
+        + 'class="sr-only">: </span></span><button type="button" class="beside-open" data-beside-open title="Open this '
+        + 'answer in full">When &lt;do&gt; apples ripen?</button></h3>'), head);
+    assert.ok(head.includes('<button type="button" class="text-btn" data-beside-copy>Copy</button>'), head);
+    assert.ok(head.includes('<button type="button" class="icon-btn beside-close" data-beside-close aria-label="Close '
+        + 'the panel beside you" title="Close the panel (Esc)">×</button>'), head);
+    assert.ok(head.includes('garden') && head.includes('gpt-5'), 'its workspace and model');
+    const note = besideHeadHtml('note', { id: 3, title: 'Brief <b>', workspace: 'garden', notebook: 'Plans',
+        updatedAt: '2026-12-01T10:00:00Z' }).replace(/\s+/g, ' ');
+    assert.ok(note.includes('title="Open this note in full">Brief &lt;b&gt;</button>'), note);
+    assert.ok(note.includes(' › Plans'), 'its notebook');
+    assert.equal(besideGoneText('chat'), 'The answer kept beside you was deleted, so the panel closed');
+    assert.equal(besideGoneText('note'), 'The note kept beside you was deleted, so the panel closed');
+    assert.equal(keepBesideTitle('chat'), 'Keep this answer in a panel beside you while you read on (B)');
+    assert.equal(keepBesideTitle('note'), 'Keep this note in a panel beside you while you read on (B)');
+    assert.equal(besideTakesEscape({ shown: true, sheet: false, inPanel: true }), true, 'the keys in the panel: it closes');
+    assert.equal(besideTakesEscape({ shown: true, sheet: false, inPanel: false }), false,
+        'the keys in the chat: the popup closes, as before');
+    assert.equal(besideTakesEscape({ shown: true, sheet: true, inPanel: false }), true,
+        'a sheet over a narrow window closes first');
+    assert.equal(besideTakesEscape({ shown: false, sheet: true, inPanel: false }), false);
+});
+
+test('Keep beside: wired into the open chat, a note, a conversation on one page, the keys and Quick actions', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    // the panel and the line at its edge: in the popup, after its footer
+    assert.match(page, /<footer class="modal-foot" id="modal-foot"><\/footer>\s*<div class="beside-divider" id="beside-divider" role="separator" aria-orientation="vertical" tabindex="0"\s+aria-controls="beside" aria-label="Width of the panel beside you"\s+title="Drag to make the panel wider or narrower \(← and → keys\)" hidden><\/div>\s*<section class="beside" id="beside" aria-labelledby="beside-title" aria-keyshortcuts="F6" tabindex="-1"\s+hidden><\/section>\s*<\/dialog>/);
+    assert.match(app, /beside: \$\('#beside'\), besideDivider: \$\('#beside-divider'\),/);
+    // the open chat: Keep beside over its answer, with B
+    const chat = functionSource(app, 'async function openPrompt(');
+    assert.match(chat, /<button class="text-btn" data-keep-beside aria-keyshortcuts="B"\s+title="\$\{keepBesideTitle\('chat'\)\}">Keep beside<\/button>\s*<button class="text-btn" data-copy="response">Copy<\/button>/);
+    assert.match(chat, /body\.querySelector\('\[data-keep-beside\]'\)\.addEventListener\('click', \(\) => keepBeside\(\{ kind: 'chat', id: entry\.id \}\)\);/);
+    // a note: in its footer
+    assert.match(functionSource(app, 'async function openNote('), /button\('Keep beside', 'btn btn-outline', \(\) => keepBeside\(\{ kind: 'note', id: note\.id \}\), \{\s*'data-keep-beside': '', 'aria-keyshortcuts': 'B', title: keepBesideTitle\('note'\) \}\),/);
+    // a conversation on one page: on each answer, and B for the question being read
+    const turn = render.readerTurnHtml(READ_TURN, 'UTC').replace(/\s+/g, ' ');
+    assert.ok(turn.includes('<button type="button" class="text-btn read-beside-btn" data-read-beside="42" '
+        + 'aria-describedby="read-q-3" title="Keep this answer in a panel beside you while you read on (B)">Keep '
+        + 'beside</button> <button type="button" class="text-btn read-open" data-read-open="42"'), turn);
+    assert.ok(!render.readerTurnHtml({ ...READ_TURN, response: '' }, 'UTC').includes('data-read-beside'),
+        'no answer: nothing to keep');
+    const reader = functionSource(app, 'async function openReader(');
+    assert.match(reader, /const keep = e\.target\.closest\('\[data-read-beside\]'\);\s*if \(keep\) return keepBeside\(\{ kind: 'chat', id: Number\(keep\.dataset\.readBeside\) \}\);/);
+    assert.match(reader, /root\.addEventListener\('reader-beside', \(\) => \{\s*const id = Number\(turnAt\(reader\.current \|\| reader\.from\)\?\.dataset\.id\);\s*if \(id\) keepBeside\(\{ kind: 'chat', id \}\);\s*\}\);/);
+    // B keeps it beside; F6 goes between the panel and the chat; Escape in the panel (or over a narrow window) closes it
+    assert.match(app, /if \(e\.key\.toLowerCase\(\) === 'b' && !typing && !e\.ctrlKey && !e\.metaKey && !e\.altKey && !e\.shiftKey/);
+    assert.match(app, /if \(reading\) \{\s*e\.preventDefault\(\);\s*reading\.dispatchEvent\(new CustomEvent\('reader-beside'\)\);\s*\} else if \(keep\) \{\s*e\.preventDefault\(\);\s*keep\.click\(\);\s*\}/);
+    assert.match(app, /if \(e\.key === 'F6' && !e\.ctrlKey && !e\.metaKey && !e\.altKey && besideShown\(\)\) \{\s*e\.preventDefault\(\);\s*switchBesideFocus\(\);\s*return;\s*\}\s*\/\/ [^\n]*\r?\n\s*if \(el\.beside\.contains\(document\.activeElement\)\) return;/,
+        'with the keys in the panel, the chat\'s own keys (S, M, the arrows ...) leave the chat behind it alone');
+    assert.ok(app.indexOf("if (el.beside.contains(document.activeElement)) return;")
+        < app.indexOf("if (e.key.toLowerCase() === 's' && !typing"), 'before the first key of the chat');
+    assert.match(functionSource(app, 'function onBesideDividerKey('), /e\.preventDefault\(\);\s*e\.stopPropagation\(\);/,
+        '← and → on the edge move it, not to the question before or after');
+    const escape = functionSource(app, 'function onBesideEscape(');
+    assert.match(escape, /if \(e\.key !== 'Escape' \|\| e\.defaultPrevented\) return;/, 'the find box clears its words first');
+    assert.match(escape, /besideTakesEscape\(\{ shown: besideShown\(\), sheet: besideSheet\(\),\s*inPanel: el\.beside\.contains\(document\.activeElement\) \}\)/);
+    assert.match(escape, /e\.preventDefault\(\);\s*closeBeside\(\);/, 'the popup stays open');
+    // where the keys go
+    const keep = functionSource(app, 'async function keepBeside(');
+    assert.match(keep, /if \(!el\.beside\.contains\(opener\)\) beside\.back = opener;/, 'where the keys come back to');
+    assert.match(keep, /placeBeside\(\);\s*el\.beside\.focus\(\);/, 'the keys go into the panel');
+    const close = functionSource(app, 'function closeBeside(');
+    assert.match(close, /storeBeside\(null\);/);
+    assert.match(close, /if \(inside\) focusConversation\(\);/, 'the keys back where they were');
+    assert.match(close, /if \(message\) toast\(message\);/);
+    assert.match(functionSource(app, 'function focusConversation('),
+        /if \(from\?\.isConnected && el\.modal\.contains\(from\) && !el\.beside\.contains\(from\) && !from\.closest\('\[inert\]'\)\) \{\s*from\.focus\(\);/);
+    assert.match(functionSource(app, 'function switchBesideFocus('),
+        /if \(el\.beside\.contains\(document\.activeElement\) && !besideSheet\(\)\) return focusConversation\(\);/);
+    // the panel beside a chat, a conversation or a note; out of sight (still kept) under a form or with the popup closed
+    const place = functionSource(app, 'function placeBeside(');
+    assert.match(place, /const on = Boolean\(beside\.kept && beside\.item && modal\.place && el\.modal\.open\);/);
+    assert.match(place, /el\.modal\.classList\.toggle\('beside-on', on\);/);
+    assert.match(place, /\[el\.modalBody, el\.listenBar, el\.modalFoot\]\.forEach\(node => \{ node\.inert = sheet; \}\);/,
+        'a sheet over a narrow window: the chat under it is out of reach');
+    assert.match(functionSource(app, 'function openModal('), /besideOnPlace\(\);/);
+    const load = functionSource(app, 'async function loadBeside(');
+    assert.match(load, /if \(e\.status === 404\) closeBeside\(\{ message: besideGoneText\(kept\.kind\) \}\);/, 'deleted meanwhile');
+    assert.match(load, /if \(changed\) renderBeside\(\);/, 'read again on each move, drawn again only when it changed');
+    assert.match(functionSource(app, 'async function deletePrompts('), /besideDeleted\('chat', ids\);/);
+    assert.match(functionSource(app, 'async function deleteNotes('), /besideDeleted\('note', ids\);/);
+    // drawn as the chat draws it: code with its Copy, math, a checklist to tick
+    const draw = functionSource(app, 'function renderBeside(');
+    assert.match(draw, /body\.innerHTML = text \? markdown\(text\) :/);
+    assert.match(draw, /if \(kind === 'chat'\) enableChecklist\(body, item\.id\);/);
+    assert.match(draw, /addCodeBars\(body\);/);
+    // Quick actions lists Keep beside (a button with a key) and, while it shows, the panel's ×
+    assert.match(functionSource(app, 'function windowButtons('), /take\('\.beside \[data-beside-close\]', 'body'\);/);
+    // kept in this browser only
+    const storing = functionSource(app, 'function storeBeside(');
+    assert.match(storing, /localStorage\.setItem\(BESIDE_KEY, JSON\.stringify\(kept\)\);/);
+    // the keyboard shortcuts sheet
+    const { SHORTCUTS } = render;
+    assert.ok(SHORTCUTS.find(g => g.where === 'In an open chat').keys
+        .some(k => k.keys.join() === 'B' && /beside you/.test(k.what)));
+    const group = SHORTCUTS.find(g => g.where === 'With an answer or a note kept beside you');
+    assert.deepEqual(group.keys.map(k => k.keys.join(' ')), ['B', 'F6', 'Escape', 'ArrowLeft ArrowRight']);
+});
+
+test('Keep beside: the panel at the right of the popup, a sheet over a narrow window, in both themes', () => {
+    assert.match(STYLES, /dialog\.modal\.beside-on\[open\] \{\s*display: grid;\s*grid-template-columns: minmax\(0, 1fr\) auto var\(--beside-w, 420px\);\s*grid-template-rows: auto minmax\(0, 1fr\) auto auto;\s*width: min\(1700px, 98vw\);\s*height: 92vh;\s*\}/);
+    assert.match(STYLES, /dialog\.modal\.beside-on\.full\[open\] \{ width: 100%; height: 100%; \}/);
+    assert.match(STYLES, /dialog\.modal\.beside-on > \.modal-head \{ grid-column: 1 \/ -1; grid-row: 1; \}/, 'the title over both');
+    assert.match(STYLES, /dialog\.modal\.beside-on > \.modal-body \{ grid-column: 1; grid-row: 2; \}/);
+    assert.match(STYLES, /dialog\.modal\.beside-on > \.listen-bar \{ grid-column: 1; grid-row: 3; \}/);
+    assert.match(STYLES, /dialog\.modal\.beside-on > \.modal-foot \{ grid-column: 1; grid-row: 4; \}/);
+    assert.match(STYLES, /\.beside-divider \{[^}]*grid-column: 2;[^}]*grid-row: 2 \/ -1;[^}]*cursor: col-resize;/);
+    assert.match(STYLES, /\.beside \{[^}]*grid-column: 3;[^}]*grid-row: 2 \/ -1;[^}]*overflow-y: auto;[^}]*background: var\(--white\);/);
+    assert.match(STYLES, /\.beside \.md pre > \.code-bar \{ position: static; \}/, 'its code bar stays at the top of its block');
+    assert.match(STYLES, /@media \(max-width: 900px\) \{\s*dialog\.modal\.beside-on\[open\] \{ grid-template-columns: minmax\(0, 1fr\); \}\s*dialog\.modal\.beside-on > \.beside \{[^}]*grid-column: 1;[^}]*z-index: 2;/,
+        'a sheet over the chat');
+    assert.match(STYLES, /dialog\.modal\.beside-on > \.beside-divider \{ display: none; \}/);
+    for (const rule of STYLES.match(/[^}]*beside[^{]*\{[^}]*\}/g)) {
+        assert.doesNotMatch(rule, /#[0-9a-f]{3,6}\b/i, `only the theme's colours, right in light and dark: ${rule}`);
+    }
+    assert.equal(render.BESIDE_SHEET_QUERY, '(max-width: 900px)', 'the same width as the stylesheet');
 });
 
 console.log(`\n${passed} passed`);
