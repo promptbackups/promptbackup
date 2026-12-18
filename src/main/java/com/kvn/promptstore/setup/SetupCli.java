@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit;
  * <pre>
  * java -jar prompt-store.war setup integrations [--server http://localhost:18080] [--remove] [--all] [--log]
  *                                               [--installer] [--home DIR] [--no-claude-mcp]
+ *                                               [--remove --only ITEM[,ITEM]]
  * java -jar prompt-store.war setup database --port 18432 --superuser postgres --superuser-password-file F
  *                                           --user promptbackup --password-file F --database promptbackup [--host H]
  * </pre>
@@ -77,10 +78,26 @@ public final class SetupCli {
                 command -> exec(command, home));
         boolean remove = o.containsKey("--remove");
         boolean installer = o.containsKey("--installer");
+        Set<Integrations.Item> only = o.containsKey("--only") ? items(o.get("--only")) : null;
+        if (only != null && !remove) {
+            throw new IllegalArgumentException("--only goes with --remove");
+        }
         Path record = localAppData.resolve("PromptBackup").resolve(RECORD);
         Integrations.Report report;
         Set<Integrations.Item> recorded = installer ? readRecord(record) : Set.of();
-        if (remove) {
+        if (only != null) { // e.g. the session hook taking itself out: the rest stays, and so does its record
+            report = integrations.remove(only);
+            if (installer && Files.exists(record)) {
+                Set<Integrations.Item> rest = EnumSet.noneOf(Integrations.Item.class);
+                rest.addAll(recorded);
+                rest.removeAll(only);
+                if (rest.isEmpty()) {
+                    Files.delete(record);
+                } else {
+                    Files.write(record, rest.stream().map(Enum::name).toList(), StandardCharsets.UTF_8);
+                }
+            }
+        } else if (remove) {
             report = installer ? integrations.remove(recorded) : integrations.remove();
             Files.deleteIfExists(record);
         } else {
@@ -95,8 +112,14 @@ public final class SetupCli {
         }
         List<String> lines = new ArrayList<>();
         report.done().forEach(d -> lines.add("done: " + d));
+        if (report.sessionHook() != null && startKeeping(report.sessionHook(), o.getOrDefault("--server",
+                "http://localhost:18080"), sandbox) && report.added().contains(Integrations.Item.CLAUDE_SESSION_HOOK)) {
+            lines.add("done: Claude Code: the sessions still on this PC are being kept now, in the background");
+        }
         report.todo().forEach(t -> lines.add("to do: " + t));
-        if (remove && installer && recorded.isEmpty()) {
+        if (only != null) {
+            // said above, or nothing was there to remove
+        } else if (remove && installer && recorded.isEmpty()) {
             lines.add("Claude Code / Copilot / Claude Desktop settings left alone: PromptBackup's install did not add "
                     + "them (they were there before).");
         } else if (!remove && report.tools().isEmpty()) {
@@ -134,6 +157,42 @@ public final class SetupCli {
         }
         Path java = Path.of(javaHome).resolve("bin").resolve(windows ? "java.exe" : "java");
         return List.of(java.toString(), "-jar", app.toString(), StdioBridge.COMMAND);
+    }
+
+    /**
+     * Starts the hand-over of the sessions still on this PC: the session hook's own script, as Claude Code would run it
+     * but with {@code -TurnOn} (keeping is on again, and PromptBackup may still be starting). It returns at once and
+     * goes on hidden. {@code home}: the sandbox home of {@code --home}, whose sessions it then reads. False when it
+     * couldn't be started (the next session's hook catches up).
+     */
+    private static boolean startKeeping(String script, String server, String home) {
+        List<String> command = new ArrayList<>(List.of("powershell.exe", "-NoProfile", "-NonInteractive",
+                "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script, "-Server", server, "-TurnOn"));
+        if (home != null) {
+            command.addAll(List.of("-HomeDir", Path.of(home).toAbsolutePath().toString()));
+        }
+        try {
+            Process process = new ProcessBuilder(command).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            process.getOutputStream().close(); // nothing on its input: it reads it to the end, like the hook's
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** {@code --only}: item names, separated by commas. */
+    private static Set<Integrations.Item> items(String names) {
+        Set<Integrations.Item> items = EnumSet.noneOf(Integrations.Item.class);
+        for (String name : names.split(",")) {
+            try {
+                items.add(Integrations.Item.valueOf(name.strip()));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("--only " + name.strip() + ": not something the setup adds (one of "
+                        + java.util.Arrays.toString(Integrations.Item.values()) + ")");
+            }
+        }
+        return items;
     }
 
     /** The items an installer's install recorded; empty when there is no record (unknown names are skipped). */

@@ -8221,4 +8221,63 @@ test('Conversation length: teal while there is room, the theme\'s warning colour
     assert.match(STYLES, /\.read-size\[hidden\] \{ display: none; \}/);
 });
 
+test('Claude Code sessions: kept automatically, when the last one was and what that run added', () => {
+    const now = Date.parse('2026-12-18T10:00:00Z');
+    const ago = minutes => new Date(now - minutes * 60_000).toISOString();
+    assert.deepEqual(render.keepingLine({ turnedOff: false, lastKeptAt: ago(5), lastAdded: 12, sessionsKept: 3 }, now), {
+        state: 'kept', button: 'Turn off',
+        text: 'Claude Code sessions: kept automatically, last one 5 minutes ago (12 new chats)' });
+    assert.equal(render.keepingLine({ lastKeptAt: ago(0), lastAdded: 1 }, now).text,
+        'Claude Code sessions: kept automatically, last one just now (1 new chat)');
+    assert.equal(render.keepingLine({ lastKeptAt: ago(26 * 60), lastAdded: 0 }, now).text,
+        'Claude Code sessions: kept automatically, last one yesterday (nothing new)');
+    assert.equal(render.keepingLine({ lastKeptAt: ago(-3), lastAdded: 2 }, now).text,
+        'Claude Code sessions: kept automatically, last one just now (2 new chats)', 'a clock a little ahead');
+    assert.deepEqual(render.keepingLine({ turnedOff: false, hookAddedAt: ago(1), lastKeptAt: null, lastAdded: 0 }, now), {
+        state: 'kept', button: 'Turn off',
+        text: 'Claude Code sessions: kept automatically. The first one is kept when a Claude Code session ends.' });
+});
+
+test('Claude Code sessions: not kept yet, turned off, and the hook taken out', () => {
+    const now = Date.parse('2026-12-18T10:00:00Z');
+    const ago = minutes => new Date(now - minutes * 60_000).toISOString();
+    assert.deepEqual(render.keepingLine({ turnedOff: false, lastAdded: 0, sessionsKept: 0 }, now), {
+        state: 'none', button: null, text: 'Claude Code sessions: not kept automatically yet. To keep each session '
+            + 'when it ends, open PromptBackup - Connect AI tools from the Start menu.' });
+    assert.deepEqual(render.keepingLine({ turnedOff: true, turnedOffAt: ago(2), lastKeptAt: ago(60), lastAdded: 3 }, now), {
+        state: 'off', button: 'Turn on again', text: 'Claude Code sessions: turned off. PromptBackup takes its hook '
+            + 'out of Claude Code when your next session ends.' });
+    const out = { state: 'off', button: null, text: 'Claude Code sessions: not kept automatically, since '
+        + 'PromptBackup\u2019s hook was taken out of Claude Code. To keep them again, open PromptBackup - Connect AI '
+        + 'tools from the Start menu.' };
+    assert.deepEqual(render.keepingLine({ turnedOff: true, hookRemovedAt: ago(1), lastKeptAt: ago(90) }, now), out);
+    assert.deepEqual(render.keepingLine({ turnedOff: false, hookRemovedAt: ago(1) }, now), out,
+        'turned on here, but only Connect AI tools puts the hook back');
+});
+
+test('Claude Code sessions: the line and its switch in Backup & restore, above Keep the sessions still on this PC', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /claudeCodeKeeping: \(\) => request\('GET', '\/api\/claude-code\/keeping'\),/);
+    assert.match(app, /setClaudeCodeKeeping: turnedOff => request\('PUT', '\/api\/claude-code\/keeping', \{ turnedOff \}\),/);
+    const dialog = functionSource(app, 'async function openBackupDialog(');
+    assert.match(dialog, /<div class="section-label" id="keeping-label">Claude Code sessions<\/div>\s*<div class="keeping-row" role="group" aria-labelledby="keeping-label">\s*<p class="keeping-status" role="status">Checking\\u2026<\/p>\s*<button type="button" class="btn btn-outline btn-sm" data-keeping-toggle hidden><\/button>\s*<\/div>\s*<div class="section-label">Import from Claude Code<\/div>/);
+    assert.match(dialog, /data-choose-code>Keep the sessions still on this PC\\u2026<\/button>/);
+    assert.match(dialog, /wireClaudeCodeKeeping\(body\);\s*wireClaudeCodeImport\(body\);/);
+    const wire = functionSource(app, 'async function wireClaudeCodeKeeping(');
+    assert.equal((wire.match(/api\.claudeCodeKeeping\(\)/g) ?? []).length, 1, 'asked once, when the dialog opens');
+    assert.match(wire, /const turnOff = status\.dataset\.state !== 'off';/);
+    assert.match(wire, /draw\(await api\.setClaudeCodeKeeping\(turnOff\)\);/);
+    assert.match(wire, /toggle\.hidden = !line\.button;/, 'no button where there is nothing to switch');
+    assert.match(wire, /if \(!toggle\.hidden\) toggle\.focus\(\);/, 'the keyboard stays on the switch');
+    assert.match(wire, /catch \(e\) \{\s*status\.textContent = `Claude Code sessions: couldn\\u2019t be checked\. \$\{e\.message\}`;/);
+    const rules = [...STYLES.matchAll(/(\.keeping-[\w-]*[^{}]*)\{([^}]*)\}/g)];
+    assert.ok(rules.length >= 2, `${rules.length} rules`);
+    for (const [, selector, body] of rules) {
+        for (const [, property, value] of body.matchAll(/([\w-]+)\s*:\s*([^;]+)/g)) {
+            if (!/color|background|border|outline|shadow/.test(property)) continue;
+            assert.match(value, /^var\(--[\w-]+\)$/, `${selector.trim()} sets a colour of its own: ${property}: ${value}`);
+        }
+    }
+});
+
 console.log(`\n${passed} passed`);

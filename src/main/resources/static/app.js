@@ -803,6 +803,8 @@ const api = {
     deleteBackup: name => request('DELETE', `/api/backup/files/${encodeURIComponent(name)}`),
     importBackup: file => upload('/api/backup/import', file),
     importChats: (file, workspace) => upload(`/api/import/chats?${query({ workspace })}`, file),
+    claudeCodeKeeping: () => request('GET', '/api/claude-code/keeping'),
+    setClaudeCodeKeeping: turnedOff => request('PUT', '/api/claude-code/keeping', { turnedOff }),
 };
 
 /** POSTs a file as the raw request body (exports are gzip or JSON). */
@@ -12926,6 +12928,73 @@ function chatImportSummary(r) {
     return `Imported from ${r.service} into ${r.workspace}: ${counts.join(', ')}.`;
 }
 
+// ---------------------------------------------------------------- Claude Code sessions kept automatically
+
+const CONNECT_TO_KEEP = 'open PromptBackup - Connect AI tools from the Start menu';
+
+/**
+ * The line in Backup & restore › Claude Code sessions, from GET /api/claude-code/keeping: whether Claude Code's
+ * session hook keeps them, when it last handed one over and what that run added, with its button ("Turn off", "Turn on
+ * again") or none. Only Connect AI tools puts the hook into Claude Code: once it is out, the line says so.
+ */
+function keepingLine(k, now = Date.now()) {
+    const lead = 'Claude Code sessions: ';
+    if (k.hookRemovedAt) {
+        return { state: 'off', button: null, text: `${lead}not kept automatically, since PromptBackup\u2019s hook was `
+            + `taken out of Claude Code. To keep them again, ${CONNECT_TO_KEEP}.` };
+    }
+    if (k.turnedOff) {
+        return { state: 'off', button: 'Turn on again', text: `${lead}turned off. PromptBackup takes its hook out of `
+            + 'Claude Code when your next session ends.' };
+    }
+    if (k.lastKeptAt) {
+        const added = k.lastAdded ? plural(k.lastAdded, 'new chat') : 'nothing new';
+        return { state: 'kept', button: 'Turn off', text: `${lead}kept automatically, last one ${
+            agoText(Math.max(0, now - Date.parse(k.lastKeptAt)))} (${added})` };
+    }
+    if (k.hookAddedAt) {
+        return { state: 'kept', button: 'Turn off', text: `${lead}kept automatically. The first one is kept when a `
+            + 'Claude Code session ends.' };
+    }
+    return { state: 'none', button: null, text: `${lead}not kept automatically yet. To keep each session when it ends, `
+        + `${CONNECT_TO_KEEP}.` };
+}
+
+/**
+ * Backup & restore › Claude Code sessions: the line, and Turn off or Turn on again. This page can't reach Claude
+ * Code's settings: turned off, the hook takes itself out when the next session ends.
+ */
+async function wireClaudeCodeKeeping(body) {
+    const status = body.querySelector('.keeping-status');
+    const toggle = body.querySelector('[data-keeping-toggle]');
+    const draw = keeping => {
+        const line = keepingLine(keeping);
+        status.textContent = line.text;
+        status.dataset.state = line.state;
+        toggle.textContent = line.button ?? '';
+        toggle.hidden = !line.button;
+    };
+    toggle.addEventListener('click', async () => {
+        const turnOff = status.dataset.state !== 'off';
+        toggle.disabled = true;
+        try {
+            draw(await api.setClaudeCodeKeeping(turnOff));
+            toast(turnOff ? 'Turned off: PromptBackup takes its hook out of Claude Code when your next session ends'
+                : 'Turned on again: each Claude Code session is kept when it ends');
+        } catch (e) {
+            toast(e.message, 'error');
+        } finally {
+            toggle.disabled = false;
+            if (!toggle.hidden) toggle.focus(); // a disabled button lets go of the focus
+        }
+    });
+    try {
+        draw(await api.claudeCodeKeeping());
+    } catch (e) {
+        status.textContent = `Claude Code sessions: couldn\u2019t be checked. ${e.message}`;
+    }
+}
+
 // ---------------------------------------------------------------- import from Claude Code
 
 /** Where Claude Code keeps its sessions, written the way this system's folder window takes it. */
@@ -13197,10 +13266,15 @@ async function openBackupDialog() {
             answer after it becomes a saved prompt with its original date, in the workspace ChatGPT or Claude unless
             you name another. Chats imported before are skipped; images and files aren't imported.</p>
         <p class="chats-result" role="status" hidden></p>
+        <div class="section-label" id="keeping-label">Claude Code sessions</div>
+        <div class="keeping-row" role="group" aria-labelledby="keeping-label">
+            <p class="keeping-status" role="status">Checking\u2026</p>
+            <button type="button" class="btn btn-outline btn-sm" data-keeping-toggle hidden></button>
+        </div>
         <div class="section-label">Import from Claude Code</div>
         <div class="file-row">
             <input type="file" name="claude-code-folder" webkitdirectory multiple hidden tabindex="-1" data-code-folder>
-            <button type="button" class="btn btn-outline" data-choose-code>Choose the folder\u2026</button>
+            <button type="button" class="btn btn-outline" data-choose-code>Keep the sessions still on this PC\u2026</button>
             <span class="code-found" role="status"></span>
             <button type="button" class="btn btn-outline" data-import-code hidden>Import</button>
         </div>
@@ -13214,7 +13288,8 @@ async function openBackupDialog() {
             <p>Claude Code deletes its sessions after 30 days, unless you change its <code>cleanupPeriodDays</code>
                 setting. Import them to keep them here: each message you typed and Claude's reply become a chat with its
                 original date, in a workspace named after the project folder. Tool calls and file contents stay out,
-                and importing again adds only what is new.</p>
+                and importing again adds only what is new. Once Claude Code is connected to PromptBackup, each
+                session is also kept by itself when it ends (see above).</p>
             <p>Folder: <code class="code-folder"></code>
                 <button type="button" class="text-btn" data-copy-code-folder>Copy</button><br>
                 Paste it into the folder box of the window that opens. Your browser asks before this page may read the
@@ -13323,6 +13398,7 @@ async function openBackupDialog() {
         }
     });
 
+    wireClaudeCodeKeeping(body);
     wireClaudeCodeImport(body);
 
     const exportLink = document.createElement('a');
@@ -15189,7 +15265,7 @@ function finderEntries(s) {
     add('Backup and import', 'Backup & restore', { open: 'backup' }, { words: 'export download restore copy' });
     add('Backup and import', 'Import a ChatGPT or Claude export', { open: 'import-chats' },
         { words: 'zip json conversations file' });
-    add('Backup and import', 'Import from Claude Code', { open: 'claude-code' }, { words: 'sessions jsonl folder' });
+    add('Backup and import', 'Import from Claude Code', { open: 'claude-code' }, { words: 'sessions jsonl folder kept automatically hook' });
     add('Appearance', s.theme === 'dark' ? 'Light theme' : 'Dark theme', { theme: 'switch' },
         { words: 'dark mode light mode night day theme colours colors look', icon: 'moon' });
     add('Appearance', s.sidebar ? 'Hide the sidebar' : 'Show the sidebar', { sidebar: 'switch' }, {
@@ -16221,7 +16297,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     conversationNoteText, KEEP_MOST, keepChoice, keepCountText, keepListHtml, keepProblem, keepSummary, keepToolsHtml,
     readerAsideLine, asideTitle, asideMessage,
     keptMessage,
-    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
+    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate, savedFileText, webPageDocument,
     findHighlight, firstDayOfWeek, formatBytes, handoffSize, handoffText, heatLevel, highlightAnchor, highlightPattern,

@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -25,7 +26,8 @@ import java.util.regex.Pattern;
  * <ul>
  * <li>Claude Code (CLI, VS Code and JetBrains plugins): MCP server for all projects ({@code claude mcp add --scope user},
  * or {@code ~/.claude.json} when the CLI is not on the PATH), instructions in {@code ~/.claude/CLAUDE.md}, tools
- * pre-approved in {@code ~/.claude/settings.json}; the Stop hook of early versions is removed.</li>
+ * pre-approved in {@code ~/.claude/settings.json}; the Stop hook of early versions is removed. When the setup runs from
+ * an installed app on Windows, a SessionEnd hook there hands every session to PromptBackup ({@link #KEEP_SCRIPT}).</li>
  * <li>GitHub Copilot in VS Code: {@code %APPDATA%/Code/User/mcp.json} + {@code ~/.copilot/copilot-instructions.md}.</li>
  * <li>GitHub Copilot in IntelliJ: {@code %LOCALAPPDATA%/github-copilot/intellij/mcp.json} +
  * {@code global-copilot-instructions.md}.</li>
@@ -45,10 +47,17 @@ final class Integrations {
     /** What the setup can add, each removable on its own. */
     enum Item {
         CLAUDE_PERMISSION, CLAUDE_INSTRUCTIONS, CLAUDE_MCP, VSCODE_MCP, VSCODE_INSTRUCTIONS, INTELLIJ_MCP,
-        INTELLIJ_INSTRUCTIONS, CLAUDE_DESKTOP_MCP
+        INTELLIJ_INSTRUCTIONS, CLAUDE_DESKTOP_MCP, CLAUDE_SESSION_HOOK
     }
 
     static final String DESKTOP_CONFIG = "claude_desktop_config.json";
+    /**
+     * Claude Code's SessionEnd hook, in the installed app's scripts folder: it hands every session to PromptBackup
+     * before Claude Code deletes it (installer/scripts/keep-claude-code-sessions.ps1).
+     */
+    static final String KEEP_SCRIPT = "keep-claude-code-sessions.ps1";
+    /** Seconds Claude Code waits for the session hook at most (it starts the hand-over hidden and returns). */
+    static final int HOOK_TIMEOUT = 10;
 
     static final String MARK = "<!-- prompt-backup -->";
     static final String SERVER = "prompt-backup";
@@ -82,6 +91,7 @@ final class Integrations {
     private final List<String> done = new ArrayList<>();
     private final List<String> todo = new ArrayList<>();
     private final Set<Item> added = EnumSet.noneOf(Item.class);
+    private String sessionHook;
 
     /**
      * @param bridge how Claude Desktop starts the stdio bridge (java, -jar, the app file, mcp-stdio), without
@@ -102,9 +112,10 @@ final class Integrations {
 
     /**
      * What was changed ("done"), what the user has to do by hand ("todo"), the tools found, and which items did not
-     * exist before and were added now ("added"; an item that was there and only got updated is not in it).
+     * exist before and were added now ("added"; an item that was there and only got updated is not in it), and the
+     * session hook's script when the hook is in Claude Code's settings after an install ("sessionHook", else null).
      */
-    record Report(List<String> done, List<String> todo, List<String> tools, Set<Item> added) {
+    record Report(List<String> done, List<String> todo, List<String> tools, Set<Item> added, String sessionHook) {
     }
 
     // ------------------------------------------------------------------------------------------------ install
@@ -139,12 +150,15 @@ final class Integrations {
             tools.add("Claude Desktop");
             installClaudeDesktop(desktop);
         }
-        return new Report(List.copyOf(done), List.copyOf(todo), List.copyOf(tools), Set.copyOf(added));
+        return new Report(List.copyOf(done), List.copyOf(todo), List.copyOf(tools), Set.copyOf(added), sessionHook);
     }
 
     private void installClaudeCode() {
+        String script = keepScript();
+        String hook = script == null ? null : hookCommand(script, server);
         boolean[] removedHook = {false};
         boolean[] approved = {false};
+        int[] keeping = {-1}; // the session hook: -1 not handled, 0 already there, 1 added, 2 updated
         if (mergeJson(home.resolve(".claude").resolve("settings.json"), s -> {
             removedHook[0] = removeOldHook(s);
             Map<String, Object> permissions = object(s, "permissions");
@@ -153,8 +167,12 @@ final class Integrations {
                 allow.add(PERMISSION);
                 approved[0] = true;
             }
+            if (hook != null) {
+                keeping[0] = putSessionHook(s, hook);
+            }
             return s;
-        }, null, "allow \"" + PERMISSION + "\" in permissions.allow of")) {
+        }, null, hook == null ? "allow \"" + PERMISSION + "\" in permissions.allow of"
+                : "allow \"" + PERMISSION + "\" in permissions.allow, and add a SessionEnd hook that runs " + hook + ", to")) {
             if (removedHook[0]) {
                 done.add("Claude Code: old PromptBackup Stop hook removed from ~/.claude/settings.json");
             }
@@ -162,6 +180,15 @@ final class Integrations {
                 done.add("Claude Code: prompt-backup tools pre-approved in ~/.claude/settings.json");
                 added.add(Item.CLAUDE_PERMISSION);
             }
+            if (keeping[0] == 1) {
+                done.add("Claude Code: every session is now kept when it ends (SessionEnd hook in ~/.claude/settings.json)");
+                added.add(Item.CLAUDE_SESSION_HOOK);
+            } else if (keeping[0] == 2) {
+                done.add("Claude Code: the session hook now hands sessions to " + server);
+            }
+        }
+        if (keeping[0] >= 0) {
+            sessionHook = script;
         }
         removeOldHookFiles();
         if (upsertSection(home.resolve(".claude").resolve("CLAUDE.md"), claudeInstructions(), Item.CLAUDE_INSTRUCTIONS)) {
@@ -357,14 +384,30 @@ final class Integrations {
 
     /** Removes only {@code items} (e.g. what an installer's install added); the rest stays as it is. */
     Report remove(Set<Item> items) {
-        if (items.contains(Item.CLAUDE_PERMISSION)) {
-            mergeJson(home.resolve(".claude").resolve("settings.json"), s -> {
-                if (s.get("permissions") instanceof Map<?, ?> p && p.get("allow") instanceof List<?> allow) {
-                    allow.remove(PERMISSION);
+        boolean permission = items.contains(Item.CLAUDE_PERMISSION);
+        boolean keeping = items.contains(Item.CLAUDE_SESSION_HOOK);
+        if (permission || keeping) {
+            boolean[] unapproved = {false};
+            boolean[] unhooked = {false};
+            if (mergeJson(home.resolve(".claude").resolve("settings.json"), s -> {
+                if (permission) {
+                    if (s.get("permissions") instanceof Map<?, ?> p && p.get("allow") instanceof List<?> allow) {
+                        unapproved[0] = allow.remove(PERMISSION);
+                    }
+                    removeOldHook(s);
                 }
-                removeOldHook(s);
+                if (keeping) {
+                    unhooked[0] = removeHooks(s, "SessionEnd", Integrations::isKeepHook);
+                }
                 return s;
-            }, "Claude Code: prompt-backup tools no longer pre-approved", null);
+            }, null, null)) {
+                if (unapproved[0]) {
+                    done.add("Claude Code: prompt-backup tools no longer pre-approved");
+                }
+                if (unhooked[0]) {
+                    done.add("Claude Code: sessions are no longer kept automatically (hook removed)");
+                }
+            }
         }
         if (items.contains(Item.CLAUDE_INSTRUCTIONS) && removeSection(home.resolve(".claude").resolve("CLAUDE.md"))) {
             done.add("Claude Code: instructions removed from ~/.claude/CLAUDE.md");
@@ -419,7 +462,7 @@ final class Integrations {
                 && removeSection(intellijDir().resolve("global-copilot-instructions.md"))) {
             done.add("IntelliJ Copilot: backup instructions removed");
         }
-        return new Report(List.copyOf(done), List.copyOf(todo), List.of(), Set.of());
+        return new Report(List.copyOf(done), List.copyOf(todo), List.of(), Set.of(), null);
     }
 
     // ------------------------------------------------------------------------------------------------ helpers
@@ -448,21 +491,83 @@ final class Integrations {
         }
     }
 
-    /** Removes the Stop hook that early versions installed; true if one was there. */
+    /**
+     * The installed hand-over script (a Windows path) when the setup runs from an installed app on Windows and
+     * PromptBackup answers on this computer; null otherwise: the hook sends sessions to this computer only.
+     */
+    private String keepScript() {
+        if (bridge == null || bridge.size() < 3 || !bridge.get(0).toLowerCase(Locale.ROOT).endsWith("java.exe")
+                || !onThisPc(server)) {
+            return null;
+        }
+        String app = bridge.get(2);
+        int cut = Math.max(app.lastIndexOf('\\'), app.lastIndexOf('/'));
+        return cut < 0 ? null : app.substring(0, cut) + "\\scripts\\" + KEEP_SCRIPT;
+    }
+
+    /**
+     * The hook's command line. Claude Code runs it in Git Bash, PowerShell or cmd, so it is written to mean the same in
+     * each: forward slashes, the path in double quotes.
+     */
+    static String hookCommand(String script, String server) {
+        return "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \""
+                + script.replace('\\', '/') + "\" -Server " + server;
+    }
+
+    /** Puts the session hook into hooks.SessionEnd: 0 already there, 1 added (a group of its own), 2 updated in place. */
     @SuppressWarnings("unchecked")
+    private static int putSessionHook(Map<String, Object> settings, String command) {
+        List<Object> groups = list(object(settings, "hooks"), "SessionEnd");
+        for (Object group : groups) {
+            if (group instanceof Map<?, ?> g && g.get("hooks") instanceof List<?> list) {
+                for (Object entry : list) {
+                    if (isKeepHook(entry)) {
+                        Map<String, Object> hook = (Map<String, Object>) entry;
+                        if (command.equals(hook.get("command"))) {
+                            return 0;
+                        }
+                        hook.put("command", command); // another folder or port: the person's other fields stay
+                        return 2;
+                    }
+                }
+            }
+        }
+        Map<String, Object> hook = ordered("type", "command", "command", command);
+        // it returns in about a second, but Windows PowerShell starts slowly on a busy PC: more than the 1.5 seconds
+        // Claude Code gives SessionEnd hooks by default (a hook's own timeout gives it more, and only it)
+        hook.put("timeout", HOOK_TIMEOUT);
+        Map<String, Object> group = new LinkedHashMap<>();
+        group.put("hooks", new ArrayList<>(List.of(hook)));
+        groups.add(group);
+        return 1;
+    }
+
+    private static boolean isKeepHook(Object hook) {
+        return hook instanceof Map<?, ?> h && String.valueOf(h.get("command")).contains(KEEP_SCRIPT);
+    }
+
+    /** Removes the Stop hook that early versions installed; true if one was there. */
     private static boolean removeOldHook(Map<String, Object> settings) {
+        return removeHooks(settings, "Stop", Integrations::isOldHook);
+    }
+
+    /**
+     * Removes the hooks that are {@code ours} from {@code hooks.<event>}; a group left empty goes, and so do the event
+     * and {@code hooks} when nothing is left in them. True if one was there.
+     */
+    @SuppressWarnings("unchecked")
+    private static boolean removeHooks(Map<String, Object> settings, String event, Predicate<Object> ours) {
         if (!(settings.get("hooks") instanceof Map<?, ?> hooksRaw)
-                || !(hooksRaw.get("Stop") instanceof List<?> stopRaw)) {
+                || !(hooksRaw.get(event) instanceof List<?> eventRaw)) {
             return false;
         }
         Map<String, Object> hooks = (Map<String, Object>) hooksRaw;
         boolean removed = false;
         List<Object> kept = new ArrayList<>();
-        for (Object group : stopRaw) {
-            if (group instanceof Map<?, ?> g && g.get("hooks") instanceof List<?> list
-                    && list.stream().anyMatch(Integrations::isOldHook)) {
+        for (Object group : eventRaw) {
+            if (group instanceof Map<?, ?> g && g.get("hooks") instanceof List<?> list && list.stream().anyMatch(ours)) {
                 removed = true;
-                List<Object> rest = list.stream().filter(h -> !isOldHook(h)).map(h -> (Object) h).toList();
+                List<Object> rest = list.stream().filter(h -> !ours.test(h)).map(h -> (Object) h).toList();
                 if (!rest.isEmpty()) {
                     Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) g);
                     copy.put("hooks", new ArrayList<>(rest));
@@ -476,9 +581,9 @@ final class Integrations {
             return false;
         }
         if (kept.isEmpty()) {
-            hooks.remove("Stop");
+            hooks.remove(event);
         } else {
-            hooks.put("Stop", kept);
+            hooks.put(event, kept);
         }
         if (hooks.isEmpty()) {
             settings.remove("hooks");

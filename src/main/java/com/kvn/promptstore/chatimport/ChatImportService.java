@@ -54,6 +54,18 @@ public class ChatImportService {
      * session the name of its project folder.
      */
     public ChatImportResult importFile(InputStream body, String workspace) {
+        return importFile(body, workspace, false);
+    }
+
+    /**
+     * One Claude Code session file and nothing else (what Claude Code's session hook hands over), into the workspace
+     * of its project folder; anything else is refused.
+     */
+    public ChatImportResult importClaudeCodeSession(InputStream body) {
+        return importFile(body, null, true);
+    }
+
+    private ChatImportResult importFile(InputStream body, String workspace, boolean sessionOnly) {
         String chosen = workspace == null || workspace.isBlank() ? null : workspace.strip();
         if (chosen != null && chosen.length() > WorkspaceService.MAX_NAME) {
             throw new BadRequestException("The workspace name is too long: use at most " + WorkspaceService.MAX_NAME
@@ -68,6 +80,9 @@ public class ChatImportService {
             Tally tally = new Tally();
             if (ClaudeCodeSession.looksLike(firstLine(file))) {
                 importSession(file, chosen, tally);
+            } else if (sessionOnly) {
+                throw new BadRequestException("This isn't a Claude Code session: only the .jsonl files Claude Code "
+                        + "writes in its projects folder are kept");
             } else {
                 reader.read(file, (service, conversation) -> save(service, conversation, chosen, tally));
             }

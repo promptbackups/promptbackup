@@ -226,6 +226,210 @@ try {
         Assert ($text -match '(?m)^Connected:$') "output: $text"
         Assert ($text -match 'setup integrations --server http://localhost:18093 --installer --log') "output: $text"
     }
+    # Claude Code sessions kept automatically (PBACKUP-10): Claude Code's SessionEnd hook hands them to PromptBackup.
+    $keepScript = Join-Path $scripts 'keep-claude-code-sessions.ps1'
+    . $keepScript
+    $sandbox = Join-Path $tmp 'keep'
+    $projects = Join-Path $sandbox '.claude\projects'
+    function New-Session([string]$Relative, [DateTime]$At, [string]$Text = '{"type":"user"}') {
+        $file = Join-Path $projects $Relative
+        New-Item -ItemType Directory -Force -Path (Split-Path $file) | Out-Null
+        [IO.File]::WriteAllText($file, $Text)
+        (Get-Item -LiteralPath $file).LastWriteTimeUtc = $At
+        return $file
+    }
+    function Get-FreePort {
+        $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        $port = $listener.LocalEndpoint.Port
+        $listener.Stop()
+        return $port
+    }
+    # a stand-in for PromptBackup on 127.0.0.1: answers each request with the next status and notes what it got
+    function Start-FakePromptBackup([int[]]$Statuses, [string]$Notes) {
+        $port = Get-FreePort
+        $job = Start-Job -ArgumentList $port, $Statuses, $Notes -ScriptBlock {
+            param($port, $statuses, $notes)
+            $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, $port)
+            $listener.Start()
+            Add-Content -LiteralPath $notes -Value 'ready'
+            try {
+                foreach ($status in $statuses) {
+                    $client = $listener.AcceptTcpClient()
+                    try {
+                        $stream = $client.GetStream()
+                        $buffer = New-Object byte[] 65536
+                        $data = New-Object IO.MemoryStream
+                        $end = -1
+                        while ($end -lt 0) {
+                            $n = $stream.Read($buffer, 0, $buffer.Length)
+                            if ($n -le 0) { break }
+                            $data.Write($buffer, 0, $n)
+                            $end = [Text.Encoding]::ASCII.GetString($data.ToArray()).IndexOf("`r`n`r`n")
+                        }
+                        $head = [Text.Encoding]::ASCII.GetString($data.ToArray(), 0, $end)
+                        $length = 0
+                        if ($head -match '(?im)^Content-Length:\s*(\d+)') { $length = [int]$Matches[1] }
+                        while ($data.Length -lt $end + 4 + $length) {
+                            $n = $stream.Read($buffer, 0, $buffer.Length)
+                            if ($n -le 0) { break }
+                            $data.Write($buffer, 0, $n)
+                        }
+                        Add-Content -LiteralPath $notes -Value "$(($head -split "`r`n")[0]) $length"
+                        $body = if ($status -eq 200) { '{"added":2}' } else { '{"detail":"no"}' }
+                        $reply = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status X`r`nContent-Type: application/json`r`n" +
+                            "Content-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body")
+                        $stream.Write($reply, 0, $reply.Length)
+                        $stream.Flush()
+                    } finally { $client.Close() }
+                }
+            } finally { $listener.Stop() }
+        }
+        $deadline = (Get-Date).AddSeconds(30)
+        while (-not ((Test-Path $Notes) -and (Get-Content $Notes) -contains 'ready') -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+        }
+        return @{ Job = $job; Server = "http://127.0.0.1:$port" }
+    }
+    function Get-Requests([string]$Notes) { return @(Get-Content $Notes | Where-Object { $_ -ne 'ready' }) }
+
+    $t0 = [DateTime]::UtcNow.AddDays(-3)
+    $old = New-Session 'C--work-shop\old.jsonl' $t0
+    $new = New-Session 'C--work-blog\new.jsonl' $t0.AddDays(2)
+    $mid = New-Session 'C--work-shop\mid.jsonl' $t0.AddDays(1)
+    $sub = New-Session 'C--work-shop\mid\subagents\agent-1.jsonl' $t0.AddDays(1)
+    $empty = New-Session 'C--work-shop\empty.jsonl' $t0.AddDays(1) ''
+    $other = New-Session 'C--work-shop\notes.json' $t0.AddDays(1)
+    $outside = Join-Path $tmp 'outside.jsonl'
+    [IO.File]::WriteAllText($outside, 'x')
+    $stamp = Join-Path $sandbox 'AppData\Local\PromptBackup\claude-code-sessions.txt'
+    $fakeJava = Join-Path $tmp 'fake-java-keep.cmd'
+    $javaArgs = Join-Path $tmp 'fake-java-keep.args'
+    [IO.File]::WriteAllText($fakeJava, "@echo off`r`necho %* > `"$javaArgs`"`r`nexit /b 0`r`n")
+
+    Check 'keep: sessions go only to PromptBackup on this computer, at 127.0.0.1' {
+        Assert ((Get-LoopbackServer 'http://localhost:18093') -eq 'http://127.0.0.1:18093') 'localhost'
+        Assert ((Get-LoopbackServer 'http://127.0.0.1:18080/') -eq 'http://127.0.0.1:18080') '127.0.0.1'
+        Assert ((Get-LoopbackServer 'http://[::1]:18080') -eq 'http://127.0.0.1:18080') '::1'
+        foreach ($elsewhere in 'http://192.168.1.43:18080', 'https://localhost:18080', 'http://promptbackups.com', 'no url', '') {
+            Assert ($null -eq (Get-LoopbackServer $elsewhere)) "accepted '$elsewhere'"
+        }
+    }
+    Check 'keep: Claude Code''s projects folder, or CLAUDE_CONFIG_DIR''s when that is set' {
+        $before = $env:CLAUDE_CONFIG_DIR
+        try {
+            $env:CLAUDE_CONFIG_DIR = ''
+            $default = Get-ClaudeProjectsDir ''
+            Assert ($default -eq (Join-Path $env:USERPROFILE '.claude\projects')) "default: $default"
+            $env:CLAUDE_CONFIG_DIR = 'D:\claude-config'
+            Assert ((Get-ClaudeProjectsDir '') -eq 'D:\claude-config\projects') "config dir: $(Get-ClaudeProjectsDir '')"
+            Assert ((Get-ClaudeProjectsDir 'C:\sandbox') -eq 'C:\sandbox\.claude\projects') 'a sandbox home'
+        } finally { $env:CLAUDE_CONFIG_DIR = $before }
+    }
+    Check 'keep: only Claude Code''s session files are read: a .jsonl in its projects folder, not a subagent''s' {
+        Assert (Test-SessionFile $old $projects) 'a session'
+        Assert (Test-SessionFile ($old -replace '\\', '/') $projects) 'a session written with forward slashes'
+        Assert (-not (Test-SessionFile $sub $projects)) 'a subagent''s'
+        Assert (-not (Test-SessionFile $other $projects)) 'a .json file'
+        Assert (-not (Test-SessionFile $outside $projects)) 'outside the projects folder'
+        Assert (-not (Test-SessionFile (Join-Path $projects '..\..\..\outside.jsonl') $projects)) 'out of it through ..'
+        Assert (-not (Test-SessionFile (Join-Path $projects 'C--x\gone.jsonl') $projects)) 'a missing file'
+    }
+    Check 'keep: every session the first time, oldest first; then those changed since, and the one that ended' {
+        $all = @(Get-SessionsToKeep $projects $null)
+        Assert (($all -join '|') -eq (@($old, $mid, $new) -join '|')) "the first time: $($all -join ', ')"
+        $since = @(Get-SessionsToKeep $projects $t0.AddHours(36))
+        Assert (($since -join '|') -eq $new) "since: $($since -join ', ')"
+        $ended = @(Get-SessionsToKeep $projects $t0.AddDays(5) ($old -replace '\\', '/'))
+        Assert (($ended -join '|') -eq $old) "the session that ended: $($ended -join ', ')"
+        Assert (@(Get-SessionsToKeep $projects $t0.AddDays(5) $outside).Count -eq 0) 'a transcript outside the projects folder'
+        Assert (@(Get-SessionsToKeep (Join-Path $tmp 'no-claude') $null).Count -eq 0) 'no Claude Code at all'
+    }
+    Check 'keep: the hook''s input names the session that ended' {
+        $hookJson = '{"session_id":"a","transcript_path":"C:\\x\\a.jsonl","hook_event_name":"SessionEnd","reason":"other"}'
+        Assert ((Get-HookTranscript $hookJson) -eq 'C:\x\a.jsonl') 'transcript_path'
+        Assert ((Get-HookTranscript '') -eq '') 'no input'
+        Assert ((Get-HookTranscript 'not json') -eq '') 'not JSON'
+        Assert ((Get-HookTranscript '{"transcript_path":5}') -eq '') 'not a path'
+    }
+    Check 'keep: the hand-over is started hidden, every path quoted' {
+        $a = Get-BackgroundArguments -Script 'C:\Program Files\PromptBackup\scripts\keep-claude-code-sessions.ps1' `
+            -Server 'http://127.0.0.1:18080' -Transcript 'C:\Users\a b\.claude\projects\x\s.jsonl' -TurnOn $true `
+            -HomeDir 'C:\sand box\' -AppDir 'C:\Program Files\PromptBackup' -Java ''
+        $expected = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ' +
+            '"C:\Program Files\PromptBackup\scripts\keep-claude-code-sessions.ps1" -Server http://127.0.0.1:18080 ' +
+            '-Background -AppDir "C:\Program Files\PromptBackup" -Transcript "C:\Users\a b\.claude\projects\x\s.jsonl" ' +
+            '-TurnOn -HomeDir "C:\sand box\\"'
+        Assert (($a -join ' ') -eq $expected) "arguments: $($a -join ' ')"
+    }
+    Check 'keep: turned off, the hook runs the app''s setup for itself alone' {
+        $a = @(Get-RemoveHookArguments -AppDir 'C:\Program Files\PromptBackup' -HomeDir '')
+        $expected = @('-jar', 'C:\Program Files\PromptBackup\prompt-store.war', 'setup', 'integrations', '--remove',
+            '--only', 'CLAUDE_SESSION_HOOK', '--installer', '--log')
+        Assert (($a -join '|') -eq ($expected -join '|')) "arguments: $($a -join ' ')"
+    }
+    Check 'keep: a run hands over every session, then only what changed; turned off, the hook takes itself out' {
+        $notes = Join-Path $tmp 'keep-1.txt'
+        $fake = Start-FakePromptBackup @(200, 200, 200) $notes
+        try {
+            $first = Invoke-KeepSessions -Server $fake.Server -Transcript '' -TurnOn $false -HomeDir $sandbox -AppDir $tmp -Java $fakeJava
+        } finally { $fake.Job | Wait-Job -Timeout 30 | Out-Null; $fake.Job | Remove-Job -Force }
+        Assert ($first -eq '3 of 3 sessions handed over, 6 new chats') "first run: $first"
+        $requests = Get-Requests $notes
+        Assert ($requests.Count -eq 3) "requests: $($requests -join '; ')"
+        Assert ($requests[0] -match '^POST /api/claude-code/sessions\?round=([0-9a-f]{32}) HTTP/1\.1 15$') "request: $($requests[0])"
+        $round = $Matches[1]
+        Assert (@($requests | Where-Object { $_ -like "*round=$round *" }).Count -eq 3) 'one round for the whole run'
+        Assert (Test-Path $stamp) 'no stamp after a good run'
+        $again = Invoke-KeepSessions -Server 'http://127.0.0.1:9' -Transcript '' -TurnOn $false -HomeDir $sandbox -AppDir $tmp -Java $fakeJava
+        Assert ($again -eq '0 of 0 sessions handed over, 0 new chats') "nothing changed: $again"
+
+        (Get-Item -LiteralPath $mid).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes(1)
+        $before = [IO.File]::ReadAllText($stamp)
+        $stopped = Invoke-KeepSessions -Server "http://127.0.0.1:$(Get-FreePort)" -Transcript '' -TurnOn $false -HomeDir $sandbox -AppDir $tmp -Java $fakeJava
+        Assert ($stopped -like '*not running*the next run catches up') "PromptBackup stopped: $stopped"
+        Assert ([IO.File]::ReadAllText($stamp) -eq $before) 'the stamp moved though nothing was handed over'
+
+        $notes = Join-Path $tmp 'keep-2.txt'
+        $fake = Start-FakePromptBackup @(409, 200) $notes
+        try {
+            $off = Invoke-KeepSessions -Server $fake.Server -Transcript '' -TurnOn $false -HomeDir $sandbox -AppDir $tmp -Java $fakeJava
+        } finally { $fake.Job | Wait-Job -Timeout 30 | Out-Null; $fake.Job | Remove-Job -Force }
+        Assert ($off -like 'keeping is turned off*took itself out*') "turned off: $off"
+        $requests = Get-Requests $notes
+        Assert ($requests[1] -like 'POST /api/claude-code/keeping/hook-removed *') "requests: $($requests -join '; ')"
+        $removal = [IO.File]::ReadAllText($javaArgs)
+        Assert ($removal -like "*setup integrations --remove --only CLAUDE_SESSION_HOOK --installer --log --home $sandbox*") "setup: $removal"
+        Assert ([IO.File]::ReadAllText($stamp) -eq $before) 'the stamp moved though keeping is off'
+    }
+    Check 'keep: the hook returns in under 1.5 s with PromptBackup stopped, and the hand-over leaves Claude Code''s output alone' {
+        $log = Join-Path $sandbox 'AppData\Local\PromptBackup\claude-code-sessions.log'
+        $logged = if (Test-Path $log) { @(Get-Content $log).Count } else { 0 }
+        $start = New-Object Diagnostics.ProcessStartInfo (Join-Path $PSHOME 'powershell.exe')
+        $start.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$keepScript`" " +
+            "-Server http://localhost:$(Get-FreePort) -HomeDir `"$sandbox`""
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $hook = [Diagnostics.Process]::Start($start)
+        $hook.StandardInput.Write('{"session_id":"s","transcript_path":' + (ConvertTo-Json $mid) + ',"hook_event_name":"SessionEnd","reason":"other"}')
+        $hook.StandardInput.Close()
+        $out = $hook.StandardOutput.ReadToEnd() # like Claude Code: until no process holds the output open any more
+        $err = $hook.StandardError.ReadToEnd()
+        $hook.WaitForExit()
+        $watch.Stop()
+        Assert ($hook.ExitCode -eq 0) "exit $($hook.ExitCode): $out $err"
+        Assert ($watch.ElapsedMilliseconds -lt 1500) "the hook took $($watch.ElapsedMilliseconds) ms"
+        $deadline = (Get-Date).AddSeconds(30)
+        while (-not ((Test-Path $log) -and @(Get-Content $log).Count -gt $logged) -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 200
+        }
+        $line = if (Test-Path $log) { @(Get-Content $log)[-1] } else { '' }
+        Assert ($line -like '*not running*the next run catches up') "the hand-over's log: $line"
+    }
     Check 'PromptBackup.iss: the Start menu offers "PromptBackup - Connect AI tools" with the app''s port, no console' {
         $lines = [IO.File]::ReadAllLines((Join-Path $installer 'PromptBackup.iss'))
         $line = @($lines | Where-Object { $_ -like 'Name: "{autoprograms}\PromptBackup - Connect AI tools";*' })

@@ -269,7 +269,7 @@ class IntegrationsTest {
 
         assertThat(report.done()).anyMatch(d -> d.contains("VS Code: backup instructions")); // rewritten, though
         assertThat(report.added()).containsExactlyInAnyOrder(Integrations.Item.CLAUDE_PERMISSION,
-                Integrations.Item.CLAUDE_INSTRUCTIONS, Integrations.Item.CLAUDE_MCP);
+                Integrations.Item.CLAUDE_INSTRUCTIONS, Integrations.Item.CLAUDE_MCP, Integrations.Item.CLAUDE_SESSION_HOOK);
 
         mcpGet = 0;
         mcpGetOutput = "prompt-backup:\n  Scope: User config (available in all your projects)\n  Type: http\n"

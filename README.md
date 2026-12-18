@@ -361,7 +361,11 @@ can be changed on a Ports page. Updates keep the data and the ports; uninstallin
   and **Claude Code sessions**: choose the `.claude\projects` folder (Claude Code deletes sessions after 30 days
   unless its `cleanupPeriodDays` setting says otherwise) and
   each message you typed, with Claude's reply, becomes a chat in the workspace of its project; importing again adds
-  only what is new, and what Claude Code already saved through the MCP server isn't added twice. An imported chat
+  only what is new, and what Claude Code already saved through the MCP server isn't added twice. Once **PromptBackup -
+  Connect AI tools** has connected Claude Code, its own SessionEnd hook keeps every session by itself when it ends,
+  before Claude Code can delete it, and keeps the sessions still on the PC the first time: the hook hands each session
+  to the app on 127.0.0.1 only and returns at once. Backup & restore says when the last one was kept and what it added,
+  with **Turn off** (the hook then takes itself out of Claude Code when the next session ends). An imported chat
   leads back to the original: **Open in ChatGPT** or **Open in Claude** (with **Copy link**) under the open chat and
   while reading it on one page opens that conversation in your browser, and a Claude Code session has **Copy resume
   command** (`cd '<project folder>'; claude --resume <session id>`). They are built only from the id the service
@@ -379,7 +383,9 @@ can be changed on a Ports page. Updates keep the data and the ports; uninstallin
 `setup integrations` task) sets up Claude Code for every project (CLI, IntelliJ plugin,
 VS Code: user-level MCP server, `~/.claude/CLAUDE.md` instructions, pre-approved tools) and GitHub Copilot in VS Code
 and IntelliJ (MCP server + instructions): each answer is backed up with `backup_prompt`, plus "save this as a note"
-everywhere. Details: [integrations/claude-code](integrations/claude-code/README.md).
+everywhere. Run from the installed app on Windows, it also adds a Claude Code SessionEnd hook
+(`scripts\keep-claude-code-sessions.ps1`, beside the person's own hooks) that hands each session to the app when it
+ends; `setup integrations --remove --only CLAUDE_SESSION_HOOK` takes that hook out alone. Details: [integrations/claude-code](integrations/claude-code/README.md).
 
 ## Automatic backup (MCP)
 
@@ -540,6 +546,8 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | GET | `/api/backup/files`, `/api/backup/files/{name}` | backup folder, schedule, files (newest first) / download one |
 | GET | `/api/space` | Space used (it only reads) → `{chats, notes, files, recentlyDeleted, largest}`: each part `{count, bytes}` (text in UTF-8 bytes as stored; a note counts its title, text and the question it was kept from); `largest`: the 10 largest stored files, the biggest first, each `{id (SHA-256), filename, contentType, size, createdAt, usedIn, usedMore, inRecentlyDeleted}`, `usedIn` the 3 newest chats and notes that show it (`{kind: chat or note, id, title}`, a chat by its conversation's name else its question, cut to 80 characters), `usedMore` how many more, `inRecentlyDeleted` whether a chat in Recently deleted shows it |
 | POST | `/api/backup/files/{name}/restore` | merge restore from a backup file |
+| POST | `/api/claude-code/sessions` | body = one Claude Code session (a `.jsonl` file), `?round=` the hook's run → the same answer as `/api/import/chats`; only a session is taken (400 otherwise), and 409 while keeping is turned off. What Claude Code's SessionEnd hook calls |
+| GET, PUT | `/api/claude-code/keeping` | the line in Backup & restore → `{turnedOff, turnedOffAt, hookAddedAt, hookRemovedAt, lastKeptAt, lastAdded, sessionsKept}` (`lastAdded`: what the hook's last run added); PUT `{turnedOff}` turns keeping off or on again. POST `/keeping/connected` (Connect AI tools put the hook in) and `/keeping/hook-removed` (the hook took itself out) |
 | POST | `/api/import/chats` | body = a ChatGPT or Claude history download (the `.zip`, or its conversations JSON) or one Claude Code session (a `.jsonl` file from `.claude/projects`), `?workspace=` optional → `{service, workspace, chats, exchanges, added, alreadyThere, skipped, problems, savedByTool, inProgress}`. Each exchange is saved like a backed-up prompt (same dedupe, its original date). A Claude Code session: each typed message with all the text Claude wrote back (no thinking, tool calls or tool output), in the workspace named after the project folder; not added again: what Claude Code saved itself through the MCP server (`savedByTool`) and the same question the workspace already holds from the time the exchange ran (`alreadyThere`); the last exchange of a session still running waits for the next import (`inProgress`) |
 
 Errors are RFC 9457 problem details (`400` invalid input/regex or text with a NUL character, `403` foreign origin/host,
