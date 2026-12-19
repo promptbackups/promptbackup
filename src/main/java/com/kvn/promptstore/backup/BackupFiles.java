@@ -17,6 +17,7 @@ import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import com.kvn.promptstore.database.DatabaseStatus;
@@ -24,7 +25,8 @@ import com.kvn.promptstore.database.DatabaseStatus;
 /**
  * Backup files in {@code promptstore.backup.dir}: written nightly ({@code promptstore.backup.cron}, default 02:30) or on
  * demand, named {@code promptbackup-YYYYMMDD-HHMMSS.json.gz}. Nothing is ever deleted automatically: a backup stays
- * until the user deletes it. Other files in the folder are never touched.
+ * until the user deletes it. Other files in the folder are never touched. Each new backup is announced
+ * ({@link BackupWritten}), so {@link BackupCopies} can copy it to a second folder.
  */
 @Component
 public class BackupFiles {
@@ -35,13 +37,16 @@ public class BackupFiles {
 
     private final BackupService service;
     private final DatabaseStatus database;
+    private final ApplicationEventPublisher events;
     private final Path dir;
     private final String schedule;
 
-    BackupFiles(BackupService service, DatabaseStatus database, @Value("${promptstore.backup.dir:backups}") String dir,
+    BackupFiles(BackupService service, DatabaseStatus database, ApplicationEventPublisher events,
+            @Value("${promptstore.backup.dir:backups}") String dir,
             @Value("${promptstore.backup.cron:0 30 2 * * *}") String schedule) {
         this.service = service;
         this.database = database;
+        this.events = events;
         this.dir = Path.of(dir).toAbsolutePath().normalize();
         this.schedule = schedule;
     }
@@ -71,8 +76,17 @@ public class BackupFiles {
         }
     }
 
-    /** Writes a new backup (atomically: temp file, then rename). Older backups are left alone. */
-    public synchronized BackupFile run() throws IOException {
+    /**
+     * Writes a new backup (atomically: temp file, then rename), then announces it (a second copy is made, when a folder
+     * for copies was chosen). Older backups are left alone.
+     */
+    public BackupFile run() throws IOException {
+        BackupFile file = write();
+        events.publishEvent(new BackupWritten(file.name()));
+        return file;
+    }
+
+    private synchronized BackupFile write() throws IOException {
         Files.createDirectories(dir);
         String stamp = LocalDateTime.now().format(STAMP);
         String name = "promptbackup-" + stamp + ".json.gz";
@@ -93,22 +107,36 @@ public class BackupFiles {
 
     /** Newest first. */
     public List<BackupFile> list() throws IOException {
-        if (!Files.isDirectory(dir)) {
+        return list(dir);
+    }
+
+    /** The backup files in a folder (this one, or the folder of the copies), newest first; none when it isn't there. */
+    static List<BackupFile> list(Path folder) throws IOException {
+        if (!Files.isDirectory(folder)) {
             return List.of();
         }
         List<BackupFile> files = new ArrayList<>();
-        for (Path p : backups()) {
+        for (Path p : backupsIn(folder)) {
             files.add(info(p));
         }
         return files;
     }
 
+    /** The newest backup here, if there is one. */
+    Optional<Path> newest() throws IOException {
+        return Files.isDirectory(dir) ? backupsIn(dir).stream().findFirst() : Optional.empty();
+    }
+
     /** The backup with this exact name; anything that is not a backup file name is "not found". */
     public Optional<Path> find(String name) {
+        return find(dir, name);
+    }
+
+    static Optional<Path> find(Path folder, String name) {
         if (name == null || !NAME.matcher(name).matches()) {
             return Optional.empty();
         }
-        Path p = dir.resolve(name);
+        Path p = folder.resolve(name);
         return Files.isRegularFile(p) ? Optional.of(p) : Optional.empty();
     }
 
@@ -118,9 +146,9 @@ public class BackupFiles {
         return file.isPresent() && Files.deleteIfExists(file.get());
     }
 
-    /** Backup files, newest first (the timestamped names sort chronologically). */
-    private List<Path> backups() throws IOException {
-        try (Stream<Path> files = Files.list(dir)) {
+    /** The backup files in a folder, newest first (the timestamped names sort chronologically). */
+    static List<Path> backupsIn(Path folder) throws IOException {
+        try (Stream<Path> files = Files.list(folder)) {
             return files.filter(p -> NAME.matcher(p.getFileName().toString()).matches())
                     .sorted(Comparator.comparing((Path p) -> sortKey(p.getFileName().toString())).reversed())
                     .toList();
@@ -128,14 +156,14 @@ public class BackupFiles {
     }
 
     /** "promptbackup-20261122-023000-2.json.gz" sorts after "...-023000.json.gz" and "...-023000-1.json.gz". */
-    private static String sortKey(String name) {
+    static String sortKey(String name) {
         String core = name.substring("promptbackup-".length(), name.length() - ".json.gz".length());
         String[] parts = core.split("-");
         int suffix = parts.length > 2 ? Integer.parseInt(parts[2]) : 0;
         return parts[0] + parts[1] + String.format("%06d", suffix);
     }
 
-    private static BackupFile info(Path p) throws IOException {
+    static BackupFile info(Path p) throws IOException {
         return new BackupFile(p.getFileName().toString(), Files.size(p), Files.getLastModifiedTime(p).toInstant());
     }
 }
