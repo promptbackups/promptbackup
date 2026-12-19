@@ -293,8 +293,8 @@ public class CopilotImportService {
         List<CopilotSession.Turn> turns = session.turns();
         for (int i = 0; i < turns.size(); i++) {
             CopilotSession.Turn turn = turns.get(i);
-            if (turn.inProgress() && writing) {
-                tally.inProgress++; // still being answered: the next import adds it
+            if (turn.needsInput() || turn.running() && writing) {
+                tally.inProgress++; // still being answered, or waiting for an answer: the next import adds it
                 continue;
             }
             tally.chats++;

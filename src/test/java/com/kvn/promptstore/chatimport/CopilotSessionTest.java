@@ -7,8 +7,11 @@ import com.kvn.promptstore.chatimport.CopilotSession.Problem;
 import com.kvn.promptstore.chatimport.CopilotSession.Read;
 import com.kvn.promptstore.chatimport.CopilotSession.Turn;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Reading one GitHub Copilot chat session file of VS Code, in both its formats (a .json snapshot, a .jsonl log), into
@@ -82,7 +85,10 @@ class CopilotSessionTest {
         Turn first = read.session().turns().getFirst();
         assertThat(first.at()).isEqualTo(Instant.ofEpochMilli(T0 + 1000));
         assertThat(first.end()).isEqualTo(Instant.ofEpochMilli(T0 + 9000));
-        assertThat(first.inProgress()).isFalse();
+        assertThat(first.running()).isFalse();
+        assertThat(first.needsInput()).isFalse();
+        assertThat(first.typed()).isTrue();
+        assertThat(first.truncated()).isFalse();
         assertThat(read.session().turns()).noneMatch(t -> t.response().contains("FILE CONTENTS"));
         assertThat(read.session().unknownParts()).isZero();
     }
@@ -94,7 +100,7 @@ class CopilotSessionTest {
                 {"sessionId":"old","creationDate":%d,"requests":[
                  {"requestId":"r1","message":"what is a monad?","response":"A monoid in the category of endofunctors.",
                   "isCanceled":false}]}""".formatted(T0));
-        assertThat(v1.session().title()).isNull();
+        assertThat(v1.session().title()).as("no title: the first message's first line").isEqualTo("what is a monad?");
         assertThat(v1.session().turns()).extracting(Turn::prompt, Turn::response, Turn::at, Turn::model)
                 .containsExactly(tuple("what is a monad?", "A monoid in the category of endofunctors.",
                         Instant.ofEpochMilli(T0), null));
@@ -271,20 +277,22 @@ class CopilotSessionTest {
 
     @Test
     void undoneAndHiddenTurnsAreLeftOutAndAPartlyUndoneOneKeepsWhatVsCodeStillShows() {
+        // a request VS Code or an extension sent is kept with the answer VS Code shows, marked as not typed
         String file = """
                 {"version":3,"sessionId":"s","creationDate":%d,"requests":[%s,%s,%s,%s,%s,%s]}""".formatted(T0,
                 request("r1", "kept", markdown("Yes."), ""),
                 request("r2", "undone", markdown("Gone."), "\"shouldBeRemovedOnSend\":{\"requestId\":\"r2\"}"),
                 request("r3", "hidden, the old way", markdown("Gone."), "\"isHidden\":true"),
                 request("r4", "hidden from the transcript", markdown("Gone."), "\"hiddenFromTranscript\":true"),
-                request("r5", "sent by VS Code itself", markdown("Gone."), "\"requestHiddenFromTranscript\":true"),
+                request("r5", "sent by VS Code itself", markdown("Shown."), "\"requestHiddenFromTranscript\":true"),
                 request("r6", "edit two files", markdown("Editing the first.") + ","
                         + "{\"kind\":\"undoStop\",\"id\":\"stop-1\"}," + markdown("Now the second.") + ","
                         + "{\"kind\":\"undoStop\",\"id\":\"stop-2\"}," + markdown("Both done."),
                         "\"shouldBeRemovedOnSend\":{\"requestId\":\"r6\",\"afterUndoStop\":\"stop-2\"}"));
 
-        assertThat(ok("s.json", file).session().turns()).extracting(Turn::prompt, Turn::response)
-                .containsExactly(tuple("kept", "Yes."), tuple("edit two files", "Editing the first.Now the second."));
+        assertThat(ok("s.json", file).session().turns()).extracting(Turn::prompt, Turn::response, Turn::typed)
+                .containsExactly(tuple("kept", "Yes.", true), tuple("sent by VS Code itself", "Shown.", false),
+                        tuple("edit two files", "Editing the first.Now the second.", true));
     }
 
     @Test
@@ -295,8 +303,8 @@ class CopilotSessionTest {
                 request("r2", "waiting for a yes", markdown("May I?"), "").replace("\"value\":1,", "\"value\":4,"),
                 request("r3", " ", markdown("Nothing asked"), ""));
 
-        assertThat(ok("s.json", file).session().turns()).extracting(Turn::prompt, Turn::inProgress)
-                .containsExactly(tuple("still running", true), tuple("waiting for a yes", true));
+        assertThat(ok("s.json", file).session().turns()).extracting(Turn::prompt, Turn::running, Turn::needsInput)
+                .containsExactly(tuple("still running", true, false), tuple("waiting for a yes", false, true));
     }
 
     @Test
@@ -371,5 +379,170 @@ class CopilotSessionTest {
                 done(0, T0 + 1));
 
         assertThat(ok("s.jsonl", log).session().turns()).extracting(Turn::prompt).containsExactly("hi");
+    }
+
+    // ---------------------------------------------------------------- odd data, read without failing
+
+    @Test
+    void numbersBeyondWhatALongHoldsAreLeftOutNotFatal() {
+        String huge = "99999999999999999999999";
+        String request = "{\"requestId\":\"r1\",\"timestamp\":1e300,\"message\":{\"text\":\"hi\"},\"response\":[{\"kind\":"
+                + "\"inlineReference\",\"inlineReference\":{\"uri\":{\"path\":\"/a.ts\"},\"range\":{\"startLineNumber\":"
+                + huge + ",\"endLineNumber\":-0.5}}}],\"modelState\":{\"value\":" + huge + ",\"completedAt\":" + huge + "}}";
+        String session = "{\"version\":3,\"sessionId\":\"s\",\"creationDate\":" + huge + ",\"requests\":[" + request + "]}";
+
+        for (Read read : new Read[] {ok("s.json", session), ok("s.jsonl", lines("{\"kind\":0,\"v\":" + session + "}"))}) {
+            assertThat(read.session().turns()).extracting(Turn::prompt, Turn::response, Turn::at, Turn::end,
+                    Turn::running).containsExactly(tuple("hi", "`a.ts`", MODIFIED, null, false));
+        }
+        assertThat(read("s.jsonl", lines("{\"kind\":0,\"v\":{\"version\":" + huge + ",\"requests\":[]}}")).problem())
+                .isEqualTo(Problem.UNKNOWN_FORMAT);
+        assertThat(read("s.json", "{\"version\":3.0,\"requests\":[]}").problem()).isEqualTo(Problem.UNKNOWN_FORMAT);
+    }
+
+    @Test
+    void aCancelledAnswerFinishedAboutWhenTheFileWasWrittenMayStillBeRunning() {
+        // VS Code before 1.109 wrote a request still running as cancelled, finished at the time it wrote the file
+        long written = MODIFIED.toEpochMilli();
+        String file = """
+                {"version":3,"sessionId":"s","requests":[%s,%s,%s]}""".formatted(
+                request("r1", "cancelled long ago", markdown("Part"), "").replace("\"value\":1,", "\"value\":2,"),
+                request("r2", "cancelled as the file was written", markdown("Part"), "")
+                        .replace("\"value\":1,\"completedAt\":" + (T0 + 9000), "\"value\":2,\"completedAt\":" + (written - 60_000)),
+                request("r3", "failed", markdown("Oops"), "").replace("\"value\":1,", "\"value\":3,"));
+
+        assertThat(ok("s.json", file).session().turns()).extracting(Turn::prompt, Turn::running, Turn::needsInput)
+                .containsExactly(tuple("cancelled long ago", false, false),
+                        tuple("cancelled as the file was written", true, false), tuple("failed", false, false));
+    }
+
+    @Test
+    void autoIsNotAModelSoTheModelAutoChoseIsTaken() {
+        String file = """
+                {"version":3,"sessionId":"s","requests":[%s,%s,%s,%s]}""".formatted(
+                request("r1", "a", markdown("A"), "\"modelId\":\"copilot/auto\",\"result\":{\"details\":\"Claude Sonnet 4 • 1x\"}"),
+                request("r2", "b", "{\"kind\":\"autoModeResolution\",\"resolved\":{\"id\":\"gpt-5-mini\",\"name\":\"GPT-5 mini\"}},"
+                        + "{\"kind\":\"autoModeResolution\",\"resolved\":{\"id\":\"claude-haiku-4.5\",\"name\":\"Haiku\"}},"
+                        + markdown("B"), "\"modelId\":\"copilot/auto\",\"result\":{\"details\":\"Auto • 0.9x\"}"),
+                request("r3", "c", "{\"kind\":\"autoModeResolution\"}," + markdown("C"), "\"modelId\":\"copilot/Auto\""),
+                request("r4", "d", markdown("D"), "\"modelId\":\"copilot/gpt-4.1\""));
+
+        assertThat(ok("s.json", file).session().turns()).extracting(Turn::response, Turn::model).containsExactly(
+                tuple("A", "Claude Sonnet 4"), tuple("B", "claude-haiku-4.5"), tuple("C", null), tuple("D", "gpt-4.1"));
+    }
+
+    @Test
+    void aRequestVsCodeOrAnExtensionSentIsKeptAndMarked() {
+        String file = """
+                {"version":3,"sessionId":"s","customTitle":"Merge","requests":[%s,%s]}""".formatted(
+                request("r1", "merge the agent's changes", markdown("Merged."), "\"isSystemInitiated\":true"),
+                request("r2", "thanks", markdown("Welcome."), ""));
+
+        Read read = ok("s.json", file);
+
+        assertThat(read.session().turns()).extracting(Turn::prompt, Turn::typed)
+                .containsExactly(tuple("merge the agent's changes", false), tuple("thanks", true));
+        assertThat(read.session().title()).isEqualTo("Merge");
+    }
+
+    @Test
+    void withoutATitleTheFirstLineOfTheFirstTypedMessageIsOne() {
+        String long_ = "word ".repeat(60);
+        String file = """
+                {"version":3,"sessionId":"s","requests":[%s,%s]}""".formatted(
+                request("r1", "sent by VS Code", markdown("Ok."), "\"isSystemInitiated\":true"),
+                request("r2", "\\n  \\r\\n  " + long_ + "\\nsecond line", markdown("Ok."), ""));
+
+        String title = ok("s.json", file).session().title();
+
+        assertThat(title).hasSize(CopilotSession.TITLE_MOST).endsWith("\u2026").startsWith("word word");
+        assertThat(CopilotSession.firstLine("  Fix the login\nmore")).isEqualTo("Fix the login");
+        assertThat(CopilotSession.firstLine(" \n\t")).isNull();
+        assertThat(CopilotSession.firstLine("x".repeat(198) + "\uD83D\uDE00\uD83D\uDE00")).hasSize(199)
+                .as("never half an emoji").endsWith("x\u2026");
+    }
+
+    @Test
+    void textVsCodeShortenedWhenSavingIsMarked() {
+        String marker = "[VS Code: value truncated for persistence; original 2097152 chars]";
+        String file = """
+                {"version":3,"sessionId":"s","requests":[%s,%s,%s]}""".formatted(
+                request("r1", "paste", markdown(marker), ""),
+                request("r2", marker, markdown("Too long to read."), ""),
+                request("r3", "fine", markdown("Fine."), ""));
+
+        assertThat(ok("s.json", file).session().turns()).extracting(Turn::prompt, Turn::truncated)
+                .containsExactly(tuple("paste", true), tuple(marker, true), tuple("fine", false));
+    }
+
+    // ---------------------------------------------------------------- what is read, and how far
+
+    @Test
+    void onlyTheFieldsTheImportUsesAreKeptSoLongSkippedTextsCostNothing() {
+        // a text over the longest one read, in data the import skips: a tool's output, a field it doesn't know
+        String long_ = "x".repeat(CopilotSession.MOST_CHARS + 10);
+        String parts = "{\"kind\":\"toolInvocationSerialized\",\"toolSpecificData\":{\"output\":\"" + long_ + "\"}},"
+                + "{\"kind\":\"somethingNew\",\"payload\":\"" + long_ + "\"}," + markdown("Done.");
+        String json = "{\"version\":3,\"sessionId\":\"s\",\"aNewSessionField\":\"" + long_ + "\",\"requests\":["
+                + request("r1", "hi", parts, "\"aNewRequestField\":\"" + long_ + "\"") + "]}";
+        assertThat(ok("s.json", json).session().turns()).extracting(Turn::response).containsExactly("Done.");
+
+        String log = lines(kind0(""), newTurn("r1", "hi", T0),
+                "{\"kind\":1,\"k\":[\"requests\",0,\"aNewRequestField\"],\"v\":\"" + long_ + "\"}",
+                "{\"kind\":2,\"k\":[\"requests\",0,\"response\"],\"v\":[{\"kind\":\"toolInvocationSerialized\","
+                        + "\"resultDetails\":{\"output\":\"" + long_ + "\"}}," + markdown("Done.") + "]}");
+        assertThat(ok("s.jsonl", log).session().turns()).extracting(Turn::response).containsExactly("Done.");
+
+        // the same text in the answer itself: too large for now, said so
+        Read tooLong = read("s.json", "{\"version\":3,\"requests\":[" + request("r1", "hi", markdown(long_), "") + "]}");
+        assertThat(tooLong.problem()).isEqualTo(Problem.TOO_LARGE);
+        assertThat(tooLong.why()).isEqualTo("a text in it is longer than 10,000,000 characters");
+    }
+
+    @Test
+    void deeplyNestedDataIsReadWhereItIsSkippedAndSaidToBeDamagedWhereItIsKept() {
+        String deep = "[".repeat(3000) + "]".repeat(3000);
+        String skipped = "{\"version\":3,\"sessionId\":\"s\",\"requests\":[" + request("r1", "hi",
+                "{\"kind\":\"toolInvocationSerialized\",\"resultDetails\":" + deep + "}," + markdown("Ok."), "") + "]}";
+        assertThat(ok("s.json", skipped).session().turns()).extracting(Turn::response).containsExactly("Ok.");
+
+        String kept = "{\"version\":3,\"sessionId\":\"s\",\"requests\":[" + request("r1", "hi",
+                "{\"kind\":\"inlineReference\",\"inlineReference\":" + deep + "}", "") + "]}";
+        Read keptDeep = read("s.json", kept);
+        assertThat(keptDeep.problem()).isEqualTo(Problem.DAMAGED);
+        assertThat(keptDeep.why()).isEqualTo("its data is nested more than 500 levels deep");
+
+        String deeper = "[".repeat(CopilotSession.MOST_NESTING + 1) + "]".repeat(CopilotSession.MOST_NESTING + 1);
+        Read tooDeep = read("s.jsonl", lines(kind0(""), "{\"kind\":1,\"k\":[\"requests\",0,\"x\"],\"v\":" + deeper + "}"));
+        assertThat(tooDeep.problem()).isEqualTo(Problem.DAMAGED);
+        assertThat(tooDeep.why()).isEqualTo("its data is nested more than 100,000 levels deep");
+    }
+
+    @Test
+    void aFileOnDiskWithAByteOrderMarkAndALastLineCutShortIsRead(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("log.jsonl");
+        Files.write(file, ("\uFEFF" + lines(kind0(""), newTurn("r1", "hi", T0), done(0, T0 + 5))
+                + "{\"kind\":2,\"k\":[\"requests\",0,\"response\"],\"v\":[{\"value\":\"Hel")
+                .getBytes(StandardCharsets.UTF_8));
+
+        Read read = CopilotSession.read(file, "log.jsonl", MODIFIED);
+
+        assertThat(read.problem()).isNull();
+        assertThat(read.session().cutShort()).isTrue();
+        assertThat(read.session().turns()).extracting(Turn::prompt).containsExactly("hi");
+
+        Files.write(file, "\uFEFF".getBytes(StandardCharsets.UTF_8));
+        assertThat(CopilotSession.read(file, "log.jsonl", MODIFIED).problem()).isEqualTo(Problem.EMPTY);
+    }
+
+    @Test
+    void aPathOfManySlashesIsQuickToName() {
+        String slashes = "/".repeat(200_000);
+        String file = "{\"version\":3,\"sessionId\":\"s\",\"requests\":[" + request("r1", "hi",
+                "{\"kind\":\"inlineReference\",\"inlineReference\":{\"scheme\":\"file\",\"path\":\"" + slashes + "x"
+                        + slashes + "\"}}", "") + "]}";
+        long start = System.nanoTime();
+        assertThat(ok("s.json", file).session().turns()).extracting(Turn::response).containsExactly("`x`");
+        assertThat((System.nanoTime() - start) / 1_000_000).as("milliseconds").isLessThan(2_000);
     }
 }

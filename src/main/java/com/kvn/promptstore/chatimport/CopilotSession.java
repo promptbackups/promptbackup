@@ -8,6 +8,7 @@ import java.io.RandomAccessFile;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -16,8 +17,11 @@ import java.util.Set;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
+import tools.jackson.core.StreamReadConstraints;
 import tools.jackson.core.TokenStreamLocation;
 import tools.jackson.core.exc.JacksonIOException;
+import tools.jackson.core.exc.StreamConstraintsException;
+import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -25,23 +29,25 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Reads one GitHub Copilot chat session that VS Code keeps on disk into the requests a person sent and Copilot's
- * answers, as VS Code last showed them. Two formats: {@code <sessionId>.json}, a snapshot (VS Code 1.99 to 1.108, still
- * there for chats not opened since), and {@code <sessionId>.jsonl}, a log (1.109 on) whose first line is a snapshot
- * (kind 0) and whose later lines set (1), push onto a list (2, cut to {@code i} first when given) or delete (3) one part
- * of it, replayed the way VS Code replays it ({@code objectMutationLog.ts}). A later snapshot starts again; a last
- * line VS Code was still writing is left out; a log that can't be replayed is damaged.
+ * Reads one GitHub Copilot chat session that VS Code keeps on disk into the requests sent and Copilot's answers, as
+ * VS Code last showed them. Two formats: {@code <sessionId>.json}, a snapshot (VS Code 1.99 to 1.108, still there for
+ * chats not opened since), and {@code <sessionId>.jsonl}, a log (1.109 on) whose first line is a snapshot (kind 0) and
+ * whose later lines set (1), push onto a list (2, cut to {@code i} first when given) or delete (3) one part of it,
+ * replayed the way VS Code replays it ({@code objectMutationLog.ts}). A later snapshot starts again; a last line VS
+ * Code was still writing is left out; a log that can't be replayed is damaged.
  *
  * <p>An answer is the text of its parts: Markdown, and inline references written the way VS Code copies them. Tool
  * calls, file edits, thinking and the like stay out (where one stood between two pieces of text, they are kept apart
  * by a blank line); parts of a kind PromptBackup doesn't know are counted and left out. Turns VS Code no longer shows
  * are left out: undone ones (an answer undone after one of its checkpoints keeps what comes before it, as VS Code
- * shows it), hidden ones and ones without a message; the unsent draft and queued requests aren't turns at all.
+ * shows it), hidden ones and ones without a message; the unsent draft and queued requests aren't turns at all. A
+ * request VS Code or an extension sent (not typed) is kept with its answer, and marked.
  *
- * <p>The file is read as a stream and what the import never uses (the draft, queued requests, attachments, tool
- * results, file edits, result metadata but the model) is skipped as it is read, so a session of many megabytes costs
- * little memory. A session in a format this doesn't know (a newer version, another shape) is reported, never guessed
- * at.
+ * <p>The file is read as a stream and only the fields the import uses are kept: everything else (the draft, queued
+ * requests, attachments, tool input and output, file edits, result metadata but the model) is skipped as it is read,
+ * so a session of many megabytes costs little memory. A session in a format this doesn't know (a newer version,
+ * another shape) is reported, never guessed at; so is one with a single text longer than {@link #MOST_CHARS} (too
+ * large for now) or data nested deeper than PromptBackup reads (damaged).
  */
 final class CopilotSession {
 
@@ -49,19 +55,24 @@ final class CopilotSession {
     enum Problem {
         /** Not a session as PromptBackup knows them: another shape, or a newer version or log record. */
         UNKNOWN_FORMAT,
-        /** Not valid JSON, or a log that can't be replayed. */
+        /** Not valid JSON, a log that can't be replayed, or data nested too deeply to read. */
         DAMAGED,
         /** No content at all. */
-        EMPTY
+        EMPTY,
+        /** A text in it is longer than PromptBackup imports for now. */
+        TOO_LARGE
     }
 
     /**
      * One request and Copilot's answer ({@code response} null when there is no text). {@code at}: when it was sent
-     * (else the best time there is); {@code end}: when the answer was finished, if VS Code says; {@code inProgress}:
-     * the answer hadn't finished when the file was written.
+     * (else the best time there is); {@code end}: when the answer was finished, if VS Code says. {@code running}: the
+     * answer may still have been coming when the file was written (pending, or cancelled at about the time the file
+     * was written, which is how VS Code before 1.109 wrote a request still running); {@code needsInput}: Copilot was
+     * waiting for the person's answer; {@code typed}: false for a request VS Code or an extension sent; {@code
+     * truncated}: VS Code shortened a text of it when it saved the file.
      */
     record Turn(String requestId, String prompt, String response, String model, Instant at, Instant end,
-            boolean inProgress) {
+            boolean running, boolean needsInput, boolean typed, boolean truncated) {
     }
 
     /**
@@ -73,15 +84,35 @@ final class CopilotSession {
             boolean cutShort) {
     }
 
-    /** A session, or why there is none. */
-    record Read(Session session, Problem problem) {
+    /** A session, or why there is none ({@code why}: in a few words, when there is more to say than the problem). */
+    record Read(Session session, Problem problem, String why) {
 
         static Read failed(Problem problem) {
-            return new Read(null, problem);
+            return new Read(null, problem, null);
+        }
+
+        static Read failed(Problem problem, String why) {
+            return new Read(null, problem, why);
         }
     }
 
-    private static final JsonMapper JSON = JsonMapper.builder().build();
+    /** The longest single text read: a longer one makes the session too large to import for now. */
+    static final int MOST_CHARS = 10_000_000;
+    /** How deeply data may nest anywhere in the file, skipped data included (skipping doesn't recurse). */
+    static final int MOST_NESTING = 100_000;
+    /** How deeply the data kept may nest (it is read recursively). */
+    static final int KEPT_NESTING = 500;
+    /** The longest title made from a first message. */
+    static final int TITLE_MOST = 200;
+    /** What VS Code puts in place of a text it had to shorten to save the session ({@code objectMutationLog.ts}). */
+    static final String TRUNCATED = "[VS Code: value truncated for persistence";
+    /** A cancelled answer finished this close to the file's date may have been one still running. */
+    static final Duration CANCELLED_NEAR = Duration.ofMinutes(5);
+
+    private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
+            .streamReadConstraints(StreamReadConstraints.builder().maxStringLength(MOST_CHARS)
+                    .maxNestingDepth(MOST_NESTING).build())
+            .build()).build();
     private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
     private static final Instant LATEST = Instant.parse("3000-01-01T00:00:00Z");
 
@@ -95,17 +126,20 @@ final class CopilotSession {
             "elicitation2", "elicitationSerialized", "multiDiffData", "pullRequest", "treeData", "extensions",
             "questionCarousel", "planReview", "workspaceEdit", "externalEdit", "hook");
 
-    /** Skipped while reading: the session's draft, queued requests, its repository data and cost. */
-    private static final Set<String> SESSION_UNUSED = Set.of("inputState", "pendingRequests", "repoData",
-            "sessionCostInfo");
-    /** Skipped while reading, of each request: attachments, references, tokens and other bookkeeping. */
-    private static final Set<String> REQUEST_UNUSED = Set.of("variableData", "contentReferences", "codeCitations",
-            "usedContext", "editedFileEvents", "followups", "responseMarkdownInfo", "promptTokenDetails",
-            "latestModelCall", "contextUsage", "modelTotals", "artifactRequest", "modelConfiguration",
-            "agentHostMetadata", "agent");
-    /** Skipped while reading, of each answer part: tool input and output, file edits, diffs and file trees. */
-    private static final Set<String> PART_UNUSED = Set.of("resultDetails", "toolSpecificData", "edits",
-            "multiDiffData", "treeData");
+    /** The only fields kept while reading, of the session, ... */
+    private static final Set<String> SESSION_KEPT = Set.of("version", "sessionId", "creationDate", "customTitle",
+            "computedTitle", "requests", "workingDirectory");
+    /** ... of each request, ... */
+    private static final Set<String> REQUEST_KEPT = Set.of("requestId", "message", "response", "result", "modelId",
+            "modelState", "timestamp", "responseTimestamp", "hiddenFromTranscript", "requestHiddenFromTranscript",
+            "isHidden", "shouldBeRemovedOnSend", "isSystemInitiated");
+    /** ... of its message, its result and the result's metadata, ... */
+    private static final Set<String> MESSAGE_KEPT = Set.of("text");
+    private static final Set<String> RESULT_KEPT = Set.of("details", "metadata");
+    private static final Set<String> METADATA_KEPT = Set.of("resolvedModel");
+    /** ... and of each part of its answer. */
+    private static final Set<String> PART_KEPT = Set.of("kind", "value", "content", "inlineReference", "id",
+            "isStandalone", "resolved");
 
     private CopilotSession() {
     }
@@ -175,16 +209,24 @@ final class CopilotSession {
             if (first == null) {
                 return Read.failed(Problem.EMPTY);
             }
-            JsonNode root = first == JsonToken.START_OBJECT ? tree(p, new ArrayList<>()) : tree(p, null);
+            ObjectNode root = null;
+            if (first == JsonToken.START_OBJECT) {
+                root = (ObjectNode) tree(p, new ArrayList<>(), 0);
+            } else {
+                p.skipChildren();
+            }
             if (p.nextToken() != null) {
                 return Read.failed(Problem.DAMAGED); // more after the session: not what VS Code writes
             }
-            return root instanceof ObjectNode session ? session(session, id, modified, false)
-                    : Read.failed(Problem.UNKNOWN_FORMAT);
+            return root == null ? Read.failed(Problem.UNKNOWN_FORMAT) : session(root, id, modified, false);
         } catch (JacksonIOException e) {
             throw e;
-        } catch (JacksonException | Damaged e) {
+        } catch (StreamConstraintsException e) {
+            return beyond(e);
+        } catch (JacksonException e) {
             return Read.failed(Problem.DAMAGED);
+        } catch (Damaged e) {
+            return Read.failed(Problem.DAMAGED, e.why);
         }
     }
 
@@ -215,7 +257,7 @@ final class CopilotSession {
                         continue;
                     }
                     if (state == null) {
-                        throw new Damaged(); // VS Code: "Log file is missing an initial entry"
+                        throw new Damaged(null); // VS Code: "Log file is missing an initial entry"
                     }
                     if (entry.skipped) {
                         continue; // a change to something the import never reads
@@ -225,7 +267,7 @@ final class CopilotSession {
                     } else {
                         set(state, entry.path, entry.kind == 1 && entry.hasValue ? entry.value : null);
                     }
-                } catch (JacksonIOException e) {
+                } catch (JacksonIOException | StreamConstraintsException e) {
                     throw e;
                 } catch (JacksonException e) {
                     // half a line at the very end: VS Code was writing it when the file was copied
@@ -237,18 +279,34 @@ final class CopilotSession {
                     break;
                 }
             }
+            if (!any) {
+                return Read.failed(Problem.EMPTY);
+            }
+            if (state == null) {
+                return Read.failed(Problem.DAMAGED);
+            }
+            return session(state, id, modified, cutShort);
         } catch (JacksonIOException e) {
             throw e;
+        } catch (StreamConstraintsException e) {
+            return beyond(e);
+        } catch (JacksonException e) {
+            return Read.failed(Problem.DAMAGED);
         } catch (Damaged e) {
-            return Read.failed(Problem.DAMAGED);
+            return Read.failed(Problem.DAMAGED, e.why);
         }
-        if (!any) {
-            return Read.failed(Problem.EMPTY);
+    }
+
+    /** A file past what is read: a text too long (too large for now) or data nested too deeply (damaged). */
+    private static Read beyond(StreamConstraintsException e) {
+        String message = String.valueOf(e.getMessage());
+        if (message.contains("getMaxStringLength")) {
+            return Read.failed(Problem.TOO_LARGE, "a text in it is longer than %,d characters".formatted(MOST_CHARS));
         }
-        if (state == null) {
-            return Read.failed(Problem.DAMAGED);
+        if (message.contains("getMaxNestingDepth")) {
+            return Read.failed(Problem.DAMAGED, "its data is nested more than %,d levels deep".formatted(MOST_NESTING));
         }
-        return session(state, id, modified, cutShort);
+        return Read.failed(Problem.DAMAGED);
     }
 
     private static long offset(JacksonException e) {
@@ -263,7 +321,7 @@ final class CopilotSession {
 
     private static Entry entry(JsonParser p, JsonToken start) {
         if (start != JsonToken.START_OBJECT) {
-            throw new Damaged();
+            throw new Damaged(null);
         }
         Long kind = null;
         boolean badKind = false;
@@ -299,7 +357,7 @@ final class CopilotSession {
                         skipped = true;
                         p.skipChildren();
                     } else {
-                        value = tree(p, at);
+                        value = tree(p, at, 0);
                     }
                 }
                 case "i" -> {
@@ -314,7 +372,7 @@ final class CopilotSession {
             }
         }
         if (kind == null || badKind || kind < 0) {
-            throw new Damaged();
+            throw new Damaged(null);
         }
         if (kind > 3) {
             return new Entry(4, null, null, false, null, true);
@@ -323,7 +381,7 @@ final class CopilotSession {
             return new Entry(0, List.of(), value, hasValue, null, false);
         }
         if (path == null || badPath || badIndex || index != null && (index < 0 || index > Integer.MAX_VALUE)) {
-            throw new Damaged();
+            throw new Damaged(null);
         }
         return new Entry(kind.intValue(), path, value, hasValue, index == null ? null : index.intValue(),
                 skipped || unused(path));
@@ -340,7 +398,7 @@ final class CopilotSession {
         JsonToken part;
         while ((part = p.nextToken()) != JsonToken.END_ARRAY) {
             if (part == null) {
-                throw new Damaged();
+                throw new Damaged(null);
             }
             if (part == JsonToken.VALUE_STRING) {
                 path.add(p.getString());
@@ -365,33 +423,37 @@ final class CopilotSession {
         return false;
     }
 
-    /** Whether this very path is skipped while reading (its parents aren't). */
+    /** Whether this very path is skipped while reading (its parents aren't): a field not kept. */
     private static boolean skipped(List<Object> path) {
         int n = path.size();
         if (n == 1) {
-            return SESSION_UNUSED.contains(path.get(0));
+            return !SESSION_KEPT.contains(path.get(0));
         }
-        if (n < 3 || !"requests".equals(path.get(0)) || !(path.get(1) instanceof Integer)) {
+        if (n < 3 || !"requests".equals(path.get(0)) || position(path.get(1)) == null) {
             return false;
         }
         Object field = path.get(2);
         return switch (n) {
-            case 3 -> REQUEST_UNUSED.contains(field);
-            case 4 -> "message".equals(field) && "parts".equals(path.get(3));
-            case 5 -> "result".equals(field) && "metadata".equals(path.get(3)) && !"resolvedModel".equals(path.get(4))
-                    || "response".equals(field) && path.get(3) instanceof Integer && PART_UNUSED.contains(path.get(4));
+            case 3 -> !REQUEST_KEPT.contains(field);
+            case 4 -> "message".equals(field) && !MESSAGE_KEPT.contains(path.get(3))
+                    || "result".equals(field) && !RESULT_KEPT.contains(path.get(3));
+            case 5 -> "result".equals(field) && "metadata".equals(path.get(3)) && !METADATA_KEPT.contains(path.get(4))
+                    || "response".equals(field) && position(path.get(3)) != null && !PART_KEPT.contains(path.get(4));
             default -> false;
         };
     }
 
     /**
      * The value the parser is at, as a tree; {@code path}: where it sits in the session, so what the import never
-     * reads is skipped unread (null: keep everything).
+     * reads is skipped unread (null: keep everything); {@code depth}: how deep it is in what is kept.
      */
-    private static JsonNode tree(JsonParser p, List<Object> path) {
+    private static JsonNode tree(JsonParser p, List<Object> path, int depth) {
         JsonToken token = p.currentToken();
         if (token == null) {
-            throw new Damaged();
+            throw new Damaged(null);
+        }
+        if (depth > KEPT_NESTING && (token == JsonToken.START_OBJECT || token == JsonToken.START_ARRAY)) {
+            throw new Damaged("its data is nested more than %,d levels deep".formatted(KEPT_NESTING));
         }
         switch (token) {
             case START_OBJECT -> {
@@ -401,19 +463,19 @@ final class CopilotSession {
                     String name = p.currentName();
                     p.nextToken();
                     if (path == null) {
-                        object.set(name, tree(p, null));
+                        object.set(name, tree(p, null, depth + 1));
                         continue;
                     }
                     path.add(name);
                     if (skipped(path)) {
                         p.skipChildren();
                     } else {
-                        object.set(name, tree(p, path));
+                        object.set(name, tree(p, path, depth + 1));
                     }
                     path.removeLast();
                 }
                 if (next != JsonToken.END_OBJECT) {
-                    throw new Damaged();
+                    throw new Damaged(null);
                 }
                 return object;
             }
@@ -423,14 +485,14 @@ final class CopilotSession {
                 JsonToken next;
                 while ((next = p.nextToken()) != JsonToken.END_ARRAY) {
                     if (next == null) {
-                        throw new Damaged();
+                        throw new Damaged(null);
                     }
                     if (path == null) {
-                        array.add(tree(p, null));
+                        array.add(tree(p, null, depth + 1));
                         continue;
                     }
                     path.add(index++);
-                    array.add(tree(p, path));
+                    array.add(tree(p, path, depth + 1));
                     path.removeLast();
                 }
                 return array;
@@ -454,7 +516,7 @@ final class CopilotSession {
             case VALUE_NULL -> {
                 return NODES.nullNode();
             }
-            default -> throw new Damaged();
+            default -> throw new Damaged(null);
         }
     }
 
@@ -478,7 +540,7 @@ final class CopilotSession {
         ArrayNode array = (ArrayNode) parent;
         Integer at = position(last);
         if (at == null || at > array.size()) {
-            throw new Damaged();
+            throw new Damaged(null);
         }
         if (value == null) {
             if (at < array.size()) {
@@ -494,7 +556,7 @@ final class CopilotSession {
     /** Cuts the list at {@code path} to {@code cut} items when given, then adds {@code values}' items. */
     private static void push(ObjectNode state, List<Object> path, JsonNode values, Integer cut) {
         if (path.isEmpty()) {
-            throw new Damaged();
+            throw new Damaged(null);
         }
         JsonNode parent = parent(state, path);
         Object last = path.getLast();
@@ -505,11 +567,11 @@ final class CopilotSession {
         } else if (existing instanceof ArrayNode array) {
             list = array;
         } else {
-            throw new Damaged();
+            throw new Damaged(null);
         }
         if (cut != null) {
             if (cut > list.size()) {
-                throw new Damaged();
+                throw new Damaged(null);
             }
             while (list.size() > cut) {
                 list.remove(list.size() - 1);
@@ -517,7 +579,7 @@ final class CopilotSession {
         }
         if (values != null && !values.isNull()) {
             if (!(values instanceof ArrayNode added)) {
-                throw new Damaged();
+                throw new Damaged(null);
             }
             list.addAll(added);
         }
@@ -532,7 +594,7 @@ final class CopilotSession {
         for (int i = 0; i < path.size() - 1; i++) {
             node = child(node, path.get(i));
             if (node == null || !node.isContainer()) {
-                throw new Damaged();
+                throw new Damaged(null);
             }
         }
         return node;
@@ -564,10 +626,8 @@ final class CopilotSession {
         if (version == null) {
             return 1;
         }
-        if (version.isIntegralNumber() && (version.asLong() == 2 || version.asLong() == 3)) {
-            return (int) version.asLong();
-        }
-        return null;
+        Long number = version.isIntegralNumber() ? whole(version) : null;
+        return number != null && (number == 2 || number == 3) ? number.intValue() : null;
     }
 
     private static Read session(ObjectNode state, String fileId, Instant modified, boolean cutShort) {
@@ -576,23 +636,25 @@ final class CopilotSession {
             return Read.failed(Problem.UNKNOWN_FORMAT);
         }
         String id = text(state.get("sessionId"));
-        String title = text(state.get(version == 3 ? "customTitle" : version == 2 ? "computedTitle" : "-"));
         Instant created = time(state.get("creationDate"));
         int[] unknownParts = {0};
         List<Turn> turns = new ArrayList<>();
         for (JsonNode request : requests) {
-            Turn turn = turn(request, created != null ? created : modified, unknownParts);
+            Turn turn = turn(request, created != null ? created : modified, modified, unknownParts);
             if (turn != null) {
                 turns.add(turn);
             }
         }
+        String title = firstOf(text(state.get(version == 3 ? "customTitle" : version == 2 ? "computedTitle" : "-")),
+                turns.stream().filter(Turn::typed).findFirst().or(() -> turns.stream().findFirst())
+                        .map(turn -> firstLine(turn.prompt())).orElse(null));
         return new Read(new Session(id != null ? id : fileId, title, text(state.get("workingDirectory")),
-                List.copyOf(turns), unknownParts[0], cutShort), null);
+                List.copyOf(turns), unknownParts[0], cutShort), null, null);
     }
 
-    private static Turn turn(JsonNode node, Instant fallback, int[] unknownParts) {
+    private static Turn turn(JsonNode node, Instant fallback, Instant modified, int[] unknownParts) {
         if (!(node instanceof ObjectNode request) || flag(request, "hiddenFromTranscript")
-                || flag(request, "requestHiddenFromTranscript") || flag(request, "isHidden")) {
+                || flag(request, "isHidden")) {
             return null;
         }
         String undoneAfter = null;
@@ -624,12 +686,20 @@ final class CopilotSession {
         unknownParts[0] += answer.unknown;
         JsonNode result = request.path("result");
         String model = firstOf(text(result.path("metadata").get("resolvedModel")), modelId(text(request.get("modelId"))),
-                displayName(text(result.get("details"))));
+                displayName(text(result.get("details"))), answer.routedTo);
         JsonNode state = request.path("modelState");
         Instant end = time(state.get("completedAt"));
         Instant at = firstOf(time(request.get("timestamp")), time(request.get("responseTimestamp")), end, fallback);
-        long value = state.path("value").isIntegralNumber() ? state.path("value").asLong() : -1;
-        return new Turn(text(request.get("requestId")), prompt, answer.text(), model, at, end, value == 0 || value == 4);
+        Long value = state.path("value").isIntegralNumber() ? whole(state.get("value")) : null;
+        boolean running = value != null && (value == 0 || value == 2 && end != null
+                && Duration.between(end, modified).abs().compareTo(CANCELLED_NEAR) <= 0);
+        boolean needsInput = value != null && value == 4;
+        // a request VS Code or an extension sent: VS Code shows its answer, the request itself is hidden or marked
+        boolean typed = !flag(request, "requestHiddenFromTranscript") && !flag(request, "isSystemInitiated");
+        String text = answer.text();
+        boolean truncated = prompt.contains(TRUNCATED) || text != null && text.contains(TRUNCATED);
+        return new Turn(text(request.get("requestId")), prompt, text, model, at, end, running, needsInput, typed,
+                truncated);
     }
 
     /** The parts VS Code still shows of an answer undone after checkpoint {@code stop} ({@code ResponseView}). */
@@ -652,12 +722,13 @@ final class CopilotSession {
         return parts.subList(0, at);
     }
 
-    /** An answer's text, part by part. */
+    /** An answer's text, part by part, and the model Auto routed it to, if it says. */
     private static final class Answer {
 
         private final StringBuilder text = new StringBuilder();
         private boolean apart;
         int unknown;
+        String routedTo;
 
         void part(JsonNode part) {
             String markdown = markdown(part);
@@ -678,6 +749,10 @@ final class CopilotSession {
             } else if ("clearToPreviousToolInvocation".equals(kind)) {
                 text.setLength(0); // what came before was taken back
                 apart = false;
+            } else if ("autoModeResolution".equals(kind)) {
+                JsonNode resolved = part.path("resolved");
+                String model = firstOf(CopilotSession.text(resolved.get("id")), CopilotSession.text(resolved.get("name")));
+                routedTo = model != null ? model : routedTo; // Auto can route more than once: the last one
             } else if (APART.contains(kind)) {
                 apart = true;
             } else if (!IN_TEXT.contains(kind)) {
@@ -690,9 +765,11 @@ final class CopilotSession {
             if (piece == null || piece.isEmpty()) {
                 return;
             }
-            if (apart && !text.isEmpty()) {
-                text.append(text.toString().endsWith("\n\n") ? "" : text.charAt(text.length() - 1) == '\n' ? "\n"
-                        : "\n\n");
+            int length = text.length();
+            if (apart && length > 0) {
+                boolean oneBreak = text.charAt(length - 1) == '\n';
+                boolean twoBreaks = oneBreak && length > 1 && text.charAt(length - 2) == '\n';
+                text.append(twoBreaks ? "" : oneBreak ? "\n" : "\n\n");
             }
             apart = false;
             text.append(piece);
@@ -761,17 +838,22 @@ final class CopilotSession {
             return null;
         }
         String lines = "";
-        if (range != null && range.path("startLineNumber").isIntegralNumber()) {
-            long start = range.get("startLineNumber").asLong();
-            long end = range.path("endLineNumber").isIntegralNumber() ? range.get("endLineNumber").asLong() : start;
-            lines = start == end ? ":" + start : ":" + start + "-" + end;
+        Long start = range == null || !range.path("startLineNumber").isIntegralNumber() ? null
+                : whole(range.get("startLineNumber"));
+        if (start != null) {
+            Long end = range.path("endLineNumber").isIntegralNumber() ? whole(range.get("endLineNumber")) : null;
+            lines = end == null || end.equals(start) ? ":" + start : ":" + start + "-" + end;
         }
         return code(basename(path) + lines);
     }
 
+    /** The last part of a path, without the slashes it may end with. */
     private static String basename(String path) {
-        String trimmed = path.replaceAll("/+$", "");
-        return trimmed.substring(trimmed.lastIndexOf('/') + 1);
+        int end = path.length();
+        while (end > 0 && path.charAt(end - 1) == '/') {
+            end--;
+        }
+        return path.substring(path.lastIndexOf('/', end - 1) + 1, end);
     }
 
     /** Text as inline code: between more backticks than it holds in a row, spaced when it starts or ends with one. */
@@ -787,23 +869,47 @@ final class CopilotSession {
         return fence + pad + text + pad + fence;
     }
 
-    /** "copilot/gpt-4.1" is GitHub's gpt-4.1; another maker's id stays as it is. */
+    /** "copilot/gpt-4.1" is GitHub's gpt-4.1; another maker's id stays as it is; "auto" names no model. */
     private static String modelId(String id) {
-        if (id == null || !id.toLowerCase(Locale.ROOT).startsWith("copilot/")) {
-            return id;
+        if (id == null) {
+            return null;
         }
-        String model = id.substring("copilot/".length());
-        return model.isBlank() ? null : model;
+        String model = id.toLowerCase(Locale.ROOT).startsWith("copilot/") ? id.substring("copilot/".length()) : id;
+        return model.isBlank() || model.strip().equalsIgnoreCase("auto") ? null : model;
     }
 
-    /** "GPT-4.1 • 1x" (the model's name and its rate) is the model GPT-4.1. */
+    /** "GPT-4.1 • 1x" (the model's name and its rate) is the model GPT-4.1; "Auto" names none. */
     private static String displayName(String details) {
         if (details == null) {
             return null;
         }
         int dot = details.indexOf(" \u2022 ");
         String name = (dot < 0 ? details : details.substring(0, dot)).strip();
-        return name.isEmpty() ? null : name;
+        return name.isEmpty() || name.equalsIgnoreCase("auto") ? null : name;
+    }
+
+    /** The first line of a message with something on it, as a title of at most {@link #TITLE_MOST} characters. */
+    static String firstLine(String message) {
+        int start = 0;
+        while (start < message.length()) {
+            int end = start;
+            while (end < message.length() && message.charAt(end) != '\n' && message.charAt(end) != '\r') {
+                end++;
+            }
+            String line = message.substring(start, Math.min(end, start + TITLE_MOST * 4)).strip();
+            if (!line.isEmpty()) {
+                if (line.length() <= TITLE_MOST) {
+                    return line;
+                }
+                int cut = TITLE_MOST - 1;
+                if (Character.isHighSurrogate(line.charAt(cut - 1))) {
+                    cut--;
+                }
+                return line.substring(0, cut).stripTrailing() + "\u2026";
+            }
+            start = end + 1;
+        }
+        return null;
     }
 
     private static String kind(JsonNode part) {
@@ -821,12 +927,29 @@ final class CopilotSession {
         return node != null && node.isString() && !node.stringValue().isBlank() ? node.stringValue() : null;
     }
 
-    /** A time in milliseconds since 1970 that can be one; null otherwise. */
-    private static Instant time(JsonNode node) {
-        if (node == null || !node.isNumber() || node.asLong() <= 0) {
+    /** A number as a whole number (a fraction cut off); null when it isn't one or is beyond what a long holds. */
+    private static Long whole(JsonNode node) {
+        if (node == null || !node.isNumber()) {
             return null;
         }
-        Instant at = Instant.ofEpochMilli(node.asLong());
+        try {
+            if (node.isIntegralNumber()) {
+                return node.canConvertToLong() ? node.asLong() : null;
+            }
+            double value = node.doubleValue();
+            return Double.isFinite(value) && Math.abs(value) < 9.0e18 ? (long) value : null;
+        } catch (JacksonException e) {
+            return null;
+        }
+    }
+
+    /** A time in milliseconds since 1970 that can be one; null otherwise. */
+    private static Instant time(JsonNode node) {
+        Long millis = whole(node);
+        if (millis == null || millis <= 0) {
+            return null;
+        }
+        Instant at = Instant.ofEpochMilli(millis);
         return at.isAfter(LATEST) ? null : at;
     }
 
@@ -866,13 +989,16 @@ final class CopilotSession {
         return -1;
     }
 
-    /** A session that can't be read as VS Code would read it. */
+    /** A session that can't be read as VS Code would read it ({@code why}: in a few words, when worth saying). */
     private static final class Damaged extends RuntimeException {
 
         private static final long serialVersionUID = 1L;
 
-        Damaged() {
+        final String why;
+
+        Damaged(String why) {
             super(null, null, false, false);
+            this.why = why;
         }
     }
 }
