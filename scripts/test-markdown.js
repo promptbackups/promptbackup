@@ -8415,6 +8415,7 @@ test('Copies: its styles take the theme\'s colours only, the heads-up the theme\
         }
     }
     assert.match(STYLES, /\.copies-status\[data-state="overdue"\] \{ color: var\(--warn-text\); font-weight: 600; \}/);
+    assert.match(STYLES, /\.toast \{[^}]*overflow-wrap: anywhere;/, 'a toast with a long folder path wraps inside the toast');
 });
 
 console.log(`\n${passed} passed`);

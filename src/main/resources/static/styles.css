@@ -825,6 +825,7 @@ dialog.modal.full .template-preview { max-height: none; }
     color: var(--on-fill);
     box-shadow: 0 6px 20px rgba(var(--shade), .25);
     font-size: 13px;
+    overflow-wrap: anywhere; /* a folder path, e.g. where a backup was copied to, wraps inside the toast */
 }
 .toast.error { background: var(--pop); }
 /* a toast that offers Undo: the message, then the button, white on the toast's teal (4.5:1 and more) */

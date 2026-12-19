@@ -124,7 +124,7 @@ public class BackupCopies {
                 .param("problem", problem == null ? null : problem.kind())
                 .param("detail", problem == null ? null : problem.detail()).update();
         log.info("Backups are copied to {} from now on{}", folder,
-                keepNewest == null ? "" : " (only the newest " + keepNewest + " copies are kept there)");
+                keepNewest == null ? "" : " (only the newest " + copies(keepNewest) + " are kept there)");
         return sync();
     }
 
@@ -357,6 +357,11 @@ public class BackupCopies {
                     tried_at = now()""").param("kind", kind).param("detail", detail).update();
     }
 
+    /** "1 copy", "10 copies": for the log. */
+    private static String copies(int n) {
+        return n == 1 ? "1 copy" : n + " copies";
+    }
+
     /** Keep only the newest N copies: older backup files there go, never the copy just made, never other files. */
     private static void keepOnlyTheNewest(Path folder, int keep, String justMade) {
         try {
@@ -364,7 +369,7 @@ public class BackupCopies {
                     .filter(p -> !p.getFileName().toString().equals(justMade)).toList();
             for (Path older : copies.subList(Math.min(Math.max(keep - 1, 0), copies.size()), copies.size())) {
                 Files.deleteIfExists(older);
-                log.info("Deleted the older copy {} (only the newest {} copies are kept there)", older, keep);
+                log.info("Deleted the older copy {} (only the newest {} are kept there)", older, copies(keep));
             }
         } catch (IOException | UncheckedIOException e) {
             log.warn("Older copies in {} could not be deleted: {}", folder, e.getMessage());
