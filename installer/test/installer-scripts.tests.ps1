@@ -619,7 +619,7 @@ public static extern uint GetLongPathName(string shortPath, System.Text.StringBu
         Assert ((Get-LocalServiceRules $later.FullName $true).Count -eq 1) 'a folder made later does not take it on'
     }
     Check 'allow: the folder reaches the run with administrator rights unchanged, nothing in it to quote' {
-        $odd = 'C:\Users\Zoë O''Neil\One Drive $x; & `(a)\'
+        $odd = 'C:\Users\Zo' + [char]0xEB + ' O''Neil\One Drive $x; & `(a)\' # the folder of a person named Zoë
         Assert ((ConvertFrom-FolderArgument (ConvertTo-FolderArgument $odd)) -ceq $odd) 'not the same folder after the trip'
         $a = @(Get-ElevatedArguments -Script 'C:\Program Files\PromptBackup\scripts\allow-backup-copies.ps1' -Folder $odd)
         $expected = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ' +
