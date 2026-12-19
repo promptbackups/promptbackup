@@ -1,0 +1,322 @@
+package com.kvn.promptstore.chatimport;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.groups.Tuple.tuple;
+
+import com.kvn.promptstore.ApiTestSupport;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.assertj.MvcTestResult;
+
+/**
+ * Import from VS Code (GitHub Copilot) through the page's endpoints: the storage folders first, then the sessions in
+ * parts. Every session and folder here is made up.
+ */
+class CopilotImportApiTest extends ApiTestSupport {
+
+    private static final Instant T0 = Instant.parse("2026-03-01T09:00:00Z");
+    /** A file date long before now: no request in it is still being answered. */
+    private static final long OLD = Instant.parse("2026-03-02T00:00:00Z").toEpochMilli();
+    private static final String SHOP = "Code/User/workspaceStorage/aaa";
+    private static final String BLOG = "Code/User/workspaceStorage/bbb";
+    private static final String SHOP_META = "{\"folder\":\"file:///c%3A/work/shop-api\"}";
+    private static final String BLOG_META = "{\"folder\":\"file:///c%3A/work/blog\"}";
+
+    /** A session file as the page sends it: where it is, its name, its bytes (null when left out) and date. */
+    private record Sent(String folder, String name, byte[] bytes, long modified, boolean transferred, String skip) {
+
+        static Sent of(String folder, String name, String text, long modified) {
+            return new Sent(folder, name, text.getBytes(StandardCharsets.UTF_8), modified, false, null);
+        }
+
+        static Sent left(String folder, String name, long size, String why) {
+            return new Sent(folder, name, null, OLD, false, why);
+        }
+    }
+
+    private byte[] part(Map<String, String> folders, List<Sent> files) {
+        List<Map<String, Object>> listed = new ArrayList<>();
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        for (Sent f : files) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("folder", f.folder());
+            entry.put("name", f.name());
+            entry.put("size", f.bytes() == null ? 123_456_789L : f.bytes().length);
+            entry.put("modified", f.modified());
+            entry.put("transferred", f.transferred());
+            entry.put("skip", f.skip());
+            listed.add(entry);
+        }
+        Map<String, Object> manifest = new LinkedHashMap<>();
+        manifest.put("folders", folders);
+        manifest.put("files", listed);
+        body.writeBytes((json.writeValueAsString(manifest) + "\n").getBytes(StandardCharsets.UTF_8));
+        files.stream().filter(f -> f.bytes() != null).forEach(f -> body.writeBytes(f.bytes()));
+        return body.toByteArray();
+    }
+
+    private MvcTestResult upload(byte[] body) {
+        return mvc.post().uri("/api/import/copilot").contentType(MediaType.APPLICATION_OCTET_STREAM).content(body)
+                .exchange();
+    }
+
+    private static long ms(Instant at) {
+        return at.toEpochMilli();
+    }
+
+    /** A finished request and answer, at {@code at}, answered by {@code end}. */
+    private static String request(String id, String prompt, String answerParts, Instant at, Instant end, String extra) {
+        return "{\"requestId\":\"" + id + "\",\"timestamp\":" + ms(at) + ",\"message\":{\"text\":" + quote(prompt)
+                + ",\"parts\":[]},\"variableData\":{\"variables\":[]},\"response\":[" + answerParts + "],"
+                + "\"modelState\":{\"value\":1,\"completedAt\":" + ms(end) + "}" + (extra.isEmpty() ? "" : "," + extra)
+                + "}";
+    }
+
+    private static String text(String markdown) {
+        return "{\"value\":" + quote(markdown) + "}";
+    }
+
+    private static String quote(String s) {
+        return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"";
+    }
+
+    private static String snapshot(String id, String title, String... requests) {
+        return "{\"version\":3,\"sessionId\":\"" + id + "\",\"creationDate\":" + ms(T0) + ",\"customTitle\":"
+                + (title == null ? "null" : quote(title)) + ",\"requests\":[" + String.join(",", requests) + "]}";
+    }
+
+    private static final String TOOL_CALL = "{\"kind\":\"toolInvocationSerialized\",\"toolId\":\"copilot_readFile\","
+            + "\"invocationMessage\":\"Reading Cart.java\",\"resultDetails\":{\"output\":\"CONTENTS OF Cart.java\"},"
+            + "\"toolSpecificData\":{\"kind\":\"input\",\"rawInput\":\"CONTENTS OF Cart.java\"}}";
+
+    private static String shopSession() {
+        return snapshot("s-shop", "Checkout bug",
+                request("r1", "Why does checkout fail?", text("I'll look at the cart.") + "," + TOOL_CALL + ","
+                        + text("The cart id is null."), T0, T0.plusSeconds(20),
+                        "\"result\":{\"metadata\":{\"resolvedModel\":\"gpt-4.1-2025-04-14\"}},\"modelId\":\"copilot/auto\""),
+                request("r2", "Add a test", text("Added `CartTest`."), T0.plusSeconds(60), T0.plusSeconds(90),
+                        "\"modelId\":\"copilot/claude-sonnet-4\""));
+    }
+
+    private static String blogLog() {
+        String request = request("r1", "Fix the RSS feed", text("Escaped the titles."), T0.plusSeconds(3600),
+                T0.plusSeconds(3620), "\"modelId\":\"copilot/gpt-4.1\"");
+        return "{\"kind\":0,\"v\":{\"version\":3,\"sessionId\":\"s-blog\",\"creationDate\":" + ms(T0) + ",\"requests\":[],"
+                + "\"inputState\":{\"inputText\":\"\"}}}\n"
+                + "{\"kind\":2,\"k\":[\"requests\"],\"v\":[" + request + "]}\n"
+                + "{\"kind\":1,\"k\":[\"customTitle\"],\"v\":\"RSS\"}\n";
+    }
+
+    @Test
+    void importsEachSessionIntoItsProjectsWorkspaceOnce() {
+        byte[] part = part(Map.of(SHOP, SHOP_META, BLOG, BLOG_META), List.of(
+                Sent.of(SHOP, "s-shop.json", shopSession(), OLD),
+                Sent.of(BLOG, "s-blog.jsonl", blogLog(), OLD),
+                Sent.of(null, "s-loose.json", snapshot("s-loose", null,
+                        request("r1", "What is a monad?", text("A way to chain steps."), T0.plusSeconds(7200),
+                                T0.plusSeconds(7210), "")), OLD)));
+
+        MvcTestResult first = upload(part);
+
+        assertThat(first).hasStatusOk();
+        assertThat(readLong(first, "$.sessions")).isEqualTo(3);
+        assertThat(readLong(first, "$.chats")).isEqualTo(4);
+        assertThat(readLong(first, "$.added")).isEqualTo(4);
+        assertThat(readLong(first, "$.alreadyThere")).isZero();
+        assertThat(list(first, "$.workspaces")).containsExactly("shop-api", "blog", "GitHub Copilot (no folder)");
+
+        List<Map<String, Object>> rows = jdbc.sql("""
+                select w.name as workspace, w.path, p.prompt, p.response, p.model, p.source, p.conversation_id,
+                       p.conversation_title, p.created_at
+                from prompt_entry p join workspace w on w.id = p.workspace_id order by p.created_at""")
+                .query().listOfRows();
+        assertThat(rows).extracting(r -> r.get("workspace"), r -> r.get("prompt"), r -> r.get("response"),
+                r -> r.get("model")).containsExactly(
+                        tuple("shop-api", "Why does checkout fail?", "I'll look at the cart.\n\nThe cart id is null.",
+                                "gpt-4.1-2025-04-14"),
+                        tuple("shop-api", "Add a test", "Added `CartTest`.", "claude-sonnet-4"),
+                        tuple("blog", "Fix the RSS feed", "Escaped the titles.", "gpt-4.1"),
+                        tuple("GitHub Copilot (no folder)", "What is a monad?", "A way to chain steps.", null));
+        assertThat(rows.getFirst()).containsEntry("source", "copilot-import").containsEntry("conversation_id", "s-shop")
+                .containsEntry("conversation_title", "Checkout bug").containsEntry("path", "C:\\work\\shop-api");
+        assertThat(((java.sql.Timestamp) rows.getFirst().get("created_at")).toInstant()).isEqualTo(T0);
+        assertThat(rows.get(2)).containsEntry("conversation_title", "RSS");
+        assertThat(rows).noneMatch(r -> String.valueOf(r.get("response")).contains("CONTENTS OF"));
+
+        MvcTestResult again = upload(part);
+        assertThat(readLong(again, "$.chats")).isEqualTo(4);
+        assertThat(readLong(again, "$.added")).isZero();
+        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(4);
+        assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isEqualTo(4);
+    }
+
+    @Test
+    void aChatCopilotSavedItselfWhileItRanIsNotAddedTwice() {
+        // saved by Copilot through PromptBackup's connection while the first request ran, worded with other spaces
+        assertThat(postJson("/api/prompts", Map.of("workspace", "Shop-API", "prompt", "why does  checkout\nFAIL?",
+                "response", "Saved by Copilot", "source", "copilot-mcp", "capturedAt", T0.plusSeconds(15))))
+                .hasStatus(201);
+        // the second question, saved once the next request had started: that's another asking of it
+        String session = snapshot("s-shop", null,
+                request("r1", "Why does checkout fail?", text("Null cart."), T0, T0.plusSeconds(20), ""),
+                request("r2", "Add a test", text("Added."), T0.plusSeconds(60), T0.plusSeconds(90), ""),
+                request("r3", "Add a test", text("Added another."), T0.plusSeconds(100), T0.plusSeconds(120), ""));
+        assertThat(postJson("/api/prompts", Map.of("workspace", "shop-api", "prompt", "Add a test",
+                "response", "Saved later", "source", "copilot-mcp", "capturedAt", T0.plusSeconds(110)))).hasStatus(201);
+
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-shop.json", session, OLD))));
+
+        assertThat(readLong(result, "$.chats")).isEqualTo(3);
+        assertThat(readLong(result, "$.alreadyThere")).isEqualTo(2);
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(jdbc.sql("select response from prompt_entry where source = 'copilot-import'").query(String.class)
+                .list()).containsExactly("Added.");
+    }
+
+    @Test
+    void theCopyVsCodeShowsIsTheOneImported() {
+        String shopAgain = "Code/User/workspaceStorage/ccc";
+        String older = snapshot("s-1", null, request("r1", "first", text("One."), T0, T0.plusSeconds(1), ""));
+        String newer = snapshot("s-1", null, request("r1", "first", text("One."), T0, T0.plusSeconds(1), ""),
+                request("r2", "second", text("Two."), T0.plusSeconds(10), T0.plusSeconds(11), ""));
+        // in one folder the .jsonl wins over the .json, even a newer .json
+        String log = "{\"kind\":0,\"v\":" + snapshot("s-2", null,
+                request("r1", "from the log", text("Yes."), T0, T0.plusSeconds(1), "")) + "}\n";
+        String stale = snapshot("s-2", null, request("r1", "from the old snapshot", text("No."), T0, T0.plusSeconds(1), ""));
+        // a damaged log gives way to the snapshot beside it
+        String damaged = "{\"kind\":0,\"v\":{\"version\":3,\"requests\":[]}}\n{\"kind\":1,\n{\"kind\":1}\n";
+        String fallback = snapshot("s-3", null, request("r1", "kept by the snapshot", text("Ok."), T0, T0.plusSeconds(1),
+                ""));
+        byte[] part = part(Map.of(SHOP, SHOP_META, shopAgain, "{\"workspace\":\"file:///c%3A/work/shop-api.code-workspace\"}"),
+                List.of(Sent.of(SHOP, "s-1.json", older, OLD), Sent.of(shopAgain, "s-1.json", newer, OLD + 60_000),
+                        Sent.of(SHOP, "s-2.jsonl", log, OLD), Sent.of(SHOP, "s-2.json", stale, OLD + 60_000),
+                        Sent.of(SHOP, "s-3.jsonl", damaged, OLD + 60_000), Sent.of(SHOP, "s-3.json", fallback, OLD)));
+
+        MvcTestResult result = upload(part);
+
+        assertThat(readLong(result, "$.sessions")).isEqualTo(3);
+        assertThat(readLong(result, "$.added")).isEqualTo(4);
+        assertThat(readLong(result, "$.damaged")).isZero();
+        assertThat(list(result, "$.problems")).containsExactly(
+                "A chat session's newest file couldn't be read, so an older copy of it was imported");
+        assertThat(jdbc.sql("select prompt from prompt_entry order by prompt").query(String.class).list())
+                .containsExactly("first", "from the log", "kept by the snapshot", "second");
+    }
+
+    @Test
+    void sessionsThatCantBeImportedAreCountedByWhy() {
+        byte[] part = part(Map.of(SHOP, SHOP_META), List.of(
+                Sent.of(SHOP, "newer.json", "{\"version\":9,\"requests\":[]}", OLD),
+                Sent.of(SHOP, "other.jsonl", "{\"kind\":0,\"v\":{\"requests\":[]}}\n{\"kind\":5}\n", OLD),
+                Sent.of(SHOP, "damaged.json", "{\"version\":3,\"requests\":[", OLD),
+                Sent.of(SHOP, "nothing.jsonl", "", OLD),
+                Sent.of(SHOP, "no-turns.json", snapshot("no-turns", null), OLD),
+                Sent.left(SHOP, "huge.jsonl", 200_000_000L, "too-large"),
+                Sent.left(SHOP, "busy.jsonl", 10, "unreadable"),
+                Sent.of(SHOP, "fine.json", snapshot("fine", null, request("r1", "hi", text("Hello."), T0,
+                        T0.plusSeconds(1), "")), OLD)));
+
+        MvcTestResult result = upload(part);
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.sessions")).isEqualTo(8);
+        assertThat(readLong(result, "$.unknownFormat")).isEqualTo(2);
+        assertThat(readLong(result, "$.damaged")).isEqualTo(1);
+        assertThat(readLong(result, "$.empty")).isEqualTo(2);
+        assertThat(readLong(result, "$.tooLarge")).isEqualTo(1);
+        assertThat(readLong(result, "$.unreadable")).isEqualTo(1);
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+    }
+
+    @Test
+    void aRequestStillBeingAnsweredWaitsWhileVsCodeIsWritingTheFile() {
+        String session = snapshot("s-run", null,
+                request("r1", "done", text("Yes."), T0, T0.plusSeconds(1), ""),
+                request("r2", "running", text("Partly"), T0.plusSeconds(5), T0.plusSeconds(6), "")
+                        .replace("\"value\":1,\"completedAt\":" + ms(T0.plusSeconds(6)), "\"value\":0"));
+
+        MvcTestResult fresh = upload(part(Map.of(), List.of(Sent.of(null, "s-run.json", session,
+                Instant.now().toEpochMilli()))));
+        assertThat(readLong(fresh, "$.added")).isEqualTo(1);
+        assertThat(readLong(fresh, "$.inProgress")).isEqualTo(1);
+
+        MvcTestResult later = upload(part(Map.of(), List.of(Sent.of(null, "s-run.json", session, OLD))));
+        assertThat(readLong(later, "$.added")).isEqualTo(1);
+        assertThat(readLong(later, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(later, "$.inProgress")).isZero();
+        assertThat(jdbc.sql("select response from prompt_entry where prompt = 'running'").query(String.class).single())
+                .isEqualTo("Partly");
+    }
+
+    @Test
+    void theAgentsWindowsChatsGoToTheirOwnFolders() {
+        String agents = "Code/User/workspaceStorage/ddd";
+        String session = snapshot("s-agent", null, request("r1", "tidy up", text("Done."), T0, T0.plusSeconds(1), ""))
+                .replace("\"requests\"", "\"workingDirectory\":\"file:///c%3A/work/notes\",\"requests\"");
+
+        MvcTestResult result = upload(part(Map.of(agents, "{\"workspace\":\"file:///c%3A/Users/someone/AppData/"
+                + "Roaming/Code/User/agent-sessions.code-workspace\"}"), List.of(Sent.of(agents, "s-agent.json",
+                session, OLD))));
+
+        assertThat(list(result, "$.workspaces")).containsExactly("notes");
+    }
+
+    @Test
+    void theFoldersSayWhichOnesVsCodeNoLongerShows() {
+        List<Map<String, Object>> folders = List.of(
+                folder("ws/no-meta", null, null, false),
+                folder("ws/shop-old", "{\"folder\":\"file:///c%3A/work/shop\"}", OLD, false),
+                folder("ws/shop-new", "{\"folder\":\"file:///C%3A/Work/Shop\"}", OLD + 1000, false),
+                folder("ws/deleted", "{\"workspace\":\"file:///c%3A/Users/someone/AppData/Roaming/Code/Workspaces/1/"
+                        + "workspace.json\"}", OLD, true),
+                folder("ws/blog", BLOG_META, OLD, false),
+                folder("ws/agents", "{\"workspace\":\"file:///c%3A/x/agent-sessions.code-workspace\"}", OLD, false));
+
+        MvcTestResult result = postJson("/api/import/copilot/folders", Map.of("folders", folders));
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.count")).isEqualTo(6);
+        assertThat(readLong(result, "$.notShown")).isEqualTo(3);
+        assertThat(readLong(result, "$.mostBytes")).isEqualTo(100L * 1024 * 1024);
+        assertThat((String) read(result, "$.noFolderWorkspace")).isEqualTo("GitHub Copilot (no folder)");
+        List<Map<String, Object>> listed = list(result, "$.folders");
+        assertThat(listed).extracting(f -> f.get("key"), f -> f.get("workspace"), f -> f.get("shown")).containsExactly(
+                tuple("ws/no-meta", "GitHub Copilot (no folder)", false),
+                tuple("ws/shop-old", "shop", false),
+                tuple("ws/shop-new", "Shop", true),
+                tuple("ws/deleted", "Untitled workspace", false),
+                tuple("ws/blog", "blog", true),
+                tuple("ws/agents", null, true));
+    }
+
+    private static Map<String, Object> folder(String key, String meta, Long modified, boolean obsolete) {
+        Map<String, Object> folder = new LinkedHashMap<>();
+        folder.put("key", key);
+        folder.put("meta", meta);
+        folder.put("modified", modified);
+        folder.put("obsolete", obsolete);
+        return folder;
+    }
+
+    @Test
+    void anUploadThatIsntAPartOfTheImportIsRefusedAndSavesNothing() {
+        String fine = snapshot("fine", null, request("r1", "hi", text("Hello."), T0, T0.plusSeconds(1), ""));
+        assertThat(upload("no line break, no list".getBytes(StandardCharsets.UTF_8))).hasStatus(400);
+        assertThat(upload("[1,2]\n".getBytes(StandardCharsets.UTF_8))).hasStatus(400);
+        assertThat(upload(part(Map.of(), List.of(Sent.of(null, "../state.vscdb", fine, OLD))))).hasStatus(400);
+        assertThat(upload(part(Map.of(), List.of(Sent.of(null, "notes.txt", fine, OLD))))).hasStatus(400);
+        assertThat(upload(part(Map.of(), List.of(Sent.left(null, "x.json", 10, "because"))))).hasStatus(400);
+        byte[] cut = part(Map.of(), List.of(Sent.of(null, "fine.json", fine, OLD)));
+        MvcTestResult shortened = upload(java.util.Arrays.copyOf(cut, cut.length - 5));
+        assertThat(shortened).hasStatus(400);
+        assertThat((String) read(shortened, "$.detail")).contains("ended before all the chat files arrived");
+        assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isZero();
+    }
+}
