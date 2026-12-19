@@ -803,6 +803,12 @@ const api = {
     deleteBackup: name => request('DELETE', `/api/backup/files/${encodeURIComponent(name)}`),
     importBackup: file => upload('/api/backup/import', file),
     importChats: (file, workspace) => upload(`/api/import/chats?${query({ workspace })}`, file),
+    backupCopies: () => request('GET', '/api/backup/copies'),
+    chooseBackupCopies: (folder, keepNewest) => request('PUT', '/api/backup/copies', { folder, keepNewest }),
+    stopBackupCopies: () => request('DELETE', '/api/backup/copies'),
+    syncBackupCopies: () => request('POST', '/api/backup/copies/sync'),
+    backupCopyFiles: () => request('GET', '/api/backup/copies/files'),
+    restoreBackupCopy: name => request('POST', `/api/backup/copies/files/${encodeURIComponent(name)}/restore`),
     claudeCodeKeeping: () => request('GET', '/api/claude-code/keeping'),
     setClaudeCodeKeeping: turnedOff => request('PUT', '/api/claude-code/keeping', { turnedOff }),
 };
@@ -13226,6 +13232,182 @@ async function showSpaceUsed(box) {
     box.removeAttribute('aria-busy');
 }
 
+// ---------------------------------------------------------------- Backup & restore › Also keep a copy in…
+
+/** Days without a copy, while a backup waits for one, after which the line starts by saying so. */
+const COPY_OVERDUE_DAYS = 7;
+const ALLOW_COPIES = 'open PromptBackup - Allow backup copies from the Start menu';
+
+/** "today 02:31", "yesterday 14:05", "Dec 12 02:31" (with the year when it isn't this year), on this PC's clock. */
+function copyWhen(iso, now = Date.now()) {
+    const at = new Date(iso);
+    const today = new Date(now);
+    const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+    const day = localDay(at);
+    if (day === localDay(today)) return `today ${time}`;
+    if (day === shiftDay(localDay(today), -1)) return `yesterday ${time}`;
+    const date = at.toLocaleDateString('en-US', at.getFullYear() === today.getFullYear()
+        ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+    return `${date} ${time}`;
+}
+
+/**
+ * The line in Backup & restore › Also keep a copy in…, from GET /api/backup/copies: where the copies go and when the
+ * last one was made and checked, or why the newest backup waits for its copy, and what to do about it. After 7 days
+ * without a copy while one waits, it starts by saying so. { state: none, ok, waiting or overdue; text }.
+ */
+function copiesLine(c, now = Date.now()) {
+    if (!c?.folder) return { state: 'none', text: 'No second copy yet: your backups are only on this PC\u2019s disk.' };
+    const last = c.lastCopyAt ? copyWhen(c.lastCopyAt, now) : null;
+    let text;
+    if (c.problem === 'missing') {
+        text = `Copies: ${c.folder} isn\u2019t there. Is the drive plugged in?`
+            + (c.waiting ? ' The newest backup waits and is copied when it\u2019s back.' : '');
+    } else if (c.problem === 'denied') {
+        text = `Copies: PromptBackup may not write to ${c.folder} yet. ` + (c.windows
+            ? `To allow it once, ${ALLOW_COPIES}: Windows asks for your permission, then PromptBackup may write to `
+                + 'this folder only.'
+            : 'Give the account PromptBackup runs as permission to write to this folder.');
+    } else if (c.problem) {
+        text = `Copies: the last copy to ${c.folder} didn\u2019t work (${c.problemDetail || 'no reason given'}). `
+            + 'It\u2019s tried again in a few minutes.';
+    } else if (last) {
+        return { state: 'ok', text: `Copies: ${c.folder}, last one ${last}, checked` };
+    } else {
+        return { state: 'ok', text: c.waiting ? `Copies: ${c.folder}. The newest backup is copied in a few minutes.`
+            : `Copies: ${c.folder}. The first one is made after the next backup.` };
+    }
+    if (last) text += ` Last copy: ${last}, checked.`;
+    const days = Math.floor((now - Date.parse(c.lastCopyAt ?? c.chosenAt)) / 86_400_000);
+    if (c.waiting && days >= COPY_OVERDUE_DAYS) {
+        return { state: 'overdue', text: `No copy for ${plural(days, 'day')}, so your newest backups are only on this `
+            + `PC\u2019s disk. ${text}` };
+    }
+    return { state: 'waiting', text };
+}
+
+/** The toast after Back up now: its size, and whether its copy was made and checked (POST /api/backup/run). */
+function backupWrittenText(file) {
+    const written = `Backup written (${formatBytes(file.size)})`;
+    const c = file.copies;
+    if (!c?.folder) return written;
+    return !c.problem && !c.waiting ? `${written} and copied to ${c.folder}, checked`
+        : `${written}. Its copy waits: see Also keep a copy in\u2026`;
+}
+
+/**
+ * Backup & restore › Also keep a copy in…: the line, the folder (Keep copies here; then Save, Try again now and Stop
+ * copying), "Keep only the newest N copies" (off unless ticked) and the backups in that folder to restore from.
+ */
+async function wireBackupCopies(body) {
+    const status = body.querySelector('.copies-status');
+    const folder = body.querySelector('[data-copies-folder]');
+    const save = body.querySelector('[data-copies-save]');
+    const again = body.querySelector('[data-copies-sync]');
+    const stop = body.querySelector('[data-copies-stop]');
+    const prune = body.querySelector('[data-copies-prune]');
+    const count = body.querySelector('[data-copies-count]');
+    const files = body.querySelector('.copies-files');
+    const draw = copies => {
+        const line = copiesLine(copies);
+        status.textContent = line.text;
+        status.dataset.state = line.state;
+        folder.value = copies.folder ?? '';
+        prune.checked = copies.keepNewest != null;
+        if (copies.keepNewest != null) count.value = copies.keepNewest;
+        count.disabled = !prune.checked;
+        save.textContent = copies.folder ? 'Save' : 'Keep copies here';
+        again.hidden = !copies.folder || (!copies.problem && !copies.waiting);
+        stop.hidden = !copies.folder;
+        showCopyFiles(files, copies.folder);
+    };
+    const act = async (button, call) => {
+        button.disabled = true;
+        try {
+            const copies = await call();
+            draw(copies);
+            toast(copiesLine(copies).text);
+        } catch (e) {
+            toast(e.message, 'error');
+        } finally {
+            button.disabled = false;
+            if (!button.hidden) button.focus(); // a disabled button lets go of the focus
+        }
+    };
+    prune.addEventListener('change', () => {
+        count.disabled = !prune.checked;
+        if (prune.checked) count.focus();
+    });
+    save.addEventListener('click', () => act(save, () => api.chooseBackupCopies(folder.value,
+        prune.checked ? Number(count.value) : null)));
+    folder.addEventListener('keydown', event => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        save.click();
+    });
+    again.addEventListener('click', () => act(again, api.syncBackupCopies));
+    stop.addEventListener('click', async () => {
+        if (!await confirmDialog(`Stop copying backups to ${folder.value}? The copies already there stay.`,
+            'Stop copying', 'btn btn-primary')) return;
+        try {
+            await api.stopBackupCopies();
+            draw(await api.backupCopies());
+            toast('No more copies: the ones already there stay');
+            folder.focus();
+        } catch (e) {
+            toast(e.message, 'error');
+        }
+    });
+    try {
+        draw(await api.backupCopies());
+    } catch (e) {
+        status.textContent = `Copies: couldn\u2019t be checked. ${e.message}`;
+    }
+}
+
+/** The backups in the folder of the copies, newest first, each to restore: a new PC or a fresh install starts here. */
+async function showCopyFiles(box, folder) {
+    box.hidden = !folder;
+    box.replaceChildren();
+    if (!folder) return;
+    const say = text => box.append(Object.assign(document.createElement('p'), { className: 'muted small', textContent: text }));
+    let listing;
+    try {
+        listing = await api.backupCopyFiles();
+    } catch (e) {
+        say(`The backups there couldn\u2019t be listed: ${e.message}`);
+        return;
+    }
+    box.append(Object.assign(document.createElement('p'), { className: 'copies-sub',
+        textContent: `Backups in ${listing.folder}` }));
+    if (listing.problem) return say('They are listed here once PromptBackup can reach the folder (see above).');
+    if (!listing.files.length) return say('No backups in this folder yet.');
+    const table = document.createElement('table');
+    table.className = 'backup-table';
+    table.innerHTML = '<thead><tr><th>Created</th><th>Size</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody></tbody>';
+    for (const f of listing.files) {
+        const row = table.tBodies[0].insertRow();
+        row.insertCell().textContent = formatDate(f.createdAt);
+        row.insertCell().textContent = formatBytes(f.size);
+        const actions = row.insertCell();
+        actions.className = 'actions';
+        const restore = button('Restore', 'text-btn', async () => {
+            if (!await confirmDialog(`Restore the backup from ${formatDate(f.createdAt)} in ${listing.folder}? It merges `
+                + 'into the current data; nothing is deleted.', 'Restore')) return;
+            try {
+                toast(`Restored: ${importSummary(await api.restoreBackupCopy(f.name))}`);
+                closeModal();
+                await Promise.all([refreshAll(), loadTemplates()]);
+            } catch (e) {
+                toast(e.message, 'error');
+            }
+        });
+        restore.title = `Restore ${f.name}`;
+        actions.append(restore);
+    }
+    box.append(table);
+}
+
 async function openBackupDialog() {
     let info;
     try {
@@ -13239,6 +13421,36 @@ async function openBackupDialog() {
         <div class="section-label">Backups</div>
         <div class="backup-files"></div>
         <p class="muted small backup-total" hidden></p>
+        <div class="section-label" id="copies-label">Also keep a copy in\u2026</div>
+        <div class="copies" role="group" aria-labelledby="copies-label">
+            <p class="copies-status" role="status" data-state="none">Checking\u2026</p>
+            <div class="file-row">
+                <input type="text" class="form-field copies-folder" data-copies-folder spellcheck="false"
+                    autocomplete="off" placeholder="E:\\PromptBackup" aria-label="Folder for a second copy of each backup">
+                <button type="button" class="btn btn-outline" data-copies-save>Keep copies here</button>
+                <button type="button" class="btn btn-outline" data-copies-sync hidden>Try again now</button>
+                <button type="button" class="text-btn" data-copies-stop hidden>Stop copying</button>
+            </div>
+            <div class="copies-keep">
+                <label><input type="checkbox" data-copies-prune> Keep only the newest</label>
+                <input type="number" class="form-field copies-count" data-copies-count min="1" max="1000" step="1"
+                    value="10" aria-label="How many copies to keep there" disabled>
+                <span>copies there</span>
+            </div>
+            <div class="note-box copies-note">
+                <p>After each backup, PromptBackup copies it to this folder and checks that the copy matches. Choose a
+                    folder on another drive, a USB drive, or a folder that OneDrive or Google Drive syncs, so a failed
+                    or stolen disk, or a fresh install of Windows, can\u2019t take your chats and every backup at once.
+                    If the drive isn\u2019t plugged in, the copy waits and is made when it\u2019s back. Nothing there is
+                    deleted unless you keep only the newest copies: then older PromptBackup backups there go after each
+                    new copy, and other files are never touched.</p>
+                <p>About synced folders: if OneDrive, Google Drive or a similar app syncs the folder, that app uploads
+                    each copy to its cloud. A backup holds every chat and note word for word, so choose a synced folder
+                    only if you\u2019re happy for your chats to be kept there. PromptBackup itself never connects to
+                    the internet: it only writes the file to the folder.</p>
+            </div>
+            <div class="copies-files" hidden></div>
+        </div>
         <div class="section-label" id="space-label">Space used</div>
         <div class="space-used" role="region" aria-labelledby="space-label" aria-busy="true">
             <p class="muted small">Adding up what your chats, notes and files take\u2026</p>
@@ -13398,6 +13610,7 @@ async function openBackupDialog() {
         }
     });
 
+    wireBackupCopies(body);
     wireClaudeCodeKeeping(body);
     wireClaudeCodeImport(body);
 
@@ -13417,8 +13630,7 @@ async function openBackupDialog() {
             button('Close', 'btn btn-outline', closeModal),
             button('Back up now', 'btn btn-primary', async () => {
                 try {
-                    const file = await api.runBackup();
-                    toast(`Backup written (${formatBytes(file.size)})`);
+                    toast(backupWrittenText(await api.runBackup()));
                     openBackupDialog();
                 } catch (e) {
                     toast(e.message, 'error');
@@ -16297,7 +16509,8 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     conversationNoteText, KEEP_MOST, keepChoice, keepCountText, keepListHtml, keepProblem, keepSummary, keepToolsHtml,
     readerAsideLine, asideTitle, asideMessage,
     keptMessage,
-    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
+    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, copiesLine, copyWhen,
+    calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate, savedFileText, webPageDocument,
     findHighlight, firstDayOfWeek, formatBytes, handoffSize, handoffText, heatLevel, highlightAnchor, highlightPattern,

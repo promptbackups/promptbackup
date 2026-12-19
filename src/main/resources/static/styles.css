@@ -773,6 +773,19 @@ dialog.modal.full .template-preview { max-height: none; }
 .file-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .file-row input[type=file] { flex: 1 1 200px; min-width: 200px; }
 .note-box { margin: 0; padding: 8px 10px; background: var(--teal-50); border-radius: 6px; font-size: 13px; }
+/* Backup & restore › Also keep a copy in…: the line (a heads-up after 7 days without a copy), the folder, keep only
+   the newest, the backups there */
+.copies { display: grid; gap: 8px; margin-bottom: 4px; }
+.copies-status { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.copies-status[data-state="none"] { color: var(--muted); }
+.copies-status[data-state="overdue"] { color: var(--warn-text); font-weight: 600; }
+.file-row .copies-folder { flex: 1 1 260px; min-width: 0; font-family: var(--mono); font-size: 13px; }
+.copies-keep { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+.copies-keep label { display: inline-flex; align-items: center; gap: 6px; }
+.copies-count { width: 5.5em; }
+.copies-note p { margin: 0; }
+.copies-note p + p { margin-top: 6px; }
+.copies-sub { margin: 4px 0 0; font-size: 13px; font-weight: 600; color: var(--teal-800); overflow-wrap: anywhere; }
 /* Space used, in Backup & restore */
 /* Tidy up (Conversations): what it lists, its two choices, and what to do with the ticked ones */
 .tidy-btn[aria-pressed="true"] { border-color: var(--fill); background: var(--fill); color: var(--on-fill); }
