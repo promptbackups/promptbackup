@@ -33,7 +33,9 @@ files by their relative path, reads the session files and `workspace.json` files
 
 - Memory: the session is read with a streaming parser that never builds what the import does not use (the draft,
   queued requests, attachments, tool results, file edits, `result.metadata` except `resolvedModel`), so a large file
-  costs time, not heap. Session files over 100 MB (the attachment limit) are counted as too large for now.
+  costs time, not heap. Session files over 100 MB (the attachment limit) are counted as too large for now; the page
+  never reads them. A part holds at most 20 sessions and about 8 MB (a larger session goes alone), with every copy of
+  a session in the same part; the server takes at most 2,000 files and a 4 MB file list per part.
 - Copies: candidates are ordered by where they are (a storage folder or a window without a folder before a transfer
   copy), then the newest file, then `.jsonl` before `.json`; the first one that reads is used. A copy that is too large
   or could not be read stops there (it is what VS Code shows); a damaged or unknown one falls back to the next.
