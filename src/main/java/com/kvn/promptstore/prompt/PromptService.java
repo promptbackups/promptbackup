@@ -207,7 +207,31 @@ public class PromptService {
      * between {@code from} and {@code until}: an import's way to see an exchange some other tool saved already.
      */
     public boolean askedDuring(String workspace, String prompt, java.time.Instant from, java.time.Instant until) {
-        return readOnly.execute(status -> repository.askedDuring(workspace, prompt, from, until));
+        String name = workspace == null ? null : workspace.strip(); // as resolve() names it
+        return readOnly.execute(status -> repository.askedDuring(name, prompt, from, until));
+    }
+
+    /**
+     * The chats of the workspace asking this question, saved from {@code from} up to (not including) {@code until},
+     * oldest first: an import's way to see a chat an AI tool saved itself while the request ran. Chats an import saved
+     * ({@code importSource}) count only when they are of the same {@code conversation}, so a question asked again in
+     * another conversation is never taken for this one.
+     */
+    public List<Long> savedDuring(String workspace, String prompt, java.time.Instant from, java.time.Instant until,
+            String importSource, String conversation) {
+        if (workspace == null || prompt == null || !until.isAfter(from)) {
+            return List.of();
+        }
+        return readOnly.execute(status -> repository.savedDuring(workspace.strip(), prompt, from, until, importSource,
+                conversation));
+    }
+
+    /** The workspace an import ({@code source}) put this conversation's chats in, if it did. */
+    public Optional<String> conversationWorkspace(String source, String conversation) {
+        if (source == null || conversation == null) {
+            return Optional.empty();
+        }
+        return readOnly.execute(status -> repository.conversationWorkspace(source, conversation));
     }
 
     /** The tags someone chose for a prompt, without the ones added automatically. */

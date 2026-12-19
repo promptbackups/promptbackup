@@ -254,6 +254,46 @@ class PromptRepository {
                 .query(Boolean.class).single();
     }
 
+    /**
+     * The chats of the workspace asking this question (the same characters besides white space, any case) saved from
+     * {@code from} up to, not including, {@code until}, oldest first; of the chats an import saved ({@code
+     * importSource}), only those of the same {@code conversation}.
+     */
+    List<Long> savedDuring(String workspace, String prompt, Instant from, Instant until, String importSource,
+            String conversation) {
+        return jdbc.sql("""
+                select p.id from prompt_entry p join workspace w on w.id = p.workspace_id
+                where lower(w.name) = lower(:workspace)
+                  and md5(lower(regexp_replace(p.prompt, '\\s+', '', 'g')))
+                      = md5(lower(regexp_replace(cast(:prompt as text), '\\s+', '', 'g')))
+                  and p.created_at >= :from and p.created_at < :until
+                  and (p.source is distinct from cast(:source as text)
+                       or p.conversation_id = cast(:conversation as text))
+                order by p.created_at, p.id
+                limit 50""")
+                .param("workspace", workspace).param("prompt", prompt)
+                .param("from", from.atOffset(java.time.ZoneOffset.UTC))
+                .param("until", until.atOffset(java.time.ZoneOffset.UTC))
+                .param("source", importSource).param("conversation", conversation)
+                .query(Long.class).list();
+    }
+
+    /**
+     * The workspace holding the most chats an import ({@code source}) saved of this conversation, if any: one look
+     * per workspace, so the conversation index serves it.
+     */
+    Optional<String> conversationWorkspace(String source, String conversation) {
+        return jdbc.sql("""
+                select w.name from workspace w
+                cross join lateral (select count(*) as chats, min(p.created_at) as first from prompt_entry p
+                    where p.workspace_id = w.id and p.conversation_id = :conversation and p.source = :source) c
+                where c.chats > 0
+                order by c.chats desc, c.first, w.id
+                limit 1""")
+                .param("conversation", conversation).param("source", source)
+                .query(String.class).optional();
+    }
+
     /** Every answer to the same question as chat id, oldest first (see {@link SameQuestion}). */
     SameQuestion sameQuestion(long id) {
         List<AnswerRow> rows = jdbc.sql(SAME_QUESTION).param("id", id).param("min", SAME_QUESTION_MIN)

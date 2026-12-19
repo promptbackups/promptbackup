@@ -66,8 +66,8 @@ public class CopilotImportService {
     static final Duration STILL_WRITING = Duration.ofMinutes(5);
     /** How long after an answer ended a chat Copilot saved itself can be dated (never past the next request). */
     static final Duration SAVED_AFTER = Duration.ofSeconds(30);
-    /** The same, when VS Code doesn't say when the answer ended and no request came after it. */
-    static final Duration NO_END = Duration.ofHours(1);
+    /** The same, from when the request was sent, when VS Code doesn't say when the answer ended. */
+    static final Duration NO_END = Duration.ofMinutes(10);
 
     private static final Logger log = LoggerFactory.getLogger(CopilotImportService.class);
     private static final Pattern FILE_NAME = Pattern.compile("[^/\\\\:*?\"<>|\\x00-\\x1f]{1,250}\\.(?i:jsonl|json)");
@@ -300,8 +300,8 @@ public class CopilotImportService {
             tally.chats++;
             tally.workspaces.add(workspace);
             Instant next = i + 1 < turns.size() ? turns.get(i + 1).at() : null;
-            if (prompts.askedDuring(workspace, turn.prompt(), turn.at(), until(turn, next))) {
-                tally.alreadyThere++; // saved while it ran, by Copilot through PromptBackup, or by an earlier import
+            if (savedWhileItRan(workspace, session.id(), turn, next, tally)) {
+                tally.alreadyThere++; // by Copilot through PromptBackup, or by an earlier import of this session
                 continue;
             }
             save(session, turn, workspace, path, tally);
@@ -328,16 +328,35 @@ public class CopilotImportService {
         return order;
     }
 
-    /** When a chat Copilot saved itself during this request was saved by at the latest. */
-    static Instant until(CopilotSession.Turn turn, Instant next) {
-        if (turn.end() != null) {
-            Instant late = turn.end().plus(SAVED_AFTER);
-            if (next != null && next.isBefore(late)) {
-                late = next.isAfter(turn.end()) ? next : turn.end();
-            }
-            return late;
+    /**
+     * Whether a chat already saved is this request: the same question in the workspace, saved while it ran (see
+     * {@link #until}) by an AI tool, or by an earlier import of this session. A question shorter than {@link
+     * PromptService#SAME_QUESTION_MIN} characters ("continue") can't tell one asking from another, so only the same
+     * answer counts for it ({@link PromptService#backup}'s check). One chat stands for one request at most.
+     */
+    private boolean savedWhileItRan(String workspace, String conversation, CopilotSession.Turn turn, Instant next,
+            Tally tally) {
+        if (turn.prompt().codePoints().filter(c -> !Character.isWhitespace(c)).count()
+                < PromptService.SAME_QUESTION_MIN) {
+            return false;
         }
-        return next != null && next.isAfter(turn.at()) ? next : turn.at().plus(NO_END);
+        for (long id : prompts.savedDuring(workspace, turn.prompt(), turn.at(), until(turn, next),
+                ChatService.COPILOT.source(), conversation)) {
+            if (tally.taken.add(id)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * When a chat saved while this request ran was saved before: a little after its answer ended, or {@link #NO_END}
+     * after it was sent when VS Code doesn't say; never past the next request (an empty time when that came at once).
+     */
+    static Instant until(CopilotSession.Turn turn, Instant next) {
+        Instant until = turn.end() != null && !turn.end().isBefore(turn.at()) ? turn.end().plus(SAVED_AFTER)
+                : turn.at().plus(NO_END);
+        return next != null && next.isBefore(until) ? next : until;
     }
 
     private void save(CopilotSession.Session session, CopilotSession.Turn turn, String workspace, String path,
@@ -347,6 +366,7 @@ public class CopilotImportService {
             BackupResult result = prompts.backup(new PromptInput(workspace, null, turn.prompt(), turn.response(),
                     turn.model(), ChatService.COPILOT.source(), List.of(), session.id(), turn.at(), path,
                     PromptService.cutConversationTitle(session.title())), ChatService.COPILOT.source());
+            tally.taken.add(result.id());
             if (result.duplicate()) {
                 tally.alreadyThere++;
             } else {
@@ -386,6 +406,8 @@ public class CopilotImportService {
         int cutShort;
         int unknownParts;
         final Set<String> workspaces = new LinkedHashSet<>();
+        /** The chats that stand for a request of this part already: each one for one request at most. */
+        final Set<Long> taken = new HashSet<>();
         final List<String> problems = new ArrayList<>();
         private final Set<String> said = new HashSet<>();
 

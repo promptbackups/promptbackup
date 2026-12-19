@@ -166,9 +166,10 @@ class CopilotImportApiTest extends ApiTestSupport {
         // the second question, saved once the next request had started: that's another asking of it
         String session = snapshot("s-shop", null,
                 request("r1", "Why does checkout fail?", text("Null cart."), T0, T0.plusSeconds(20), ""),
-                request("r2", "Add a test", text("Added."), T0.plusSeconds(60), T0.plusSeconds(90), ""),
-                request("r3", "Add a test", text("Added another."), T0.plusSeconds(100), T0.plusSeconds(120), ""));
-        assertThat(postJson("/api/prompts", Map.of("workspace", "shop-api", "prompt", "Add a test",
+                request("r2", "Add a test for the empty cart", text("Added."), T0.plusSeconds(60), T0.plusSeconds(90), ""),
+                request("r3", "Add a test for the empty cart", text("Added another."), T0.plusSeconds(100),
+                        T0.plusSeconds(120), ""));
+        assertThat(postJson("/api/prompts", Map.of("workspace", " shop-api ", "prompt", "Add a test for the empty cart",
                 "response", "Saved later", "source", "copilot-mcp", "capturedAt", T0.plusSeconds(110)))).hasStatus(201);
 
         MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-shop.json", session, OLD))));
@@ -178,6 +179,88 @@ class CopilotImportApiTest extends ApiTestSupport {
         assertThat(readLong(result, "$.added")).isEqualTo(1);
         assertThat(jdbc.sql("select response from prompt_entry where source = 'copilot-import'").query(String.class)
                 .list()).containsExactly("Added.");
+    }
+
+    // ---------------------------------------------------------------- what counts as already there
+
+    @Test
+    void theSameQuestionInAnotherSessionIsNeverTakenForThisOne() {
+        // session B asked it on Tuesday and was imported first; session A asked it on Monday and went on on Wednesday,
+        // and VS Code didn't say when A's answer ended
+        Instant monday = T0;
+        String question = "Run the whole test suite please";
+        String b = snapshot("s-b", null, request("r1", question, text("All green."), monday.plusSeconds(86_400),
+                monday.plusSeconds(86_460), ""));
+        String a = snapshot("s-a", null,
+                request("r1", question, text("Two failures."), monday, monday, "").replace(",\"completedAt\":"
+                        + ms(monday), ""),
+                request("r2", "Fix them", text("Fixed."), monday.plusSeconds(2 * 86_400), monday.plusSeconds(2 * 86_400 + 9),
+                        ""));
+        // and session C asked it five minutes after A, within A's time
+        String c = snapshot("s-c", null, request("r1", question, text("Still two failures."), monday.plusSeconds(300),
+                monday.plusSeconds(310), ""));
+
+        assertThat(readLong(upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-b.json", b, OLD),
+                Sent.of(SHOP, "s-c.json", c, OLD)))), "$.added")).isEqualTo(2);
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-a.json", a, OLD))));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(2);
+        assertThat(readLong(result, "$.alreadyThere")).isZero();
+        assertThat(jdbc.sql("select count(*) from prompt_entry where prompt = ?").param(question).query(Long.class)
+                .single()).isEqualTo(3);
+    }
+
+    @Test
+    void aQuestionAskedTwiceInASessionWithoutTimesIsTwoChats() {
+        // no time for the turns: both take the session's creation date
+        String session = "{\"version\":3,\"sessionId\":\"s-old\",\"creationDate\":" + ms(T0) + ",\"requests\":["
+                + "{\"requestId\":\"r1\",\"message\":{\"text\":\"Explain this stack trace to me\"},\"response\":[{\"value\":"
+                + "\"A null cart.\"}]},{\"requestId\":\"r2\",\"message\":{\"text\":\"Explain this stack trace to me\"},"
+                + "\"response\":[{\"value\":\"Now a missing user.\"}]}]}";
+        byte[] part = part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-old.json", session, OLD)));
+
+        MvcTestResult first = upload(part);
+        assertThat(readLong(first, "$.added")).isEqualTo(2);
+
+        MvcTestResult again = upload(part);
+        assertThat(readLong(again, "$.added")).isZero();
+        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(2);
+    }
+
+    @Test
+    void aShortQuestionCountsAsThereOnlyWithTheSameAnswer() {
+        // "continue" means something else in every chat: one an AI tool saved meanwhile is not this one
+        assertThat(postJson("/api/prompts", Map.of("workspace", "shop-api", "prompt", "continue", "response",
+                "Another tool's answer", "source", "copilot-mcp", "capturedAt", T0.plusSeconds(10)))).hasStatus(201);
+        String session = snapshot("s-short", null,
+                request("r1", "continue", text("Carrying on with the cart."), T0, T0.plusSeconds(20), ""));
+        byte[] part = part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-short.json", session, OLD)));
+
+        assertThat(readLong(upload(part), "$.added")).isEqualTo(1);
+        MvcTestResult again = upload(part);
+        assertThat(readLong(again, "$.added")).isZero();
+        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(1);
+    }
+
+    @Test
+    void oneChatSavedMeanwhileStandsForOneRequestOnly() {
+        String question = "Why does checkout fail on an empty cart?";
+        assertThat(postJson("/api/prompts", Map.of("workspace", "shop-api", "prompt", question, "response",
+                "Saved by Copilot", "source", "copilot-mcp", "capturedAt", T0.plusSeconds(15)))).hasStatus(201);
+        // two windows asked it at about the same time
+        byte[] part = part(Map.of(SHOP, SHOP_META), List.of(
+                Sent.of(SHOP, "s-1.json", snapshot("s-1", null, request("r1", question, text("Null cart id."), T0,
+                        T0.plusSeconds(20), "")), OLD),
+                Sent.of(SHOP, "s-2.json", snapshot("s-2", null, request("r1", question, text("An empty list."),
+                        T0.plusSeconds(1), T0.plusSeconds(25), "")), OLD + 1)));
+
+        MvcTestResult first = upload(part);
+        assertThat(readLong(first, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(first, "$.added")).isEqualTo(1);
+
+        MvcTestResult again = upload(part);
+        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(2);
+        assertThat(readLong(again, "$.added")).isZero();
     }
 
     @Test
