@@ -447,6 +447,254 @@ try {
             'no exit code 10 when the services did not start'
     }
 
+    # ------------------------------------------------------------------ Start menu: "PromptBackup - Allow backup copies"
+    # Backup copies (PBACKUP-14): the service runs as LocalService, which can't write to a person's own folders. This
+    # Start-menu item gives it "Modify" on the one folder chosen in Backup & restore, after Windows asks (UAC).
+    . (Join-Path $scripts 'allow-backup-copies.ps1')
+    $allow = Join-Path $tmp 'allow'
+    $noRules = @{ Protected = @(); ProfilesDir = 'Q:\NoProfiles'; PathFolders = @() }
+    $copiesDir = Join-Path $allow 'drive\PromptBackup copies'
+    New-Item -ItemType Directory -Force -Path $copiesDir | Out-Null
+    # the full name of every part (a runner's TEMP can be C:\Users\RUNNER~1\...)
+    Add-Type -Namespace PbInstallerTests -Name LongPath -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern uint GetLongPathName(string shortPath, System.Text.StringBuilder longPath, uint size);
+'@
+    function Get-LongPath([string]$Path) {
+        $buffer = New-Object Text.StringBuilder 32768
+        if ([PbInstallerTests.LongPath]::GetLongPathName($Path, $buffer, 32768) -eq 0) { throw "no long name for $Path" }
+        return $buffer.ToString().TrimEnd('\')
+    }
+    $realCopies = Get-LongPath $copiesDir
+    function Get-LocalServiceRules([string]$Path, [bool]$Inherited) {
+        $acl = Get-Acl -LiteralPath $Path
+        return @($acl.GetAccessRules((-not $Inherited), $Inherited, [Security.Principal.SecurityIdentifier]) |
+                Where-Object { $_.IdentityReference.Value -eq 'S-1-5-19' })
+    }
+    function Get-OtherRules([string]$Path) {
+        $acl = Get-Acl -LiteralPath $Path
+        return @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+                Where-Object { $_.IdentityReference.Value -ne 'S-1-5-19' } |
+                ForEach-Object { "$($_.IdentityReference.Value) $($_.AccessControlType) $($_.FileSystemRights) $($_.InheritanceFlags) $($_.IsInherited)" })
+    }
+    # a stand-in for PromptBackup on 127.0.0.1: answers each request with the next "status body" and notes what it got
+    function Start-FakeApp([string[]]$Replies, [string]$Notes) {
+        $port = Get-FreePort
+        $job = Start-Job -ArgumentList $port, $Replies, $Notes -ScriptBlock {
+            param($port, $replies, $notes)
+            $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, $port)
+            $listener.Start()
+            Add-Content -LiteralPath $notes -Value 'ready'
+            try {
+                foreach ($reply in $replies) {
+                    $client = $listener.AcceptTcpClient()
+                    try {
+                        $stream = $client.GetStream()
+                        $reader = New-Object IO.StreamReader($stream, [Text.Encoding]::ASCII)
+                        $first = $reader.ReadLine()
+                        while ($reader.ReadLine()) { } # the headers, up to the empty line (no bodies are sent)
+                        Add-Content -LiteralPath $notes -Value $first
+                        $status, $body = $reply -split ' ', 2
+                        $bytes = [Text.Encoding]::UTF8.GetBytes($body)
+                        $head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status X`r`nContent-Type: application/json`r`n" +
+                            "Content-Length: $($bytes.Length)`r`nConnection: close`r`n`r`n")
+                        $stream.Write($head, 0, $head.Length)
+                        $stream.Write($bytes, 0, $bytes.Length)
+                        $stream.Flush()
+                    } finally { $client.Close() }
+                }
+            } finally { $listener.Stop() }
+        }
+        $deadline = (Get-Date).AddSeconds(30)
+        while (-not ((Test-Path $Notes) -and (Get-Content $Notes) -contains 'ready') -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+        }
+        return @{ Job = $job; Server = "http://localhost:$port" }
+    }
+
+    Check 'allow: a folder of its own on a drive of this PC passes, by its real full name' {
+        $first = Test-CopyFolder -Folder $copiesDir @noRules
+        Assert ($first.Ok -and $first.Folder -eq $realCopies) "'$copiesDir': $($first.Reason) $($first.Folder)"
+        Assert ($first.Folder.EndsWith('\drive\PromptBackup copies', [StringComparison]::Ordinal)) "case: $($first.Folder)"
+        foreach ($typed in "$copiesDir\", ($copiesDir -replace '\\', '/'), $copiesDir.ToUpperInvariant(), $realCopies) {
+            $r = Test-CopyFolder -Folder $typed @noRules
+            Assert $r.Ok "refused '$typed': $($r.Reason)"
+            Assert ($r.Folder -ceq $first.Folder) "'$typed' became '$($r.Folder)', not '$($first.Folder)'"
+        }
+    }
+    Check 'allow: refused: no folder, no drive letter, network folders, odd characters, a whole drive, . and ..' {
+        $cases = [ordered]@{
+            '' = 'no folder was given'; 'PromptBackup' = 'drive letter'; '\\server\share\PromptBackup' = 'drive letter'
+            '\\?\C:\PromptBackup' = 'characters'; 'C:PromptBackup' = 'drive letter'; 'E:\a|b' = 'characters'
+            'E:\a*' = 'characters'; 'E:\a"b' = 'characters'; "E:\a`tb" = 'characters'; 'E:\folder:stream' = 'characters'
+            'C:\' = 'whole drive'; 'D:' = 'drive letter'; "$copiesDir\..\x" = '. or ..'; "$allow\nope" = 'no such folder'
+        }
+        foreach ($case in $cases.GetEnumerator()) {
+            $r = Test-CopyFolder -Folder $case.Key @noRules
+            Assert (-not $r.Ok -and $r.Reason -like "*$($case.Value)*") "'$($case.Key)': ok=$($r.Ok) reason=$($r.Reason)"
+        }
+        $missing = [char[]](90..68) | Where-Object { -not (Test-Path "$($_):\") } | Select-Object -First 1
+        if ($missing) {
+            $r = Test-CopyFolder -Folder "$($missing):\PromptBackup" @noRules
+            Assert ($r.Reason -eq "there is no drive $($missing): on this PC right now") "reason: $($r.Reason)"
+        }
+    }
+    Check 'allow: refused: where Windows and programs keep their files, whole user folders, AppData (this PC''s rules)' {
+        $me = [Environment]::GetFolderPath('UserProfile')
+        $cases = [ordered]@{
+            (Join-Path ([Environment]::GetFolderPath('Windows')) 'Temp') = 'Windows and installed programs'
+            (Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'PromptBackup') = 'Windows and installed programs'
+            (Join-Path $env:ProgramData 'PromptBackup\backups') = 'Windows and installed programs'
+            $me = 'whole user folder'
+            (Split-Path $me -Parent) = 'whole user folder'
+            (Join-Path $env:LOCALAPPDATA 'PromptBackup') = 'AppData'
+            $env:APPDATA = 'AppData'
+        }
+        foreach ($case in $cases.GetEnumerator()) {
+            $r = Test-CopyFolder -Folder $case.Key
+            Assert (-not $r.Ok -and $r.Reason -like "*$($case.Value)*") "'$($case.Key)': ok=$($r.Ok) reason=$($r.Reason)"
+        }
+    }
+    Check 'allow: refused: a folder programs start from (PATH), one in it, and one that holds it' {
+        $bin = Join-Path $allow 'tools\bin'
+        New-Item -ItemType Directory -Force -Path (Join-Path $bin 'sub') | Out-Null
+        $rules = @{ Protected = @(); ProfilesDir = 'Q:\NoProfiles'; PathFolders = @($bin) }
+        foreach ($folder in $bin, (Join-Path $bin 'sub'), (Join-Path $allow 'tools')) {
+            $r = Test-CopyFolder -Folder $folder @rules
+            Assert (-not $r.Ok -and $r.Reason -like '*PATH*') "'$folder': ok=$($r.Ok) reason=$($r.Reason)"
+        }
+        Assert (Test-CopyFolder -Folder $copiesDir @rules).Ok 'a folder beside it'
+    }
+    Check 'allow: a link to another folder is refused, also as a part of the path' {
+        $target = Join-Path $allow 'real'
+        New-Item -ItemType Directory -Force -Path (Join-Path $target 'inside') | Out-Null
+        $link = Join-Path $allow 'link'
+        New-Item -ItemType Junction -Path $link -Target $target | Out-Null
+        foreach ($folder in $link, (Join-Path $link 'inside')) {
+            $r = Test-CopyFolder -Folder $folder @noRules
+            Assert (-not $r.Ok -and $r.Reason -like '*link to another folder*') "'$folder': ok=$($r.Ok) reason=$($r.Reason)"
+        }
+        Assert (Test-CopyFolder -Folder (Join-Path $target 'inside') @noRules).Ok 'the folder itself'
+    }
+    Check 'allow: a short name (PROGRA~1) is checked by its full name' {
+        $long = Join-Path $allow 'Protected Long Name'
+        New-Item -ItemType Directory -Force -Path (Join-Path $long 'copies') | Out-Null
+        $long = Get-LongPath $long
+        $short = (& cmd.exe /c "for %I in (`"$long\copies`") do @echo %~sI" | Select-Object -Last 1).Trim()
+        if ($short -notmatch '(?i)\\PROTEC~\d') {
+            Write-Host '  (no short names on this drive: nothing to check)'
+            return
+        }
+        $rules = @{ Protected = @($long); ProfilesDir = 'Q:\NoProfiles'; PathFolders = @() }
+        $r = Test-CopyFolder -Folder $short @rules
+        Assert (-not $r.Ok -and $r.Reason -like '*Windows and installed programs*') "'$short': ok=$($r.Ok) reason=$($r.Reason)"
+    }
+    Check 'allow: icacls gets the folder, /grant and LocalService''s SID with (OI)(CI)M, nothing more' {
+        $a = @(Get-GrantArguments 'E:\PromptBackup copies')
+        Assert (($a -join '|') -eq 'E:\PromptBackup copies|/grant|*S-1-5-19:(OI)(CI)M') "arguments: $($a -join ' ')"
+    }
+    Check 'allow: LocalService may change that one folder and what is in it, nothing beside or above it' {
+        $parent = Join-Path $allow 'grant'
+        $folder = Join-Path $parent 'PromptBackup'
+        $sibling = Join-Path $parent 'Other'
+        New-Item -ItemType Directory -Force -Path $folder, $sibling | Out-Null
+        [IO.File]::WriteAllText((Join-Path $folder 'promptbackup-20261219-023000.json.gz'), 'an earlier copy')
+        $others = Get-OtherRules $folder
+        Assert (-not (Test-ServiceMayWrite $folder)) 'LocalService could write there before'
+
+        $r = Grant-CopyFolder -Folder $folder @noRules
+
+        Assert ($r.Code -eq 0) "code $($r.Code): $($r.Text)"
+        Assert (Test-ServiceMayWrite $folder) 'no Modify for LocalService on the folder'
+        $rules = Get-LocalServiceRules $folder $false
+        Assert ($rules.Count -eq 1 -and $rules[0].FileSystemRights -eq 'Modify, Synchronize') "rules: $($rules | Out-String)"
+        Assert (((Get-OtherRules $folder) -join '|') -eq ($others -join '|')) 'other entries of the folder changed'
+        foreach ($place in $parent, $sibling) {
+            $any = @(Get-LocalServiceRules $place $false) + @(Get-LocalServiceRules $place $true)
+            Assert ($any.Count -eq 0) "LocalService got access to $place too"
+        }
+        $file = Join-Path $folder 'promptbackup-20261219-023000.json.gz'
+        Assert ((Get-LocalServiceRules $file $true).Count -eq 1) 'the copy already there does not take it on'
+        $later = New-Item -ItemType Directory -Path (Join-Path $folder 'later')
+        Assert ((Get-LocalServiceRules $later.FullName $true).Count -eq 1) 'a folder made later does not take it on'
+    }
+    Check 'allow: the folder reaches the run with administrator rights unchanged, nothing in it to quote' {
+        $odd = 'C:\Users\Zoë O''Neil\One Drive $x; & `(a)\'
+        Assert ((ConvertFrom-FolderArgument (ConvertTo-FolderArgument $odd)) -ceq $odd) 'not the same folder after the trip'
+        $a = @(Get-ElevatedArguments -Script 'C:\Program Files\PromptBackup\scripts\allow-backup-copies.ps1' -Folder $odd)
+        $expected = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ' +
+            '"C:\Program Files\PromptBackup\scripts\allow-backup-copies.ps1" -Grant -FolderBase64 '
+        Assert (($a -join ' ').StartsWith($expected)) "arguments: $($a -join ' ')"
+        Assert ($a[-1] -match '^[A-Za-z0-9+/]+={0,2}$') "the folder argument: $($a[-1])"
+    }
+    Check 'allow: the run with administrator rights checks the folder again: one that fails gets nothing' {
+        # a throwaway folder the rules protect: icacls would work there without administrator rights, only the check stops it
+        $kept = Join-Path $allow 'protected\PromptBackup'
+        New-Item -ItemType Directory -Force -Path $kept | Out-Null
+        $before = (Get-Acl -LiteralPath $kept).Sddl
+        $r = Grant-CopyFolder -Folder $kept -Protected @((Join-Path $allow 'protected')) -ProfilesDir 'Q:\NoProfiles' -PathFolders @()
+        Assert ($r.Code -eq 2 -and $r.Text -like '*Windows and installed programs*') "code $($r.Code): $($r.Text)"
+        Assert ((Get-Acl -LiteralPath $kept).Sddl -eq $before) 'the protected folder changed'
+        # the script's own -Grant run: a whole drive, a folder that isn't there and a damaged argument end with exit 2
+        foreach ($argument in (ConvertTo-FolderArgument 'C:\'), (ConvertTo-FolderArgument "$allow\not-there"), 'not base64!') {
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scripts 'allow-backup-copies.ps1') `
+                -Grant -FolderBase64 $argument | Out-Null
+            Assert ($LASTEXITCODE -eq 2) "exit $LASTEXITCODE for $argument"
+        }
+    }
+    Check 'allow: the Start-menu run asks PromptBackup for the folder, the person, then Windows, then copies' {
+        $no = { param($q) $false }
+        $yes = { param($q) $script:asked = $q; $true }
+        $neverElevate = { param($f) throw 'asked for administrator rights' }
+        $stopped = Invoke-AllowCopies -Server "http://localhost:$(Get-FreePort)" -Confirm $no -Elevate $neverElevate -Rules $noRules
+        Assert ($stopped.Text -like 'PromptBackup isn''t running*' -and $stopped.Icon -eq 'Warning') "stopped: $($stopped.Text)"
+        $elsewhere = Invoke-AllowCopies -Server 'http://192.168.1.43:18080' -Confirm $no -Elevate $neverElevate -Rules $noRules
+        Assert ($elsewhere.Icon -eq 'Error') "another computer: $($elsewhere.Text)"
+
+        $json = ConvertTo-Json @{ folder = $copiesDir } -Compress
+        $notes = Join-Path $tmp 'allow-1.txt'
+        $fake = Start-FakeApp @('200 {"folder":null}', '200 {"folder":"C:\\"}', "200 $json", "200 $json", "200 $json",
+            '200 {"problem":null,"lastCopyAt":"2026-12-19T09:00:00Z"}', "200 $json") $notes
+        try {
+            $none = Invoke-AllowCopies -Server $fake.Server -Confirm $no -Elevate $neverElevate -Rules $noRules
+            Assert ($none.Text -like 'Choose a folder first*Backup & restore*') "no folder: $($none.Text)"
+            $drive = Invoke-AllowCopies -Server $fake.Server -Confirm $no -Elevate $neverElevate -Rules $noRules
+            Assert ($drive.Text -like "PromptBackup can't be allowed to write to C:\: it is a whole drive*") "a drive: $($drive.Text)"
+            $declined = Invoke-AllowCopies -Server $fake.Server -Confirm $no -Elevate $neverElevate -Rules $noRules
+            Assert ($declined.Text -eq 'Nothing was changed.') "declined: $($declined.Text)"
+            $uac = Invoke-AllowCopies -Server $fake.Server -Confirm $yes -Elevate { param($f) $null } -Rules $noRules
+            Assert ($uac.Text -like 'Nothing was changed: Windows didn''t get your permission*') "UAC: $($uac.Text)"
+            Assert ($script:asked -like "Let PromptBackup write its backup copies to this folder?*$realCopies*nothing else.") "asked: $script:asked"
+            $script:elevated = $null
+            $done = Invoke-AllowCopies -Server $fake.Server -Confirm $yes -Elevate { param($f) $script:elevated = $f; 0 } -Rules $noRules
+            Assert ($script:elevated -ceq $realCopies) "elevated with: $script:elevated"
+            Assert ($done.Text -eq "Done: PromptBackup may now write to $realCopies, and only there.`n`nThe newest backup was copied there and checked.") "done: $($done.Text)"
+            $failed = Invoke-AllowCopies -Server $fake.Server -Confirm $yes -Elevate { param($f) 1 } -Rules $noRules
+            Assert ($failed.Icon -eq 'Error' -and $failed.Text -like "Windows didn't give PromptBackup access to*(code 1)*") "failed: $($failed.Text)"
+        } finally { $fake.Job | Wait-Job -Timeout 30 | Out-Null; $fake.Job | Remove-Job -Force }
+        $requests = @(Get-Content $notes | Where-Object { $_ -ne 'ready' })
+        $expected = @('GET /api/backup/copies HTTP/1.1') * 5 + @('POST /api/backup/copies/sync HTTP/1.1', 'GET /api/backup/copies HTTP/1.1')
+        Assert (($requests -join '|') -eq ($expected -join '|')) "requests: $($requests -join '; ')"
+    }
+    Check 'allow: what the copy did once the folder is allowed, in plain words' {
+        $say = { param($json) Format-CopyAfterAllow @{ Status = 200; Text = $json } }
+        Assert ((& $say '{"problem":null,"lastCopyAt":null}') -eq 'The first copy is made after the next backup.') 'nothing yet'
+        Assert ((& $say '{"problem":"missing"}') -like 'The folder isn''t there right now*') 'missing'
+        Assert ((& $say '{"problem":"denied"}') -like '*still can''t write there*Controlled folder access*') 'denied'
+        Assert ((& $say '{"problem":"failed","problemDetail":"There is not enough space on the disk."}') -eq
+            'The copy didn''t work yet (There is not enough space on the disk.). It is tried again in a few minutes.') 'failed'
+        Assert ((Format-CopyAfterAllow @{ Status = 0; Text = '' }) -eq 'PromptBackup makes the copy within a few minutes.') 'no answer'
+    }
+    Check 'PromptBackup.iss: the Start menu offers "PromptBackup - Allow backup copies" with the app''s port, no console' {
+        $lines = [IO.File]::ReadAllLines((Join-Path $installer 'PromptBackup.iss'))
+        $line = @($lines | Where-Object { $_ -like 'Name: "{autoprograms}\PromptBackup - Allow backup copies";*' })
+        Assert ($line.Count -eq 1) 'no Start-menu item "PromptBackup - Allow backup copies"'
+        Assert ($line[0] -match '-File ""\{app\}\\scripts\\allow-backup-copies\.ps1""') 'it does not run allow-backup-copies.ps1'
+        Assert ($line[0] -match '-Server http://localhost:\{code:AppPortText\}') 'it does not pass the app''s port'
+        Assert ($line[0] -match '-WindowStyle Hidden') 'it would show a console window'
+        Assert ($line[0] -notmatch '-Grant') 'the Start menu must never start the run with administrator rights itself'
+    }
+
     # ------------------------------------------------------------------ signatures (Microsoft Store policy 10.2.9)
     # The Store takes a setup only when it and every program file in it carry a valid signature of their own.
     . (Join-Path $installer 'signatures.ps1')
