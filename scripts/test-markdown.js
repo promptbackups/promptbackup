@@ -2026,6 +2026,202 @@ test('Claude Code: one session chosen as a file says what Claude Code saved itse
         alreadyThere: 0, skipped: 0, problems: [] }), 'Imported from ChatGPT into ChatGPT: 3 exchanges added from 2 chats.');
 });
 
+// ---------------------------------------------------------------- Import from VS Code (GitHub Copilot)
+
+test('VS Code: the folder to choose, written for this system', () => {
+    const { copilotFolder } = render;
+    assert.equal(copilotFolder('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/142.0'),
+        '%APPDATA%\\Code\\User');
+    assert.equal(copilotFolder('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15'),
+        '~/Library/Application Support/Code/User');
+    assert.equal(copilotFolder('Mozilla/5.0 (X11; Linux x86_64) Firefox/145.0'), '~/.config/Code/User');
+    assert.equal(copilotFolder(undefined), '~/.config/Code/User');
+});
+
+/** A made-up file as the folder window lists it; reading it is counted, so a test can see what was opened. */
+function fakeFile(path, { size = 10, lastModified = 1000, text = '{}', unreadable = false } = {}) {
+    const file = { name: path.split('/').at(-1), webkitRelativePath: path, size, lastModified, reads: 0 };
+    file.text = async () => {
+        file.reads++;
+        if (unreadable) throw new Error('NotReadableError');
+        return text;
+    };
+    file.arrayBuffer = async () => {
+        file.reads++;
+        if (unreadable) throw new Error('NotReadableError');
+        return new TextEncoder().encode(text).buffer;
+    };
+    return file;
+}
+
+test('VS Code: only chat sessions, workspace.json and obsolete marks are picked out of the folder, nothing read', () => {
+    const { copilotFiles } = render;
+    const files = [
+        fakeFile('User/workspaceStorage/aaa/chatSessions/s1.jsonl', { lastModified: 300 }),
+        fakeFile('User/workspaceStorage/aaa/chatSessions/s1.json', { lastModified: 100 }),
+        fakeFile('User/workspaceStorage/aaa/workspace.json'),
+        fakeFile('User/workspaceStorage/aaa/state.vscdb'),
+        fakeFile('User/workspaceStorage/aaa/chatEditingSessions/s1/state.json'),
+        fakeFile('User/workspaceStorage/bbb/chatSessions/s2.json', { lastModified: 200 }),
+        fakeFile('User/workspaceStorage/bbb/obsolete'),
+        fakeFile('User/workspaceStorage/ccc/workspace.json'),
+        fakeFile('User/workspaceStorage/ccc/chatSessions/S1.JSONL', { lastModified: 50 }),
+        fakeFile('User/workspaceStorage/no-workspace/chatSessions/s3.json', { lastModified: 400 }),
+        fakeFile('User/globalStorage/emptyWindowChatSessions/s4.jsonl', { lastModified: 500 }),
+        fakeFile('User/globalStorage/transferredChatSessions/s2.json', { lastModified: 600 }),
+        fakeFile('User/globalStorage/state.vscdb'),
+        fakeFile('User/settings.json'),
+        fakeFile('User/workspaceStorage/ddd/workspace.json'),
+    ];
+    const picked = copilotFiles(files);
+    assert.deepEqual(picked.sessions.map(s => [s.id, s.copies.map(c => [c.file.name, c.folder, c.transferred])]), [
+        ['S1', [['S1.JSONL', 'User/workspaceStorage/ccc', false]]],
+        ['s1', [['s1.jsonl', 'User/workspaceStorage/aaa', false], ['s1.json', 'User/workspaceStorage/aaa', false]]],
+        ['s3', [['s3.json', null, false]]],
+        ['s4', [['s4.jsonl', null, false]]],
+        ['s2', [['s2.json', 'User/workspaceStorage/bbb', false], ['s2.json', null, true]]],
+    ], 'oldest first by its newest copy; a moved chat\'s copy joins its session');
+    assert.deepEqual(picked.folders.map(f => [f.key, f.meta?.webkitRelativePath ?? null, f.obsolete]), [
+        ['User/workspaceStorage/aaa', 'User/workspaceStorage/aaa/workspace.json', false],
+        ['User/workspaceStorage/bbb', null, true],
+        ['User/workspaceStorage/ccc', 'User/workspaceStorage/ccc/workspace.json', false],
+    ], 'only folders that hold chats; no-workspace is a window without a folder');
+    assert.equal(picked.noFolder, 2);
+    assert.equal(picked.other, 4, "the workspace.json of a folder without chats is set aside, not counted");
+    assert.ok(files.every(f => f.reads === 0), 'choosing the folder reads nothing');
+
+    // the folder can be Code, Code\User, workspaceStorage, or a copy holding workspaceStorage and emptyWindowChatSessions
+    for (const root of ['Code/User/', 'Code - Insiders/User/', '', 'Documents/copilot-copy/']) {
+        const one = copilotFiles([fakeFile(`${root}workspaceStorage/aaa/chatSessions/x.json`),
+            fakeFile(`${root}emptyWindowChatSessions/y.jsonl`)]);
+        assert.deepEqual([one.sessions.length, one.folders.map(f => f.key), one.noFolder],
+            [2, [`${root}workspaceStorage/aaa`], 1], root);
+    }
+    assert.deepEqual(copilotFiles([]), { sessions: [], folders: [], noFolder: 0, other: 0 });
+});
+
+test('VS Code: of the other files, only each workspace.json is read, and only for folders with chats', async () => {
+    const { copilotFiles, copilotFolderList } = render;
+    const meta = fakeFile('ws/aaa/workspace.json', { text: '{"folder":"file:///c%3A/work/shop"}', lastModified: 77 });
+    const locked = fakeFile('ws/bbb/workspace.json', { unreadable: true });
+    const unused = fakeFile('ws/ccc/workspace.json');
+    const picked = copilotFiles([fakeFile('ws/aaa/chatSessions/a.json'), meta, fakeFile('ws/bbb/chatSessions/b.json'),
+        locked, unused].map(f => Object.assign(f, { webkitRelativePath: `workspaceStorage/${f.webkitRelativePath.slice(3)}` })));
+    assert.deepEqual(await copilotFolderList(picked.folders), [
+        { key: 'workspaceStorage/aaa', meta: '{"folder":"file:///c%3A/work/shop"}', modified: 77, obsolete: false },
+        { key: 'workspaceStorage/bbb', meta: null, modified: 1000, obsolete: false },
+    ]);
+    assert.equal(unused.reads, 0);
+});
+
+test('VS Code: sessions go in parts of a few at a time, a large one alone', () => {
+    const { copilotBatches } = render;
+    const session = (id, ...sizes) => ({ id, copies: sizes.map(size => ({ file: { name: `${id}.json`, size } })) });
+    const parts = copilotBatches([session('a', 3), session('b', 4), session('c', 2), session('d', 9), session('e', 50),
+        session('f', 1)], 40, 2, 10);
+    assert.deepEqual(parts.map(p => p.map(s => s.id)), [['a', 'b'], ['c'], ['d', 'e'], ['f']],
+        'two at most; about 10 bytes; a file over the limit isn\'t sent, so it takes no room');
+    assert.deepEqual(copilotBatches([], 40), []);
+});
+
+test('VS Code: a part is a line naming its files, then their bytes; a file too large or unreadable is named only', async () => {
+    const { copilotPart } = render;
+    const a = fakeFile('ws/aaa/chatSessions/a.jsonl', { text: '{"kind":0}\n', lastModified: 5 });
+    const b = fakeFile('ws/aaa/chatSessions/a.json', { size: 999, text: 'x' });
+    const c = fakeFile('ws/bbb/chatSessions/c.json', { unreadable: true });
+    const d = fakeFile('x/emptyWindowChatSessions/d.json', { text: '{}' });
+    const part = [{ id: 'a', copies: [{ file: a, folder: 'ws/aaa', transferred: false },
+        { file: b, folder: 'ws/aaa', transferred: false }] },
+        { id: 'c', copies: [{ file: c, folder: 'ws/bbb', transferred: false }] },
+        { id: 'd', copies: [{ file: d, folder: null, transferred: true }] }];
+    const blob = await copilotPart(part, new Map([['ws/aaa', '{"folder":"x"}'], ['ws/bbb', null]]), 100);
+    const text = await blob.text();
+    const [line, rest] = [text.slice(0, text.indexOf('\n')), text.slice(text.indexOf('\n') + 1)];
+    assert.deepEqual(JSON.parse(line), {
+        folders: { 'ws/aaa': '{"folder":"x"}', 'ws/bbb': null },
+        files: [
+            { folder: 'ws/aaa', name: 'a.jsonl', size: 11, modified: 5, transferred: false },
+            { folder: 'ws/aaa', name: 'a.json', size: 999, modified: 1000, transferred: false, skip: 'too-large' },
+            { folder: 'ws/bbb', name: 'c.json', size: 10, modified: 1000, transferred: false, skip: 'unreadable' },
+            { folder: null, name: 'd.json', size: 2, modified: 1000, transferred: true },
+        ],
+    });
+    assert.equal(rest, '{"kind":0}\n{}');
+    assert.equal(b.reads, 0, 'a file over the limit is never read');
+});
+
+test('VS Code: what was found, before importing', () => {
+    const { copilotFoundText } = render;
+    const picked = (sessions, noFolder) => ({ sessions: Array(sessions).fill({}), noFolder });
+    assert.equal(copilotFoundText(picked(1216, 12), { count: 14, notShown: 3 }), 'Found 1,216 chat sessions: 1,204 '
+        + 'in 14 folders (VS Code no longer shows 3 of them) and 12 from windows without a folder.');
+    assert.equal(copilotFoundText(picked(5, 0), { count: 2, notShown: 0 }), 'Found 5 chat sessions in 2 folders.');
+    assert.equal(copilotFoundText(picked(1, 0), { count: 1, notShown: 1 }),
+        'Found 1 chat session in 1 folder (VS Code no longer shows it).');
+    assert.equal(copilotFoundText(picked(4, 0), { count: 2, notShown: 2 }),
+        'Found 4 chat sessions in 2 folders (VS Code no longer shows any of them).');
+    assert.equal(copilotFoundText(picked(3, 3), { count: 0, notShown: 0 }),
+        'Found 3 chat sessions from windows without a folder.');
+    assert.equal(copilotFoundText(picked(0, 0), null), 'No Copilot chats in this folder. Choose the folder named below.');
+});
+
+test('VS Code: what an import did, in a few sentences', () => {
+    const { copilotTotals, addCopilotImport, copilotSummary } = render;
+    const part = counts => ({ sessions: 0, chats: 0, added: 0, alreadyThere: 0, skipped: 0, inProgress: 0,
+        workspaces: [], unknownFormat: 0, damaged: 0, tooLarge: 0, empty: 0, unreadable: 0, cutShort: 0,
+        unknownParts: 0, problems: [], ...counts });
+    const found = { count: 14, notShown: 3, noFolder: false, mostBytes: 100 * 1024 * 1024 };
+    const totals = copilotTotals(320);
+    addCopilotImport(totals, part({ sessions: 300, chats: 200, added: 180, alreadyThere: 20, workspaces: ['shop', 'blog'],
+        unknownFormat: 2, damaged: 1, problems: ['Chat "x": a NUL character'] }));
+    addCopilotImport(totals, part({ sessions: 20, chats: 112, added: 100, alreadyThere: 12, inProgress: 2,
+        workspaces: ['blog', 'notes', 'api'], tooLarge: 1, empty: 3, unreadable: 1,
+        problems: ['Chat "x": a NUL character'] }));
+    assert.equal(copilotSummary(totals, found), '312 chats from 14 folders (VS Code no longer shows 3 of them): '
+        + '280 added, 32 already there, 2 still in progress (import again later to add them). Workspaces: shop, blog, '
+        + 'notes and 1 more. Skipped 8 sessions: 2 in a format PromptBackup doesn\u2019t know yet, 1 damaged, 1 too '
+        + 'large to import for now (over 100 MB), 3 empty, 1 that couldn\u2019t be read (VS Code may have been writing '
+        + 'it: import again).');
+    assert.deepEqual(totals.problems, ['Chat "x": a NUL character']);
+
+    const loose = copilotTotals(2);
+    addCopilotImport(loose, part({ sessions: 2, chats: 2, added: 2, workspaces: ['shop', 'GitHub Copilot (no folder)'] }));
+    assert.equal(copilotSummary(loose, { ...found, count: 1, notShown: 0, noFolder: true }), '2 chats from 1 folder and '
+        + 'from windows without a folder: 2 added. Workspaces: shop and GitHub Copilot (no folder).');
+
+    const stopped = copilotTotals(1216);
+    addCopilotImport(stopped, part({ sessions: 20, chats: 31, added: 31, workspaces: ['shop'] }));
+    stopped.stopped = true;
+    assert.equal(copilotSummary(stopped, found), 'Stopped after 20 of 1,216 sessions. 31 chats: 31 added. '
+        + 'Workspaces: shop.');
+
+    const nothing = copilotTotals(1);
+    addCopilotImport(nothing, part({ sessions: 1, empty: 1 }));
+    assert.equal(copilotSummary(nothing, found), 'No Copilot chats were imported. Skipped 1 session: 1 empty.');
+});
+
+test('VS Code: the import in Backup & restore, after Import from Claude Code, with its folder and plain help', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /copilotFolders: folders => request\('POST', '\/api\/import\/copilot\/folders', \{ folders \}\),/);
+    assert.match(app, /importCopilot: part => upload\('\/api\/import\/copilot', part\),/);
+    const dialog = functionSource(app, 'async function openBackupDialog(');
+    assert.ok(dialog.indexOf('Import from VS Code (GitHub Copilot)') > dialog.indexOf('Import from Claude Code'));
+    assert.match(dialog, /<input type="file" name="copilot-folder" webkitdirectory multiple hidden tabindex="-1" data-copilot-folder>/);
+    assert.match(dialog, /data-choose-copilot>Keep the Copilot chats still on this PC\\u2026<\/button>/);
+    assert.match(dialog, /<span class="code-found copilot-found" role="status"><\/span>/);
+    assert.match(dialog, /<progress max="1" value="0" aria-label="Copilot chat sessions imported"><\/progress>/);
+    assert.match(dialog, /<p class="chats-result copilot-result" role="status" hidden><\/p>/);
+    assert.match(dialog, /data-copy-copilot-folder>Copy<\/button>/);
+    assert.match(dialog, /If your browser won't open that folder, copy its <code>workspaceStorage<\/code> folder/);
+    assert.match(dialog, /wireClaudeCodeImport\(body\);\s*wireCopilotImport\(body\);/);
+    const wire = functionSource(app, 'function wireCopilotImport(');
+    assert.match(wire, /const box = body\.querySelector\('\.copilot-import'\);/, 'its own part of the dialog');
+    assert.equal((wire.match(/\.(text|arrayBuffer)\(\)/g) ?? []).length, 0, 'the page reads files only in the helpers');
+    assert.match(wire, /plan = await api\.copilotFolders\(folders\);/);
+    assert.match(wire, /addCopilotImport\(totals, await api\.importCopilot\(await copilotPart\(part, metas, plan\.mostBytes\)\)\);/);
+    assert.equal(render.toolName('copilot-import'), 'GitHub Copilot (imported)');
+});
+
 // ---------------------------------------------------------------- Quick actions (Ctrl+K) and keyboard shortcuts
 
 test('Quick actions: the start of a word in the name counts most, then extra words, then inside a word', () => {
@@ -2158,7 +2354,8 @@ test('Quick actions: the places, filters and actions offered for what is on scre
     assert.deepEqual(entry('Code review').action, { template: 3 });
     assert.deepEqual(labels('Create'), ['Add a prompt and response', 'New note', 'New workspace', 'New template']);
     assert.deepEqual(labels('Backup and import'), ['Backup & restore', 'Import a ChatGPT or Claude export',
-        'Import from Claude Code']);
+        'Import from Claude Code', 'Import from VS Code (GitHub Copilot)']);
+    assert.deepEqual(entry('Import from VS Code (GitHub Copilot)').action, { open: 'copilot' });
     assert.deepEqual(labels('Help'), ['Keyboard shortcuts']);
     assert.equal(entry('Keyboard shortcuts').keys, '?');
     assert.ok(!entry('Keys and passwords') && !entry('Clear filters'));
