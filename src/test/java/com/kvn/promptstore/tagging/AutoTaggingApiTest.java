@@ -177,6 +177,31 @@ class AutoTaggingApiTest extends ApiTestSupport {
         assertThat(prompts.tagUntagged(200)).isZero();
     }
 
+    @Test
+    void chatsTaggedBeforePicturesWereSkippedAreTaggedAgainKeepingTheTagsAPersonChose() {
+        long wsId = readLong(postJson("/api/workspaces", Map.of("name", "alpha")), "$.id");
+        String sha = "0123456789abcdef".repeat(4);
+        String prompt = "![IMG_0042.jpg](/api/attachments/" + sha + "/IMG_0042.jpg)\n\nWhy is my Kafka consumer lag "
+                + "growing in Grafana?";
+        // as version 1 tagged it, when the words of a picture's link still counted
+        long id = jdbc.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, tags, auto_tags, tagged_version, content_hash,
+                                         updated_at)
+                values (?, ?, '', '{mine,img,jpg,kafka}', '{img,jpg,kafka}', 1, 'h-pic', '2026-01-02T03:04:05Z')
+                returning id""").params(wsId, prompt).query(Long.class).single();
+
+        PromptService prompts = getBean(PromptService.class);
+        assertThat(Tagging.VERSION).isGreaterThan((short) 1);
+        assertThat(prompts.tagUntagged(200)).isEqualTo(1);
+
+        assertThat(version("prompt_entry", id)).isEqualTo(Tagging.VERSION);
+        assertThat(tags("/api/prompts/{id}", id)).startsWith("mine").contains("kafka", "grafana")
+                .doesNotContain("img", "jpg", "attachments", "api");
+        assertThat(jdbc.sql("select updated_at = '2026-01-02T03:04:05Z' from prompt_entry where id = ?").param(id)
+                .query(Boolean.class).single()).isTrue();
+        assertThat(prompts.tagUntagged(200)).isZero();
+    }
+
     private long insertUntagged(long wsId, String prompt, String hash) {
         return jdbc.sql("""
                 insert into prompt_entry(workspace_id, prompt, response, tags, content_hash)

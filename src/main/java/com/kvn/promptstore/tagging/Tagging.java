@@ -18,8 +18,11 @@ public class Tagging {
 
     private static final Logger log = LoggerFactory.getLogger(Tagging.class);
 
-    /** Bump when the extractor or its dictionary changes in a way that should re-tag saved items. */
-    public static final short VERSION = 1;
+    /**
+     * Bump when the extractor or its dictionary changes in a way that should re-tag saved items. 2: the link of a
+     * picture stored here ("img", "jpg", "attachments") is no topic.
+     */
+    public static final short VERSION = 2;
     /**
      * tagged_version of an item whose tags a person set by hand: never tagged automatically again (the backfill picks
      * rows below {@link #VERSION} only, and edits keep these tags as they are).
