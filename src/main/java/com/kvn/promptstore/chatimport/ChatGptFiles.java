@@ -144,7 +144,10 @@ final class ChatGptFiles {
         return zip.getInputStream(entry);
     }
 
-    /** The name people know the file by: the library's, else the list's when it isn't a UUID or an id; null if none. */
+    /**
+     * The name people know the file by: the library's, else the list's, else what an older download's file name says
+     * after the id ({@code file-K1-kite.webp}: kite.webp); never a UUID or an id, null if none.
+     */
     String name(String id) {
         if (id == null) {
             return null;
@@ -154,7 +157,14 @@ final class ChatGptFiles {
             return library;
         }
         String listed = indexNames.get(id);
-        return listed == null || !named(baseName(listed)) ? null : baseName(listed);
+        if (listed != null && named(baseName(listed))) {
+            return baseName(listed);
+        }
+        ZipEntry entry = exact.containsKey(id) ? null : loose.get(id);
+        String base = entry == null ? "" : baseName(entry.getName());
+        String rest = base.length() > id.length() + 1 && base.charAt(id.length()) != '.'
+                ? base.substring(id.length() + 1) : null;
+        return named(rest) ? rest : null;
     }
 
     /** What {@code conversation_asset_file_names.json} says the file was called (a path, maybe a bare UUID). */
@@ -200,7 +210,8 @@ final class ChatGptFiles {
      */
     private static void readList(ZipFile zip, ZipEntry entry, JsonMapper json, Consumer<JsonNode> each,
             boolean entries) {
-        try (InputStream in = zip.getInputStream(entry); JsonParser parser = json.createParser(in)) {
+        try (InputStream in = new SurrogatePairsInput(zip.getInputStream(entry));
+                JsonParser parser = json.createParser(in)) {
             JsonToken token = parser.nextToken();
             if (!entries) {
                 if (token == JsonToken.START_OBJECT) {

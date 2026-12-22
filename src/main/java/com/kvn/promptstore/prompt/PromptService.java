@@ -818,6 +818,36 @@ public class PromptService {
         return get(id);
     }
 
+    /** The chat of the workspace (by name) that holds exactly this question and answer, if there is one. */
+    public Optional<Long> findExact(String workspace, String prompt, String response) {
+        return workspaces.findByName(workspace).flatMap(ws -> repository.findIdByHash(ws.id(),
+                Text.sha256(prompt, response == null ? "" : response)));
+    }
+
+    /**
+     * Puts what an import found into a chat it saved before (the pictures where its marker lines were): the question
+     * and answer become this text, and what is read from the text (code, keys and passwords, checklists) is read
+     * again; tags, dates, the star and the rest stay as they are. False when another chat of the workspace already
+     * holds this text.
+     */
+    @Transactional
+    public boolean fillInImported(long id, String prompt, String response) {
+        PromptEntry current = get(id);
+        Text.requireNoNul(prompt, "prompt");
+        Text.requireNoNul(response, "response");
+        String answer = response == null ? "" : response;
+        String hash = Text.sha256(prompt, answer);
+        locks.lock("prompt:" + current.workspaceId() + ":" + hash);
+        if (repository.findIdByHash(current.workspaceId(), hash).filter(other -> other != id).isPresent()) {
+            return false;
+        }
+        repository.replaceText(id, prompt, answer, hash);
+        code.index(id, answer);
+        secrets.index(id, prompt, answer);
+        checklists.index(id, answer);
+        return true;
+    }
+
     /** Moves the chat to Recently deleted, where it waits {@value TrashService#KEEP_DAYS} days to be brought back. */
     @Transactional
     public void delete(long id) {

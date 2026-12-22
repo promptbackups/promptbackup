@@ -50,11 +50,32 @@ final class MediaTypes {
 
     /** The declared type when it is a supported one, otherwise the sniffed type of the bytes; empty if neither. */
     static Optional<String> resolve(String declared, byte[] data) {
+        return supported(declared).or(() -> sniff(data));
+    }
+
+    /** The type when it is a supported one ("image/jpg" read as image/jpeg, parameters dropped); empty otherwise. */
+    static Optional<String> supported(String declared) {
         String type = declared == null ? "" : declared.split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
         if (type.equals("image/jpg")) {
             type = "image/jpeg";
         }
-        return EXTENSIONS.containsKey(type) ? Optional.of(type) : sniff(data);
+        return EXTENSIONS.containsKey(type) ? Optional.of(type) : Optional.empty();
+    }
+
+    /** The supported type a file name's extension stands for ("photo.JPEG" → image/jpeg); empty for others. */
+    static Optional<String> ofName(String name) {
+        int dot = name == null ? -1 : name.lastIndexOf('.');
+        if (dot < 0 || name.indexOf('/', dot) >= 0) {
+            return Optional.empty();
+        }
+        String extension = name.substring(dot + 1).toLowerCase(Locale.ROOT);
+        String wanted = switch (extension) {
+            case "jpeg", "jpe" -> "jpg";
+            case "tiff" -> "tif";
+            default -> extension;
+        };
+        return EXTENSIONS.entrySet().stream().filter(e -> e.getValue().equals(wanted)).map(Map.Entry::getKey)
+                .findFirst();
     }
 
     /** Recognises the common image, video and audio containers by their first bytes. */

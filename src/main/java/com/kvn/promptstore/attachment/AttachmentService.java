@@ -77,6 +77,40 @@ public class AttachmentService {
         return new Stored(repository.find(id).orElseThrow(), created);
     }
 
+    /** The largest file stored, in bytes ({@code promptstore.attachments.max-bytes}). */
+    public long maxBytes() {
+        return maxBytes;
+    }
+
+    /**
+     * Keeps a copy of a file found in a chat history download, like {@link #store}: its type is what its bytes look
+     * like, else the first of {@code hints} (media types or file names, by their extension) that is an image, video or
+     * audio type; empty when the file is none of those, or empty. Bytes already stored aren't sent to the database
+     * again. A file over the limit is a 413 like {@link #store}, and nothing of it is stored.
+     */
+    public Optional<Stored> keepFound(InputStream body, String filename, String... hints) throws IOException {
+        byte[] data = body.readNBytes((int) Math.min(Integer.MAX_VALUE - 8, maxBytes + 1));
+        if (data.length > maxBytes) {
+            throw tooLarge(-1);
+        }
+        Optional<String> type = data.length == 0 ? Optional.empty() : MediaTypes.sniff(data);
+        for (int i = 0; data.length > 0 && type.isEmpty() && i < hints.length; i++) {
+            String hint = hints[i];
+            type = MediaTypes.supported(hint).or(() -> MediaTypes.ofName(hint));
+        }
+        if (type.isEmpty()) {
+            return Optional.empty();
+        }
+        String id = sha256(data);
+        Optional<Attachment> stored = repository.find(id);
+        if (stored.isPresent()) {
+            return Optional.of(new Stored(stored.get(), false));
+        }
+        boolean created = repository.insertIfAbsent(id, type.get(), MediaTypes.filename(filename, null, type.get()),
+                null, data);
+        return Optional.of(new Stored(repository.find(id).orElseThrow(), created));
+    }
+
     /**
      * Restores an attachment from an export, keeping its timestamp; true when it was new. The id must be the SHA-256 of
      * the bytes (notes reference it) and the bytes must be a supported image/video/audio type.

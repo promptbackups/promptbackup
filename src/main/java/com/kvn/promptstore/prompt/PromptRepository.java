@@ -89,6 +89,12 @@ class PromptRepository {
                 .update();
     }
 
+    /** Only the question and answer (an import putting pictures in): tags, dates and the rest stay. */
+    int replaceText(long id, String prompt, String response, String hash) {
+        return jdbc.sql("update prompt_entry set prompt = ?, response = ?, content_hash = ? where id = ?")
+                .params(prompt, response, hash, id).update();
+    }
+
     /** What the row says about its tags: all of them, the automatic part, and who set them. */
     Tagging.State tagState(long id) {
         return jdbc.sql("select tags, auto_tags, tagged_version from prompt_entry where id = ?").param(id)
