@@ -113,6 +113,7 @@ try {
 
     Write-Host '== Removing the Start-menu and Settings > Apps entries'
     Remove-Item (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\$AppService.lnk") -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\$AppService - Allow backup copies.lnk") -Force -ErrorAction SilentlyContinue
     Remove-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$AppService-script" -Recurse -Force -ErrorAction SilentlyContinue
 
     Write-Host "== Removing $AppDir"

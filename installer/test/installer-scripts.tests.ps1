@@ -1109,6 +1109,18 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
             if (-not $elevated) { & icacls.exe $app /grant "*${me}:(OI)(CI)F" /T /C /Q | Out-Null } # so the test folder can go
         }
     }
+    Check 'install.ps1 adds the Start-menu entry "Allow backup copies" as the setup does; uninstall.ps1 removes it' {
+        $install = [IO.File]::ReadAllText((Join-Path $scripts 'install.ps1'))
+        $iss = [IO.File]::ReadAllText((Join-Path $installer 'PromptBackup.iss'))
+        $setupArguments = [regex]::Match($iss, 'Name: "\{autoprograms\}\\PromptBackup - Allow backup copies";[^\r\n]*Parameters: "([^\r\n]*?)"; IconFilename').Groups[1].Value
+        $setupArguments = $setupArguments.Replace('""', '"').Replace('{app}', '$AppDir').Replace('{code:AppPortText}', '$appPort')
+        Assert ($setupArguments -like '*allow-backup-copies.ps1*') "the setup's entry: $setupArguments"
+        $scriptArguments = [regex]::Match($install, '\$allow\.Arguments = "([^\r\n]*)"').Groups[1].Value.Replace('`"', '"')
+        Assert ($scriptArguments -ceq $setupArguments) "install.ps1: $scriptArguments; the setup: $setupArguments"
+        Assert ($install -match '\$AppService - Allow backup copies\.lnk') 'install.ps1 names it as the setup does'
+        $uninstall = [IO.File]::ReadAllText((Join-Path $scripts 'uninstall.ps1'))
+        Assert ($uninstall -match 'Remove-Item -LiteralPath [^\r\n]*\$AppService - Allow backup copies\.lnk') 'uninstall.ps1 leaves it behind'
+    }
     Check 'WinSW is gone: no license file for it, the notices do not list it' {
         Assert (-not (Test-Path (Join-Path $installer 'licenses\components\WinSW-2.12.0-LICENSE.txt'))) 'WinSW license file'
         Assert ([IO.File]::ReadAllText((Join-Path $installer 'THIRD-PARTY-NOTICES.txt')) -notmatch '(?i)winsw') 'the notices list WinSW'
