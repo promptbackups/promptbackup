@@ -2257,8 +2257,6 @@ test('VS Code: the import in Backup & restore, after Import from Claude Code, wi
     assert.match(wire, /if \(focusHere\) result\.focus\(\{ preventScroll: true \}\);/);
     assert.ok(wire.indexOf('const focusHere') < wire.indexOf('progress.hidden = true;'), 'before Stop is hidden');
     assert.match(wire, /for \(const problem of problems\)/);
-    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
-    assert.match(css, /^\.copilot-import \{ display: contents; \}$/m, 'its rows keep the dialog\u2019s column and gap');
     assert.equal(render.toolName('copilot-import'), 'GitHub Copilot (imported)');
 });
 

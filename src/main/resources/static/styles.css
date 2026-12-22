@@ -843,8 +843,6 @@ dialog.modal.full .template-preview { max-height: none; }
 .code-count { font-variant-numeric: tabular-nums; color: var(--muted); }
 .code-note p { margin: 0; }
 .code-note p + p { margin-top: 6px; }
-/* Import from VS Code: its box only groups it, its rows sit in the dialog's column with the same gap as the others */
-.copilot-import { display: contents; }
 /* Backup & restore › Claude Code sessions: kept automatically, with its switch */
 .keeping-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
 .keeping-status { flex: 1 1 260px; margin: 0; font-size: 13px; }
