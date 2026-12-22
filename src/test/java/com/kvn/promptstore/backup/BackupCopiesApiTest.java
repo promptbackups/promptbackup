@@ -407,6 +407,34 @@ class BackupCopiesApiTest extends ApiTestSupport {
     }
 
     @Test
+    void tryAgainNowNeverMakesTheBackgroundCheckWaitLonger() throws IOException {
+        Path copiesDir = Files.createDirectories(tmp.resolve("full-disk"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        BackupCopies copies = copies();
+        copies.retryEvery(Duration.ofMinutes(1));
+        copies.useCopier(new BackupCopier(path -> {
+            throw new FileSystemException(path.toString(), null, "There is not enough space on the disk.");
+        }));
+        backUpNow();
+        catchUp();
+        assertThat(failures()).isEqualTo(2);
+
+        for (int i = 0; i < 3; i++) {
+            MvcTestResult again = mvc.post().uri("/api/backup/copies/sync").exchange();
+            assertThat((String) read(again, "$.problem")).isEqualTo("failed");
+        }
+
+        assertThat(failures()).as("only the background tries count").isEqualTo(2);
+        MvcTestResult status = get("/api/backup/copies");
+        assertThat(Instant.parse(read(status, "$.nextTryAt")))
+                .isEqualTo(Instant.parse(read(status, "$.triedAt")).plus(Duration.ofMinutes(2)));
+    }
+
+    private int failures() {
+        return jdbc.sql("select failures from backup_copies").query(Integer.class).single();
+    }
+
+    @Test
     void aFolderPromptBackupMayNotSeeIsNotAllowedNotMissing() throws IOException {
         // what the service (LocalService) gets for a folder in a person's own folders: it can't see the folder or
         // the one it is in, so it can't even tell whether the folder is there

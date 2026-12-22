@@ -245,7 +245,7 @@ public class BackupCopies implements DisposableBean {
 
     /** Try again now (the page's button, and the Start-menu step once the folder is allowed). */
     public Status sync() throws IOException {
-        return await(submit(this::syncNow));
+        return await(submit(() -> syncNow(true)));
     }
 
     /** After Back up now: how its copy went, waiting a little while at most; {@code null} with no folder chosen. */
@@ -258,7 +258,7 @@ public class BackupCopies implements DisposableBean {
     void backupWritten(BackupWritten event) {
         try {
             if (load().isPresent()) {
-                submit(this::syncNow);
+                submit(() -> syncNow(false));
             }
         } catch (RuntimeException e) {
             log.warn("The backup {} could not be copied yet, will retry: {}", event.name(), e.getMessage());
@@ -281,7 +281,7 @@ public class BackupCopies implements DisposableBean {
                 return;
             }
             if (due(found.get())) {
-                submit(this::syncNow);
+                submit(() -> syncNow(false));
             }
         } catch (IOException | RuntimeException e) {
             log.warn("Copying the newest backup failed, will retry: {}", e.getMessage());
@@ -433,7 +433,7 @@ public class BackupCopies implements DisposableBean {
                 .param("detail", problem == null ? null : problem.detail()).update();
         log.info("Backups are copied to {} from now on{}", folder,
                 keepNewest == null ? "" : " (only the newest " + copies(keepNewest) + " this PC made are kept there)");
-        return syncNow();
+        return syncNow(true);
     }
 
     /**
@@ -441,7 +441,7 @@ public class BackupCopies implements DisposableBean {
      * older copies this PC made there). With nothing to copy, a problem of the last try is checked again. A copy that
      * can't be made is noted for the page, never thrown: the backup itself is fine.
      */
-    private Status syncNow() throws IOException {
+    private Status syncNow(boolean byHand) throws IOException {
         Optional<Settings> found = load();
         if (found.isEmpty()) {
             return none();
@@ -455,7 +455,7 @@ public class BackupCopies implements DisposableBean {
             seen = why == null ? null : new Problem("failed", why);
         }
         if (seen != null) {
-            note(seen, settings);
+            note(seen, settings, byHand);
             return status();
         }
         Optional<Path> waiting = waiting(settings);
@@ -464,7 +464,7 @@ public class BackupCopies implements DisposableBean {
             // now, before the backup is read
             Problem now = settings.problem() == null ? null : probe(folder);
             if (settings.problem() != null) {
-                note(now, settings);
+                note(now, settings, byHand);
             }
             if (waiting.isEmpty() || now != null) {
                 return status();
@@ -484,7 +484,7 @@ public class BackupCopies implements DisposableBean {
                 }
             }
         } catch (IOException | UncheckedIOException e) {
-            note(problem(folder, e instanceof UncheckedIOException u ? u.getCause() : e), settings);
+            note(problem(folder, e instanceof UncheckedIOException u ? u.getCause() : e), settings, byHand);
             return status();
         }
         jdbc.sql("""
@@ -912,8 +912,11 @@ public class BackupCopies implements DisposableBean {
         return BackupFiles.sortKey(name).compareTo(BackupFiles.sortKey(copied)) > 0 ? newest : Optional.empty();
     }
 
-    /** The outcome of a try that copied nothing; a new or different problem goes in the log once. */
-    private void note(Problem problem, Settings before) {
+    /**
+     * The outcome of a try that copied nothing; a new or different problem goes in the log once. A try the person
+     * asked for ({@code byHand}: Try again now, choosing the folder) doesn't make the background check wait longer.
+     */
+    private void note(Problem problem, Settings before, boolean byHand) {
         String kind = problem == null ? null : problem.kind();
         String detail = problem == null ? null : problem.detail();
         if (kind != null && !(kind.equals(before.problem()) && Objects.equals(detail, before.problemDetail()))) {
@@ -923,8 +926,10 @@ public class BackupCopies implements DisposableBean {
         jdbc.sql("""
                 update backup_copies set problem = cast(:kind as text), problem_detail = cast(:detail as text),
                     tried_at = now(),
-                    failures = case when cast(:kind as text) in ('failed', 'denied') then failures + 1 else 0 end""")
-                .param("kind", kind).param("detail", detail).update();
+                    failures = case when cast(:kind as text) is null
+                            or cast(:kind as text) not in ('failed', 'denied') then 0
+                        when :byHand then failures else failures + 1 end""")
+                .param("kind", kind).param("detail", detail).param("byHand", byHand).update();
     }
 
     private static boolean in(Set<String> kinds, String problem) {
