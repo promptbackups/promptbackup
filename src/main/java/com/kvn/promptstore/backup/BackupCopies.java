@@ -41,6 +41,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
@@ -155,6 +156,13 @@ public class BackupCopies implements DisposableBean {
     private volatile long restoreLimit = Math.max(64L << 20, Runtime.getRuntime().maxMemory() / 4);
     /** PromptBackup's own data (%ProgramData%\PromptBackup on Windows: the database, logs, backups, settings). */
     private volatile Path dataFolder;
+    /**
+     * Counts the choices of a folder and the presses of Stop, as they are asked for: a choice that waits its turn on
+     * the copies' thread is skipped when another one, or Stop, came after it; a copy deletes older copies only while
+     * nothing changed since it began. Saving a choice and Stop hold {@link #settingsLock}.
+     */
+    private final AtomicLong changes = new AtomicLong();
+    private final Object settingsLock = new Object();
 
     BackupCopies(JdbcClient jdbc, BackupFiles files, DatabaseStatus database,
             @Value("${promptstore.backup.copies.retry-ms:300000}") long retryMs,
@@ -247,12 +255,21 @@ public class BackupCopies implements DisposableBean {
         if (keepNewest != null && (keepNewest < 1 || keepNewest > MAX_KEEP)) {
             throw new BadRequestException("Keep from 1 to " + MAX_KEEP + " copies there, or keep them all");
         }
-        return await(submit(() -> chooseNow(folder, keepNewest)));
+        long version = changes.incrementAndGet();
+        return await(submit(() -> chooseNow(folder, keepNewest, version)));
     }
 
-    /** No more copies; the ones in the folder stay (and stay known as this PC's, should it be chosen again). */
+    /**
+     * No more copies; the ones in the folder stay (and stay known as this PC's, should it be chosen again). It takes
+     * effect at once, also while a copy is being made: that copy deletes no older copies any more (see
+     * {@link #keepOnlyTheNewest}), and a folder chosen before Stop that still waits its turn on the copies' thread is
+     * skipped, so it can't come back. A folder chosen after Stop is used as usual.
+     */
     public void stop() {
-        jdbc.sql("delete from backup_copies").update();
+        synchronized (settingsLock) {
+            changes.incrementAndGet();
+            jdbc.sql("delete from backup_copies").update();
+        }
     }
 
     /** Try again now (the page's button, and the Start-menu step once the folder is allowed). */
@@ -452,13 +469,28 @@ public class BackupCopies implements DisposableBean {
         }
     }
 
-    private Status chooseNow(Path typed, Integer keepNewest) throws IOException {
+    private Status chooseNow(Path typed, Integer keepNewest, long version) throws IOException {
+        if (changes.get() != version) {
+            return status(); // another folder was chosen, or Stop pressed, after this one: that one counts
+        }
         String why = overlap(realPath(typed));
         if (why != null) {
             throw new BadRequestException(why);
         }
         Problem problem = prepare(typed);
         Path folder = Objects.requireNonNullElse(realPath(typed), typed); // made now, if it wasn't there
+        synchronized (settingsLock) { // never after a Stop pressed meanwhile
+            if (changes.get() != version) {
+                return status();
+            }
+            saveChoice(folder, keepNewest, problem);
+        }
+        log.info("Backups are copied to {} from now on{}", folder,
+                keepNewest == null ? "" : " (only the newest " + copies(keepNewest) + " this PC made are kept there)");
+        return syncNow(true);
+    }
+
+    private void saveChoice(Path folder, Integer keepNewest, Problem problem) {
         rememberAs(folder.toString());
         jdbc.sql("""
                 insert into backup_copies (id, folder, keep_newest, problem, problem_detail, tried_at)
@@ -473,9 +505,6 @@ public class BackupCopies implements DisposableBean {
                 .param("folder", folder.toString()).param("keep", keepNewest)
                 .param("problem", problem == null ? null : problem.kind())
                 .param("detail", problem == null ? null : problem.detail()).update();
-        log.info("Backups are copied to {} from now on{}", folder,
-                keepNewest == null ? "" : " (only the newest " + copies(keepNewest) + " this PC made are kept there)");
-        return syncNow(true);
     }
 
     /**
@@ -484,6 +513,7 @@ public class BackupCopies implements DisposableBean {
      * can't be made is noted for the page, never thrown: the backup itself is fine.
      */
     private Status syncNow(boolean byHand) throws IOException {
+        long version = changes.get();
         Optional<Settings> found = load();
         if (found.isEmpty()) {
             return none();
@@ -543,7 +573,7 @@ public class BackupCopies implements DisposableBean {
         log.info("Backup copied to {} ({} bytes; read back, size and SHA-256 match{})", folder.resolve(copied.name()),
                 copied.size(), copied.alreadyThere() ? "; it was there already" : "");
         if (settings.keepNewest() != null) {
-            keepOnlyTheNewest(folder, key, settings.keepNewest(), copied.name());
+            keepOnlyTheNewest(folder, key, settings.keepNewest(), copied.name(), version);
         }
         return status();
     }
@@ -808,9 +838,11 @@ public class BackupCopies implements DisposableBean {
     /**
      * Keep only the newest N copies: older copies this PC made there go (the newest made first are kept, never the
      * copy just made), and only while a file still has the size and SHA-256 written down when it was made. Anything
-     * else there (another PC's backups, an export of the same name, other files) is never deleted.
+     * else there (another PC's backups, an export of the same name, other files) is never deleted. Right before each
+     * deletion the settings are read again: nothing more is deleted once Stop was pressed, another folder chosen, or
+     * "Keep only the newest" changed or turned off since this copy began.
      */
-    private void keepOnlyTheNewest(Path folder, String key, int keep, String justMade) {
+    private void keepOnlyTheNewest(Path folder, String key, int keep, String justMade, long version) {
         List<Made> made;
         try {
             made = jdbc.sql("""
@@ -852,6 +884,11 @@ public class BackupCopies implements DisposableBean {
                     log.info("{} changed since this PC copied it there: it is left alone", p);
                     continue;
                 }
+                if (!stillKeeps(key, keep, version)) {
+                    log.info("The older copies in {} are left: the copies' settings changed while this copy was made",
+                            folder);
+                    return;
+                }
                 Files.delete(p);
                 forget(key, m.name());
                 log.info("Deleted the older copy {} (only the newest {} this PC made are kept there)", p,
@@ -860,6 +897,15 @@ public class BackupCopies implements DisposableBean {
                 log.warn("The older copy {} in {} could not be deleted: {}", m.name(), folder, e.getMessage());
             }
         }
+    }
+
+    /** Whether the folder and "Keep only the newest N" are still what they were when the copy began. */
+    private boolean stillKeeps(String key, int keep, long version) {
+        if (changes.get() != version) {
+            return false;
+        }
+        Optional<Settings> now = load();
+        return now.isPresent() && now.get().folder().equals(key) && Objects.equals(now.get().keepNewest(), keep);
     }
 
     /** The copies this PC made in the folder: name → size. */

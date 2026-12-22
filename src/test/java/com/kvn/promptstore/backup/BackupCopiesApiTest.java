@@ -751,6 +751,75 @@ class BackupCopiesApiTest extends ApiTestSupport {
         assertThat(Files.readAllBytes(copiesDir.resolve(after))).isEqualTo(Files.readAllBytes(DIR.resolve(after)));
     }
 
+    /** The copies' next copy hangs, as on a USB drive that stops answering, until the latch is let go. */
+    private CountDownLatch hangTheNextCopy() {
+        CountDownLatch release = new CountDownLatch(1);
+        undo.add(release::countDown);
+        copies().useCopier(new BackupCopier(path -> {
+            try {
+                release.await(60, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return Files.newInputStream(path);
+        }));
+        copies().waitFor(Duration.ofMillis(300));
+        return release;
+    }
+
+    private void waitUntilQueued(int tasks) throws InterruptedException {
+        for (int i = 0; i < 200 && copies().queued() < tasks; i++) {
+            Thread.sleep(25);
+        }
+        assertThat(copies().queued()).isEqualTo(tasks);
+    }
+
+    @Test
+    void stopWhileACopyIsMadeTakesEffectAtOnceAndThatCopyDeletesNothing() throws Exception {
+        Path copiesDir = Files.createDirectories(tmp.resolve("usb"));
+        assertThat(choose(copiesDir.toString(), 1)).hasStatusOk();
+        String first = backUpNow();
+        CountDownLatch release = hangTheNextCopy();
+        MvcTestResult run = mvc.post().uri("/api/backup/run").exchange();
+        assertThat((Boolean) read(run, "$.copies.copying")).isTrue();
+
+        long start = System.nanoTime();
+        assertThat(mvc.delete().uri("/api/backup/copies").exchange()).hasStatus(204);
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).as("Stop doesn't wait for the copy")
+                .isLessThan(Duration.ofSeconds(5));
+        assertThat(value(get("/api/backup/copies"), "$.folder")).isNull();
+        release.countDown();
+        copies().drain();
+
+        assertThat(names(copiesDir)).as("the copy under way finished, but deleted no older copy after Stop")
+                .contains(first).hasSize(2);
+        assertThat(value(get("/api/backup/copies"), "$.folder")).isNull();
+    }
+
+    @Test
+    void aFolderChosenBeforeStopThatWaitsItsTurnIsSkipped() throws Exception {
+        Path copiesDir = Files.createDirectories(tmp.resolve("usb"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        CountDownLatch release = hangTheNextCopy();
+        backUpNow();
+        Path other = tmp.resolve("other-drive").resolve("PromptBackup");
+        Files.createDirectories(other.getParent());
+        ExecutorService tab = Executors.newSingleThreadExecutor();
+        try {
+            Future<MvcTestResult> chosen = tab.submit(() -> choose(other.toString(), null));
+            waitUntilQueued(2);
+            assertThat(mvc.delete().uri("/api/backup/copies").exchange()).hasStatus(204);
+            release.countDown();
+            assertThat(chosen.get(60, TimeUnit.SECONDS)).hasStatusOk();
+        } finally {
+            tab.shutdownNow();
+        }
+        copies().drain();
+
+        assertThat(value(get("/api/backup/copies"), "$.folder")).as("Stop came last: it counts").isNull();
+        assertThat(other).as("the folder chosen before Stop was never made").doesNotExist();
+    }
+
     @Test
     void anotherFolderStartsAgainWithTheNewestBackup() throws IOException {
         Path first = Files.createDirectories(tmp.resolve("first"));
