@@ -1,0 +1,8 @@
+{
+  "hosting": {
+    "site": "promptbackup-app",
+    "public": "hosting",
+    "ignore": ["**/.*"],
+    "rewrites": [{ "source": "**", "run": { "serviceId": "promptbackup-cloud", "region": "asia-south1" } }]
+  }
+}
