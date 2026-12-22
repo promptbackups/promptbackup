@@ -213,23 +213,23 @@ public class PromptService {
     /**
      * The chats of the workspace asking this question, saved from {@code from} up to (not including) {@code until}: an
      * import's way to see an exchange it is saving already there. That is a chat the importing AI tool saved itself
-     * while the exchange ran, its source starting with {@code tools} (see
+     * while the exchange ran, its source starting with {@code tools} or being {@code unnamed} (see
      * {@link com.kvn.promptstore.chatimport.ChatService#tools}; never one of the {@code imports}), that no other
      * imported request took; or one this import ({@code source}) saved or took before for the same
-     * {@code conversation}; whatever the question's length. Another AI tool's answer to the same question, a chat
-     * without a source and a chat another import or export saved are never one: a second copy is better than an answer
-     * lost. Best first: the conversation's own, then the one with the same {@code response}, then the one saved nearest
-     * the exchange's {@code end}.
+     * {@code conversation}; whatever the question's length. Another AI tool's answer to the same question, a chat added
+     * by hand and a chat another import or export saved are never one: a second copy is better than an answer lost.
+     * Best first: the conversation's own, then the one with the same {@code response}, then the one saved nearest the
+     * exchange's {@code end}.
      */
     public List<SavedChat> savedDuring(String workspace, String prompt, String response, java.time.Instant from,
             java.time.Instant until, java.time.Instant end, java.util.Collection<String> imports, String source,
-            String conversation, String tools) {
+            String conversation, String tools, String unnamed) {
         if (workspace == null || prompt == null || !until.isAfter(from)) {
             return List.of();
         }
         String name = workspace.strip(); // as resolve() names it
         return readOnly.execute(status -> repository.savedDuring(name, prompt, response, from, until, end, imports,
-                source, conversation, tools));
+                source, conversation, tools, unnamed));
     }
 
     /**

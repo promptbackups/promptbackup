@@ -138,10 +138,12 @@ class ClaudeCodeImportApiTest extends ApiTestSupport {
         Instant start = Instant.parse("2026-03-04T09:00:00Z");
         String question = "Why does the checkout fail on Mondays?";
         // while the exchanges ran: Copilot's import of its own "yes" and Copilot's "yes" over MCP; the same question
-        // asked of Copilot side by side, added by hand, in two exports and in another session's import
+        // asked of Copilot side by side (with and without a source), added by hand, in two exports and in another
+        // session's import
         saved("yes", "Copilot carried on.", "copilot-import", "s-y", start.minusSeconds(30));
         saved("yes", "Saved by Copilot", "copilot-mcp", null, start.plusSeconds(3));
         saved(question, "Copilot's answer", "copilot-mcp", null, start.plusSeconds(61));
+        saved(question, "Saved without a source", "mcp", null, start.plusSeconds(61));
         saved(question, "Added by hand", "manual", null, start.plusSeconds(61));
         saved(question, "ChatGPT's answer", "chatgpt-export", null, start.plusSeconds(62));
         saved(question, "Claude's answer", "claude-export", null, start.plusSeconds(63));

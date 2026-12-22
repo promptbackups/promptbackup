@@ -155,7 +155,8 @@ public class ChatImportService {
         String conversation = Text.meta(chat.conversationId(), PromptService.MAX_CONVERSATION);
         return !prompts.savedDuring(workspace, chat.prompt(), chat.response(), chat.at().minus(BEFORE),
                 until.plus(AFTER), until, ChatService.SOURCES, ChatService.CLAUDE_CODE.source(),
-                hasNul(conversation) ? null : conversation, ChatService.CLAUDE_CODE.tools()).isEmpty();
+                hasNul(conversation) ? null : conversation, ChatService.CLAUDE_CODE.tools(),
+                ChatService.CLAUDE_CODE.unnamed()).isEmpty();
     }
 
     /** PostgreSQL text can't hold U+0000: such text is never sent to the database. */

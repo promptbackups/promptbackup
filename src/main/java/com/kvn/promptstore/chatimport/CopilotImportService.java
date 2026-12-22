@@ -460,21 +460,21 @@ public class CopilotImportService {
 
     /**
      * Whether a chat already saved is this request: the same question in the workspace, saved while it ran (see
-     * {@link #until}) by Copilot itself ({@link ChatService#tools}: copilot-mcp), or by an earlier import of this
-     * session, whatever the question's length. Another AI tool's answer to the same question (asked of Claude Code
-     * side by side), a chat without a source and another import's chat never are. Of several, the session's own comes
-     * first, then the one with the same answer, then the one saved nearest the request's end. One chat stands for one
-     * request at most: in this part ({@code tally.taken}), and for an AI tool's chat in every part and import after
-     * ({@link PromptService#claim}). Within a part the chats holding a request's answer word for word go to their
-     * requests first: on the {@code first} pass a request takes only its own session's chat or one with its answer,
-     * and waits when only a chat saved in its time could be it.
+     * {@link #until}) by Copilot itself ({@link ChatService#tools}: copilot-mcp, or mcp for a backup naming no source),
+     * or by an earlier import of this session, whatever the question's length. Another AI tool's answer to the same
+     * question (asked of Claude Code side by side), a chat added by hand and another import's chat never are. Of
+     * several, the session's own comes first, then the one with the same answer, then the one saved nearest the
+     * request's end. One chat stands for one request at most: in this part ({@code tally.taken}), and for an AI tool's
+     * chat in every part and import after ({@link PromptService#claim}). Within a part the chats holding a request's
+     * answer word for word go to their requests first: on the {@code first} pass a request takes only its own session's
+     * chat or one with its answer, and waits when only a chat saved in its time could be it.
      */
     private Pairing pair(Request request, boolean first, Tally tally) {
         CopilotSession.Turn turn = request.turn();
         Instant end = turn.end() != null && !turn.end().isBefore(turn.at()) ? turn.end() : turn.at();
         for (PromptService.SavedChat chat : prompts.savedDuring(request.workspace(), turn.prompt(), turn.response(),
                 turn.at(), until(turn, request.next()), end, ChatService.SOURCES, ChatService.COPILOT.source(),
-                request.conversation(), ChatService.COPILOT.tools())) {
+                request.conversation(), ChatService.COPILOT.tools(), ChatService.COPILOT.unnamed())) {
             if (tally.taken.contains(chat.id())) {
                 continue;
             }
