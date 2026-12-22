@@ -832,6 +832,16 @@ public class PromptService {
         String hash() {
             return Text.sha256(prompt, response == null ? "" : response);
         }
+
+        /** The source as {@link #backup} stores it (stripped, cut), null when there is none. */
+        String storedSource() {
+            return Text.meta(source, MAX_SOURCE);
+        }
+
+        /** The conversation id as {@link #backup} stores it (stripped, cut), null when there is none. */
+        String storedConversation() {
+            return Text.meta(conversationId, MAX_CONVERSATION);
+        }
     }
 
     /**
@@ -839,11 +849,13 @@ public class PromptService {
      * exactly this question and answer; never one another tool saved or one of another conversation.
      */
     public Optional<Long> findImported(String workspace, Imported chat) {
-        if (chat.source() == null || chat.conversationId() == null) {
+        String source = chat.storedSource();
+        String conversation = chat.storedConversation();
+        if (source == null || conversation == null) {
             return Optional.empty();
         }
-        return workspaces.findByName(workspace).flatMap(ws -> repository.findImported(ws.id(), chat.hash(),
-                chat.source(), chat.conversationId()));
+        return workspaces.findByName(workspace).flatMap(ws -> repository.findImported(ws.id(), chat.hash(), source,
+                conversation));
     }
 
     /**
@@ -856,7 +868,9 @@ public class PromptService {
     public boolean fillInImported(long id, Imported before, String prompt, String response) {
         Text.requireNoNul(prompt, "prompt");
         Text.requireNoNul(response, "response");
-        if (before.source() == null || before.conversationId() == null) {
+        String source = before.storedSource();
+        String conversation = before.storedConversation();
+        if (source == null || conversation == null) {
             return false;
         }
         String answer = response == null ? "" : response;
@@ -869,8 +883,8 @@ public class PromptService {
                 }
                 locks.lock("prompt:" + workspace.get() + ":" + hash);
                 if (repository.findIdByHash(workspace.get(), hash).filter(other -> other != id).isPresent()
-                        || repository.replaceImportedText(id, before.hash(), before.source(), before.conversationId(),
-                                prompt, answer, hash) == 0) {
+                        || repository.replaceImportedText(id, before.hash(), source, conversation, prompt, answer,
+                                hash) == 0) {
                     return false;
                 }
                 code.index(id, answer);

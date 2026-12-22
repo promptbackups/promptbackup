@@ -366,6 +366,31 @@ class ChatGptPicturesApiTest extends ApiTestSupport {
         assertThat(rows()).extracting(r -> r.get("prompt")).containsExactly("A picture\n\nEdited");
     }
 
+    /** A conversation id is stored as backup() keeps it (stripped, at most 255 characters): it is looked for so too. */
+    @Test
+    void aChatIsFoundAndFilledInByItsConversationIdAsItWasStored() {
+        PromptService prompts = getBean(PromptService.class);
+        java.time.Instant at = java.time.Instant.parse("2026-01-01T00:00:00Z");
+        String padded = "  c-padded \t";
+        String longId = "c-" + "x".repeat(300);
+        for (String conversation : List.of(padded, longId)) {
+            prompts.backup(new com.kvn.promptstore.prompt.PromptInput("ChatGPT", null, "[image not imported]\n"
+                    + conversation.length(), "This.", "gpt-4o", "chatgpt-export", List.of(), conversation, at, null,
+                    null), "chatgpt-export");
+        }
+        assertThat(jdbc.sql("select conversation_id from prompt_entry order by id").query(String.class).list())
+                .containsExactly("c-padded", longId.substring(0, PromptService.MAX_CONVERSATION - 1) + "\u2026");
+
+        for (String conversation : List.of(padded, longId)) {
+            PromptService.Imported earlier = new PromptService.Imported("chatgpt-export", conversation,
+                    "[image not imported]\n" + conversation.length(), "This.");
+            long id = prompts.findImported("ChatGPT", earlier).orElseThrow();
+            assertThat(prompts.fillInImported(id, earlier, "A picture\n\n" + conversation.length(), "This.")).isTrue();
+        }
+        assertThat(rows()).extracting(r -> r.get("prompt")).containsExactly("A picture\n\n" + padded.length(),
+                "A picture\n\n" + longId.length());
+    }
+
     @Test
     @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
     void aFileNameCanWriteNoLineOfItsOwnInTheLog(org.springframework.boot.test.system.CapturedOutput log)
