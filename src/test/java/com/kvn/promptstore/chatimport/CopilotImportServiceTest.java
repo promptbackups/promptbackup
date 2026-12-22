@@ -22,10 +22,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.jdbc.BadSqlGrammarException;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionSystemException;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -133,12 +139,40 @@ class CopilotImportServiceTest {
         assertThatThrownBy(() -> service.importBatch(part("s-1", "s-2"))).isInstanceOf(BadSqlGrammarException.class);
     }
 
-    @Test
-    void theDatabaseFailingFailsThePart() {
+    @ParameterizedTest
+    @MethodSource("databaseFailures")
+    void theDatabaseFailingFailsThePart(RuntimeException failure) {
         when(prompts.conversationWorkspace(anyString(), anyString())).thenReturn(Optional.empty());
-        when(prompts.backup(any(), anyString())).thenThrow(new DataAccessResourceFailureException("made up"));
+        when(prompts.backup(any(), anyString())).thenThrow(failure);
 
-        assertThatThrownBy(() -> service.importBatch(part("s-1", "s-2")))
-                .isInstanceOf(DataAccessResourceFailureException.class);
+        assertThatThrownBy(() -> service.importBatch(part("s-1", "s-2"))).isSameAs(failure);
+    }
+
+    static Stream<RuntimeException> databaseFailures() {
+        return Stream.of(new DataAccessResourceFailureException("made up"), new QueryTimeoutException("made up"),
+                new CannotCreateTransactionException("made up"), new TransactionSystemException("made up"));
+    }
+
+    @Test
+    void aChatThatFailsIsSkippedAndTheSessionsOtherChatsGoOn() throws IOException {
+        when(prompts.conversationWorkspace(anyString(), anyString())).thenReturn(Optional.empty());
+        when(prompts.backup(any(), anyString())).thenAnswer(call -> {
+            if (call.getArgument(0, PromptInput.class).prompt().startsWith("Fails")) {
+                throw new IllegalStateException("made up");
+            }
+            return new BackupResult(7, 1, CopilotImportService.NO_FOLDER, false, null);
+        });
+
+        CopilotImportResult result = service.importBatch(part(Map.of("s-1",
+                session("s-1", "Why does checkout fail?", "Fails for a reason made up", "And the next one?"))));
+
+        // never both added and damaged: the session's chats were saved, one was skipped
+        assertThat(result.sessions()).isEqualTo(1);
+        assertThat(result.chats()).isEqualTo(3);
+        assertThat(result.added()).isEqualTo(2);
+        assertThat(result.skipped()).isEqualTo(1);
+        assertThat(result.damaged()).isZero();
+        assertThat(result.problems()).containsExactly(
+                "A chat couldn't be imported because of an error (the service's log says more)");
     }
 }

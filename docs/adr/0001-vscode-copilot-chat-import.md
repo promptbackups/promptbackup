@@ -66,7 +66,8 @@ files by their relative path, reads the session files and `workspace.json` files
   turns down (a data integrity error), is skipped; a null character in a detail drops only that detail (the file's
   name stands for the session id, the title falls back to the first message, the model or working directory is left
   out, a folder name sends the chats to the no-folder workspace); a file not named like a session is counted as
-  unknown, a session that fails is counted as damaged (logged once per part) and the others go on; any other
+  unknown; a chat that fails is skipped and the session's others go on, a session that fails before its chats is
+  counted as damaged (each logged once per part), and the other sessions go on; any other
   database error (the database down, or a query failing for every session) fails the part. The page counts a part the service turns down (4xx) and goes on, and stops only
   when the service can't be reached or fails. Under the summary it lists sessions VS Code hadn't finished writing and
   chats holding a text VS Code had shortened ("value truncated for persistence"); answer parts of unknown kinds are

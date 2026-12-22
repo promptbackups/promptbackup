@@ -495,6 +495,22 @@ class CopilotImportApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aRequestWaitingForInputWaitsHoweverOldTheFile() {
+        String session = snapshot("s-ask", null,
+                request("r1", "done", text("Yes."), T0, T0.plusSeconds(1), ""),
+                request("r2", "may I run the tests?", text("Waiting for your answer"), T0.plusSeconds(5),
+                        T0.plusSeconds(6), "").replace("\"value\":1,", "\"value\":4,"));
+
+        MvcTestResult result = upload(part(Map.of(), List.of(Sent.of(null, "s-ask.json", session, OLD))));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(readLong(result, "$.inProgress")).isEqualTo(1);
+        assertThat(readLong(result, "$.chats")).isEqualTo(1);
+        assertThat(jdbc.sql("select count(*) from prompt_entry where prompt = 'may I run the tests?'")
+                .query(Long.class).single()).isZero();
+    }
+
+    @Test
     void theAgentsWindowsChatsGoToTheirOwnFolders() {
         String agents = "Code/User/workspaceStorage/ddd";
         String session = snapshot("s-agent", null, request("r1", "tidy up", text("Done."), T0, T0.plusSeconds(1), ""))

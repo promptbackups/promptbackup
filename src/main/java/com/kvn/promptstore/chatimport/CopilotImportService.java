@@ -382,11 +382,23 @@ public class CopilotImportService {
             }
             tally.workspaces.add(workspace);
             Instant next = i + 1 < turns.size() ? turns.get(i + 1).at() : null;
-            if (savedWhileItRan(workspace, conversation, turn, next, tally)) {
-                tally.alreadyThere++; // by Copilot through PromptBackup, or by an earlier import of this session
-                continue;
+            try {
+                if (savedWhileItRan(workspace, conversation, turn, next, tally)) {
+                    tally.alreadyThere++; // by Copilot through PromptBackup, or by an earlier import of this session
+                    continue;
+                }
+                save(session, turn, workspace, path, tally);
+            } catch (DataAccessException | TransactionException e) {
+                throw e; // the database: the part fails (see importBatch)
+            } catch (RuntimeException e) {
+                // this chat only: the session's chats saved before it stay counted as added, never also as damaged
+                tally.skipped++;
+                tally.note("A chat couldn't be imported because of an error (the service's log says more)");
+                if (!tally.failureLogged) {
+                    tally.failureLogged = true;
+                    log.warn("Copilot import: a chat of session {} couldn't be imported", session.id(), e);
+                }
             }
-            save(session, turn, workspace, path, tally);
         }
     }
 
