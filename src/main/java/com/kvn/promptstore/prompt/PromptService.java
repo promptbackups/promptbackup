@@ -212,20 +212,39 @@ public class PromptService {
     }
 
     /**
-     * The chats of the workspace asking this question, saved from {@code from} up to (not including) {@code until},
-     * oldest first: an import's way to see an exchange it is saving already there. That is a chat an AI tool saved
-     * itself while the exchange ran (any source but one of the {@code imports}), looked for only when {@code byTools};
-     * or one this import ({@code source}) saved before for the same {@code conversation}. A chat another import or
-     * export saved is never one, so neither takes the other's chats.
+     * A chat that may be the exchange an import is saving; {@code ours}: this import's conversation's already (saved
+     * by it, or an AI tool's chat it took before), else an AI tool's chat to {@link #claim} first.
      */
-    public List<Long> savedDuring(String workspace, String prompt, java.time.Instant from, java.time.Instant until,
-            java.util.Collection<String> imports, String source, String conversation, boolean byTools) {
+    public record SavedChat(long id, boolean ours) {
+    }
+
+    /**
+     * The chats of the workspace asking this question, saved from {@code from} up to (not including) {@code until}:
+     * an import's way to see an exchange it is saving already there. That is a chat an AI tool saved itself while the
+     * exchange ran (any source but one of the {@code imports}) and no other imported request took, looked for only
+     * when {@code byTools}; or one this import ({@code source}) saved before for the same {@code conversation}. A chat
+     * another import or export saved is never one, so neither takes the other's chats. Best first: the
+     * conversation's own, then the one with the same {@code response}, then the one saved nearest the exchange's
+     * {@code end}.
+     */
+    public List<SavedChat> savedDuring(String workspace, String prompt, String response, java.time.Instant from,
+            java.time.Instant until, java.time.Instant end, java.util.Collection<String> imports, String source,
+            String conversation, boolean byTools) {
         if (workspace == null || prompt == null || !until.isAfter(from)) {
             return List.of();
         }
         String name = workspace.strip(); // as resolve() names it
-        return readOnly.execute(status -> repository.savedDuring(name, prompt, from, until, imports, source,
-                conversation, byTools));
+        return readOnly.execute(status -> repository.savedDuring(name, prompt, response, from, until, end, imports,
+                source, conversation, byTools));
+    }
+
+    /**
+     * Makes an AI tool's chat (any source but the {@code imports}) stand for a request of this import's {@code
+     * conversation}, so no request of another session takes it too, in a later part or import: whether it does now
+     * (false when another request's already, or not an AI tool's chat). The chat itself doesn't change.
+     */
+    public boolean claim(long id, java.util.Collection<String> imports, String source, String conversation) {
+        return conversation != null && repository.claim(id, imports, source, conversation);
     }
 
     /** The workspace an import ({@code source}) put this conversation's chats in, if it did. */

@@ -338,6 +338,87 @@ class CopilotImportApiTest extends ApiTestSupport {
         assertThat(readLong(again, "$.added")).isZero();
     }
 
+    private void savedByCopilot(String question, String answer, Instant at) {
+        assertThat(postJson("/api/prompts", Map.of("workspace", "shop-api", "prompt", question, "response", answer,
+                "source", "copilot-mcp", "capturedAt", at))).hasStatus(201);
+    }
+
+    @Test
+    void aRequestTakesTheChatSavedClosestToItsEndNotTheOldest() {
+        String question = "Why does checkout fail on an empty cart?";
+        savedByCopilot(question, "Saved by Copilot for window 1", T0.plusSeconds(11)); // only window 1 can take it
+        savedByCopilot(question, "Saved by Copilot for window 2", T0.plusSeconds(59));
+        // window 2's session comes first in the part; it ran from T0+1 to T0+60 and could take either chat
+        byte[] part = part(Map.of(SHOP, SHOP_META), List.of(
+                Sent.of(SHOP, "s-2.json", snapshot("s-2", null, request("r1", question, text("An empty list."),
+                        T0.plusSeconds(1), T0.plusSeconds(60), "")), OLD),
+                Sent.of(SHOP, "s-1.json", snapshot("s-1", null, request("r1", question, text("Null cart id."), T0,
+                        T0.plusSeconds(10), "")), OLD)));
+
+        MvcTestResult result = upload(part);
+
+        assertThat(readLong(result, "$.alreadyThere")).isEqualTo(2);
+        assertThat(readLong(result, "$.added")).isZero();
+    }
+
+    @Test
+    void aRequestTakesTheChatWithItsOwnAnswerFirst() {
+        String question = "Why does checkout fail on an empty cart?";
+        savedByCopilot(question, "Saved by Copilot for window 1", T0.plusSeconds(29)); // nearest window 2's end
+        savedByCopilot(question, "An empty list.", T0.plusSeconds(50)); // window 2's answer, word for word
+        byte[] part = part(Map.of(SHOP, SHOP_META), List.of(
+                Sent.of(SHOP, "s-2.json", snapshot("s-2", null, request("r1", question, text("An empty list."),
+                        T0.plusSeconds(1), T0.plusSeconds(30), "")), OLD),
+                Sent.of(SHOP, "s-1.json", snapshot("s-1", null, request("r1", question, text("Null cart id."),
+                        T0.plusSeconds(2), T0.plusSeconds(5), "")), OLD)));
+
+        MvcTestResult result = upload(part);
+
+        assertThat(readLong(result, "$.alreadyThere")).isEqualTo(2);
+        assertThat(readLong(result, "$.added")).isZero();
+    }
+
+    @Test
+    void oneChatSavedMeanwhileStandsForOneRequestAcrossPartsAndImportsAgain() {
+        String question = "Refactor the payment retry loop to use exponential backoff with jitter";
+        savedByCopilot(question, "Saved by Copilot", T0.plusSeconds(15));
+        java.util.function.Function<String, byte[]> window = id -> part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP,
+                id + ".json", snapshot(id, null, request("r1", question, text(id + " answer."),
+                        T0.plusSeconds(id.equals("z1") ? 0 : 1), T0.plusSeconds(id.equals("z1") ? 20 : 25), "")), OLD)));
+
+        MvcTestResult first = upload(window.apply("z1"));
+        MvcTestResult second = upload(window.apply("z2")); // a later part of the same import
+
+        assertThat(readLong(first, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(second, "$.added")).isEqualTo(1);
+        assertThat(readLong(second, "$.alreadyThere")).isZero();
+        // imported again, the other way round: the same pairs
+        for (String id : List.of("z2", "z1")) {
+            MvcTestResult again = upload(window.apply(id));
+            assertThat(readLong(again, "$.alreadyThere")).as(id).isEqualTo(1);
+            assertThat(readLong(again, "$.added")).as(id).isZero();
+        }
+        assertThat(jdbc.sql("select coalesce(conversation_id, '-') || ' ' || source || ': ' || response "
+                + "from prompt_entry order by id").query(String.class).list())
+                .containsExactly("- copilot-mcp: Saved by Copilot", "z2 copilot-import: z2 answer.");
+    }
+
+    @Test
+    void aChatHoldingARequestsOwnTextStandsForThatRequestOnly() {
+        String question = "Refactor the payment retry loop to use exponential backoff with jitter";
+        // word for word z1's request, but saved after z1's time, while z2 ran
+        savedByCopilot(question, "z1 answer.", T0.plusSeconds(60));
+        java.util.function.BiFunction<String, Integer, byte[]> window = (id, at) -> part(Map.of(SHOP, SHOP_META),
+                List.of(Sent.of(SHOP, id + ".json", snapshot(id, null, request("r1", question, text(id + " answer."),
+                        T0.plusSeconds(at), T0.plusSeconds(at + 10), "")), OLD)));
+
+        assertThat(readLong(upload(window.apply("z1", 0)), "$.alreadyThere")).isEqualTo(1);
+        MvcTestResult z2 = upload(window.apply("z2", 30));
+
+        assertThat(readLong(z2, "$.added")).isEqualTo(1);
+        assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isEqualTo(2);
+    }
+
     @Test
     void theCopyVsCodeShowsIsTheOneImported() {
         String shopAgain = "Code/User/workspaceStorage/ccc";

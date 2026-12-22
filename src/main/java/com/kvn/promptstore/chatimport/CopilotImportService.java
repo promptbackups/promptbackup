@@ -419,14 +419,20 @@ public class CopilotImportService {
      * {@link #until}) by an AI tool (any source but an import or export), or by an earlier import of this session;
      * another import's chat never is. A question shorter than {@link PromptService#SAME_QUESTION_MIN} characters
      * ("continue") can't tell one asking from another, so an AI tool's chat counts for it only with the same answer
-     * ({@link PromptService#backup}'s check); this session's own earlier import still does, whatever its answer. One
-     * chat stands for one request at most.
+     * ({@link PromptService#backup}'s check); this session's own earlier import still does, whatever its answer.
+     * Of several, the session's own comes first, then the one with the same answer, then the one saved nearest the
+     * request's end. One chat stands for one request at most: in this part ({@code tally.taken}), and for an AI
+     * tool's chat in every part and import after ({@link PromptService#claim}).
      */
     private boolean savedWhileItRan(String workspace, String conversation, CopilotSession.Turn turn, Instant next,
             Tally tally) {
-        for (long id : prompts.savedDuring(workspace, turn.prompt(), turn.at(), until(turn, next), ChatService.SOURCES,
-                ChatService.COPILOT.source(), conversation, PromptService.tellsApart(turn.prompt()))) {
-            if (tally.taken.add(id)) {
+        Instant end = turn.end() != null && !turn.end().isBefore(turn.at()) ? turn.end() : turn.at();
+        for (PromptService.SavedChat chat : prompts.savedDuring(workspace, turn.prompt(), turn.response(), turn.at(),
+                until(turn, next), end, ChatService.SOURCES, ChatService.COPILOT.source(), conversation,
+                PromptService.tellsApart(turn.prompt()))) {
+            if (!tally.taken.contains(chat.id()) && (chat.ours()
+                    || prompts.claim(chat.id(), ChatService.SOURCES, ChatService.COPILOT.source(), conversation))) {
+                tally.taken.add(chat.id());
                 return true;
             }
         }
@@ -453,6 +459,9 @@ public class CopilotImportService {
                     PromptService.cutConversationTitle(session.title())), ChatService.COPILOT.source());
             tally.taken.add(result.id());
             if (result.duplicate()) {
+                // the same text already there: if an AI tool saved it, it stands for this request from now on
+                prompts.claim(result.id(), ChatService.SOURCES, ChatService.COPILOT.source(), session.id() == null
+                        ? null : Text.meta(session.id(), PromptService.MAX_CONVERSATION));
                 tally.alreadyThere++;
             } else {
                 tally.added++;

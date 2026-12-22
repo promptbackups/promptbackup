@@ -49,7 +49,11 @@ files by their relative path, reads the session files and `workspace.json` files
   the turn's start to 30 seconds after it ended, or 10 minutes when VS Code doesn't say, never past the next turn's
   start. Another import's or an export's chat never counts, so the Claude Code import (which uses the same rule) and
   this one never take each other's chats. For a question under 16 characters ("continue") an AI tool's chat counts
-  only by the hash; the session's own earlier import still counts. One chat stands for one request at most.
+  only by the hash; the session's own earlier import still counts. Of several, the session's own comes first, then
+  the one with the same answer, then the one saved nearest the turn's end. One chat stands for one request at most:
+  within a part by the run's taken set, and for an AI tool's chat across parts and imports by a row in
+  `import_match` (V44: the chat's id, this import's source and the session id; the chat itself never changes, and
+  the row goes with the chat). A chat with a request's exact text that `backup` finds is claimed the same way.
 - Workspace: the storage folder's project; a session imported before keeps the workspace it went to, wherever its
   file is now (a moved chat, a folder saved as a workspace).
 - Not finished: a request waiting for input is always left for the next import; one still being answered, or
@@ -73,4 +77,8 @@ files by their relative path, reads the session files and `workspace.json` files
 A new endpoint pair, `POST /api/import/copilot/folders` (JSON) and `POST /api/import/copilot` (the batch), with the
 same local-origin guard as every other endpoint; nothing reaches the internet. Sessions over 100 MB, and chats VS Code
 1.98 and older kept only in `state.vscdb`, are not imported yet. A request left waiting for input is not imported
-while it waits. The "already there" checks run per part; every copy of a session is in the same part.
+while it waits. Every copy of a session is in the same part. Across parts the first session imported takes an AI
+tool's chat that two sessions' requests could both be (the same question in overlapping times); the other saves
+its own answer, so nothing is lost, though which of the two the chat stands for depends on the order. `import_match`
+doesn't travel with backups or come back with a chat restored from Recently deleted: an import after that pairs
+again, and a session's own chats come first, so a request that saved its own answer keeps it.

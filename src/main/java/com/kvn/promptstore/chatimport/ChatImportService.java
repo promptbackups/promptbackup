@@ -152,8 +152,8 @@ public class ChatImportService {
         if (chat.prompt().indexOf('\0') >= 0) {
             return false; // never sent to the database: saveExchange skips it, saying why
         }
-        return !prompts.savedDuring(workspace, chat.prompt(), chat.at().minus(BEFORE), until.plus(AFTER),
-                ChatService.SOURCES, ChatService.CLAUDE_CODE.source(),
+        return !prompts.savedDuring(workspace, chat.prompt(), chat.response(), chat.at().minus(BEFORE),
+                until.plus(AFTER), until, ChatService.SOURCES, ChatService.CLAUDE_CODE.source(),
                 Text.meta(chat.conversationId(), PromptService.MAX_CONVERSATION), PromptService.tellsApart(chat.prompt()))
                 .isEmpty();
     }
