@@ -12928,6 +12928,49 @@ function chatImportSummary(r) {
     return `Imported from ${r.service} into ${r.workspace}: ${counts.join(', ')}.`;
 }
 
+/** The marker an import leaves where a picture was that the download didn't hold. */
+const MISSING_PICTURE = '[image not imported]';
+
+/**
+ * What became of a ChatGPT download's pictures (ChatImportResult.Pictures): "1,556 pictures kept; 132 are named in the
+ * chats but missing from this download." and the rest that happened; '' when there were none.
+ */
+function pictureSummary(p) {
+    if (!p) return '';
+    const lines = [];
+    const n = count => count.toLocaleString('en-US');
+    if (p.kept || p.missing) {
+        const kept = p.kept ? `${plural(p.kept, 'picture')} kept` : 'No pictures kept';
+        lines.push(p.missing ? `${kept}; ${n(p.missing)} ${p.missing === 1 ? 'is' : 'are'} named in the chats but `
+            + 'missing from this download.' : `${kept}.`);
+    }
+    if (p.voiceClips) lines.push(`${plural(p.voiceClips, 'voice clip')} kept.`);
+    if (p.filledIn) lines.push(`Pictures added to ${plural(p.filledIn, 'chat')} imported before.`);
+    if (p.tooLarge) {
+        const limit = `${Math.floor(p.limitBytes / (1024 * 1024)).toLocaleString('en-US')} MB`;
+        lines.push(`${plural(p.tooLarge, 'file')} ${p.tooLarge === 1 ? 'is' : 'are'} over the ${limit} limit for `
+            + `stored files and ${p.tooLarge === 1 ? 'wasn\u2019t' : 'weren\u2019t'} kept.`);
+    }
+    if (p.unreadable) {
+        lines.push(`${plural(p.unreadable, 'file')} couldn\u2019t be read as a picture or a sound and `
+            + `${p.unreadable === 1 ? 'wasn\u2019t' : 'weren\u2019t'} kept.`);
+    }
+    return lines.join(' ');
+}
+
+/** The search that lists the ChatGPT chats with a picture the download didn't hold, in one workspace or all. */
+function missingPicturesSearch(workspaceId) {
+    return { view: 'prompts', workspaceId: workspaceId ?? null, q: MISSING_PICTURE, mode: 'exact',
+        source: 'chatgpt-export' };
+}
+
+/** Closes the dialog and lists the chats of the import's workspace whose pictures weren't in the download. */
+function showMissingPictures(workspace) {
+    const name = (workspace ?? '').toLowerCase();
+    closeModal();
+    applySavedSearch(missingPicturesSearch(state.workspaces.find(w => w.name.toLowerCase() === name)?.id));
+}
+
 // ---------------------------------------------------------------- Claude Code sessions kept automatically
 
 const CONNECT_TO_KEEP = 'open PromptBackup - Connect AI tools from the Start menu';
@@ -13264,7 +13307,9 @@ async function openBackupDialog() {
         <p class="note-box">First download your history: in ChatGPT, Settings → Data controls → Export data; in Claude,
             Settings → Privacy → Export data. Choose the .zip you receive, unchanged. Each of your messages and the
             answer after it becomes a saved prompt with its original date, in the workspace ChatGPT or Claude unless
-            you name another. Chats imported before are skipped; images and files aren't imported.</p>
+            you name another. The pictures and voice clips in a ChatGPT download are kept with their chats; other
+            files are listed by name, without their contents. Chats imported before are skipped: they only get the
+            pictures they were missing.</p>
         <p class="chats-result" role="status" hidden></p>
         <div class="section-label" id="keeping-label">Claude Code sessions</div>
         <div class="keeping-row" role="group" aria-labelledby="keeping-label">
@@ -13380,6 +13425,12 @@ async function openBackupDialog() {
         try {
             const r = await api.importChats(file, body.querySelector('[data-chats-workspace]').value.trim());
             chatsResult.textContent = chatImportSummary(r);
+            const pictures = pictureSummary(r.pictures);
+            if (pictures) chatsResult.append(` ${pictures}`);
+            if (r.pictures?.missing) {
+                chatsResult.append(' ', button('Show the chats with missing pictures', 'text-btn',
+                    () => showMissingPictures(r.workspace)));
+            }
             if (r.problems.length) {
                 const list = document.createElement('ul');
                 for (const problem of r.problems) {
@@ -16304,7 +16355,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     highlightRanges, highlightStats, importSummary, insideItems, languageName, parseContains, readableQuote,
     markdown, markdownDocument, monthTitle, movedBackMessage, movedMessage, moveSuggestions, moveThreadChoice,
     nothingBackedUpHtml, pickDates, plural, promptPreviewHtml, relatedItemHtml, restoreLineEndings,
-    restoredMessage, savedSearchState,
+    restoredMessage, savedSearchState, missingPicturesSearch, pictureSummary,
     searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,
     sidebarTarget, snippetHtml, templateFields, texForCopy, threadNav, toggleContains, tokenEstimate, conversationGauge, lengthMeterHtml, CONTEXT_WINDOWS, windowLabel,
     storedContextWindow, storeContextWindow, SIZE_ESTIMATE_TITLE, toolChoices, toolName,

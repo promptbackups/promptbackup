@@ -161,6 +161,17 @@ test('md: stored attachments show inline as image, video or audio; other images 
     assert.equal(renderMarkdown('![cat](https://img.test/cat.png)'), `<p><a href="https://img.test/cat.png" ${LINK_ATTRS}>cat</a></p>`);
 });
 
+test('md: a ChatGPT import\'s pictures and voice clips show in their place with their text alternative', () => {
+    // as ChatImportService writes them: one line each, square brackets in a prompt turned round
+    const picture = `/api/attachments/${SHA}/kite.webp`;
+    const question = `What is this?\n![A red kite over (green) hills at dusk](${picture})\n[file not imported: report.pdf]`;
+    assert.equal(renderMarkdown(question), `<p>What is this?\n<a href="${picture}" ${LINK_ATTRS}><img src="${picture}" `
+        + `alt="A red kite over (green) hills at dusk" loading="lazy"></a>\n[file not imported: report.pdf]</p>`);
+    assert.equal(renderMarkdown(`Draw one\n![Your voice message](/api/attachments/${SHA}/voice.wav)`),
+        `<p>Draw one\n<audio controls preload="metadata" src="/api/attachments/${SHA}/voice.wav" `
+        + 'aria-label="Your voice message"></audio></p>');
+});
+
 test('md: only exact same-origin attachment URLs become media', () => {
     for (const url of [`https://evil.test/api/attachments/${SHA}/x.png`, `//evil.test/api/attachments/${SHA}/x.png`,
         `/api/attachments/${SHA.slice(1)}/x.png`, `/api/attachments/${SHA}/../../x.png`, `/api/attachments/${SHA}?x=1`,
@@ -2024,6 +2035,29 @@ test('Claude Code: one session chosen as a file says what Claude Code saved itse
         + 'again later to add it).');
     assert.equal(chatImportSummary({ service: 'ChatGPT', workspace: 'ChatGPT', chats: 2, exchanges: 3, added: 3,
         alreadyThere: 0, skipped: 0, problems: [] }), 'Imported from ChatGPT into ChatGPT: 3 exchanges added from 2 chats.');
+});
+
+test('Import from ChatGPT: what became of the download\'s pictures, and where the missing ones are', () => {
+    const { pictureSummary, missingPicturesSearch, savedSearchState } = render;
+    const none = { kept: 0, missing: 0, voiceClips: 0, tooLarge: 0, unreadable: 0, filledIn: 0, limitBytes: 104857600 };
+    assert.equal(pictureSummary({ ...none, kept: 1556, missing: 132 }),
+        '1,556 pictures kept; 132 are named in the chats but missing from this download.');
+    assert.equal(pictureSummary({ ...none, kept: 1, missing: 1 }),
+        '1 picture kept; 1 is named in the chats but missing from this download.');
+    assert.equal(pictureSummary({ ...none, missing: 3 }), 'No pictures kept; 3 are named in the chats but missing from '
+        + 'this download.');
+    assert.equal(pictureSummary({ ...none, kept: 2, voiceClips: 1, filledIn: 1 }),
+        '2 pictures kept. 1 voice clip kept. Pictures added to 1 chat imported before.');
+    assert.equal(pictureSummary({ ...none, kept: 4, tooLarge: 2, unreadable: 1 }), '4 pictures kept. 2 files are over '
+        + 'the 100 MB limit for stored files and weren\u2019t kept. 1 file couldn\u2019t be read as a picture or a sound '
+        + 'and wasn\u2019t kept.');
+    assert.equal(pictureSummary(none), '');
+    assert.equal(pictureSummary(undefined), '', 'a Claude download says nothing of pictures');
+    // the list it opens: the chats ChatGPT imports left a marker in, as a saved search would show them
+    assert.deepEqual(savedSearchState(missingPicturesSearch(7)), { view: 'prompts', workspaceId: 7, notebookId: null,
+        q: '[image not imported]', mode: 'exact', scope: 'all', sort: 'auto', model: '', source: 'chatgpt-export',
+        tags: [], from: '', to: '', starred: false, contains: [], page: 0 });
+    assert.equal(missingPicturesSearch(undefined).workspaceId, null, 'no such workspace: every workspace');
 });
 
 // ---------------------------------------------------------------- Quick actions (Ctrl+K) and keyboard shortcuts
