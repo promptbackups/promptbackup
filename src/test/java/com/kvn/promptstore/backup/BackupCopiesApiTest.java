@@ -797,6 +797,66 @@ class BackupCopiesApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aFolderChosenWhileACopyIsMadeIsUsedOnceItEndsAndThePageIsToldSoAtOnce() throws Exception {
+        Path first = Files.createDirectories(tmp.resolve("usb"));
+        assertThat(choose(first.toString(), null)).hasStatusOk();
+        CountDownLatch release = hangTheNextCopy();
+        copies().waitFor(Duration.ofSeconds(20)); // as installed: it isn't the 20 s a choice waits behind a copy
+        mvc.post().uri("/api/backup/run").exchange();
+        Path second = Files.createDirectories(tmp.resolve("synced"));
+
+        long start = System.nanoTime();
+        MvcTestResult chosen = choose(second.toString(), 2);
+
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(5));
+        assertThat(chosen).hasStatusOk();
+        assertThat((String) read(chosen, "$.folder")).as("still the folder in use").isEqualTo(first.toString());
+        assertThat((String) read(chosen, "$.next.folder")).isEqualTo(second.toString());
+        assertThat(readLong(chosen, "$.next.keepNewest")).isEqualTo(2);
+        assertThat((Boolean) read(chosen, "$.copying")).isTrue();
+        assertThat((String) read(get("/api/backup/copies"), "$.next.folder")).isEqualTo(second.toString());
+
+        release.countDown();
+        copies().drain();
+        MvcTestResult after = get("/api/backup/copies");
+        assertThat((String) read(after, "$.folder")).isEqualTo(second.toString());
+        assertThat(readLong(after, "$.keepNewest")).isEqualTo(2);
+        assertThat(value(after, "$.next")).isNull();
+        assertThat(value(after, "$.refused")).isNull();
+        assertThat(names(second)).containsExactly(newestFirst().get(0));
+    }
+
+    @Test
+    void aFolderChosenWhileACopyIsMadeThatIsRefusedWhenItsTurnComesIsShownNeverLost() throws Exception {
+        Path first = Files.createDirectories(tmp.resolve("usb"));
+        assertThat(choose(first.toString(), null)).hasStatusOk();
+        CountDownLatch release = hangTheNextCopy();
+        mvc.post().uri("/api/backup/run").exchange();
+        Path link = tmp.resolve("looks-like-another-drive"); // the backups folder: refused by its real path
+        link(link, DIR.toAbsolutePath());
+
+        MvcTestResult chosen = choose(link.toString(), null);
+        assertThat(chosen).hasStatusOk();
+        assertThat((String) read(chosen, "$.next.folder")).isEqualTo(link.toString());
+        release.countDown();
+        copies().drain();
+
+        MvcTestResult after = get("/api/backup/copies");
+        assertThat((String) read(after, "$.folder")).isEqualTo(first.toString());
+        assertThat(value(after, "$.next")).isNull();
+        assertThat((String) read(after, "$.refused.folder")).isEqualTo(link.toString());
+        assertThat((String) read(after, "$.refused.reason")).startsWith("The backups are written to that folder already");
+        assertThat((String) read(get("/api/backup/copies"), "$.refused.folder")).as("until the next choice or Stop")
+                .isEqualTo(link.toString());
+
+        assertThat(value(choose(first.toString(), null), "$.refused")).isNull();
+        assertThat(choose(link.toString(), null)).as("not queued: the request says it").hasStatus(400);
+        assertThat(value(get("/api/backup/copies"), "$.refused")).as("said once").isNull();
+        assertThat(mvc.delete().uri("/api/backup/copies").exchange()).hasStatus(204);
+        assertThat(value(get("/api/backup/copies"), "$.next")).isNull();
+    }
+
+    @Test
     void aFolderChosenBeforeStopThatWaitsItsTurnIsSkipped() throws Exception {
         Path copiesDir = Files.createDirectories(tmp.resolve("usb"));
         assertThat(choose(copiesDir.toString(), null)).hasStatusOk();

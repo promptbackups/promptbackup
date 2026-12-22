@@ -8285,6 +8285,27 @@ const COPIES = { folder: 'E:\\PromptBackup', chosenAt: '2026-12-18T09:00:00Z', k
     lastCopyAt: null, waiting: false, copying: false, problem: null, problemDetail: null, triedAt: null, nextTryAt: null,
     windows: true };
 
+/** Lets every answer already given (resolved promises) be handled. */
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+/** A stand-in for the page's elements of Also keep a copy in…: what wireBackupCopies reads and sets. */
+function copiesPage() {
+    const element = () => ({ textContent: '', dataset: {}, value: '', checked: false, disabled: false, hidden: false,
+        isConnected: true, focused: 0, listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; },
+        focus() { this.focused++; }, click() { this.listeners.click?.(); } });
+    const els = { '.copies-status': element(), '[data-copies-folder]': element(), '[data-copies-save]': element(),
+        '[data-copies-sync]': element(), '[data-copies-stop]': element(), '[data-copies-prune]': element(),
+        '[data-copies-count]': element(), '.copies-files': element() };
+    return { els, body: { querySelector: selector => els[selector] } };
+}
+
+/** Answers that come when the test says so: next() is what the page asked for, in order. */
+function laterAnswers() {
+    const asked = [];
+    const call = (...args) => new Promise(resolve => asked.push({ args, resolve }));
+    return { call, asked, next: () => asked.shift() };
+}
+
 test('Copies: when the last copy was made, on this PC\'s clock', () => {
     const now = new Date(2026, 11, 19, 10, 0).getTime();
     const at = (m, d, h, min, y = 2026) => new Date(y, m - 1, d, h, min).toISOString();
@@ -8342,6 +8363,41 @@ test('Copies: a drive that isn\'t plugged in, a folder not there or not allowed 
     assert.equal(render.copiesLine({ ...full, nextTryAt: new Date(2026, 11, 19, 10, 20).toISOString() }, now).text,
         'Copies: the last copy to E:\\PromptBackup didn\u2019t work (There is not enough space on the disk.). '
         + 'It\u2019s tried again today 10:20.', 'after copies that failed in a row it says when the next try is');
+});
+
+test('Copies: a folder chosen while a copy is made comes next, and one refused then says why', () => {
+    const now = new Date(2026, 11, 19, 10, 0).getTime();
+    const copying = { ...COPIES, waiting: true, copying: true };
+    assert.deepEqual(render.copiesLine({ ...copying, next: { folder: 'F:\\New', keepNewest: 2 } }, now), { state: 'ok',
+        text: 'Copies: E:\\PromptBackup, copying the newest backup now\u2026 Once this copy ends, the copies go to F:\\New.' });
+    assert.equal(render.copiesLine({ ...copying, next: { folder: 'E:\\PromptBackup', keepNewest: 2 } }, now).text,
+        'Copies: E:\\PromptBackup, copying the newest backup now\u2026 Once this copy ends, your change is saved.');
+    assert.deepEqual(render.copiesLine({ folder: null, copying: true, next: { folder: 'F:\\New', keepNewest: null } }, now),
+        { state: 'ok', text: 'Copies: checking F:\\New\u2026' }, 'the first folder, being checked');
+    const refused = { folder: 'D:\\Backups', reason: 'The backups are written to that folder already: choose a folder '
+        + 'on another drive, a USB drive, or a folder that OneDrive or Google Drive syncs' };
+    assert.deepEqual(render.copiesLine({ ...COPIES, lastCopyAt: new Date(2026, 11, 19, 2, 31).toISOString(), refused }, now), {
+        state: 'waiting', text: 'Copies: E:\\PromptBackup, last one today 02:31, checked. D:\\Backups wasn\u2019t saved. '
+            + 'The backups are written to that folder already: choose a folder on another drive, a USB drive, or a folder '
+            + 'that OneDrive or Google Drive syncs.' });
+    assert.ok(render.copiesLine({ ...COPIES, refused: { folder: 'D:\\X', reason: 'The device is not ready.' } }, now)
+        .text.endsWith('D:\\X wasn\u2019t saved. The device is not ready.'), 'one full stop');
+});
+
+await testAsync('Copies: Save while a copy is made keeps the folder typed in the field, not the one in use', async () => {
+    const { els, body } = copiesPage();
+    const copies = laterAnswers();
+    const choose = laterAnswers();
+    const done = render.wireBackupCopies(body, { copies: copies.call, choose: choose.call, stop: async () => {},
+        later: () => {}, cancel: () => {}, list: () => {} });
+    copies.next().resolve({ ...COPIES, waiting: true, copying: true });
+    await done;
+    els['[data-copies-folder]'].value = 'F:\\New';
+    els['[data-copies-save]'].click();
+    choose.next().resolve({ ...COPIES, waiting: true, copying: true, next: { folder: 'F:\\New', keepNewest: null } });
+    await settle();
+    assert.equal(els['[data-copies-folder]'].value, 'F:\\New');
+    assert.match(els['.copies-status'].textContent, /Once this copy ends, the copies go to F:\\New\.$/);
 });
 
 test('Copies: after 7 days without a copy while a backup waits, the line starts by saying so', () => {
@@ -8454,27 +8510,6 @@ test('Copies: the switches work from the keyboard and nothing is deleted from th
     assert.match(STYLES, /#confirm-body \{ overflow-wrap: anywhere; \}/, 'a long folder path in a question wraps in the box');
     assert.ok(!/innerHTML = `/.test(files), 'names and folders go in as text');
 });
-
-/** Lets every answer already given (resolved promises) be handled. */
-const settle = () => new Promise(resolve => setTimeout(resolve, 0));
-
-/** A stand-in for the page's elements of Also keep a copy in…: what wireBackupCopies reads and sets. */
-function copiesPage() {
-    const element = () => ({ textContent: '', dataset: {}, value: '', checked: false, disabled: false, hidden: false,
-        isConnected: true, focused: 0, listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; },
-        focus() { this.focused++; }, click() { this.listeners.click?.(); } });
-    const els = { '.copies-status': element(), '[data-copies-folder]': element(), '[data-copies-save]': element(),
-        '[data-copies-sync]': element(), '[data-copies-stop]': element(), '[data-copies-prune]': element(),
-        '[data-copies-count]': element(), '.copies-files': element() };
-    return { els, body: { querySelector: selector => els[selector] } };
-}
-
-/** Answers that come when the test says so: next() is what the page asked for, in order. */
-function laterAnswers() {
-    const asked = [];
-    const call = (...args) => new Promise(resolve => asked.push({ args, resolve }));
-    return { call, asked, next: () => asked.shift() };
-}
 
 await testAsync('Copies: while a copy is made, the line is asked again but what the person typed and the list stay', async () => {
     const { els, body } = copiesPage();

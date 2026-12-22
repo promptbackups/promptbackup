@@ -42,6 +42,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
@@ -80,6 +81,12 @@ public class BackupCopies implements DisposableBean {
     static final int MAX_KEEP = 1000;
     /** The longest wait between background tries after copies that failed in a row. */
     static final Duration MAX_BACKOFF = Duration.ofHours(6);
+    /** How long choosing a folder waits while the copies' thread is busy before the page is told it comes next. */
+    static final Duration QUEUED_WAIT = Duration.ofSeconds(1);
+    /** Who says that a folder chosen was refused: the request while it waits, else the line (see Status.refused). */
+    private static final int ASKING = 0;
+    private static final int TOLD = 1;
+    private static final int LEFT = 2;
     static final String NOT_MADE_HERE = "This backup wasn't made by this PC: restore it only if you know where it came "
             + "from, such as your previous PC";
     private static final Logger log = LoggerFactory.getLogger(BackupCopies.class);
@@ -105,12 +112,22 @@ public class BackupCopies implements DisposableBean {
      * the newest backup still waits to be copied and whether a copy is being made now, why the last try failed
      * ({@code unplugged}: the folder's drive isn't there, {@code missing}: the drive is, the folder isn't,
      * {@code denied}: PromptBackup may not see or write to it, {@code failed}: see {@code problemDetail}; {@code null}
-     * once a copy or a check worked), when that was and when the next background try is, and whether the Start-menu
-     * step can allow the folder (Windows).
+     * once a copy or a check worked), when that was and when the next background try is, whether the Start-menu
+     * step can allow the folder (Windows); a folder chosen while the copies' thread was busy, used once what it does
+     * now ends ({@code next}), and one chosen so that couldn't be used, with why ({@code refused}, shown until the
+     * next choice or Stop).
      */
     public record Status(String folder, Instant chosenAt, Integer keepNewest, String lastCopyName, Instant lastCopyAt,
             boolean waiting, boolean copying, String problem, String problemDetail, Instant triedAt, Instant nextTryAt,
-            boolean windows) {
+            boolean windows, Next next, Refused refused) {
+    }
+
+    /** A folder (and "Keep only the newest N") chosen while the copies' thread was busy: used once that ends. */
+    public record Next(String folder, Integer keepNewest) {
+    }
+
+    /** A folder chosen while the copies' thread was busy that couldn't be used, and why (the request had answered). */
+    public record Refused(String folder, String reason) {
     }
 
     /** A backup in the folder of the copies: {@code madeHere} when this PC made it (written down, same size). */
@@ -163,6 +180,8 @@ public class BackupCopies implements DisposableBean {
      */
     private final AtomicLong changes = new AtomicLong();
     private final Object settingsLock = new Object();
+    private final AtomicReference<Next> next = new AtomicReference<>();
+    private volatile Refused refused;
 
     BackupCopies(JdbcClient jdbc, BackupFiles files, DatabaseStatus database,
             @Value("${promptstore.backup.copies.retry-ms:300000}") long retryMs,
@@ -255,8 +274,44 @@ public class BackupCopies implements DisposableBean {
         if (keepNewest != null && (keepNewest < 1 || keepNewest > MAX_KEEP)) {
             throw new BadRequestException("Keep from 1 to " + MAX_KEEP + " copies there, or keep them all");
         }
-        long version = changes.incrementAndGet();
-        return await(submit(() -> chooseNow(folder, keepNewest, version)));
+        long version;
+        synchronized (settingsLock) {
+            version = changes.incrementAndGet();
+            refused = null;
+        }
+        boolean busy = pending.get() > 0;
+        Next queued = new Next(folder.toString(), keepNewest);
+        next.set(queued);
+        AtomicInteger handover = new AtomicInteger(ASKING);
+        Future<Status> task = submit(() -> {
+            try {
+                return chooseNow(folder, keepNewest, version, queued);
+            } catch (Exception e) {
+                if (!handover.compareAndSet(ASKING, TOLD)) { // the request answered already: the line says it
+                    refused = new Refused(folder.toString(), e instanceof BadRequestException ? e.getMessage()
+                            : failed(e).detail());
+                }
+                throw e;
+            } finally {
+                next.compareAndSet(queued, null);
+            }
+        });
+        // behind a copy on a slow drive: answered at once, and the line says the folder is used once it ends
+        Duration patience = busy && wait.compareTo(QUEUED_WAIT) > 0 ? QUEUED_WAIT : wait;
+        try {
+            Status done = task.get(patience.toMillis(), TimeUnit.MILLISECONDS);
+            return done == null ? status() : done;
+        } catch (TimeoutException e) {
+            if (handover.compareAndSet(ASKING, LEFT)) {
+                return status();
+            }
+            return await(task); // it ended just now, refused: that is this request's answer
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return status();
+        } catch (ExecutionException e) {
+            throw unwrap(e);
+        }
     }
 
     /**
@@ -268,6 +323,8 @@ public class BackupCopies implements DisposableBean {
     public void stop() {
         synchronized (settingsLock) {
             changes.incrementAndGet();
+            next.set(null);
+            refused = null;
             jdbc.sql("delete from backup_copies").update();
         }
     }
@@ -455,21 +512,26 @@ public class BackupCopies implements DisposableBean {
             Thread.currentThread().interrupt();
             return status();
         } catch (ExecutionException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof IOException io) {
-                throw io;
-            }
-            if (cause instanceof RuntimeException runtime) {
-                throw runtime;
-            }
-            if (cause instanceof Error error) {
-                throw error;
-            }
-            throw new IllegalStateException(cause);
+            throw unwrap(e);
         }
     }
 
-    private Status chooseNow(Path typed, Integer keepNewest, long version) throws IOException {
+    /** The error of a task, as it was thrown there (an I/O error is thrown as such by the caller). */
+    private static RuntimeException unwrap(ExecutionException e) throws IOException {
+        Throwable cause = e.getCause();
+        if (cause instanceof IOException io) {
+            throw io;
+        }
+        if (cause instanceof RuntimeException runtime) {
+            return runtime;
+        }
+        if (cause instanceof Error error) {
+            throw error;
+        }
+        return new IllegalStateException(cause);
+    }
+
+    private Status chooseNow(Path typed, Integer keepNewest, long version, Next queued) throws IOException {
         if (changes.get() != version) {
             return status(); // another folder was chosen, or Stop pressed, after this one: that one counts
         }
@@ -484,6 +546,7 @@ public class BackupCopies implements DisposableBean {
                 return status();
             }
             saveChoice(folder, keepNewest, problem);
+            next.compareAndSet(queued, null); // the line shows it as the folder now
         }
         log.info("Backups are copied to {} from now on{}", folder,
                 keepNewest == null ? "" : " (only the newest " + copies(keepNewest) + " this PC made are kept there)");
@@ -947,7 +1010,8 @@ public class BackupCopies implements DisposableBean {
     // ------------------------------------------------------------------ state
 
     private Status none() {
-        return new Status(null, null, null, null, null, false, copying(), null, null, null, null, windows);
+        return new Status(null, null, null, null, null, false, copying(), null, null, null, null, windows, next.get(),
+                refused);
     }
 
     /** Whether a copy is under way: on the copies' own thread, other than the task asking. */
@@ -958,7 +1022,7 @@ public class BackupCopies implements DisposableBean {
     private Status status(Settings s) throws IOException {
         return new Status(s.folder(), s.chosenAt(), s.keepNewest(), s.copiedAs(), s.copiedAt(),
                 waiting(s).isPresent(), copying(), s.problem(), s.problemDetail(), s.triedAt(),
-                s.problem() == null ? null : nextTryAt(s), windows);
+                s.problem() == null ? null : nextTryAt(s), windows, next.get(), refused);
     }
 
     /**

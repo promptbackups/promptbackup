@@ -13262,10 +13262,26 @@ function copyWhen(iso, now = Date.now()) {
  * last one was made and checked (read back: same size and SHA-256), or that one is being made, or why the newest
  * backup waits for its copy and what to do about it (unplugged: the drive isn't there; missing: the drive is, the
  * folder isn't; denied: PromptBackup may not see or write to it; failed: the reason, and when it's tried again).
- * Whenever a backup waits for its copy and none was made for 7 days, it starts by saying so.
+ * Whenever a backup waits for its copy and none was made for 7 days, it starts by saying so. A folder chosen while a
+ * copy was being made is used once it ends (next), and one that couldn't be used then says why (refused).
  * { state: none, ok, waiting or overdue; text }.
  */
 function copiesLine(c, now = Date.now()) {
+    const line = copiesLineNow(c, now);
+    const ended = () => /[.\u2026]$/.test(line.text) ? line.text : `${line.text}.`;
+    if (c?.folder && c.next) {
+        line.text = ended() + (c.next.folder === c.folder ? ' Once this copy ends, your change is saved.'
+            : ` Once this copy ends, the copies go to ${c.next.folder}.`);
+    }
+    if (c?.refused) {
+        line.text = `${ended()} ${c.refused.folder} wasn\u2019t saved. ${c.refused.reason.replace(/\.$/, '')}.`;
+        if (line.state !== 'overdue') line.state = 'waiting';
+    }
+    return line;
+}
+
+function copiesLineNow(c, now) {
+    if (!c?.folder && c?.next) return { state: 'ok', text: `Copies: checking ${c.next.folder}\u2026` };
     if (!c?.folder) return { state: 'none', text: 'No second copy yet: your backups are only on this PC\u2019s disk.' };
     const last = c.lastCopyAt ? copyWhen(c.lastCopyAt, now) : null;
     let text;
@@ -13339,7 +13355,7 @@ async function wireBackupCopies(body, use = {}) {
     let asked = 0; // each question to the server; only the answer to the latest one is shown
     let listed = null; // what the list shows: the folder, the last copy and the last try's problem
     let wasCopying = false;
-    const fill = copies => {
+    const fill = copies => { // the copies' settings, or the folder chosen next
         folder.value = copies.folder ?? '';
         prune.checked = copies.keepNewest != null;
         if (copies.keepNewest != null) count.value = copies.keepNewest;
@@ -13371,7 +13387,7 @@ async function wireBackupCopies(body, use = {}) {
         const mine = ++asked;
         const copies = await call();
         if (mine !== asked) return;
-        if (refill) fill(copies);
+        if (refill) fill(copies.next ?? copies); // a folder that comes next stays in the field
         show(copies);
     };
     const act = async (button, call, refill) => {
