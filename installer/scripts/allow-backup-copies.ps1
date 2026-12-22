@@ -630,9 +630,9 @@ function Test-TakenOnEntry($Ace, [string]$Sid, [bool]$Folder) {
 
 <#
     Puts the permissions of what Grant-CopyFolder changed back exactly as they were, and checks they are. What came
-    into the folder meanwhile (files, folders and what is in them) loses the entry it took on from the folder, and is
-    read again to check it did. Links are neither followed nor changed, nor are files that are also elsewhere (hard
-    links): such a file took nothing on from the folder, and its permissions are the other place's too. @{ Ok; Text }.
+    into the folder meanwhile (files, folders and what is in them, hard links too) loses the entry it took on from the
+    folder, and is read again to check it did. A link loses it too, but isn't followed: what it leads to is left alone.
+    Only that one kind of entry is taken away, which nothing but this step gives the service. @{ Ok; Text }.
 #>
 function Restore-Permissions($Targets, [string]$Folder, [string]$Sid) {
     $left = @()
@@ -656,10 +656,8 @@ function Restore-Permissions($Targets, [string]$Folder, [string]$Sid) {
         try {
             $handle = [PromptBackupAllow.Native]::OpenPermissions($file.FullName)
             try {
-                if ([PromptBackupAllow.Native]::IsLink($handle)) { continue }
                 $isFolder = [PromptBackupAllow.Native]::IsFolder($handle)
-                if ($isFolder) { $todo.Enqueue($file.FullName) }
-                elseif ([PromptBackupAllow.Native]::Links($handle) -gt 1) { continue }
+                if ($isFolder -and -not [PromptBackupAllow.Native]::IsLink($handle)) { $todo.Enqueue($file.FullName) }
                 $taken = {
                     param([byte[]]$Sd)
                     $d = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList $Sd, 0
