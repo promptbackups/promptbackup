@@ -2219,6 +2219,8 @@ test('VS Code: the import in Backup & restore, after Import from Claude Code, wi
     assert.equal((wire.match(/\.(text|arrayBuffer)\(\)/g) ?? []).length, 0, 'the page reads files only in the helpers');
     assert.match(wire, /plan = await api\.copilotFolders\(folders\);/);
     assert.match(wire, /addCopilotImport\(totals, await api\.importCopilot\(await copilotPart\(part, metas, plan\.mostBytes\)\)\);/);
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.match(css, /^\.copilot-import \{ display: contents; \}$/m, 'its rows keep the dialog\u2019s column and gap');
     assert.equal(render.toolName('copilot-import'), 'GitHub Copilot (imported)');
 });
 
