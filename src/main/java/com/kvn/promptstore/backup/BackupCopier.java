@@ -140,8 +140,9 @@ final class BackupCopier {
     }
 
     /**
-     * The backup's name with the number {@code n}: "promptbackup-20261219-023000.json.gz" or
-     * "promptbackup-20261219-023000-1.json.gz", 2 → "promptbackup-20261219-023000-2.json.gz".
+     * The backup's name, with or without its own number, given the number {@code n} instead (1 to 999999):
+     * ("promptbackup-20261219-023000.json.gz", 1) → "promptbackup-20261219-023000-1.json.gz", and
+     * ("promptbackup-20261219-023000-1.json.gz", 2) → "promptbackup-20261219-023000-2.json.gz".
      */
     static String numbered(String name, int n) throws IOException {
         if (n > MAX_NUMBER) {

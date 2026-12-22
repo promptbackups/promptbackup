@@ -8315,10 +8315,14 @@ test('Copies: a drive that isn\'t plugged in, a folder not there or not allowed 
     const now = new Date(2026, 11, 19, 10, 0).getTime();
     const yesterday = new Date(2026, 11, 18, 2, 31).toISOString();
     assert.deepEqual(render.copiesLine({ ...COPIES, problem: 'unplugged', waiting: true, lastCopyAt: yesterday }, now), {
-        state: 'waiting', text: 'Copies: E:\\PromptBackup isn\u2019t there. Is the drive plugged in? The newest backup '
-            + 'waits and is copied when it\u2019s back. Last copy: yesterday 02:31, checked.' });
+        state: 'waiting', text: 'Copies: E:\\PromptBackup isn\u2019t there. Is the drive plugged in? (Network drives '
+            + 'can\u2019t be used.) The newest backup waits and is copied when it\u2019s back. Last copy: yesterday 02:31, '
+            + 'checked.' });
     assert.equal(render.copiesLine({ ...COPIES, problem: 'unplugged' }, now).text,
-        'Copies: E:\\PromptBackup isn\u2019t there. Is the drive plugged in?');
+        'Copies: E:\\PromptBackup isn\u2019t there. Is the drive plugged in? (Network drives can\u2019t be used.)',
+        'a network drive a person mapped looks unplugged to the service');
+    assert.equal(render.copiesLine({ ...COPIES, folder: '/media/usb/copies', problem: 'unplugged', windows: false }, now)
+        .text, 'Copies: /media/usb/copies isn\u2019t there. Is the drive plugged in?');
     assert.deepEqual(render.copiesLine({ ...COPIES, problem: 'missing', waiting: true }, now), { state: 'waiting',
         text: 'Copies: E:\\PromptBackup isn\u2019t there, though its drive is. Make the folder, or choose another one; '
             + 'the newest backup waits until then.' });

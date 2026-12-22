@@ -13272,7 +13272,9 @@ function copiesLine(c, now = Date.now()) {
     if (c.copying) {
         text = `Copies: ${c.folder}, copying the newest backup now\u2026`;
     } else if (c.problem === 'unplugged') {
+        // a network drive a person mapped can't be seen by the service either: it looks unplugged
         text = `Copies: ${c.folder} isn\u2019t there. Is the drive plugged in?`
+            + (c.windows ? ' (Network drives can\u2019t be used.)' : '')
             + (c.waiting ? ' The newest backup waits and is copied when it\u2019s back.' : '');
     } else if (c.problem === 'missing') {
         text = `Copies: ${c.folder} isn\u2019t there, though its drive is. Make the folder, or choose another one`
