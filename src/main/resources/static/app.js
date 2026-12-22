@@ -13331,6 +13331,17 @@ function backupWrittenText(file) {
  * to an earlier question is dropped); the backups there are listed again only when the copy ends or the folder
  * changes, so the focus stays where it is. `use` (tests): the calls to the server, the timer and the list.
  */
+/**
+ * What the person typed in "Also keep a copy in…" and hasn't saved yet ({ folder, prune, count }), null when the fields
+ * show what is saved: Back up now draws the dialog again once its backup is written, and this is put back in.
+ */
+function copiesTyped(root) {
+    const folder = root.querySelector('[data-copies-folder]');
+    if (!folder?.dataset.edited) return null;
+    return { folder: folder.value, prune: root.querySelector('[data-copies-prune]').checked,
+        count: root.querySelector('[data-copies-count]').value };
+}
+
 async function wireBackupCopies(body, use = {}) {
     const ask = use.copies ?? api.backupCopies;
     const choose = use.choose ?? api.chooseBackupCopies;
@@ -13357,7 +13368,9 @@ async function wireBackupCopies(body, use = {}) {
         prune.checked = copies.keepNewest != null;
         if (copies.keepNewest != null) count.value = copies.keepNewest;
         count.disabled = !prune.checked;
+        delete folder.dataset.edited;
     };
+    const edited = () => { folder.dataset.edited = '1'; };
     const show = copies => {
         inUse = copies.folder ?? null;
         const line = copiesLine(copies);
@@ -13401,9 +13414,12 @@ async function wireBackupCopies(body, use = {}) {
         }
     };
     prune.addEventListener('change', () => {
+        edited();
         count.disabled = !prune.checked;
         if (prune.checked) count.focus();
     });
+    folder.addEventListener('input', edited);
+    count.addEventListener('input', edited);
     save.addEventListener('click', () => act(save, () => choose(folder.value,
         prune.checked ? Number(count.value) : null), true));
     folder.addEventListener('keydown', event => {
@@ -13430,6 +13446,13 @@ async function wireBackupCopies(body, use = {}) {
         await answer(ask, true);
     } catch (e) {
         status.textContent = `Copies: couldn\u2019t be checked. ${e.message}`;
+    }
+    if (use.typed && asked === 1) { // typed before the dialog was drawn again, still to be saved
+        folder.value = use.typed.folder;
+        prune.checked = use.typed.prune;
+        count.value = use.typed.count;
+        count.disabled = !prune.checked;
+        edited();
     }
 }
 
@@ -13536,7 +13559,7 @@ async function restoreCopy(name, fromElsewhere, question) {
     }
 }
 
-async function openBackupDialog() {
+async function openBackupDialog(typed = null) {
     let info;
     try {
         info = await api.backupFiles();
@@ -13740,7 +13763,7 @@ async function openBackupDialog() {
         }
     });
 
-    wireBackupCopies(body);
+    wireBackupCopies(body, { typed });
     wireClaudeCodeKeeping(body);
     wireClaudeCodeImport(body);
 
@@ -13776,7 +13799,8 @@ async function backUpNow(btn, use = {}) {
     try {
         (use.say ?? toast)(backupWrittenText(await (use.run ?? api.runBackup)()));
         written = true;
-        (use.then ?? openBackupDialog)();
+        // what was typed in "Also keep a copy in…" meanwhile stays in the dialog drawn again
+        (use.then ?? openBackupDialog)((use.typed ?? (() => copiesTyped(document)))());
     } catch (e) {
         (use.say ?? toast)(e.message, 'error');
     } finally {
@@ -16655,7 +16679,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     conversationNoteText, KEEP_MOST, keepChoice, keepCountText, keepListHtml, keepProblem, keepSummary, keepToolsHtml,
     readerAsideLine, asideTitle, asideMessage,
     keptMessage,
-    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, backUpNow, copiesLine, copyFilesList, COPYING_RECHECK_MS, wireBackupCopies,
+    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, backUpNow, copiesLine, copiesTyped, copyFilesList, COPYING_RECHECK_MS, wireBackupCopies,
     calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate, savedFileText, webPageDocument,

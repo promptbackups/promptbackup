@@ -7614,7 +7614,7 @@ test('Space used: the largest files, each with the chats and notes that show it,
 
 test('Space used: the Backup dialog adds it up when it opens and deletes nothing from there', () => {
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
-    const dialog = app.slice(app.indexOf('async function openBackupDialog()'));
+    const dialog = app.slice(app.indexOf('async function openBackupDialog('));
     const body = dialog.slice(0, dialog.indexOf("body.querySelector('.backup-meta b')"));
     assert.match(body, /<div class="section-label" id="space-label">Space used<\/div>/);
     assert.match(body, /<div class="space-used" role="region" aria-labelledby="space-label" aria-busy="true">/);
@@ -8452,7 +8452,8 @@ await testAsync('Copies: Back up now can\'t be pressed twice while it waits for 
     const run = laterAnswers();
     const said = [];
     let drawn = 0;
-    const done = render.backUpNow(btn, { run: run.call, say: (...a) => said.push(a), then: () => { drawn++; } });
+    const done = render.backUpNow(btn, { run: run.call, say: (...a) => said.push(a), typed: () => null,
+        then: () => { drawn++; } });
     assert.equal(btn.disabled, true);
     assert.equal(btn.textContent, 'Backing up\u2026');
     run.next().resolve({ name: 'promptbackup-20261219-100000.json.gz', size: 2 * 1024 * 1024, copies: null });
@@ -8469,6 +8470,50 @@ await testAsync('Copies: Back up now can\'t be pressed twice while it waits for 
     assert.equal(drawn, 1, 'not drawn again');
     assert.equal(btn.disabled, false);
     assert.equal(btn.focused, 1, 'the keyboard is back on the button');
+});
+
+await testAsync('Copies: a folder typed and not saved yet survives Back up now drawing the dialog again', async () => {
+    const { els, body } = copiesPage();
+    const done = render.wireBackupCopies(body, { copies: async () => ({ ...COPIES, keepNewest: null }), later: () => {},
+        cancel: () => {}, list: () => {} });
+    await done;
+    const folder = els['[data-copies-folder]'];
+    assert.equal(render.copiesTyped(body), null, 'nothing typed: the dialog shows what is saved');
+    folder.value = 'F:\\New';
+    folder.listeners.input();
+    els['[data-copies-prune]'].checked = true;
+    els['[data-copies-prune]'].listeners.change();
+    els['[data-copies-count]'].value = '5';
+    els['[data-copies-count]'].listeners.input();
+    const typed = render.copiesTyped(body);
+    assert.deepEqual(typed, { folder: 'F:\\New', prune: true, count: '5' });
+
+    // Back up now hands it to the dialog it draws again ...
+    const btn = { textContent: 'Back up now', disabled: false, focus() {} };
+    let drawnWith;
+    await render.backUpNow(btn, { run: async () => ({ name: 'promptbackup-20261219-100000.json.gz', size: 1024, copies: null }),
+        say: () => {}, typed: () => typed, then: t => { drawnWith = t; } });
+    assert.deepEqual(drawnWith, typed);
+
+    // ... which shows it in place of what is saved, still to be saved
+    const again = copiesPage();
+    await render.wireBackupCopies(again.body, { copies: async () => ({ ...COPIES, keepNewest: null }), later: () => {},
+        cancel: () => {}, list: () => {}, typed });
+    assert.equal(again.els['[data-copies-folder]'].value, 'F:\\New');
+    assert.equal(again.els['[data-copies-prune]'].checked, true);
+    assert.equal(again.els['[data-copies-count]'].value, '5');
+    assert.equal(again.els['[data-copies-count]'].disabled, false);
+    assert.deepEqual(render.copiesTyped(again.body), typed, 'still not saved: kept again by the next Back up now');
+
+    // once saved, the fields show what was saved and nothing is held back
+    const choose = laterAnswers();
+    const third = copiesPage();
+    await render.wireBackupCopies(third.body, { copies: async () => COPIES, choose: choose.call, later: () => {},
+        cancel: () => {}, list: () => {}, typed });
+    third.els['[data-copies-save]'].click();
+    choose.next().resolve({ ...COPIES, folder: 'F:\\New', keepNewest: 5 });
+    await settle();
+    assert.equal(render.copiesTyped(third.body), null);
 });
 
 test('Copies: the section in Backup & restore, labelled for screen readers, with the words about synced folders', () => {
@@ -8500,7 +8545,7 @@ test('Copies: the section in Backup & restore, labelled for screen readers, with
         + 'that app uploads each copy to its cloud. A backup holds every chat and note word for word, so choose a '
         + 'synced folder only if you\\u2019re happy for your chats to be kept there. PromptBackup itself never connects '
         + 'to the internet: it only writes the file to the folder.');
-    assert.match(dialog, /wireBackupCopies\(body\);\s*wireClaudeCodeKeeping\(body\);/);
+    assert.match(dialog, /wireBackupCopies\(body, \{ typed \}\);\s*wireClaudeCodeKeeping\(body\);/);
     assert.match(dialog, /button\('Back up now', 'btn btn-primary', event => backUpNow\(event\.currentTarget\)\)/);
 });
 
