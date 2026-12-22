@@ -3,6 +3,7 @@ package com.kvn.promptstore.backup;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.springframework.http.ContentDisposition;
@@ -31,13 +32,19 @@ class BackupController {
 
     private final BackupService service;
     private final BackupFiles files;
+    private final BackupCopies copies;
 
-    BackupController(BackupService service, BackupFiles files) {
+    BackupController(BackupService service, BackupFiles files, BackupCopies copies) {
         this.service = service;
         this.files = files;
+        this.copies = copies;
     }
 
     record FilesView(String directory, String schedule, List<BackupFile> files) {
+    }
+
+    /** A backup written by Back up now, and how its copy went ({@code copies}: null when no folder was chosen). */
+    record Written(String name, long size, Instant createdAt, BackupCopies.Status copies) {
     }
 
     @GetMapping("/export")
@@ -53,8 +60,10 @@ class BackupController {
 
     @PostMapping("/run")
     @ResponseStatus(HttpStatus.CREATED)
-    BackupFile run() throws IOException {
-        return files.run();
+    Written run() throws IOException {
+        BackupFile file = files.run();
+        // its copy is made on the copies' own thread: waited for a little while at most (copying: still under way)
+        return new Written(file.name(), file.size(), file.createdAt(), copies.afterBackup(file.name()));
     }
 
     @GetMapping("/files")

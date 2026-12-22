@@ -1,6 +1,7 @@
 package com.kvn.promptstore;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.Map;
 import java.util.TreeMap;
@@ -523,5 +524,60 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
         assertThat(db.sql("select count(*) from workspace where list_rank is null").query(Long.class).single())
                 .as("no order of one's own yet: still listed by name").isEqualTo(4);
         assertThat(db.sql("select count(*) from prompt_entry").query(Long.class).single()).isEqualTo(1);
+    }
+
+    /** The last migration before backups could also be copied to a second folder. */
+    private static final String BEFORE_BACKUP_COPIES = "42";
+    /** The migration that keeps the folder for the copies, a setting of this PC. */
+    private static final String BACKUP_COPIES = "43";
+
+    @Test
+    void anUpdateAddsTheCopiesSettingEmptyAndKeepsItOnceChosen() {
+        DataSource ds = freshDatabase("upgrade42");
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_BACKUP_COPIES).load()
+                .migrate();
+        JdbcClient db = JdbcClient.create(ds);
+        db.sql("insert into workspace(name) values ('garden')").update();
+        db.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, content_hash)
+                select id, 'Plan the beds', 'Here is a plan.', 'h1' from workspace""").update();
+        db.sql("insert into claude_code_keeping(id, turned_off, sessions_kept) values (1, true, 7)").update();
+        String chats = "select id, workspace_id, prompt, response, created_at from prompt_entry order by id";
+        String keeping = "select turned_off, sessions_kept from claude_code_keeping";
+        String chatsBefore = db.sql(chats).query().listOfRows().toString();
+        String keepingBefore = db.sql(keeping).query().listOfRows().toString();
+
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BACKUP_COPIES).load().migrate();
+
+        assertThat(db.sql(chats).query().listOfRows().toString()).as("no chat changes").isEqualTo(chatsBefore);
+        assertThat(db.sql(keeping).query().listOfRows().toString()).isEqualTo(keepingBefore);
+        assertThat(db.sql("select count(*) from backup_copies").query(Long.class).single())
+                .as("no folder for copies until its user chooses one").isZero();
+        assertThat(db.sql("select count(*) from backup_copy_file").query(Long.class).single())
+                .as("no copies made by this PC yet").isZero();
+
+        db.sql("""
+                insert into backup_copies(folder, keep_newest, copied_name, copied_as, copied_at)
+                values ('E:\\PromptBackup', 10, 'promptbackup-20261219-023000.json.gz',
+                        'promptbackup-20261219-023000.json.gz', now())""").update();
+        db.sql("""
+                insert into backup_copy_file(folder, name, size, sha256)
+                values ('E:\\PromptBackup', 'promptbackup-20261219-023000.json.gz', 2048, repeat('ab', 32))""").update();
+        String setting = "select folder, chosen_at, keep_newest, copied_name, copied_as, copied_at, problem, failures "
+                + "from backup_copies";
+        String made = "select folder, name, size, sha256, made_at, temporary from backup_copy_file";
+        String settingBefore = db.sql(setting).query().listOfRows().toString();
+        String madeBefore = db.sql(made).query().listOfRows().toString();
+
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // every later update
+
+        assertThat(db.sql(setting).query().listOfRows().toString()).as("the folder stays chosen")
+                .isEqualTo(settingBefore);
+        assertThat(db.sql(made).query().listOfRows().toString()).as("this PC's copies stay known as its own")
+                .isEqualTo(madeBefore);
+        assertThat(db.sql("select folder from backup_copies").query(String.class).single())
+                .isEqualTo("E:\\PromptBackup");
+        assertThatThrownBy(() -> db.sql("insert into backup_copies(id, folder) values (2, 'F:\\x')").update())
+                .as("one folder per PC").isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
 }

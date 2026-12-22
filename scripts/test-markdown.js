@@ -7614,7 +7614,7 @@ test('Space used: the largest files, each with the chats and notes that show it,
 
 test('Space used: the Backup dialog adds it up when it opens and deletes nothing from there', () => {
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
-    const dialog = app.slice(app.indexOf('async function openBackupDialog()'));
+    const dialog = app.slice(app.indexOf('async function openBackupDialog('));
     const body = dialog.slice(0, dialog.indexOf("body.querySelector('.backup-meta b')"));
     assert.match(body, /<div class="section-label" id="space-label">Space used<\/div>/);
     assert.match(body, /<div class="space-used" role="region" aria-labelledby="space-label" aria-busy="true">/);
@@ -8278,6 +8278,542 @@ test('Claude Code sessions: the line and its switch in Backup & restore, above K
             assert.match(value, /^var\(--[\w-]+\)$/, `${selector.trim()} sets a colour of its own: ${property}: ${value}`);
         }
     }
+});
+
+// Backup & restore › Also keep a copy in… (PBACKUP-14): a checked copy of each backup in a second folder
+const COPIES = { folder: 'E:\\PromptBackup', chosenAt: '2026-12-18T09:00:00Z', keepNewest: null, lastCopyName: null,
+    lastCopyAt: null, waiting: false, copying: false, problem: null, problemDetail: null, triedAt: null, nextTryAt: null,
+    windows: true };
+
+/** Lets every answer already given (resolved promises) be handled. */
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+/** A stand-in for the page's elements of Also keep a copy in…: what wireBackupCopies reads and sets. */
+function copiesPage() {
+    const element = () => ({ textContent: '', dataset: {}, value: '', checked: false, disabled: false, hidden: false,
+        isConnected: true, focused: 0, listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; },
+        focus() { this.focused++; }, click() { this.listeners.click?.(); } });
+    const els = { '.copies-status': element(), '[data-copies-folder]': element(), '[data-copies-save]': element(),
+        '[data-copies-sync]': element(), '[data-copies-stop]': element(), '[data-copies-prune]': element(),
+        '[data-copies-count]': element(), '.copies-files': element() };
+    return { els, body: { querySelector: selector => els[selector] } };
+}
+
+/** Answers that come when the test says so: next() is what the page asked for, in order. */
+function laterAnswers() {
+    const asked = [];
+    const call = (...args) => new Promise(resolve => asked.push({ args, resolve }));
+    return { call, asked, next: () => asked.shift() };
+}
+
+test('Copies: the line says where the copies go and that the last one was checked', () => {
+    const now = new Date(2026, 11, 19, 10, 0).getTime();
+    const today = new Date(2026, 11, 19, 2, 31).toISOString();
+    assert.deepEqual(render.copiesLine({ folder: null }, now),
+        { state: 'none', text: 'No second copy yet: your backups are only on this PC\u2019s disk.' });
+    assert.deepEqual(render.copiesLine({ ...COPIES, lastCopyAt: today }, now),
+        { state: 'ok', text: 'Copies: E:\\PromptBackup. Last copy: 12/19/2026, 2:31:00 AM, checked.' },
+        'in the app\'s usual time format, as the list of the backups there');
+    assert.deepEqual(render.copiesLine(COPIES, now),
+        { state: 'ok', text: 'Copies: E:\\PromptBackup. The first one is made after the next backup.' });
+    assert.deepEqual(render.copiesLine({ ...COPIES, waiting: true, lastCopyAt: today }, now), { state: 'ok',
+        text: 'Copies: E:\\PromptBackup. The newest backup is copied in a few minutes. Last copy: 12/19/2026, 2:31:00 AM, '
+            + 'checked.' });
+    assert.deepEqual(render.copiesLine({ ...COPIES, waiting: true, copying: true, lastCopyAt: today }, now), {
+        state: 'ok', text: 'Copies: E:\\PromptBackup, copying the newest backup now\u2026 Last copy: 12/19/2026, 2:31:00 AM, '
+            + 'checked.' });
+    assert.equal(render.copiesLine({ ...COPIES, waiting: true, copying: true, problem: 'unplugged' }, now).text,
+        'Copies: E:\\PromptBackup, copying the newest backup now\u2026', 'a copy under way says so, whatever the last try did');
+});
+
+test('Copies: a drive that isn\'t plugged in, a folder not there or not allowed yet, a failed copy, said plainly', () => {
+    const now = new Date(2026, 11, 19, 10, 0).getTime();
+    const yesterday = new Date(2026, 11, 18, 2, 31).toISOString();
+    assert.deepEqual(render.copiesLine({ ...COPIES, problem: 'unplugged', waiting: true, lastCopyAt: yesterday }, now), {
+        state: 'waiting', text: 'Copies: E:\\PromptBackup isn\u2019t there. Is the drive plugged in? (Network drives '
+            + 'can\u2019t be used.) The newest backup waits and is copied when it\u2019s back. Last copy: 12/18/2026, 2:31:00 '
+            + 'AM, checked.' });
+    assert.equal(render.copiesLine({ ...COPIES, problem: 'unplugged' }, now).text,
+        'Copies: E:\\PromptBackup isn\u2019t there. Is the drive plugged in? (Network drives can\u2019t be used.)',
+        'a network drive a person mapped looks unplugged to the service');
+    assert.equal(render.copiesLine({ ...COPIES, folder: '/media/usb/copies', problem: 'unplugged', windows: false }, now)
+        .text, 'Copies: /media/usb/copies isn\u2019t there. Is the drive plugged in?');
+    assert.deepEqual(render.copiesLine({ ...COPIES, problem: 'missing', waiting: true }, now), { state: 'waiting',
+        text: 'Copies: E:\\PromptBackup isn\u2019t there, though its drive is. Make the folder, or choose another one; '
+            + 'the newest backup waits until then.' });
+    assert.equal(render.copiesLine({ ...COPIES, problem: 'missing' }, now).text,
+        'Copies: E:\\PromptBackup isn\u2019t there, though its drive is. Make the folder, or choose another one.');
+    const onedrive = { ...COPIES, folder: 'C:\\Users\\ana\\OneDrive\\PromptBackup', problem: 'denied', waiting: true };
+    assert.deepEqual(render.copiesLine(onedrive, now), { state: 'waiting', text: 'Copies: PromptBackup may not see or '
+        + 'write to C:\\Users\\ana\\OneDrive\\PromptBackup yet. If the folder isn\u2019t there, make it first. Then, to '
+        + 'allow it once, open PromptBackup - Allow backup copies from the Start menu: Windows asks for your permission, '
+        + 'then PromptBackup may write to this folder only. The newest backup waits until then.' });
+    assert.ok(render.copiesLine({ ...onedrive, waiting: false }, now).text.endsWith('may write to this folder only.'),
+        'nothing waits: nothing to say about it');
+    assert.equal(render.copiesLine({ ...onedrive, folder: '/mnt/usb/copies', windows: false }, now).text,
+        'Copies: PromptBackup may not see or write to /mnt/usb/copies yet. Give the account PromptBackup runs as '
+        + 'permission to write to this folder. The newest backup waits until then.');
+    const full = { ...COPIES, problem: 'failed', problemDetail: 'There is not enough space on the disk.', waiting: true };
+    assert.equal(render.copiesLine(full, now).text, 'Copies: the last copy to E:\\PromptBackup didn\u2019t work (There '
+        + 'is not enough space on the disk). It\u2019s tried again in a few minutes.', 'no full stop before the bracket');
+    assert.equal(render.copiesLine({ ...full, nextTryAt: new Date(2026, 11, 19, 10, 20).toISOString() }, now).text,
+        'Copies: the last copy to E:\\PromptBackup didn\u2019t work (There is not enough space on the disk). '
+        + 'It\u2019s tried again at 12/19/2026, 10:20:00 AM.', 'after copies that failed in a row it says when the next try is');
+});
+
+test('Copies: a folder that can never be used says why and what to choose instead', () => {
+    const now = new Date(2026, 11, 19, 10, 0).getTime();
+    const google = { ...COPIES, folder: 'G:\\My Drive\\PromptBackup', problem: 'unusable', waiting: true,
+        problemDetail: 'Google Drive\'s G: drive can\'t be used for copies. In Google Drive\'s settings, choose Mirror '
+            + 'files, then pick a folder inside My Drive (C:\\Users\\<you>\\My Drive)' };
+    assert.deepEqual(render.copiesLine(google, now), { state: 'waiting', text: 'Copies: G:\\My Drive\\PromptBackup '
+        + 'can\u2019t be used. Google Drive\'s G: drive can\'t be used for copies. In Google Drive\'s settings, choose '
+        + 'Mirror files, then pick a folder inside My Drive (C:\\Users\\<you>\\My Drive).' },
+        'not "isn\'t there. Is the drive plugged in?": the service never sees that drive');
+    assert.equal(render.copiesLine({ ...COPIES, folder: '\\\\nas\\share', problem: 'unusable',
+        problemDetail: 'PromptBackup can\'t use network drives or folders: choose a folder on another drive, a USB drive, '
+            + 'or a folder that OneDrive or Google Drive syncs' }, now).text, 'Copies: \\\\nas\\share can\u2019t be '
+        + 'used. PromptBackup can\'t use network drives or folders: choose a folder on another drive, a USB drive, or a '
+        + 'folder that OneDrive or Google Drive syncs.');
+});
+
+test('Copies: a folder chosen while a copy is made comes next, and one refused then says why', () => {
+    const now = new Date(2026, 11, 19, 10, 0).getTime();
+    const copying = { ...COPIES, waiting: true, copying: true };
+    assert.deepEqual(render.copiesLine({ ...copying, next: { folder: 'F:\\New', keepNewest: 2 } }, now), { state: 'ok',
+        text: 'Copies: E:\\PromptBackup, copying the newest backup now\u2026 Once this copy ends, the copies go to F:\\New.' });
+    assert.equal(render.copiesLine({ ...copying, next: { folder: 'E:\\PromptBackup', keepNewest: 2 } }, now).text,
+        'Copies: E:\\PromptBackup, copying the newest backup now\u2026 Once this copy ends, your change is saved.');
+    assert.deepEqual(render.copiesLine({ folder: null, copying: true, next: { folder: 'F:\\New', keepNewest: null } }, now),
+        { state: 'ok', text: 'Copies: checking F:\\New\u2026' }, 'the first folder, being checked');
+    const refused = { folder: 'D:\\Backups', reason: 'The backups are written to that folder already: choose a folder '
+        + 'on another drive, a USB drive, or a folder that OneDrive or Google Drive syncs' };
+    assert.deepEqual(render.copiesLine({ ...COPIES, lastCopyAt: new Date(2026, 11, 19, 2, 31).toISOString(), refused }, now), {
+        state: 'waiting', text: 'Copies: E:\\PromptBackup. Last copy: 12/19/2026, 2:31:00 AM, checked. D:\\Backups wasn\u2019t saved. '
+            + 'The backups are written to that folder already: choose a folder on another drive, a USB drive, or a folder '
+            + 'that OneDrive or Google Drive syncs.' });
+    assert.ok(render.copiesLine({ ...COPIES, refused: { folder: 'D:\\X', reason: 'The device is not ready.' } }, now)
+        .text.endsWith('D:\\X wasn\u2019t saved. The device is not ready.'), 'one full stop');
+});
+
+await testAsync('Copies: Save while a copy is made keeps the folder typed in the field, not the one in use', async () => {
+    const { els, body } = copiesPage();
+    const copies = laterAnswers();
+    const choose = laterAnswers();
+    const done = render.wireBackupCopies(body, { copies: copies.call, choose: choose.call, stop: async () => {},
+        later: () => {}, cancel: () => {}, list: () => {} });
+    copies.next().resolve({ ...COPIES, waiting: true, copying: true });
+    await done;
+    els['[data-copies-folder]'].value = 'F:\\New';
+    els['[data-copies-save]'].click();
+    choose.next().resolve({ ...COPIES, waiting: true, copying: true, next: { folder: 'F:\\New', keepNewest: null } });
+    await settle();
+    assert.equal(els['[data-copies-folder]'].value, 'F:\\New');
+    assert.match(els['.copies-status'].textContent, /Once this copy ends, the copies go to F:\\New\.$/);
+});
+
+test('Copies: after 7 days without a copy while a backup waits, the line starts by saying so', () => {
+    const now = new Date(2026, 11, 19, 10, 0).getTime();
+    const daysAgo = d => new Date(now - d * 86_400_000).toISOString();
+    const away = render.copiesLine({ ...COPIES, problem: 'unplugged', waiting: true, lastCopyAt: daysAgo(9) }, now);
+    assert.equal(away.state, 'overdue');
+    assert.ok(away.text.startsWith('No copy for 9 days, so your newest backups are only on this PC\u2019s disk. '
+        + 'Copies: E:\\PromptBackup isn\u2019t there.'), away.text);
+    assert.equal(render.copiesLine({ ...COPIES, problem: 'unplugged', waiting: true, lastCopyAt: daysAgo(6.9) }, now).state,
+        'waiting', 'not before 7 days');
+    const never = render.copiesLine({ ...COPIES, chosenAt: daysAgo(8), problem: 'denied', waiting: true }, now);
+    assert.equal(never.state, 'overdue', 'counted from when the folder was chosen when no copy was made yet');
+    assert.ok(never.text.startsWith('No copy for 8 days'), never.text);
+    assert.equal(render.copiesLine({ ...COPIES, problem: 'unplugged', waiting: false, lastCopyAt: daysAgo(30) }, now).state,
+        'waiting', 'nothing waits (no new backup): nothing is missing from the copies');
+    assert.equal(render.copiesLine({ ...COPIES, problem: 'unplugged', waiting: true, lastCopyAt: daysAgo(1) }, now).text
+        .startsWith('No copy'), false);
+    const stuck = render.copiesLine({ ...COPIES, waiting: true, lastCopyAt: daysAgo(10) }, now);
+    assert.equal(stuck.state, 'overdue', 'also when no problem is recorded but the newest backup still waits');
+    assert.ok(stuck.text.startsWith('No copy for 10 days'), stuck.text);
+    const copying = render.copiesLine({ ...COPIES, waiting: true, copying: true, lastCopyAt: daysAgo(8) }, now);
+    assert.equal(copying.state, 'overdue', 'and while a copy is being made (it may hang on a drive)');
+    assert.equal(render.copiesLine({ ...COPIES, waiting: false, lastCopyAt: daysAgo(30) }, now).state, 'ok');
+});
+
+test('Copies: Back up now says whether its copy was made and checked', () => {
+    const file = { name: 'promptbackup-20261219-100000.json.gz', size: 2 * 1024 * 1024 };
+    assert.equal(render.backupWrittenText({ ...file, copies: null }), 'Backup written (2.0 MB)');
+    assert.equal(render.backupWrittenText({ ...file, copies: { ...COPIES, lastCopyAt: '2026-12-19T10:00:00Z' } }),
+        'Backup written (2.0 MB) and copied to E:\\PromptBackup, checked');
+    assert.equal(render.backupWrittenText({ ...file, copies: { ...COPIES, problem: 'missing', waiting: true } }),
+        'Backup written (2.0 MB). Its copy waits: see Also keep a copy in\u2026');
+    assert.equal(render.backupWrittenText({ ...file, copies: { ...COPIES, waiting: true, copying: true } }),
+        'Backup written (2.0 MB). Its copy to E:\\PromptBackup is still being made: see Also keep a copy in\u2026');
+});
+
+await testAsync('Copies: Back up now can\'t be pressed twice while it waits for the backup and its copy', async () => {
+    const btn = { textContent: 'Back up now', disabled: false, focused: 0, focus() { this.focused++; } };
+    const run = laterAnswers();
+    const said = [];
+    let drawn = 0;
+    const done = render.backUpNow(btn, { run: run.call, say: (...a) => said.push(a), typed: () => null,
+        active: () => null, then: () => { drawn++; } });
+    assert.equal(btn.disabled, true);
+    assert.equal(btn.textContent, 'Backing up\u2026');
+    run.next().resolve({ name: 'promptbackup-20261219-100000.json.gz', size: 2 * 1024 * 1024, copies: null });
+    await done;
+    assert.deepEqual(said, [['Backup written (2.0 MB)']]);
+    assert.equal(drawn, 1);
+    assert.equal(btn.disabled, false);
+    assert.equal(btn.textContent, 'Back up now');
+
+    const fails = render.backUpNow(btn, { run: async () => { throw new Error('The disk is full'); },
+        say: (...a) => said.push(a), then: () => { drawn++; } });
+    await fails;
+    assert.deepEqual(said.at(-1), ['The disk is full', 'error']);
+    assert.equal(drawn, 1, 'not drawn again');
+    assert.equal(btn.disabled, false);
+    assert.equal(btn.focused, 1, 'the keyboard is back on the button');
+});
+
+await testAsync('Copies: a folder typed and not saved yet survives Back up now drawing the dialog again', async () => {
+    const { els, body } = copiesPage();
+    const done = render.wireBackupCopies(body, { copies: async () => ({ ...COPIES, keepNewest: null }), later: () => {},
+        cancel: () => {}, list: () => {} });
+    await done;
+    const folder = els['[data-copies-folder]'];
+    assert.equal(render.copiesTyped(body), null, 'nothing typed: the dialog shows what is saved');
+    folder.value = 'F:\\New';
+    folder.listeners.input();
+    els['[data-copies-prune]'].checked = true;
+    els['[data-copies-prune]'].listeners.change();
+    els['[data-copies-count]'].value = '5';
+    els['[data-copies-count]'].listeners.input();
+    const typed = render.copiesTyped(body);
+    assert.deepEqual(typed, { folder: 'F:\\New', prune: true, count: '5' });
+
+    // Back up now hands it to the dialog it draws again ...
+    const btn = { textContent: 'Back up now', disabled: false, focus() {} };
+    let drawnWith;
+    await render.backUpNow(btn, { run: async () => ({ name: 'promptbackup-20261219-100000.json.gz', size: 1024, copies: null }),
+        say: () => {}, typed: () => typed, active: () => null, then: t => { drawnWith = t; } });
+    assert.deepEqual(drawnWith, typed);
+
+    // ... which shows it in place of what is saved, still to be saved
+    const again = copiesPage();
+    await render.wireBackupCopies(again.body, { copies: async () => ({ ...COPIES, keepNewest: null }), later: () => {},
+        cancel: () => {}, list: () => {}, typed });
+    assert.equal(again.els['[data-copies-folder]'].value, 'F:\\New');
+    assert.equal(again.els['[data-copies-prune]'].checked, true);
+    assert.equal(again.els['[data-copies-count]'].value, '5');
+    assert.equal(again.els['[data-copies-count]'].disabled, false);
+    assert.deepEqual(render.copiesTyped(again.body), typed, 'still not saved: kept again by the next Back up now');
+
+    // once saved, the fields show what was saved and nothing is held back
+    const choose = laterAnswers();
+    const third = copiesPage();
+    await render.wireBackupCopies(third.body, { copies: async () => COPIES, choose: choose.call, later: () => {},
+        cancel: () => {}, list: () => {}, typed });
+    third.els['[data-copies-save]'].click();
+    choose.next().resolve({ ...COPIES, folder: 'F:\\New', keepNewest: 5 });
+    await settle();
+    assert.equal(render.copiesTyped(third.body), null);
+});
+
+await testAsync('Copies: Back up now draws the dialog again with the keyboard where it was', async () => {
+    const run = async () => ({ name: 'promptbackup-20261219-100000.json.gz', size: 1024, copies: null });
+    // typing in the folder box while the backup and its copy were made: the box keeps the keyboard and the caret
+    const box = { value: 'F:\\New folder', selectionStart: 3, selectionEnd: 6, selectionDirection: 'backward',
+        matches: selector => selector === '[data-copies-folder]' };
+    const btn = { textContent: 'Back up now', disabled: false, focused: 0, focus() { this.focused++; } };
+    let drawn;
+    await render.backUpNow(btn, { run, say: () => {}, typed: () => ({ folder: box.value, prune: false, count: '10' }),
+        active: () => box, then: (typed, keyboard) => { drawn = { typed, keyboard }; } });
+    assert.deepEqual(drawn.keyboard, { caret: [3, 6, 'backward'] });
+    assert.equal(drawn.typed.folder, 'F:\\New folder');
+    assert.equal(btn.focused, 0, 'not on the old button');
+
+    // pressed with the keyboard (the disabled button let go of it: on the page now) or anywhere else: on Back up now
+    for (const active of [{ matches: () => false, tagName: 'BODY' }, null]) {
+        await render.backUpNow(btn, { run, say: () => {}, typed: () => null, active: () => active,
+            then: (typed, keyboard) => { drawn = { typed, keyboard }; } });
+        assert.deepEqual(drawn.keyboard, { button: true });
+    }
+    assert.deepEqual(render.keyboardIn({ value: 'E:\\x', matches: () => true }), { caret: [4, 4, 'none'] },
+        'no caret known: at the end');
+
+    // the dialog drawn again puts the caret back once the box is filled again (filling it puts the caret at the end)
+    const { els, body } = copiesPage();
+    const folder = els['[data-copies-folder]'];
+    folder.setSelectionRange = (...range) => { folder.range = range; };
+    await render.wireBackupCopies(body, { copies: async () => ({ ...COPIES, keepNewest: null }), later: () => {},
+        cancel: () => {}, list: () => {}, typed: drawn.typed ?? { folder: 'F:\\New folder', prune: false, count: '10' },
+        caret: [3, 6, 'backward'] });
+    assert.equal(folder.value, 'F:\\New folder');
+    assert.equal(folder.focused, 1);
+    assert.deepEqual(folder.range, [3, 6, 'backward']);
+    // a caret past the end of what the box holds now: at its end
+    const short = copiesPage();
+    short.els['[data-copies-folder]'].setSelectionRange = (...range) => { short.els['[data-copies-folder]'].range = range; };
+    await render.wireBackupCopies(short.body, { copies: async () => ({ ...COPIES, keepNewest: null }), later: () => {},
+        cancel: () => {}, list: () => {}, caret: [40, 41, 'none'] });
+    assert.deepEqual(short.els['[data-copies-folder]'].range, [15, 15, 'none'], short.els['[data-copies-folder]'].value);
+
+    // and the dialog itself: the box with its caret, or Back up now, once it is drawn
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /wireBackupCopies\(body, \{ typed, caret: keyboard\?\.caret \}\);/);
+    assert.match(app, /openModal\(\{\s+title: 'Backup & restore',[\s\S]*?\}\);\s+\/\/ [^\n]*\n\s+if \(keyboard\?\.caret\) putCaret\(folderBox, keyboard\.caret\);\s+else if \(keyboard\) backUp\.focus\(\);/);
+});
+
+test('Copies: the section in Backup & restore, labelled for screen readers, with the words about synced folders', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /backupCopies: \(\) => request\('GET', '\/api\/backup\/copies'\),/);
+    assert.match(app, /chooseBackupCopies: \(folder, keepNewest\) => request\('PUT', '\/api\/backup\/copies', \{ folder, keepNewest \}\),/);
+    assert.match(app, /stopBackupCopies: \(\) => request\('DELETE', '\/api\/backup\/copies'\),/);
+    assert.match(app, /syncBackupCopies: \(\) => request\('POST', '\/api\/backup\/copies\/sync'\),/);
+    assert.match(app, /backupCopyFiles: \(\) => request\('GET', '\/api\/backup\/copies\/files'\),/);
+    assert.match(app, /restoreBackupCopy: \(name, fromElsewhere = false\) => request\('POST',\s*`\/api\/backup\/copies\/files\/\$\{encodeURIComponent\(name\)\}\/restore\$\{fromElsewhere \? '\?fromElsewhere=true' : ''\}`\),/);
+    const dialog = functionSource(app, 'async function openBackupDialog(');
+    // between the backups and Space used
+    assert.match(dialog, /<p class="muted small backup-total" hidden><\/p>\s*<div class="section-label" id="copies-label">Also keep a copy in\\u2026<\/div>\s*<div class="copies" role="group" aria-labelledby="copies-label">\s*<p class="copies-status" role="status" data-state="none" tabindex="-1">Checking\\u2026<\/p>/);
+    assert.ok(dialog.indexOf('id="copies-label"') < dialog.indexOf('id="space-label"'));
+    assert.match(dialog, /<input type="text" class="form-field copies-folder" data-copies-folder spellcheck="false"\s+autocomplete="off" placeholder="E:\\\\PromptBackup" aria-label="Folder for a second copy of each backup">/);
+    assert.match(dialog, /<button type="button" class="btn btn-outline" data-copies-save>Keep copies here<\/button>/);
+    assert.match(dialog, /<button type="button" class="btn btn-outline" data-copies-sync hidden>Try again now<\/button>/);
+    assert.match(dialog, /<button type="button" class="text-btn" data-copies-stop hidden>Stop copying<\/button>/);
+    assert.match(dialog, /<label><input type="checkbox" data-copies-prune> Keep only the newest<\/label>\s*<input type="number" class="form-field copies-count" data-copies-count min="1" max="1000" step="1"\s+value="10" aria-label="How many copies to keep there" disabled>\s*<span>copies there<\/span>/);
+    assert.ok(!/data-copies-prune checked/.test(dialog), 'Keep only the newest is off unless ticked');
+    const words = dialog.slice(dialog.indexOf('<div class="note-box copies-note">'));
+    const text = words.slice(0, words.indexOf('</div>')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    assert.equal(text, 'After each backup, PromptBackup copies it to this folder, reads the copy back and checks that it '
+        + 'matches. Choose a folder on another drive, a USB drive, or a folder that OneDrive or Google Drive syncs, so a '
+        + 'failed or stolen disk, or a fresh install of Windows, can\\u2019t take your chats and every backup at once. For '
+        + 'Google Drive, use a folder inside My Drive with Google Drive set to Mirror files. If the drive isn\\u2019t plugged in, the copy waits and is made when it\\u2019s back. Nothing there is deleted '
+        + 'unless you keep only the newest copies: then, after each new copy, only older copies this PC made are deleted. '
+        + 'Other PCs\\u2019 backups and every other file there are never touched. About synced folders: if OneDrive, Google Drive or a similar app syncs the folder, '
+        + 'that app uploads each copy to its cloud. A backup holds every chat and note word for word, so choose a '
+        + 'synced folder only if you\\u2019re happy for your chats to be kept there. PromptBackup itself never connects '
+        + 'to the internet: it only writes the file to the folder.');
+    assert.match(dialog, /wireBackupCopies\(body, \{ typed, caret: keyboard\?\.caret \}\);\s*wireClaudeCodeKeeping\(body\);/);
+    assert.match(dialog, /button\('Back up now', 'btn btn-primary', event => backUpNow\(event\.currentTarget\)\)/);
+});
+
+test('Copies: the switches work from the keyboard and nothing is deleted from the page', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const wire = functionSource(app, 'async function wireBackupCopies(');
+    assert.match(wire, /const ask = use\.copies \?\? api\.backupCopies;/);
+    assert.match(wire, /if \(copies\.copying\) \{\s*recheck = later\(\(\) => \{\s*if \(status\.isConnected\) answer\(ask\)\.catch\(\(\) => \{\}\);\s*\}, COPYING_RECHECK_MS\);/,
+        'only while the dialog is open');
+    assert.match(wire, /try \{\s*await answer\(call, refill\);/, 'the line (a live region) says what happened');
+    assert.ok(!/toast\(copiesLine/.test(wire), 'no toast on top of the live region: said once');
+    assert.match(wire, /status\.textContent = line\.text;\s*status\.dataset\.state = line\.state;/, 'text, never markup');
+    assert.match(wire, /const choose = use\.choose \?\? api\.chooseBackupCopies;/);
+    assert.match(wire, /choose\(folder\.value,\s*prune\.checked \? Number\(count\.value\) : null\), true\)/,
+        'no number unless Keep only the newest is ticked');
+    assert.match(wire, /if \(event\.key !== 'Enter'\) return;\s*event\.preventDefault\(\);\s*save\.click\(\);/, 'Enter saves');
+    assert.match(wire, /count\.disabled = !prune\.checked;\s*if \(prune\.checked\) count\.focus\(\);/);
+    assert.match(wire, /\(button\.hidden \? status : button\)\.focus\(\);/, 'the keyboard stays on the button, or the line');
+    assert.match(wire, /again\.hidden = !copies\.folder \|\| copies\.copying \|\| \(!copies\.problem && !copies\.waiting\);/);
+    assert.match(wire, /confirm\(`Stop copying backups to \$\{stopping\}\? The copies already there stay\.`,\s*'Stop copying', 'btn btn-primary'\)/);
+    assert.match(wire, /catch \(e\) \{\s*status\.textContent = `Copies: couldn\\u2019t be checked\. \$\{e\.message\}`;/);
+    const files = functionSource(app, 'function drawCopyFiles(');
+    assert.match(files, /const heading = `Backups in \$\{listing\.folder\}`;/);
+    assert.match(files, /<caption class="copies-sub"><\/caption><thead><tr><th>Created<\/th><th>Size<\/th><th>Made by<\/th>/,
+        'the table has a caption (its name for screen readers) and says which copies this PC made');
+    assert.match(files, /table\.caption\.textContent = heading;/);
+    assert.match(files, /row\.insertCell\(\)\.textContent = f\.madeHere \? 'This PC' : 'Another PC or an earlier install';/,
+        'a reinstalled Windows is a new PC to PromptBackup: its earlier copies are not "not this PC"');
+    assert.match(files, /It merges `\s*\+ 'into the current data; nothing is deleted\.';/);
+    assert.match(files, /await \(f\.madeHere \? confirmDialog\(question, 'Restore'\)\s*: confirmDialog\(`\$\{COPY_NOT_MADE_HERE\} \$\{question\}`, 'Restore', 'btn btn-danger', true\)\)/,
+        'a backup this PC didn\'t make is restored only once the person confirms it, and Enter alone doesn\'t');
+    assert.match(files, /await restoreCopy\(f\.name, !f\.madeHere, question\)/);
+    assert.match(files, /if \(f\.tooLarge\) \{[^\n]*\n\s*actions\.append\(Object\.assign\(document\.createElement\('span'\), \{ className: 'muted small',\s*textContent: 'Too large to restore from here: use Import\.' \}\)\);\s*continue;/,
+        'another PC\'s copy larger than the service reads from a shared folder offers Import, not a Restore that fails');
+    const again = functionSource(app, 'async function restoreCopy(');
+    assert.match(again, /if \(fromElsewhere \|\| e\.status !== 409\) throw e;\s*if \(!await confirmDialog\(`\$\{COPY_NOT_MADE_HERE\} \$\{question\}`, 'Restore', 'btn btn-danger', true\)\) return null;\s*return api\.restoreBackupCopy\(name, true\);/,
+        'one changed since this PC made it is asked about too');
+    const java = readFileSync(resolve(STATIC, '../../java/com/kvn/promptstore/backup/BackupCopies.java'), 'utf8');
+    const said = java.match(/NOT_MADE_HERE = "([^"]+)"\s*\+\s*"([^"]+)";/);
+    assert.ok(said, 'BackupCopies.NOT_MADE_HERE');
+    assert.match(app, new RegExp(`const COPY_NOT_MADE_HERE = '${(said[1] + said[2]).replace("wasn't", 'wasn\\\\u2019t')
+        .replace(/[.*+?^${}()|[\]]/g, '\\$&').replace(/ /g, "\\s*(?:'\\s*\\+\\s*')?\\s*")}\\.'`),
+        'the page asks in the words the server uses');
+    assert.ok(!/delete|remove/i.test(files.replace(/nothing is deleted/g, '')), 'the copies there are only listed and restored');
+    assert.match(STYLES, /\.copies-table caption \{ caption-side: top; text-align: left; margin: 4px 0 2px; \}/);
+    assert.match(STYLES, /#confirm-body \{ overflow-wrap: anywhere; \}/, 'a long folder path in a question wraps in the box');
+    const confirmSource = functionSource(app, 'function confirmDialog(');
+    assert.match(confirmSource, /function confirmDialog\(message, confirmLabel = 'Delete', confirmClass = 'btn btn-danger', cancelFirst = false\)/);
+    assert.match(confirmSource, /\(cancelFirst \? cancel : ok\)\.focus\(\);/, 'Cancel has the focus when asked to');
+    assert.ok(!/innerHTML = `/.test(files), 'names and folders go in as text');
+});
+
+await testAsync('Copies: while a copy is made, the line is asked again but what the person typed and the list stay', async () => {
+    const { els, body } = copiesPage();
+    const copies = laterAnswers();
+    const choose = laterAnswers();
+    const timers = [];
+    const listed = [];
+    const done = render.wireBackupCopies(body, { copies: copies.call, choose: choose.call, sync: copies.call,
+        stop: async () => {}, later: (fn, ms) => timers.push({ fn, ms }), cancel: () => {}, list: f => listed.push(f) });
+    const copying = { ...COPIES, keepNewest: 5, waiting: true, copying: true };
+    copies.next().resolve(copying);
+    await done;
+    const folder = els['[data-copies-folder]'];
+    const prune = els['[data-copies-prune]'];
+    const count = els['[data-copies-count]'];
+    assert.equal(folder.value, 'E:\\PromptBackup', 'filled when the dialog opens');
+    assert.equal(prune.checked, true);
+    assert.equal(count.value, 5);
+    assert.deepEqual(listed, ['E:\\PromptBackup']);
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].ms, render.COPYING_RECHECK_MS);
+
+    // the person types another folder and number meanwhile (and the focus is on a Restore button in the list)
+    folder.value = 'F:\\New';
+    prune.checked = false;
+    count.value = '3';
+    for (let i = 0; i < 2; i++) {
+        timers.shift().fn();
+        copies.next().resolve({ ...copying, problem: null });
+        await settle();
+        assert.equal(folder.value, 'F:\\New', 'the recheck never puts the folder back');
+        assert.equal(prune.checked, false);
+        assert.equal(count.value, '3');
+        assert.deepEqual(listed, ['E:\\PromptBackup'], 'the list is not drawn again while the copy goes on');
+        assert.equal(timers.length, 1, 'asked again a few seconds later');
+    }
+    assert.match(els['.copies-status'].textContent, /copying the newest backup now/);
+
+    // the copy ends: the line says so and the list is drawn once more; nothing is asked any more
+    timers.shift().fn();
+    copies.next().resolve({ ...copying, copying: false, waiting: false, lastCopyAt: '2026-12-19T10:00:00Z' });
+    await settle();
+    assert.deepEqual(listed, ['E:\\PromptBackup', 'E:\\PromptBackup']);
+    assert.equal(timers.length, 0);
+    assert.equal(folder.value, 'F:\\New');
+
+    // Save: what was typed is sent, and the answer fills the fields
+    els['[data-copies-save]'].click();
+    assert.deepEqual(choose.asked[0].args, ['F:\\New', null]);
+    choose.next().resolve({ ...COPIES, folder: 'F:\\New', lastCopyAt: '2026-12-19T10:01:00Z' });
+    await settle();
+    assert.equal(folder.value, 'F:\\New');
+    assert.deepEqual(listed.at(-1), 'F:\\New', 'another folder: its list');
+    assert.equal(els['[data-copies-save]'].focused, 1, 'the keyboard stays on Save');
+});
+
+await testAsync('Copies: once Try again now worked and hides, the keyboard is on the line, not lost', async () => {
+    const { els, body } = copiesPage();
+    const copies = laterAnswers();
+    const sync = laterAnswers();
+    const done = render.wireBackupCopies(body, { copies: copies.call, sync: sync.call, stop: async () => {},
+        later: () => {}, cancel: () => {}, list: () => {} });
+    copies.next().resolve({ ...COPIES, problem: 'unplugged', waiting: true });
+    await done;
+    const again = els['[data-copies-sync]'];
+    assert.equal(again.hidden, false);
+    again.click();
+    assert.equal(again.disabled, true, 'not pressed twice while it works');
+    sync.next().resolve({ ...COPIES, lastCopyAt: '2026-12-19T10:00:00Z' });
+    await settle();
+    assert.equal(again.hidden, true);
+    assert.equal(again.focused, 0);
+    assert.equal(els['.copies-status'].focused, 1, 'the line (it says the copy was made) has the focus');
+
+    // it didn't work: the button stays, and so does the focus
+    const still = copiesPage();
+    const ask = laterAnswers();
+    const fails = laterAnswers();
+    const wired = render.wireBackupCopies(still.body, { copies: ask.call, sync: fails.call, stop: async () => {},
+        later: () => {}, cancel: () => {}, list: () => {} });
+    ask.next().resolve({ ...COPIES, problem: 'unplugged', waiting: true });
+    await wired;
+    still.els['[data-copies-sync]'].click();
+    fails.next().resolve({ ...COPIES, problem: 'unplugged', waiting: true });
+    await settle();
+    assert.equal(still.els['[data-copies-sync]'].focused, 1);
+    assert.equal(still.els['.copies-status'].focused, 0);
+});
+
+await testAsync('Copies: Stop asks about the folder in use and then says the copies there stay', async () => {
+    const { els, body } = copiesPage();
+    const copies = laterAnswers();
+    const asked = [];
+    let stopped = 0;
+    const done = render.wireBackupCopies(body, { copies: copies.call, stop: async () => { stopped++; },
+        confirm: async question => { asked.push(question); return true; }, later: () => {}, cancel: () => {},
+        list: () => {} });
+    copies.next().resolve({ ...COPIES, lastCopyAt: '2026-12-19T10:00:00Z' });
+    await done;
+    els['[data-copies-folder]'].value = 'F:\\Typed but not saved';
+    els['[data-copies-stop]'].click();
+    await settle();
+    assert.deepEqual(asked, ['Stop copying backups to E:\\PromptBackup? The copies already there stay.']);
+    assert.equal(stopped, 1);
+    copies.next().resolve({ ...COPIES, folder: null, lastCopyAt: null });
+    await settle();
+    assert.equal(els['.copies-status'].textContent,
+        'Not copying any more. The copies already in E:\\PromptBackup stay there.');
+    assert.equal(els['[data-copies-folder]'].value, '', 'the field is emptied');
+    assert.equal(els['[data-copies-folder]'].focused, 1);
+});
+
+await testAsync('Copies: an answer to an earlier question never covers a later one', async () => {
+    const { els, body } = copiesPage();
+    const copies = laterAnswers();
+    const timers = [];
+    const done = render.wireBackupCopies(body, { copies: copies.call, sync: copies.call, stop: async () => {},
+        later: fn => timers.push(fn), cancel: () => {}, list: () => {} });
+    copies.next().resolve({ ...COPIES, waiting: true, copying: true });
+    await done;
+    timers.shift()(); // the recheck asks ...
+    const slow = copies.next();
+    els['[data-copies-sync]'].click(); // ... and Try again now asks after it
+    copies.next().resolve({ ...COPIES, problem: 'unplugged', waiting: true });
+    await settle();
+    slow.resolve({ ...COPIES, waiting: true, copying: true }); // the recheck's answer comes last
+    await settle();
+    assert.match(els['.copies-status'].textContent, /isn\u2019t there/, 'Try again now\'s answer stays');
+});
+
+await testAsync('Copies: the list asks one question at a time and drops an answer meant for an earlier folder', async () => {
+    const box = { hidden: false, replaceChildren() { this.cleared = (this.cleared ?? 0) + 1; } };
+    const load = laterAnswers();
+    const drawn = [];
+    const show = render.copyFilesList(box, load.call, (into, listing, error) => drawn.push({ listing, error }));
+    show('E:\\A');
+    show('E:\\A');
+    show('F:\\B');
+    assert.equal(load.asked.length, 1, 'never a second request while one is under way');
+    load.next().resolve({ folder: 'E:\\A', files: [] });
+    await settle();
+    assert.equal(drawn.length, 0, 'meant for E:\\A: dropped');
+    assert.equal(load.asked.length, 1, 'asked once more, for F:\\B');
+    assert.equal(box.cleared, undefined, 'the list there stays until the new one is in');
+    load.next().resolve({ folder: 'F:\\B', files: [] });
+    await settle();
+    assert.deepEqual(drawn.map(d => d.listing.folder), ['F:\\B']);
+    show('F:\\B');
+    show(null); // Stop meanwhile
+    assert.equal(box.hidden, true);
+    load.next().resolve({ folder: 'F:\\B', files: [] });
+    await settle();
+    assert.equal(drawn.length, 1, 'nothing drawn after Stop');
+    assert.equal(load.asked.length, 0);
+});
+
+test('Copies: its styles take the theme\'s colours only, the heads-up the theme\'s warning colour', () => {
+    const rules = [...STYLES.matchAll(/(\.copies[\w-]*[^{}]*)\{([^}]*)\}/g)];
+    assert.ok(rules.length >= 8, `${rules.length} rules`);
+    for (const [, selector, body] of rules) {
+        for (const [, property, value] of body.matchAll(/([\w-]+)\s*:\s*([^;]+)/g)) {
+            if (!/color|background|border|outline|shadow|fill|stroke/.test(property)) continue;
+            // a width or a style may come with it (outline: 2px solid var(--…)); a colour only as a theme variable
+            assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|\b(?:white|black|gr[ae]y|red|green|blue|teal|orange|yellow)\b/i
+                .test(value.replace(/var\(--[\w-]+\)/g, '')), `${selector.trim()} sets a colour of its own: ${property}: ${value}`);
+            if (/color|background/.test(property)) assert.match(value.trim(), /^var\(--[\w-]+\)$/, `${selector.trim()} ${property}`);
+        }
+    }
+    assert.match(STYLES, /\.copies-status\[data-state="overdue"\] \{ color: var\(--warn-text\); font-weight: 600; \}/);
+    assert.match(STYLES, /\.copies-status:focus-visible \{ outline: 2px solid var\(--teal-500\); outline-offset: 2px; border-radius: 2px; \}/,
+        'the line can hold the focus (after Try again now worked) and shows it in the app\'s teal');
+    assert.match(STYLES, /\.toast \{[^}]*overflow-wrap: anywhere;/, 'a toast with a long folder path wraps inside the toast');
 });
 
 console.log(`\n${passed} passed`);

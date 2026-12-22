@@ -13,8 +13,14 @@ no database, no Node.js. The person installing needs administrator rights (one U
 | Chrome extension | `C:\Program Files\PromptBackup\chrome-extension` | Chrome does not let installers add extensions: `chrome://extensions` → Developer mode → **Load unpacked** → that folder (the finish page says so) |
 | Start menu entry **PromptBackup** | | opens http://localhost:18080 |
 | Start menu entry **PromptBackup - Connect AI tools** | | connects Claude Code, Copilot and Claude Desktop of whoever clicks it (no admin rights) and says what it did: for installs without the checkbox (silent ones, such as the Microsoft Store's) and AI tools installed later; uninstalling removes what it added (`scripts\connect-ai-tools.ps1`) |
+| Start menu entry **PromptBackup - Allow backup copies** | | lets the app's service write its backup copies to the folder chosen under **Backup & restore → Also keep a copy in…**, such as a folder OneDrive syncs: it asks the app for the folder, checks it, asks the person, then Windows (UAC), and grants that one folder to the service alone (`scripts\allow-backup-copies.ps1`; why, and what it checks: [ADR 1](../docs/adr/0001-backup-copies-setting-and-allow-step.md)) |
 
-Both services run as `NT AUTHORITY\LocalService`. Everything else lives in `%ProgramData%\PromptBackup`: `.env` (the
+Both services run as `NT AUTHORITY\LocalService`. The app's service also has a SID of its own,
+`NT SERVICE\PromptBackup` (`sc.exe sidtype PromptBackup unrestricted`, set on every install and update): the allow
+step above grants a backup-copies folder to that SID only, never to LocalService. The program folder can be changed
+only by Administrators and SYSTEM, wherever it is installed: the setup refuses a program folder with a link in it,
+makes Administrators the owner of all of it, replaces the folder's own permissions (users, LocalService and app packages
+read and run it) and resets everything in it to take only those. Everything else lives in `%ProgramData%\PromptBackup`: `.env` (the
 app's settings: the setup rewrites only its database login, so settings added below it, such as
 `PROMPTSTORE_BACKUP_CRON`, stay), `secrets\` (PostgreSQL superuser password, Administrators only), `logs\`
 (`setup.log`, app and database logs), `backups\` (nightly exports, kept until the user deletes them).
@@ -60,7 +66,8 @@ powershell -ExecutionPolicy Bypass -File installer\build\payload\scripts\install
 
 It installs exactly what the setup installs (same folders, services, ports page logic: busy defaults move to the next
 free port, `-Port` / `-DbPort` must be free) and connects Claude Code / Copilot of the user who ran it (`-NoIntegrations`
-skips that). It also adds a Start-menu entry and **Settings → Apps → PromptBackup**, whose Uninstall runs
+skips that). It also adds the Start-menu entries **PromptBackup** and **PromptBackup - Allow backup copies** and
+**Settings → Apps → PromptBackup**, whose Uninstall runs
 `scripts\uninstall.ps1` (it is installed next to the app):
 
 ```powershell
@@ -127,6 +134,7 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Release -CertThumb
 | `scripts/remove-services.ps1` | stops (`-StopOnly`, before an update) or removes the services of this installation |
 | `scripts/install.ps1` / `scripts/uninstall.ps1` | install / uninstall without the setup exe (above); they run the scripts below |
 | `scripts/connect-ai-tools.ps1` | the Start-menu item "PromptBackup - Connect AI tools": runs `setup integrations --installer` as the person who clicks it, shows the result |
+| `scripts/allow-backup-copies.ps1` | the Start-menu item "PromptBackup - Allow backup copies": checks the folder chosen in the app, asks, then runs itself elevated to grant it to `NT SERVICE\PromptBackup` (Modify, that folder only) |
 | `signatures.ps1` | (build) finds program files without a valid signature of their own; `build.ps1 -Release` stops on any |
 | `scripts/ports.ps1` | `-Check <port>` / `-Next <port>`: whether a port is usable (nothing listens, Windows does not reserve it), the next usable one — the wizard's port checks |
 | `java -jar prompt-store.war setup integrations` | Claude Code / Copilot setup for the current user (`--remove` undoes it) — run by the wizard as the installing user |

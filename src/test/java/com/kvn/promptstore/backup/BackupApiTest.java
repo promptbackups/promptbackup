@@ -128,6 +128,18 @@ class BackupApiTest extends ApiTestSupport {
         assertThat(wrongFormat).hasStatus(400);
         assertThat((String) read(wrongFormat, "$.detail")).contains("PromptBackup export");
         assertThat(importBytes("not json at all".getBytes(), MediaType.APPLICATION_OCTET_STREAM)).hasStatus(400);
+
+        // read as it streams in: damaged gzip data is still noticed, also past the end of the JSON
+        byte[] gz = export();
+        var cut = importBytes(java.util.Arrays.copyOf(gz, gz.length / 2), MediaType.APPLICATION_OCTET_STREAM);
+        assertThat(cut).hasStatus(400);
+        assertThat((String) read(cut, "$.detail")).startsWith("This file is not a PromptBackup export: its compressed "
+                + "(gzip) data is damaged.");
+        byte[] badCrc = gz.clone();
+        badCrc[badCrc.length - 6] ^= 0x01; // the gzip trailer's checksum, read after the JSON
+        var crc = importBytes(badCrc, MediaType.APPLICATION_OCTET_STREAM);
+        assertThat(crc).hasStatus(400);
+        assertThat((String) read(crc, "$.detail")).contains("is damaged");
     }
 
     @Test

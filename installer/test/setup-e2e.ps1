@@ -6,7 +6,9 @@
          are saved in it; step 1 then installs this setup over it, an update as people get one
       1. silent install (/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="") ends with exit code 0
       2. both services run as LocalService and start with Windows; the app's service runs service\PromptBackup.exe,
-         depends on the database and has restart-after-failure actions that also count a stop with an error
+         depends on the database, has restart-after-failure actions that also count a stop with an error, and a SID
+         of its own (NT SERVICE\PromptBackup, which "Allow backup copies" grants); only Administrators and SYSTEM may
+         change the program folder
       3. the app answers on http://127.0.0.1:18080; after an update the chat (byte for byte) and the setting are still
          there, and the app's service runs this version's service host (1.9.0 and older ran WinSW)
       4. stopping the service lets the app shut down cleanly (no forced end); it starts again
@@ -117,7 +119,25 @@ Assert ($failure -match 'RESTART\s+--\s+Delay\s+=\s+10000') "no restart after a 
 $flag = (& sc.exe qfailureflag PromptBackup) -join "`n"
 # sc.exe prints "FAILURE_ACTIONS_ON_NONCRASH_FAILURES:  TRUE" (two spaces)
 Assert ($flag -match 'FAILURE_ACTIONS_ON_NONCRASH_FAILURES:\s*TRUE') "a stop with an error is not a failure: $flag"
-Pass 'both services run as LocalService and start with Windows; the app runs the service host, after the database, restarts after a failure'
+# sc.exe prints "SERVICE_SID_TYPE:  UNRESTRICTED"; the SID itself must map (the allow step grants it by name)
+$sidType = (& sc.exe qsidtype PromptBackup) -join "`n"
+Assert ($sidType -match 'SERVICE_SID_TYPE:\s*UNRESTRICTED') "the app's service has no SID of its own: $sidType"
+$serviceSid = (New-Object Security.Principal.NTAccount('NT SERVICE', 'PromptBackup')).Translate([Security.Principal.SecurityIdentifier]).Value
+Assert ($serviceSid -match '^S-1-5-80(-\d+){5}$') "NT SERVICE\PromptBackup is $serviceSid"
+# only Administrators and SYSTEM may change the program the services run (the folder, and a file deep in it)
+$change = [Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+foreach ($path in $appDir, (Join-Path $appDir 'jre\bin\java.exe')) {
+    $acl = Get-Acl -LiteralPath $path
+    $writers = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object {
+            $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band $change) -and
+            @('S-1-5-32-544', 'S-1-5-18') -notcontains $_.IdentityReference.Value } |
+        ForEach-Object { "$($_.IdentityReference.Value) $($_.FileSystemRights)" })
+    Assert ($writers.Count -eq 0) "others may change $path`: $($writers -join '; ')"
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    Assert ($owner -eq 'S-1-5-32-544') "$path is owned by $owner, not Administrators"
+}
+Assert (Get-Acl -LiteralPath $appDir).AreAccessRulesProtected "the program folder still takes its permissions from $(Split-Path $appDir -Parent)"
+Pass 'both services run as LocalService and start with Windows; the app runs the service host, after the database, restarts after a failure, has a SID of its own; only administrators may change the program, and own it'
 
 # ---------------------------------------------------------------------- 3. the app answers
 Assert (Wait-Healthy 180) 'the app did not answer within 3 minutes'

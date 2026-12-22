@@ -803,6 +803,13 @@ const api = {
     deleteBackup: name => request('DELETE', `/api/backup/files/${encodeURIComponent(name)}`),
     importBackup: file => upload('/api/backup/import', file),
     importChats: (file, workspace) => upload(`/api/import/chats?${query({ workspace })}`, file),
+    backupCopies: () => request('GET', '/api/backup/copies'),
+    chooseBackupCopies: (folder, keepNewest) => request('PUT', '/api/backup/copies', { folder, keepNewest }),
+    stopBackupCopies: () => request('DELETE', '/api/backup/copies'),
+    syncBackupCopies: () => request('POST', '/api/backup/copies/sync'),
+    backupCopyFiles: () => request('GET', '/api/backup/copies/files'),
+    restoreBackupCopy: (name, fromElsewhere = false) => request('POST',
+        `/api/backup/copies/files/${encodeURIComponent(name)}/restore${fromElsewhere ? '?fromElsewhere=true' : ''}`),
     claudeCodeKeeping: () => request('GET', '/api/claude-code/keeping'),
     setClaudeCodeKeeping: turnedOff => request('PUT', '/api/claude-code/keeping', { turnedOff }),
 };
@@ -10197,8 +10204,11 @@ function fragment(html) {
     return div;
 }
 
-/** Confirmation in a native dialog (never window.confirm). Resolves true when confirmed; Escape cancels. */
-function confirmDialog(message, confirmLabel = 'Delete', confirmClass = 'btn btn-danger') {
+/**
+ * Confirmation in a native dialog (never window.confirm). Resolves true when confirmed; Escape cancels. The confirming
+ * button has the focus, or Cancel when `cancelFirst` (a question to think about: Enter doesn't say yes to it).
+ */
+function confirmDialog(message, confirmLabel = 'Delete', confirmClass = 'btn btn-danger', cancelFirst = false) {
     return new Promise(resolve => {
         const dialog = document.createElement('dialog');
         dialog.className = 'modal narrow';
@@ -10209,11 +10219,12 @@ function confirmDialog(message, confirmLabel = 'Delete', confirmClass = 'btn btn
             <div class="modal-body" id="confirm-body">${escapeHtml(message)}</div><footer class="modal-foot"></footer>`;
         let confirmed = false;
         const ok = button(confirmLabel, confirmClass, () => { confirmed = true; dialog.close(); });
-        dialog.querySelector('.modal-foot').append(button('Cancel', 'btn btn-outline', () => dialog.close()), ok);
+        const cancel = button('Cancel', 'btn btn-outline', () => dialog.close());
+        dialog.querySelector('.modal-foot').append(cancel, ok);
         dialog.addEventListener('close', () => { dialog.remove(); resolve(confirmed); });
         document.body.append(dialog);
         dialog.showModal();
-        ok.focus();
+        (cancelFirst ? cancel : ok).focus();
     });
 }
 
@@ -13226,7 +13237,335 @@ async function showSpaceUsed(box) {
     box.removeAttribute('aria-busy');
 }
 
-async function openBackupDialog() {
+// ---------------------------------------------------------------- Backup & restore › Also keep a copy in…
+
+/** Days without a copy, while a backup waits for one, after which the line starts by saying so. */
+const COPY_OVERDUE_DAYS = 7;
+const ALLOW_COPIES = 'open PromptBackup - Allow backup copies from the Start menu';
+/** Asked before a backup in the folder of the copies that this PC didn't make is restored (BackupCopies.NOT_MADE_HERE). */
+const COPY_NOT_MADE_HERE = 'This backup wasn\u2019t made by this PC: restore it only if you know where it came from, '
+    + 'such as your previous PC, or this PC before Windows was reinstalled.';
+/** How often the line is asked again while a copy is being made, as long as the dialog is open. */
+const COPYING_RECHECK_MS = 3000;
+
+/**
+ * The line in Backup & restore › Also keep a copy in…, from GET /api/backup/copies: where the copies go and when the
+ * last one was made and checked (read back: same size and SHA-256), or that one is being made, or why the newest
+ * backup waits for its copy and what to do about it (unplugged: the drive isn't there; missing: the drive is, the
+ * folder isn't; denied: PromptBackup may not see or write to it; failed: the reason, and when it's tried again).
+ * Whenever a backup waits for its copy and none was made for 7 days, it starts by saying so. A folder chosen while a
+ * copy was being made is used once it ends (next), and one that couldn't be used then says why (refused).
+ * { state: none, ok, waiting or overdue; text }.
+ */
+function copiesLine(c, now = Date.now()) {
+    const line = copiesLineNow(c, now);
+    const ended = () => /[.\u2026]$/.test(line.text) ? line.text : `${line.text}.`;
+    if (c?.folder && c.next) {
+        line.text = ended() + (c.next.folder === c.folder ? ' Once this copy ends, your change is saved.'
+            : ` Once this copy ends, the copies go to ${c.next.folder}.`);
+    }
+    if (c?.refused) {
+        line.text = `${ended()} ${c.refused.folder} wasn\u2019t saved. ${c.refused.reason.replace(/\.$/, '')}.`;
+        if (line.state !== 'overdue') line.state = 'waiting';
+    }
+    return line;
+}
+
+function copiesLineNow(c, now) {
+    if (!c?.folder && c?.next) return { state: 'ok', text: `Copies: checking ${c.next.folder}\u2026` };
+    if (!c?.folder) return { state: 'none', text: 'No second copy yet: your backups are only on this PC\u2019s disk.' };
+    const last = c.lastCopyAt ? formatDate(c.lastCopyAt) : null; // as the list of backups there shows it
+    let text;
+    if (c.copying) {
+        text = `Copies: ${c.folder}, copying the newest backup now\u2026`;
+    } else if (c.problem === 'unplugged') {
+        // a network drive a person mapped can't be seen by the service either: it looks unplugged
+        text = `Copies: ${c.folder} isn\u2019t there. Is the drive plugged in?`
+            + (c.windows ? ' (Network drives can\u2019t be used.)' : '')
+            + (c.waiting ? ' The newest backup waits and is copied when it\u2019s back.' : '');
+    } else if (c.problem === 'missing') {
+        text = `Copies: ${c.folder} isn\u2019t there, though its drive is. Make the folder, or choose another one`
+            + (c.waiting ? '; the newest backup waits until then.' : '.');
+    } else if (c.problem === 'unusable') {
+        // a network folder, Google Drive's own drive, the backups folder: the reason says what to choose instead
+        text = `Copies: ${c.folder} can\u2019t be used. ${(c.problemDetail || 'Choose another folder').replace(/\.$/, '')}.`;
+    } else if (c.problem === 'denied') {
+        text = `Copies: PromptBackup may not see or write to ${c.folder} yet. ` + (c.windows
+            ? `If the folder isn\u2019t there, make it first. Then, to allow it once, ${ALLOW_COPIES}: Windows asks `
+                + 'for your permission, then PromptBackup may write to this folder only.'
+            : 'Give the account PromptBackup runs as permission to write to this folder.')
+            + (c.waiting ? ' The newest backup waits until then.' : '');
+    } else if (c.problem) {
+        text = `Copies: the last copy to ${c.folder} didn\u2019t work (${(c.problemDetail || 'no reason given')
+            .replace(/\.$/, '')}). It\u2019s tried again ${c.nextTryAt ? `at ${formatDate(c.nextTryAt)}` : 'in a few minutes'}.`;
+    } else if (!c.waiting) {
+        return { state: 'ok', text: last ? `Copies: ${c.folder}. Last copy: ${last}, checked.`
+            : `Copies: ${c.folder}. The first one is made after the next backup.` };
+    } else {
+        text = `Copies: ${c.folder}. The newest backup is copied in a few minutes.`;
+    }
+    if (last) text += ` Last copy: ${last}, checked.`;
+    const days = Math.floor((now - Date.parse(c.lastCopyAt ?? c.chosenAt)) / 86_400_000);
+    if (c.waiting && days >= COPY_OVERDUE_DAYS) {
+        return { state: 'overdue', text: `No copy for ${plural(days, 'day')}, so your newest backups are only on this `
+            + `PC\u2019s disk. ${text}` };
+    }
+    return { state: c.problem ? 'waiting' : 'ok', text };
+}
+
+/** The toast after Back up now: its size, and whether its copy was made and checked (POST /api/backup/run). */
+function backupWrittenText(file) {
+    const written = `Backup written (${formatBytes(file.size)})`;
+    const c = file.copies;
+    if (!c?.folder) return written;
+    if (c.copying) return `${written}. Its copy to ${c.folder} is still being made: see Also keep a copy in\u2026`;
+    return !c.problem && !c.waiting ? `${written} and copied to ${c.folder}, checked`
+        : `${written}. Its copy waits: see Also keep a copy in\u2026`;
+}
+
+/**
+ * Backup & restore › Also keep a copy in…: the line, the folder (Keep copies here; then Save, Try again now and Stop
+ * copying), "Keep only the newest N copies" (off unless ticked) and the backups in that folder to restore from.
+ * What the person types stays: the folder, the tick box and the number are filled when the dialog opens and after Save
+ * or Stop only. While a copy is being made the line and its buttons are asked for again every few seconds (an answer
+ * to an earlier question is dropped); the backups there are listed again only when the copy ends or the folder
+ * changes, so the focus stays where it is. `use` (tests): the calls to the server, the timer and the list.
+ */
+/**
+ * What the person typed in "Also keep a copy in…" and hasn't saved yet ({ folder, prune, count }), null when the fields
+ * show what is saved: Back up now draws the dialog again once its backup is written, and this is put back in.
+ */
+function copiesTyped(root) {
+    const folder = root.querySelector('[data-copies-folder]');
+    if (!folder?.dataset.edited) return null;
+    return { folder: folder.value, prune: root.querySelector('[data-copies-prune]').checked,
+        count: root.querySelector('[data-copies-count]').value };
+}
+
+async function wireBackupCopies(body, use = {}) {
+    const ask = use.copies ?? api.backupCopies;
+    const choose = use.choose ?? api.chooseBackupCopies;
+    const sync = use.sync ?? api.syncBackupCopies;
+    const stopCopies = use.stop ?? api.stopBackupCopies;
+    const later = use.later ?? setTimeout;
+    const confirm = use.confirm ?? confirmDialog;
+    const cancel = use.cancel ?? clearTimeout;
+    const status = body.querySelector('.copies-status');
+    const folder = body.querySelector('[data-copies-folder]');
+    const save = body.querySelector('[data-copies-save]');
+    const again = body.querySelector('[data-copies-sync]');
+    const stop = body.querySelector('[data-copies-stop]');
+    const prune = body.querySelector('[data-copies-prune]');
+    const count = body.querySelector('[data-copies-count]');
+    const list = use.list ?? copyFilesList(body.querySelector('.copies-files'));
+    let recheck = null;
+    let asked = 0; // each question to the server; only the answer to the latest one is shown
+    let listed = null; // what the list shows: the folder, the last copy and the last try's problem
+    let wasCopying = false;
+    let inUse = null; // the folder the copies go to, as the line last said
+    const fill = copies => { // the copies' settings, or the folder chosen next
+        folder.value = copies.folder ?? '';
+        prune.checked = copies.keepNewest != null;
+        if (copies.keepNewest != null) count.value = copies.keepNewest;
+        count.disabled = !prune.checked;
+        delete folder.dataset.edited;
+    };
+    const edited = () => { folder.dataset.edited = '1'; };
+    const show = copies => {
+        inUse = copies.folder ?? null;
+        const line = copiesLine(copies);
+        status.textContent = line.text;
+        status.dataset.state = line.state;
+        save.textContent = copies.folder ? 'Save' : 'Keep copies here';
+        again.hidden = !copies.folder || copies.copying || (!copies.problem && !copies.waiting);
+        stop.hidden = !copies.folder;
+        const shown = JSON.stringify([copies.folder ?? null, copies.lastCopyAt ?? null, copies.problem ?? null]);
+        if (shown !== listed || (wasCopying && !copies.copying)) {
+            listed = shown;
+            list(copies.folder);
+        }
+        wasCopying = Boolean(copies.copying);
+        // while a copy is being made, the line is asked again until it's done (as long as the dialog is open)
+        cancel(recheck);
+        if (copies.copying) {
+            recheck = later(() => {
+                if (status.isConnected) answer(ask).catch(() => {});
+            }, COPYING_RECHECK_MS);
+        }
+    };
+    // the answer to a question, shown (and the fields filled) unless a later question was asked meanwhile
+    const answer = async (call, refill = false) => {
+        const mine = ++asked;
+        const copies = await call();
+        if (mine !== asked) return;
+        if (refill) fill(copies.next ?? copies); // a folder that comes next stays in the field
+        show(copies);
+    };
+    const act = async (button, call, refill) => {
+        button.disabled = true;
+        try {
+            await answer(call, refill); // the line is a live region (role=status): it says what happened, no toast
+        } catch (e) {
+            toast(e.message, 'error');
+        } finally {
+            button.disabled = false;
+            // a disabled button lets go of the focus: back to it, or, once it's hidden (the copy worked), to the line
+            (button.hidden ? status : button).focus();
+        }
+    };
+    prune.addEventListener('change', () => {
+        edited();
+        count.disabled = !prune.checked;
+        if (prune.checked) count.focus();
+    });
+    folder.addEventListener('input', edited);
+    count.addEventListener('input', edited);
+    save.addEventListener('click', () => act(save, () => choose(folder.value,
+        prune.checked ? Number(count.value) : null), true));
+    folder.addEventListener('keydown', event => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        save.click();
+    });
+    again.addEventListener('click', () => act(again, sync));
+    stop.addEventListener('click', async () => {
+        const stopping = inUse; // not what may be typed in the field meanwhile
+        if (!await confirm(`Stop copying backups to ${stopping}? The copies already there stay.`,
+            'Stop copying', 'btn btn-primary')) return;
+        try {
+            await stopCopies();
+            await answer(ask, true);
+            // the line (a live region) says it once: later, as when the dialog opens again, it says there is no copy
+            if (!inUse) status.textContent = `Not copying any more. The copies already in ${stopping} stay there.`;
+            folder.focus();
+        } catch (e) {
+            toast(e.message, 'error');
+        }
+    });
+    try {
+        await answer(ask, true);
+    } catch (e) {
+        status.textContent = `Copies: couldn\u2019t be checked. ${e.message}`;
+    }
+    if (use.typed && asked === 1) { // typed before the dialog was drawn again, still to be saved
+        folder.value = use.typed.folder;
+        prune.checked = use.typed.prune;
+        count.value = use.typed.count;
+        count.disabled = !prune.checked;
+        edited();
+    }
+    // the folder box was filled again, which puts the caret at its end: back where it was, if the keyboard is still there
+    if (use.caret && (folder.ownerDocument?.activeElement ?? folder) === folder) putCaret(folder, use.caret);
+}
+
+/**
+ * The list of the backups in the folder of the copies (a new PC or a fresh install starts here): show(folder) lists
+ * them. One request at a time: asked again while one is under way, it asks once more when that answer is in, and an
+ * answer meant for an earlier folder is dropped. The list is replaced only once the answer is in. `load` and `draw`:
+ * tests.
+ */
+function copyFilesList(box, load = api.backupCopyFiles, draw = drawCopyFiles) {
+    let wanted = 0; // each folder asked for; an answer to an earlier one is dropped
+    let busy = false;
+    let folderNow = null;
+    const show = async folder => {
+        folderNow = folder ?? null;
+        const ticket = ++wanted;
+        if (!folder) {
+            box.hidden = true;
+            box.replaceChildren();
+            return;
+        }
+        if (busy) return; // asked again once the answer under way is in
+        busy = true;
+        let listing = null;
+        let error = null;
+        try {
+            listing = await load();
+        } catch (e) {
+            error = e;
+        } finally {
+            busy = false;
+        }
+        if (ticket !== wanted) return folderNow ? show(folderNow) : undefined;
+        draw(box, listing, error);
+    };
+    return show;
+}
+
+/** The backups in the folder of the copies, newest first, each to restore; the focus stays on its Restore button. */
+function drawCopyFiles(box, listing, error) {
+    const focused = box.contains(document.activeElement) ? document.activeElement.dataset.copy : null;
+    box.hidden = false;
+    box.replaceChildren();
+    const say = text => box.append(Object.assign(document.createElement('p'), { className: 'muted small', textContent: text }));
+    if (error) return say(`The backups there couldn\u2019t be listed: ${error.message}`);
+    const heading = `Backups in ${listing.folder}`;
+    if (listing.problem || !listing.files.length) {
+        box.append(Object.assign(document.createElement('p'), { className: 'copies-sub', textContent: heading }));
+        return say(listing.problem ? 'They are listed here once PromptBackup can reach the folder (see above).'
+            : 'No backups in this folder yet.');
+    }
+    const table = document.createElement('table');
+    table.className = 'backup-table copies-table';
+    table.innerHTML = '<caption class="copies-sub"></caption><thead><tr><th>Created</th><th>Size</th><th>Made by</th>'
+        + '<th><span class="sr-only">Actions</span></th></tr></thead><tbody></tbody>';
+    table.caption.textContent = heading;
+    for (const f of listing.files) {
+        const row = table.tBodies[0].insertRow();
+        row.insertCell().textContent = formatDate(f.createdAt);
+        row.insertCell().textContent = formatBytes(f.size);
+        row.insertCell().textContent = f.madeHere ? 'This PC' : 'Another PC or an earlier install';
+        const actions = row.insertCell();
+        actions.className = 'actions';
+        if (f.tooLarge) { // another PC's, larger than the service reads from a shared folder: Import reads it
+            actions.append(Object.assign(document.createElement('span'), { className: 'muted small',
+                textContent: 'Too large to restore from here: use Import.' }));
+            continue;
+        }
+        const restore = button('Restore', 'text-btn', async () => {
+            const question = `Restore the backup from ${formatDate(f.createdAt)} in ${listing.folder}? It merges `
+                + 'into the current data; nothing is deleted.';
+            if (!await (f.madeHere ? confirmDialog(question, 'Restore')
+                : confirmDialog(`${COPY_NOT_MADE_HERE} ${question}`, 'Restore', 'btn btn-danger', true))) return;
+            try {
+                const result = await restoreCopy(f.name, !f.madeHere, question);
+                if (!result) return;
+                toast(`Restored: ${importSummary(result)}`);
+                closeModal();
+                await Promise.all([refreshAll(), loadTemplates()]);
+            } catch (e) {
+                toast(e.message, 'error');
+            }
+        });
+        restore.title = `Restore ${f.name}`;
+        restore.dataset.copy = f.name;
+        actions.append(restore);
+    }
+    box.append(table);
+    if (focused) [...box.querySelectorAll('button[data-copy]')].find(b => b.dataset.copy === focused)?.focus();
+}
+
+/**
+ * Restores a backup from the folder of the copies. One listed as made by this PC that no longer matches what this PC
+ * wrote down (changed, or replaced since) is refused (409): the person is asked as for any other file there, and it's
+ * restored only when they confirm. Null when they don't.
+ */
+async function restoreCopy(name, fromElsewhere, question) {
+    try {
+        return await api.restoreBackupCopy(name, fromElsewhere);
+    } catch (e) {
+        if (fromElsewhere || e.status !== 409) throw e;
+        if (!await confirmDialog(`${COPY_NOT_MADE_HERE} ${question}`, 'Restore', 'btn btn-danger', true)) return null;
+        return api.restoreBackupCopy(name, true);
+    }
+}
+
+/**
+ * Backup & restore. `typed`: what was typed in "Also keep a copy in…" and not saved yet; `keyboard`: where the keyboard
+ * was when Back up now drew the dialog again ({ caret } in the folder box, else on Back up now), so it stays there.
+ */
+async function openBackupDialog(typed = null, keyboard = null) {
     let info;
     try {
         info = await api.backupFiles();
@@ -13239,6 +13578,38 @@ async function openBackupDialog() {
         <div class="section-label">Backups</div>
         <div class="backup-files"></div>
         <p class="muted small backup-total" hidden></p>
+        <div class="section-label" id="copies-label">Also keep a copy in\u2026</div>
+        <div class="copies" role="group" aria-labelledby="copies-label">
+            <p class="copies-status" role="status" data-state="none" tabindex="-1">Checking\u2026</p>
+            <div class="file-row">
+                <input type="text" class="form-field copies-folder" data-copies-folder spellcheck="false"
+                    autocomplete="off" placeholder="E:\\PromptBackup" aria-label="Folder for a second copy of each backup">
+                <button type="button" class="btn btn-outline" data-copies-save>Keep copies here</button>
+                <button type="button" class="btn btn-outline" data-copies-sync hidden>Try again now</button>
+                <button type="button" class="text-btn" data-copies-stop hidden>Stop copying</button>
+            </div>
+            <div class="copies-keep">
+                <label><input type="checkbox" data-copies-prune> Keep only the newest</label>
+                <input type="number" class="form-field copies-count" data-copies-count min="1" max="1000" step="1"
+                    value="10" aria-label="How many copies to keep there" disabled>
+                <span>copies there</span>
+            </div>
+            <div class="note-box copies-note">
+                <p>After each backup, PromptBackup copies it to this folder, reads the copy back and checks that it
+                    matches. Choose a folder on another drive, a USB drive, or a folder that OneDrive or Google Drive
+                    syncs, so a failed or stolen disk, or a fresh install of Windows, can\u2019t take your chats and
+                    every backup at once. For Google Drive, use a folder inside My Drive with Google Drive set to
+                    Mirror files. If the drive isn\u2019t plugged in, the copy waits and is made when it\u2019s
+                    back. Nothing there is deleted unless you keep only the newest copies: then, after each new copy,
+                    only older copies this PC made are deleted. Other PCs\u2019 backups and every other file there are
+                    never touched.</p>
+                <p>About synced folders: if OneDrive, Google Drive or a similar app syncs the folder, that app uploads
+                    each copy to its cloud. A backup holds every chat and note word for word, so choose a synced folder
+                    only if you\u2019re happy for your chats to be kept there. PromptBackup itself never connects to
+                    the internet: it only writes the file to the folder.</p>
+            </div>
+            <div class="copies-files" hidden></div>
+        </div>
         <div class="section-label" id="space-label">Space used</div>
         <div class="space-used" role="region" aria-labelledby="space-label" aria-busy="true">
             <p class="muted small">Adding up what your chats, notes and files take\u2026</p>
@@ -13398,6 +13769,7 @@ async function openBackupDialog() {
         }
     });
 
+    wireBackupCopies(body, { typed, caret: keyboard?.caret });
     wireClaudeCodeKeeping(body);
     wireClaudeCodeImport(body);
 
@@ -13408,6 +13780,8 @@ async function openBackupDialog() {
     exportLink.textContent = 'Download export';
     const spacer = document.createElement('span');
     spacer.className = 'spacer';
+    const folderBox = body.querySelector('[data-copies-folder]');
+    const backUp = button('Back up now', 'btn btn-primary', event => backUpNow(event.currentTarget));
     openModal({
         title: 'Backup & restore',
         body,
@@ -13415,17 +13789,53 @@ async function openBackupDialog() {
             exportLink,
             spacer,
             button('Close', 'btn btn-outline', closeModal),
-            button('Back up now', 'btn btn-primary', async () => {
-                try {
-                    const file = await api.runBackup();
-                    toast(`Backup written (${formatBytes(file.size)})`);
-                    openBackupDialog();
-                } catch (e) {
-                    toast(e.message, 'error');
-                }
-            }),
+            backUp,
         ],
     });
+    // drawn again by Back up now: the keyboard stays where it was, not on the page behind the dialog
+    if (keyboard?.caret) putCaret(folderBox, keyboard.caret);
+    else if (keyboard) backUp.focus();
+}
+
+/** Where the keyboard is, for Backup & restore drawn again: in the folder box (with its caret), or anywhere else. */
+function keyboardIn(active) {
+    if (!active?.matches?.('[data-copies-folder]')) return { button: true };
+    const end = active.value.length;
+    return { caret: [active.selectionStart ?? end, active.selectionEnd ?? end, active.selectionDirection ?? 'none'] };
+}
+
+/** The keyboard in a text box, with the caret (or the selection) where it was: [start, end, direction]. */
+function putCaret(box, [start, end, direction]) {
+    box.focus();
+    const length = box.value.length;
+    box.setSelectionRange?.(Math.min(start, length), Math.min(end, length), direction);
+}
+
+/**
+ * Back up now: the button is disabled, and says so, while the backup is written and its copy made (which waits a
+ * little while for a slow drive), so it isn't pressed twice. Then the dialog is drawn again, with the keyboard where
+ * it was: in the folder box, with its caret, when someone typed there meanwhile; else on Back up now (a disabled
+ * button lets go of the focus). When it failed, the keyboard is back on the button. `use` (tests): the call to the
+ * server, the toast, where the keyboard is and what follows.
+ */
+async function backUpNow(btn, use = {}) {
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Backing up\u2026';
+    let written = false;
+    try {
+        (use.say ?? toast)(backupWrittenText(await (use.run ?? api.runBackup)()));
+        written = true;
+        // what was typed in "Also keep a copy in…" meanwhile stays in the dialog drawn again
+        await (use.then ?? openBackupDialog)((use.typed ?? (() => copiesTyped(document)))(),
+            keyboardIn((use.active ?? (() => document.activeElement))()));
+    } catch (e) {
+        (use.say ?? toast)(e.message, 'error');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = label;
+        if (!written) btn.focus(); // a disabled button lets go of the focus
+    }
 }
 
 // ---------------------------------------------------------------- continue in a new chat
@@ -16297,7 +16707,8 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     conversationNoteText, KEEP_MOST, keepChoice, keepCountText, keepListHtml, keepProblem, keepSummary, keepToolsHtml,
     readerAsideLine, asideTitle, asideMessage,
     keptMessage,
-    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
+    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, backUpNow, keyboardIn, copiesLine, copiesTyped, copyFilesList, COPYING_RECHECK_MS, wireBackupCopies,
+    calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate, savedFileText, webPageDocument,
     findHighlight, firstDayOfWeek, formatBytes, handoffSize, handoffText, heatLevel, highlightAnchor, highlightPattern,
