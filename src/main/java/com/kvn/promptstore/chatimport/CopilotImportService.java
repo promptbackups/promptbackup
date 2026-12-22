@@ -211,7 +211,7 @@ public class CopilotImportService {
                 }
             }
             // then the requests only a chat saved in their time could be: the part's word-for-word pairs are made
-            for (Request request : tally.waiting) {
+            for (Request request : List.copyOf(tally.waiting)) { // a copy: settling can never change what it walks
                 settle(request, false, tally);
             }
             log.info("Copilot import: {} sessions, {} chats, {} added, {} already there, {} skipped, {} in progress; "
