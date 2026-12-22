@@ -1484,6 +1484,11 @@ class BackupCopiesApiTest extends ApiTestSupport {
         assertThat((String) read(status, "$.problem")).isEqualTo("unusable");
         assertThat((String) read(status, "$.problemDetail")).isEqualTo(why);
         assertThat((String) read(get("/api/backup/copies/files"), "$.problemDetail")).isEqualTo(why);
+        // and a restore from there, before anything reads the way to the file
+        MvcTestResult restored = mvc.post().uri("/api/backup/copies/files/{name}/restore?fromElsewhere=true",
+                "promptbackup-20261219-023000.json.gz").exchange();
+        assertThat(restored).hasStatus(400);
+        assertThat((String) read(restored, "$.detail")).isEqualTo(why);
         assertThat(tmp.resolve("not-there")).as("nothing was made where it leads").doesNotExist();
     }
 

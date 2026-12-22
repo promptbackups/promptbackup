@@ -500,6 +500,10 @@ public class BackupCopies implements DisposableBean {
         if (onNetwork(folder)) {
             throw new BadRequestException(NETWORK);
         }
+        String link = throughALink(folder); // before anything reads the way to the file: it may lead to \\host
+        if (link != null) {
+            throw new BadRequestException(link);
+        }
         Path file = folder.resolve(name);
         BasicFileAttributes a;
         try {
@@ -943,7 +947,9 @@ public class BackupCopies implements DisposableBean {
      * The first symbolic link on the way to the folder, the folder itself included, found without following any:
      * each part is read as itself, from the drive down, and a part is read only once those above it turned out to be
      * no symbolic links. Parts that can't be read (a person's own folders, which the service may not even look at)
-     * are passed over; the walk stops where the path isn't there any more. Junctions aren't symbolic links: they can
+     * are passed over: the service can't tell what they are, but refusing them would refuse every folder in a
+     * person's own folders, such as OneDrive (the allow step, run as the person, refuses links there). The walk stops
+     * where the path isn't there any more. Junctions aren't symbolic links: they can
      * only lead to a disk of this PC.
      */
     static Path linkOnTheWay(Path folder) {
