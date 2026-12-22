@@ -1,0 +1,40 @@
+package com.kvn.promptstore.chatimport;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import org.junit.jupiter.api.Test;
+
+class ChatGptMediaTest {
+
+    @Test
+    void aTextAlternativeIsOneLineThatAPictureCanHold() {
+        assertThat(ChatGptMedia.alt("A red kite\nover [green]\thills `at` dusk ")).isEqualTo(
+                "A red kite over (green) hills 'at' dusk");
+        assertThat(ChatGptMedia.alt(null)).isEmpty();
+        assertThat(ChatGptMedia.alt("a\u0000b\uE000c")).isEqualTo("a b c");
+    }
+
+    @Test
+    void whatMarkdownWouldReadAsAnEscapeOrAFormulaIsWrittenSoItStays() {
+        // markdown.js drops "\]" (it ends nothing), "\*" and "$$…$$" from a picture's words
+        assertThat(ChatGptMedia.alt("C:\\Users\\me\\")).isEqualTo("C:\uFF3CUsers\uFF3Cme\uFF3C");
+        assertThat(ChatGptMedia.alt("costs $$5 or $$$")).isEqualTo("costs $ $5 or $ $ $");
+        assertThat(ChatGptMedia.alt("$x^2$ and $5")).isEqualTo("$x^2$ and $5");
+    }
+
+    @Test
+    void aLongPromptIsCut() {
+        String alt = ChatGptMedia.alt("\uD83D\uDE02".repeat(600));
+        assertThat(alt.codePointCount(0, alt.length())).isEqualTo(ChatGptMedia.ALT_MOST);
+        assertThat(alt).endsWith("\uD83D\uDE02\u2026");
+    }
+
+    @Test
+    void sizesAreSaidPlainly() {
+        assertThat(ChatGptMedia.size(1)).isEqualTo("1 byte");
+        assertThat(ChatGptMedia.size(1023)).isEqualTo("1023 bytes");
+        assertThat(ChatGptMedia.size(1024)).isEqualTo("1 KB");
+        assertThat(ChatGptMedia.size(100L * 1024 * 1024)).isEqualTo("100 MB");
+        assertThat(ChatGptMedia.size(100L * 1024 * 1024 + 1)).isEqualTo("101 MB");
+    }
+}
