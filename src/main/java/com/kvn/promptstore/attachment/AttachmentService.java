@@ -31,7 +31,6 @@ public class AttachmentService {
 
     static final Pattern ID = Pattern.compile("[0-9a-f]{64}");
     static final int MAX_SOURCE_URL = 2000;
-    private static final String SVG = "image/svg+xml";
     private static final Logger log = LoggerFactory.getLogger(AttachmentService.class);
 
     private final AttachmentRepository repository;
@@ -82,21 +81,17 @@ public class AttachmentService {
     }
 
     /**
-     * Keeps a copy of a file found in a chat history download, like {@link #store}: its type is what its bytes look
-     * like, else the first of {@code hints} (media types or file names, by their extension) that is an image, video or
-     * audio type other than SVG (an SVG only when its bytes are one); empty when the file is none of those, or empty. Bytes already stored aren't sent to the database
-     * again. A file over the limit is a 413 like {@link #store}, and nothing of it is stored. {@code size}: the size
-     * the download gives it (-1 when unknown): when it is true the file is held once, in an array of that size, not
-     * copied while it is read or stored; when it isn't, the file is read whole all the same.
+     * Keeps a copy of a file found in a chat history download, like {@link #store}: only when its bytes are an image,
+     * a sound or a video (their first bytes say so), of that type, whatever the download calls it or names it (an
+     * .exe typed image/png, a page named drawing.svg); empty when the file is none of those, or empty. Bytes already
+     * stored aren't sent to the database again. A file over the limit is a 413 like {@link #store}, and nothing of it
+     * is stored. {@code size}: the size the download gives it (-1 when unknown): when it is true the file is held
+     * once, in an array of that size, not copied while it is read or stored; when it isn't, the file is read whole all
+     * the same.
      */
-    public Optional<Stored> keepFound(InputStream body, long size, String filename, String... hints) throws IOException {
+    public Optional<Stored> keepFound(InputStream body, long size, String filename) throws IOException {
         byte[] data = readFound(body, size);
         Optional<String> type = data.length == 0 ? Optional.empty() : MediaTypes.sniff(data);
-        for (int i = 0; data.length > 0 && type.isEmpty() && i < hints.length; i++) {
-            String hint = hints[i];
-            // an SVG can hold a script: one only when its bytes are one, never by what a download says it is
-            type = MediaTypes.supported(hint).or(() -> MediaTypes.ofName(hint)).filter(t -> !t.equals(SVG));
-        }
         if (type.isEmpty()) {
             return Optional.empty();
         }

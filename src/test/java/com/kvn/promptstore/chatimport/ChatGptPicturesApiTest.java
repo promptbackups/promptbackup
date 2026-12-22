@@ -417,6 +417,23 @@ class ChatGptPicturesApiTest extends ApiTestSupport {
         assertThat(ids).extracting(Integer::longValue).containsExactlyInAnyOrderElementsOf(expected);
     }
 
+    @Test
+    void aFileThatIsNoPictureIsNotKeptWhateverTheDownloadCallsIt() throws IOException {
+        String id = "file_00000000bb22cc33dd44ee55ff66aa11";
+        Chat chat = new Chat("c-exe", "Exe").ask("q", picture("sediment://" + id), "Look").answer("a", "Ok.");
+        chat.attach(id, "setup.png", "image/png");
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        entries.put("conversations.json", utf8(json.writeValueAsString(List.of(chat.conversation))));
+        entries.put(id + "-setup.png", bytes('M', 'Z', 0x90, 0, 3, 0, 0, 0, 4, 0, 0, 0, 0xFF, 0xFF, 0, 0));
+
+        MvcTestResult result = upload(zip(entries));
+
+        assertThat(readLong(result, "$.pictures.unreadable")).isEqualTo(1);
+        assertThat(readLong(result, "$.pictures.kept")).isZero();
+        assertThat(jdbc.sql("select count(*) from attachment").query(Long.class).single()).isZero();
+        assertThat(text("c-exe", 0, "prompt")).startsWith("[image not imported]");
+    }
+
     /** The .zip with the packed bytes of {@code name} spoilt, so reading it fails. */
     private static byte[] broken(byte[] zip, String name) {
         byte[] wanted = name.getBytes(StandardCharsets.UTF_8);

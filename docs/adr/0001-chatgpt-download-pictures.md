@@ -30,9 +30,10 @@ Option 2.
 - Matching: a file is found only by the id: the entry whose name is exactly `<id>.dat`, else whose name is the id or
   starts with the id and `-`, `_` or `.` (the export's own folder first, then the shallowest copy). Ids keep their
   case. Never by size, dimensions or name; 2025's `dalle-generations/<uuid>.webp` carry no id and count as missing.
-  The type comes from the bytes, else the export's media type, else the extension of a name (`MediaTypes`), but an
-  SVG (which can hold a script) only from its bytes: a file a download only calls an SVG counts as "couldn't be read
-  as a picture or a sound".
+  The type comes from the bytes only (`MediaTypes.sniff`: the first bytes of the common image, sound and video
+  formats, TIFF included): a file whose bytes are none of those counts as "couldn't be read as a picture or a sound",
+  whatever the export's media type or its name says (an .exe typed `image/png`, a page named `drawing.svg`). A file
+  with only a format's first bytes is kept: a damaged picture is still one.
 - Placement: a picture or voice clip where its message showed it; a picture from a tool message (DALL-E, image
   generation, a chart from code) in the answer; a picture only `library_files.json` lists (`image_gen_generation_id`
   set, not deleted or trashed) after the message that made it when that message is on the path shown; not at all

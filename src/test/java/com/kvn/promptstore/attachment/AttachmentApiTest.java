@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
@@ -168,19 +169,27 @@ class AttachmentApiTest extends ApiTestSupport {
     }
 
     @Test
-    void aFileFoundInADownloadIsAnSvgOnlyWhenItsBytesAreOne() throws Exception {
+    void aFileFoundInADownloadIsKeptOnlyWhenItsBytesAreAPictureASoundOrAVideo() throws Exception {
         AttachmentService attachments = getBean(AttachmentService.class);
         byte[] page = "<html><script>alert(1)</script></html>".getBytes(StandardCharsets.UTF_8);
-        assertThat(attachments.keepFound(new ByteArrayInputStream(page), page.length, "x", "image/svg+xml"))
-                .isEmpty();
-        assertThat(attachments.keepFound(new ByteArrayInputStream(page), page.length, "x", null, "drawing.svg"))
-                .isEmpty();
-        assertThat(attachments.keepFound(new ByteArrayInputStream(page), page.length, "x", "image/svg+xml",
-                "drawing.svg", "image/png")).map(stored -> stored.attachment().contentType()).contains("image/png");
+        byte[] exe = bytes('M', 'Z', 0x90, 0, 3, 0, 0, 0, 4, 0, 0, 0, 0xFF, 0xFF, 0, 0);
+        for (byte[] notOne : List.of(page, exe)) { // whatever the download says it is
+            assertThat(attachments.keepFound(new ByteArrayInputStream(notOne), notOne.length, "setup.png")).isEmpty();
+        }
+        assertThat(jdbc.sql("select count(*) from attachment").query(Long.class).single()).isZero();
 
         byte[] svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".getBytes(StandardCharsets.UTF_8);
-        assertThat(attachments.keepFound(new ByteArrayInputStream(svg), svg.length, "drawing", "image/png"))
-                .map(stored -> stored.attachment().contentType()).contains("image/svg+xml");
+        byte[] tiff = bytes('I', 'I', '*', 0, 8, 0, 0, 0, 1, 2, 3, 4);
+        byte[] header = Arrays.copyOf(PNG, 8); // only a PNG's first bytes: a damaged picture, still one
+        assertThat(type(attachments, svg)).isEqualTo("image/svg+xml");
+        assertThat(type(attachments, tiff)).isEqualTo("image/tiff");
+        assertThat(type(attachments, header)).isEqualTo("image/png");
+        assertThat(type(attachments, MP4)).isEqualTo("video/mp4");
+    }
+
+    private static String type(AttachmentService attachments, byte[] bytes) throws java.io.IOException {
+        return attachments.keepFound(new ByteArrayInputStream(bytes), bytes.length, "file").orElseThrow().attachment()
+                .contentType();
     }
 
     @Test
