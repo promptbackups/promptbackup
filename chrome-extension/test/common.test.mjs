@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-    DEFAULTS, buildAnswerNote, buildSelectionNote, loadDefaults, normalizeServerUrl, parseTags, savedMessage, serverPermission,
+    authHeaders, DEFAULTS, buildAnswerNote, buildSelectionNote, loadDefaults, normalizeServerUrl, parseTags, savedMessage, serverPermission,
     settingsToSave, siteForHost,
     withInstallConfig,
 } from '../lib/common.js';
@@ -174,4 +174,20 @@ test('access to every https site is optional: requested from the popup, never at
     const request = otherSitesPermission();
     request.origins.push('changed');
     assert.deepEqual(otherSitesPermission(), { origins: ['https://*/*'] }); // a fresh object every time
+});
+
+test('PromptBackup Cloud is the one server on the internet, over https only, and Chrome asks first', () => {
+    assert.equal(normalizeServerUrl('https://app.promptbackups.com/'), 'https://app.promptbackups.com');
+    assert.throws(() => normalizeServerUrl('http://app.promptbackups.com'), /local network/);
+    assert.throws(() => normalizeServerUrl('https://app.promptbackups.com.evil.example'), /local network/);
+    assert.throws(() => normalizeServerUrl('https://app.promptbackups.com:444'), /local network/);
+    assert.deepEqual(serverPermission('https://app.promptbackups.com'),
+        { origins: ['https://app.promptbackups.com/*'] });
+});
+
+test('the token is sent to PromptBackup Cloud and nowhere else', () => {
+    assert.deepEqual(authHeaders('https://app.promptbackups.com', ' pbk_abc '), { Authorization: 'Bearer pbk_abc' });
+    assert.deepEqual(authHeaders('http://localhost:18080', 'pbk_abc'), {});
+    assert.deepEqual(authHeaders('http://192.168.1.43:31880', 'pbk_abc'), {});
+    assert.deepEqual(authHeaders('https://app.promptbackups.com', ''), {});
 });

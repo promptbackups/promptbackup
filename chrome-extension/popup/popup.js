@@ -64,6 +64,7 @@ async function showPage() {
 async function loadSettings() {
     const settings = await currentSettings();
     for (const field of FIELDS) $(field).value = settings[field];
+    $('token').value = (await chrome.storage.local.get({ token: '' })).token;
     $('open').href = `${settings.serverUrl.replace(/\/+$/, '')}/?view=notes`;
 }
 
@@ -97,6 +98,7 @@ $('settings').addEventListener('submit', event => {
 async function finishSaving(values, allowed) {
     const saved = $('saved');
     try {
+        await chrome.storage.local.set({ token: $('token').value.trim() });
         if (!(await allowed)) {
             throw new Error(`Chrome didn't allow ${new URL(values.serverUrl).hostname}, so notes can't reach that server`);
         }

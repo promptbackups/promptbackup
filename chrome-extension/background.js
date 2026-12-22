@@ -3,7 +3,7 @@
 // videos from other sites, it also fetches those files to store copies with the note: with the optional access to
 // other sites (switched on in the popup) using the user's cookies, without it only files the site shares (CORS).
 import {
-    MAX_MEDIA_BYTES, base64ToBytes, buildAnswerNote, buildSelectionNote, loadDefaults, normalizeServerUrl,
+    MAX_MEDIA_BYTES, base64ToBytes, buildAnswerNote, buildSelectionNote, loadDefaults, normalizeServerUrl, authHeaders, CLOUD_URL,
     otherSitesPermission, savedMessage, serverPermission, siteForHost,
 } from './lib/common.js';
 
@@ -33,6 +33,11 @@ async function unreachable(base) {
     return new Error(`PromptBackup is not reachable at ${base} — is the app/service running?`);
 }
 
+/** The cloud token, kept on this computer only (not synced with the other settings). */
+async function token() {
+    return (await chrome.storage.local.get({ token: '' })).token;
+}
+
 async function api(path, init = {}) {
     const { serverUrl } = await getSettings();
     const base = normalizeServerUrl(serverUrl);
@@ -42,7 +47,10 @@ async function api(path, init = {}) {
     try {
         response = await fetch(base + path, {
             ...init,
-            headers: { Accept: 'application/json', ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
+            headers: {
+                Accept: 'application/json', ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+                ...authHeaders(base, await token()),
+            },
             signal: controller.signal,
         });
     } catch (e) {
@@ -52,6 +60,7 @@ async function api(path, init = {}) {
     }
     const data = response.status === 204 ? null : await response.json().catch(() => null);
     if (!response.ok) {
+        if (response.status === 401) throw new Error('The token is missing or no longer valid: make one on your account page');
         throw new Error((data && (data.detail || data.title)) || `PromptBackup answered ${response.status}`);
     }
     return data;
@@ -76,7 +85,10 @@ async function postAttachment(blob, { filename, sourceUrl }) {
     try {
         response = await fetch(`${base}/api/attachments?${query}`, {
             method: 'POST', body: blob, signal: controller.signal,
-            headers: { Accept: 'application/json', 'Content-Type': blob.type || 'application/octet-stream' },
+            headers: {
+                Accept: 'application/json', 'Content-Type': blob.type || 'application/octet-stream',
+                ...authHeaders(base, await token()),
+            },
         });
     } catch (e) {
         throw await unreachable(base);
@@ -183,6 +195,8 @@ async function handle(message, sender) {
         case 'pb:health': {
             const settings = await getSettings();
             const health = await api('/actuator/health');
+            // health needs no token: ask for something that does, so a wrong token doesn't read as connected
+            if (normalizeServerUrl(settings.serverUrl) === CLOUD_URL) await api('/api/workspaces');
             return { status: health?.status ?? 'UNKNOWN', serverUrl: settings.serverUrl };
         }
         default:
