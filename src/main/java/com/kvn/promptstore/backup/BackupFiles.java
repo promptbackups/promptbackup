@@ -107,18 +107,13 @@ public class BackupFiles {
         return info(target);
     }
 
-    /** Newest first. */
+    /** The backups, newest first; none when the folder isn't there yet. */
     public List<BackupFile> list() throws IOException {
-        return list(dir);
-    }
-
-    /** The backup files in a folder (this one, or the folder of the copies), newest first; none when it isn't there. */
-    static List<BackupFile> list(Path folder) throws IOException {
-        if (!Files.isDirectory(folder)) {
+        if (!Files.isDirectory(dir)) {
             return List.of();
         }
         List<BackupFile> files = new ArrayList<>();
-        for (Path p : backupsIn(folder)) {
+        for (Path p : backupsIn(dir)) {
             files.add(info(p));
         }
         return files;
@@ -150,14 +145,10 @@ public class BackupFiles {
 
     /** The backup with this exact name; anything that is not a backup file name is "not found". */
     public Optional<Path> find(String name) {
-        return find(dir, name);
-    }
-
-    static Optional<Path> find(Path folder, String name) {
         if (name == null || !NAME.matcher(name).matches()) {
             return Optional.empty();
         }
-        Path p = folder.resolve(name);
+        Path p = dir.resolve(name);
         return Files.isRegularFile(p) ? Optional.of(p) : Optional.empty();
     }
 

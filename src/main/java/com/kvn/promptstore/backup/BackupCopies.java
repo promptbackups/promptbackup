@@ -84,6 +84,8 @@ public class BackupCopies implements DisposableBean {
     static final Duration MAX_BACKOFF = Duration.ofHours(6);
     /** How long choosing a folder waits while the copies' thread is busy before the page is told it comes next. */
     static final Duration QUEUED_WAIT = Duration.ofSeconds(1);
+    /** How long the service waits, as it stops, for a copy under way to break off. */
+    static final Duration SHUTDOWN_WAIT = Duration.ofSeconds(5);
     /** Who says that a folder chosen was refused: the request while it waits, else the line (see Status.refused). */
     private static final int ASKING = 0;
     private static final int TOLD = 1;
@@ -208,9 +210,16 @@ public class BackupCopies implements DisposableBean {
         });
     }
 
+    /**
+     * The service stops: a copy under way is broken off (its temporary file is deleted, the copies already there stay)
+     * and waited for a few seconds, so it doesn't go on writing while the service closes the database.
+     */
     @Override
-    public void destroy() {
+    public void destroy() throws InterruptedException {
         worker.shutdownNow();
+        if (!worker.awaitTermination(SHUTDOWN_WAIT.toMillis(), TimeUnit.MILLISECONDS)) {
+            log.warn("Backup copies: the copy under way didn't stop within {} s", SHUTDOWN_WAIT.toSeconds());
+        }
     }
 
     /** Tests break the copy on the way. */
@@ -582,6 +591,10 @@ public class BackupCopies implements DisposableBean {
                 } catch (BadRequestException e) {
                     throw e;
                 } catch (Exception | Error e) {
+                    if (worker.isShutdown()) { // broken off as the service stops: made again after it starts
+                        log.info("Backup copies: stopped half way as the service stops ({})", e.toString());
+                        throw e;
+                    }
                     log.error("Backup copies: something unexpected went wrong; it is tried again later", e);
                     noteUnexpected(e);
                     throw e;

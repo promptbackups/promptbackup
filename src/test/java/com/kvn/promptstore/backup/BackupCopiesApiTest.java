@@ -940,6 +940,38 @@ class BackupCopiesApiTest extends ApiTestSupport {
     }
 
     @Test
+    void theServiceStoppingWhileACopyIsMadeBreaksItOffAndWaitsForItLeavingNoHalfCopy() throws Exception {
+        Path copiesDir = Files.createDirectories(tmp.resolve("usb"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        String first = backUpNow();
+        String second = backUpNow();
+        Files.delete(copiesDir.resolve(second)); // its copy lost: the newest backup waits for one
+        jdbc.sql("delete from backup_copy_file where name = :name").param("name", second).update();
+        // a second instance, as the service has, on the same database: stopped here instead of the test's own
+        BackupCopies stopping = new BackupCopies(jdbc, getBean(BackupFiles.class),
+                getBean(com.kvn.promptstore.database.DatabaseStatus.class), 300_000, 200);
+        CountDownLatch reading = new CountDownLatch(1);
+        stopping.useCopier(new BackupCopier(path -> {
+            reading.countDown();
+            try {
+                new CountDownLatch(1).await(60, TimeUnit.SECONDS); // a drive that hangs, until the service stops
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return Files.newInputStream(path);
+        }));
+        assertThat(stopping.sync().copying()).isTrue();
+        assertThat(reading.await(10, TimeUnit.SECONDS)).isTrue();
+
+        long start = System.nanoTime();
+        stopping.destroy();
+
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(BackupCopies.SHUTDOWN_WAIT);
+        assertThat(stopping.queued()).as("the copy broke off before destroy returned").isZero();
+        assertThat(names(copiesDir)).as("no half copy left").containsExactly(first);
+    }
+
+    @Test
     void aFolderChosenBeforeStopThatWaitsItsTurnIsSkipped() throws Exception {
         Path copiesDir = Files.createDirectories(tmp.resolve("usb"));
         assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
