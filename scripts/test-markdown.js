@@ -170,7 +170,9 @@ test('md: a ChatGPT import\'s pictures and voice clips show in their place with 
         + '[file not imported: report.pdf]</p>');
     // its words as ChatGptMedia.alt writes them: a backslash and a dollar sign full-width, so nothing reads as an
     // escape or a formula and drops them
+    // ("price $5 or $x$", "\(x\)" and "\[x\]" as ChatGptMedia.alt writes them)
     for (const alt of ['a \uFF04E=mc^2\uFF04 poster', '\uFF04x^2\uFF04 and \uFF045', 'C:\uFF3CUsers\uFF3C(me\uFF3C)',
+        'price \uFF045 or \uFF04x\uFF04', 'inline \uFF3C(x\uFF3C) and display \uFF3C(x\uFF3C)',
         '\uFF04\uFF04 a \uFF04\uFF04', 'x *y* _z_ ~~w~~ \'code\'']) {
         const html = renderMarkdown(`![${alt}](${picture})`);
         assert.ok(html.includes(`alt="${alt.replaceAll("'", '&#39;')}"`), html);

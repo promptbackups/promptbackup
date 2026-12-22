@@ -21,6 +21,9 @@ class ChatGptMediaTest {
         assertThat(ChatGptMedia.alt("costs $$5 or $$$")).isEqualTo("costs \uFF04\uFF045 or \uFF04\uFF04\uFF04");
         assertThat(ChatGptMedia.alt("a $E=mc^2$ poster")).isEqualTo("a \uFF04E=mc^2\uFF04 poster");
         assertThat(ChatGptMedia.alt("$x^2$ and $5")).isEqualTo("\uFF04x^2\uFF04 and \uFF045");
+        assertThat(ChatGptMedia.alt("price $5 or $x$")).isEqualTo("price \uFF045 or \uFF04x\uFF04");
+        assertThat(ChatGptMedia.alt("inline \\(x\\) and display \\[x\\]"))
+                .isEqualTo("inline \uFF3C(x\uFF3C) and display \uFF3C(x\uFF3C)");
     }
 
     @Test
