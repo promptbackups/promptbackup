@@ -210,6 +210,10 @@ public class CopilotImportService {
                     }
                 }
             }
+            // then the requests only a chat saved in their time could be: the part's word-for-word pairs are made
+            for (Request request : tally.waiting) {
+                settle(request, false, tally);
+            }
             log.info("Copilot import: {} sessions, {} chats, {} added, {} already there, {} skipped, {} in progress; "
                     + "not imported: {} unknown format, {} damaged, {} too large, {} empty, {} unreadable; {} cut "
                     + "short, {} shortened by VS Code, {} unknown parts", tally.sessions, tally.chats, tally.added,
@@ -382,22 +386,45 @@ public class CopilotImportService {
             }
             tally.workspaces.add(workspace);
             Instant next = i + 1 < turns.size() ? turns.get(i + 1).at() : null;
-            try {
-                if (savedWhileItRan(workspace, conversation, turn, next, tally)) {
-                    tally.alreadyThere++; // by Copilot through PromptBackup, or by an earlier import of this session
-                    continue;
-                }
-                save(session, turn, workspace, path, tally);
-            } catch (DataAccessException | TransactionException e) {
-                throw e; // the database: the part fails (see importBatch)
-            } catch (RuntimeException e) {
-                // this chat only: the session's chats saved before it stay counted as added, never also as damaged
-                tally.skipped++;
-                tally.note("A chat couldn't be imported because of an error (the service's log says more)");
-                if (!tally.failureLogged) {
-                    tally.failureLogged = true;
-                    log.warn("Copilot import: a chat of session {} couldn't be imported", session.id(), e);
-                }
+            settle(new Request(session.title(), session.id(), turn, workspace, path, conversation, next), true, tally);
+        }
+    }
+
+    /** One request to pair or save: its session's title and id, where it goes, and when the session's next began. */
+    private record Request(String title, String sessionId, CopilotSession.Turn turn, String workspace, String path,
+            String conversation, Instant next) {
+    }
+
+    /** What pairing a request with a chat already there came to. */
+    private enum Pairing {
+        /** A chat stands for it: already there. */
+        TAKEN,
+        /** No chat can: it is saved. */
+        NONE,
+        /** Only a chat saved in its time can, and the part's word-for-word pairs come first: it waits for them. */
+        WAIT
+    }
+
+    /**
+     * Pairs a request with a chat already there, or saves it; on the part's first pass ({@code first}) a request only
+     * a chat saved in its time could be waits in {@code tally.waiting} for the end of the part.
+     */
+    private void settle(Request request, boolean first, Tally tally) {
+        try {
+            switch (pair(request, first, tally)) {
+                case TAKEN -> tally.alreadyThere++; // by Copilot through PromptBackup, or an earlier import of it
+                case WAIT -> tally.waiting.add(request);
+                case NONE -> save(request, tally);
+            }
+        } catch (DataAccessException | TransactionException e) {
+            throw e; // the database: the part fails (see importBatch)
+        } catch (RuntimeException e) {
+            // this chat only: the session's chats saved before it stay counted as added, never also as damaged
+            tally.skipped++;
+            tally.note("A chat couldn't be imported because of an error (the service's log says more)");
+            if (!tally.failureLogged) {
+                tally.failureLogged = true;
+                log.warn("Copilot import: a chat of session {} couldn't be imported", request.sessionId(), e);
             }
         }
     }
@@ -438,21 +465,29 @@ public class CopilotImportService {
      * side by side), a chat without a source and another import's chat never are. Of several, the session's own comes
      * first, then the one with the same answer, then the one saved nearest the request's end. One chat stands for one
      * request at most: in this part ({@code tally.taken}), and for an AI tool's chat in every part and import after
-     * ({@link PromptService#claim}).
+     * ({@link PromptService#claim}). Within a part the chats holding a request's answer word for word go to their
+     * requests first: on the {@code first} pass a request takes only its own session's chat or one with its answer,
+     * and waits when only a chat saved in its time could be it.
      */
-    private boolean savedWhileItRan(String workspace, String conversation, CopilotSession.Turn turn, Instant next,
-            Tally tally) {
+    private Pairing pair(Request request, boolean first, Tally tally) {
+        CopilotSession.Turn turn = request.turn();
         Instant end = turn.end() != null && !turn.end().isBefore(turn.at()) ? turn.end() : turn.at();
-        for (PromptService.SavedChat chat : prompts.savedDuring(workspace, turn.prompt(), turn.response(), turn.at(),
-                until(turn, next), end, ChatService.SOURCES, ChatService.COPILOT.source(), conversation,
-                ChatService.COPILOT.tools())) {
-            if (!tally.taken.contains(chat.id()) && (chat.ours()
-                    || prompts.claim(chat.id(), ChatService.SOURCES, ChatService.COPILOT.source(), conversation))) {
+        for (PromptService.SavedChat chat : prompts.savedDuring(request.workspace(), turn.prompt(), turn.response(),
+                turn.at(), until(turn, request.next()), end, ChatService.SOURCES, ChatService.COPILOT.source(),
+                request.conversation(), ChatService.COPILOT.tools())) {
+            if (tally.taken.contains(chat.id())) {
+                continue;
+            }
+            if (first && !chat.ours() && !chat.sameAnswer()) {
+                return Pairing.WAIT; // best first: the chats left are only saved in its time
+            }
+            if (chat.ours() || prompts.claim(chat.id(), ChatService.SOURCES, ChatService.COPILOT.source(),
+                    request.conversation())) {
                 tally.taken.add(chat.id());
-                return true;
+                return Pairing.TAKEN;
             }
         }
-        return false;
+        return Pairing.NONE;
     }
 
     /**
@@ -465,19 +500,18 @@ public class CopilotImportService {
         return next != null && next.isBefore(until) ? next : until;
     }
 
-    private void save(CopilotSession.Session session, CopilotSession.Turn turn, String workspace, String path,
-            Tally tally) {
-        String chat = session.title() == null ? "An untitled chat" : "Chat \"" + session.title() + "\"";
+    private void save(Request request, Tally tally) {
+        CopilotSession.Turn turn = request.turn();
+        String chat = request.title() == null ? "An untitled chat" : "Chat \"" + request.title() + "\"";
         try {
-            BackupResult result = prompts.backup(new PromptInput(workspace, null, turn.prompt(), turn.response(),
-                    turn.model(), ChatService.COPILOT.source(), turn.typed() ? List.of() : List.of(NOT_TYPED),
-                    session.id(), turn.at(), path,
-                    PromptService.cutConversationTitle(session.title())), ChatService.COPILOT.source());
+            BackupResult result = prompts.backup(new PromptInput(request.workspace(), null, turn.prompt(),
+                    turn.response(), turn.model(), ChatService.COPILOT.source(),
+                    turn.typed() ? List.of() : List.of(NOT_TYPED), request.sessionId(), turn.at(), request.path(),
+                    PromptService.cutConversationTitle(request.title())), ChatService.COPILOT.source());
             tally.taken.add(result.id());
             if (result.duplicate()) {
                 // the same text already there: if an AI tool saved it, it stands for this request from now on
-                prompts.claim(result.id(), ChatService.SOURCES, ChatService.COPILOT.source(), session.id() == null
-                        ? null : Text.meta(session.id(), PromptService.MAX_CONVERSATION));
+                prompts.claim(result.id(), ChatService.SOURCES, ChatService.COPILOT.source(), request.conversation());
                 tally.alreadyThere++;
             } else {
                 tally.added++;
@@ -490,7 +524,7 @@ public class CopilotImportService {
             tally.note("A chat the database couldn't store was skipped (the service's log says more)");
             if (!tally.refusalLogged) {
                 tally.refusalLogged = true;
-                log.warn("Copilot import: the database turned down a chat of session {}", session.id(), e);
+                log.warn("Copilot import: the database turned down a chat of session {}", request.sessionId(), e);
             }
         }
     }
@@ -537,6 +571,8 @@ public class CopilotImportService {
         final Set<String> workspaces = new LinkedHashSet<>();
         /** The chats that stand for a request of this part already: each one for one request at most. */
         final Set<Long> taken = new HashSet<>();
+        /** The part's requests only a chat saved in their time could be, paired after its word-for-word pairs. */
+        final List<Request> waiting = new ArrayList<>();
         final List<String> problems = new ArrayList<>();
         private final Set<String> said = new HashSet<>();
 

@@ -255,7 +255,8 @@ class PromptRepository {
                                       and p.conversation_id = cast(:conversation as text), false)
                              or exists (select 1 from import_match m where m.prompt_id = p.id
                                  and m.source = cast(:source as text)
-                                 and m.conversation_id = cast(:conversation as text)) as ours
+                                 and m.conversation_id = cast(:conversation as text)) as ours,
+                       coalesce(p.response = cast(:response as text), false) as same
                 from prompt_entry p join workspace w on w.id = p.workspace_id
                 where lower(w.name) = lower(:workspace)
                   and md5(lower(regexp_replace(p.prompt, '\\s+', '', 'g')))
@@ -268,15 +269,15 @@ class PromptRepository {
                        or (p.source = cast(:source as text) and p.conversation_id = cast(:conversation as text))
                        or exists (select 1 from import_match m where m.prompt_id = p.id
                            and m.source = cast(:source as text) and m.conversation_id = cast(:conversation as text)))
-                order by ours desc, coalesce(p.response = cast(:response as text), false) desc,
-                         abs(extract(epoch from p.created_at - cast(:end as timestamptz))), p.id
+                order by ours desc, same desc, abs(extract(epoch from p.created_at - cast(:end as timestamptz))), p.id
                 limit 50""")
                 .param("workspace", workspace).param("prompt", prompt).param("response", response)
                 .param("from", from.atOffset(ZoneOffset.UTC)).param("until", until.atOffset(ZoneOffset.UTC))
                 .param("end", end.atOffset(ZoneOffset.UTC))
                 .param("imports", imports).param("source", source).param("conversation", conversation)
                 .param("tools", tools)
-                .query((rs, n) -> new PromptService.SavedChat(rs.getLong("id"), rs.getBoolean("ours"))).list();
+                .query((rs, n) -> new PromptService.SavedChat(rs.getLong("id"), rs.getBoolean("ours"),
+                        rs.getBoolean("same"))).list();
     }
 
     /**

@@ -204,9 +204,10 @@ public class PromptService {
 
     /**
      * A chat that may be the exchange an import is saving; {@code ours}: this import's conversation's already (saved
-     * by it, or an AI tool's chat it took before), else an AI tool's chat to {@link #claim} first.
+     * by it, or an AI tool's chat it took before), else an AI tool's chat to {@link #claim} first; {@code sameAnswer}:
+     * it holds the exchange's answer word for word.
      */
-    public record SavedChat(long id, boolean ours) {
+    public record SavedChat(long id, boolean ours, boolean sameAnswer) {
     }
 
     /**

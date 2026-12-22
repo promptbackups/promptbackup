@@ -19,6 +19,8 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
@@ -445,6 +447,26 @@ class CopilotImportApiTest extends ApiTestSupport {
         assertThat(readLong(again, "$.alreadyThere")).isEqualTo(1);
         assertThat(readLong(again, "$.added")).isZero();
         assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void inOnePartAChatHoldingARequestsAnswerWordForWordIsThatRequestsWhateverComesFirst(boolean z2First) {
+        String question = "Refactor the payment retry loop to use exponential backoff with jitter";
+        savedByCopilot(question, "z2 answer.", T0.plusSeconds(15)); // in both requests' times; z2's answer
+        java.util.function.Function<String, Sent> window = id -> Sent.of(SHOP, id + ".json", snapshot(id, null,
+                request("r1", question, text(id + " answer."), T0.plusSeconds(id.equals("z1") ? 0 : 1),
+                        T0.plusSeconds(id.equals("z1") ? 12 : 13), "")), OLD);
+        List<Sent> files = z2First ? List.of(window.apply("z2"), window.apply("z1"))
+                : List.of(window.apply("z1"), window.apply("z2"));
+
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META), files));
+
+        assertThat(readLong(result, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(jdbc.sql("select coalesce(conversation_id, '-') || ' ' || source || ': ' || response "
+                + "from prompt_entry order by id").query(String.class).list())
+                .containsExactly("- copilot-mcp: z2 answer.", "z1 copilot-import: z1 answer.");
     }
 
     @Test
