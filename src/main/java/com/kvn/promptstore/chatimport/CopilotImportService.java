@@ -3,6 +3,7 @@ package com.kvn.promptstore.chatimport;
 import com.kvn.promptstore.prompt.BackupResult;
 import com.kvn.promptstore.prompt.PromptInput;
 import com.kvn.promptstore.prompt.PromptService;
+import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.web.BadRequestException;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
@@ -28,7 +29,11 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.RecoverableDataAccessException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -43,12 +48,14 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>{@link #importBatch} takes one part: a line of JSON naming each file ({@link Batch}), then the files' bytes one
  * after the other. Every copy of a session comes in the same part. The copy VS Code shows is the one used: a storage
- * folder's or a window without a folder's before a copy VS Code made while moving a chat, the newest first, and in one
- * folder the .jsonl before the .json (VS Code reads that one). A copy that is too large or that the page couldn't read
- * ends there; a damaged one, or one in a format PromptBackup doesn't know, gives way to the next. Each request and its
- * answer is saved like any backed-up chat (same dedupe, automatic tags, the original date), in its own transaction, so
- * importing again adds only what is new; a chat Copilot saved itself through PromptBackup's connection while the
- * request ran (the same question, between the request and the end of its answer) is counted, not added again.
+ * folder's or a window without a folder's before a copy VS Code made while moving a chat, the newest first; in a
+ * storage folder the .jsonl before the .json (VS Code reads that one), in the places of windows without a folder the
+ * newest. A copy that is too large or that the page couldn't read ends there; a damaged one, or one in a format
+ * PromptBackup doesn't know, gives way to the next. A session imported before keeps its workspace, wherever its copy
+ * is now. Each request and its answer is saved like any backed-up chat (same dedupe, automatic tags, the original
+ * date), in its own transaction, so importing again adds only what is new; a chat Copilot saved itself through
+ * PromptBackup's connection while the request ran is counted, not added again (see {@code savedWhileItRan}). One
+ * session that fails is counted as damaged and the others go on.
  */
 @Service
 public class CopilotImportService {
@@ -57,6 +64,10 @@ public class CopilotImportService {
     public static final long MOST_BYTES = 100L * 1024 * 1024;
     /** The workspace of the chats of windows without a folder, and of storage folders that don't name theirs. */
     public static final String NO_FOLDER = "GitHub Copilot (no folder)";
+    /** The most a part's files may weigh together: a few copies of the largest session. */
+    public static final long PART_MOST = 4 * MOST_BYTES;
+    /** The tag of a request VS Code or an extension sent, not the person. */
+    public static final String NOT_TYPED = "sent-by-vs-code";
     static final int MOST_FILES = 2_000;
     static final int MOST_FOLDERS = 100_000;
     static final int MANIFEST_MOST = 4 * 1024 * 1024;
@@ -71,6 +82,7 @@ public class CopilotImportService {
 
     private static final Logger log = LoggerFactory.getLogger(CopilotImportService.class);
     private static final Pattern FILE_NAME = Pattern.compile("[^/\\\\:*?\"<>|\\x00-\\x1f]{1,250}\\.(?i:jsonl|json)");
+    static final String TEMP_PREFIX = "promptbackup-copilot-";
     private static final String NOT_OURS = "This isn't a part of Import from VS Code: it starts with a line that "
             + "lists the chat files. Choose the folder in Backup & restore and import again.";
 
@@ -146,6 +158,11 @@ public class CopilotImportService {
         boolean jsonl() {
             return name.toLowerCase(Locale.ROOT).endsWith(".jsonl");
         }
+
+        /** A name VS Code gives a session file: anything else isn't one, and is counted as such. */
+        boolean named() {
+            return FILE_NAME.matcher(name).matches();
+        }
     }
 
     public CopilotImportResult importBatch(InputStream body) throws IOException {
@@ -154,24 +171,50 @@ public class CopilotImportService {
         Map<SessionFile, Path> stored = new IdentityHashMap<>();
         try {
             for (SessionFile file : batch.files()) {
-                if (file.skip() == null) {
+                if (file.skip() != null) {
+                    continue;
+                }
+                if (file.named()) {
                     stored.put(file, receive(in, file.size()));
+                } else {
+                    pass(in, file.size());
                 }
             }
-            Map<String, List<SessionFile>> sessions = new LinkedHashMap<>();
-            for (SessionFile file : batch.files()) {
-                sessions.computeIfAbsent(file.sessionId(), id -> new ArrayList<>()).add(file);
+            if (in.read() >= 0) {
+                throw new BadRequestException("The upload holds more than the chat files it lists. Import again.");
             }
             Tally tally = new Tally();
+            Map<String, List<SessionFile>> sessions = new LinkedHashMap<>();
+            for (SessionFile file : batch.files()) {
+                if (file.named()) {
+                    sessions.computeIfAbsent(file.sessionId(), id -> new ArrayList<>()).add(file);
+                } else {
+                    tally.sessions++;
+                    tally.unknownFormat++; // not a name VS Code gives a session file
+                    tally.note("A file that isn't one of VS Code's chat sessions (by its name) was left out");
+                }
+            }
             Instant now = Instant.now();
             for (List<SessionFile> copies : sessions.values()) {
-                importSession(copies, batch.folders(), stored, now, tally);
+                try {
+                    importSession(copies, batch.folders(), stored, now, tally);
+                } catch (TransientDataAccessException | DataAccessResourceFailureException
+                        | RecoverableDataAccessException | TransactionException e) {
+                    throw e; // the database, not the session: the part fails, and the page says so
+                } catch (RuntimeException e) {
+                    tally.damaged++;
+                    tally.note("A chat session couldn't be imported because of an error (the service's log says more)");
+                    if (!tally.failureLogged) {
+                        tally.failureLogged = true;
+                        log.warn("Copilot import: chat session {} couldn't be imported", copies.getFirst().name(), e);
+                    }
+                }
             }
             log.info("Copilot import: {} sessions, {} chats, {} added, {} already there, {} skipped, {} in progress; "
                     + "not imported: {} unknown format, {} damaged, {} too large, {} empty, {} unreadable; {} cut "
-                    + "short, {} unknown parts", tally.sessions, tally.chats, tally.added, tally.alreadyThere,
-                    tally.skipped, tally.inProgress, tally.unknownFormat, tally.damaged, tally.tooLarge, tally.empty,
-                    tally.unreadable, tally.cutShort, tally.unknownParts);
+                    + "short, {} shortened by VS Code, {} unknown parts", tally.sessions, tally.chats, tally.added,
+                    tally.alreadyThere, tally.skipped, tally.inProgress, tally.unknownFormat, tally.damaged,
+                    tally.tooLarge, tally.empty, tally.unreadable, tally.cutShort, tally.truncated, tally.unknownParts);
             return tally.result();
         } finally {
             stored.values().forEach(CopilotImportService::delete);
@@ -199,10 +242,10 @@ public class CopilotImportService {
         if (batch.files().size() > MOST_FILES) {
             throw new BadRequestException("Send at most " + MOST_FILES + " chat files in one part");
         }
+        long total = 0;
         for (SessionFile file : batch.files()) {
-            if (file == null || file.name() == null || !FILE_NAME.matcher(file.name()).matches()) {
-                throw new BadRequestException("Only VS Code's chat session files (<session id>.json or .jsonl) "
-                        + "are imported");
+            if (file == null || file.name() == null || file.name().isEmpty()) {
+                throw new BadRequestException("Each chat file needs its name");
             }
             if (file.size() < 0 || file.skip() == null && file.size() > MOST_BYTES) {
                 throw new BadRequestException("A chat file can be at most " + MOST_BYTES / (1024 * 1024) + " MB");
@@ -210,25 +253,21 @@ public class CopilotImportService {
             if (file.skip() != null && !"too-large".equals(file.skip()) && !"unreadable".equals(file.skip())) {
                 throw new BadRequestException("A file left out is \"too-large\" or \"unreadable\"");
             }
+            total += file.skip() == null ? file.size() : 0;
+            if (total > PART_MOST) {
+                throw new BadRequestException("A part can hold at most " + PART_MOST / (1024 * 1024)
+                        + " MB of chat files");
+            }
         }
         return new Batch(batch.folders() == null ? Map.of() : batch.folders(), batch.files());
     }
 
     /** The next {@code size} bytes, in a temporary file. */
     private static Path receive(InputStream in, long size) throws IOException {
-        Path file = Files.createTempFile("promptbackup-copilot-", ".tmp");
+        Path file = Files.createTempFile(TEMP_PREFIX, ".tmp");
         boolean done = false;
         try (OutputStream out = Files.newOutputStream(file)) {
-            byte[] buffer = new byte[64 * 1024];
-            long left = size;
-            while (left > 0) {
-                int n = in.read(buffer, 0, (int) Math.min(buffer.length, left));
-                if (n < 0) {
-                    throw new BadRequestException("The upload ended before all the chat files arrived. Import again.");
-                }
-                out.write(buffer, 0, n);
-                left -= n;
-            }
+            copy(in, out, size);
             done = true;
             return file;
         } finally {
@@ -238,12 +277,30 @@ public class CopilotImportService {
         }
     }
 
+    /** Past the next {@code size} bytes, unread: a file that isn't a session. */
+    private static void pass(InputStream in, long size) throws IOException {
+        copy(in, OutputStream.nullOutputStream(), size);
+    }
+
+    private static void copy(InputStream in, OutputStream out, long size) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        long left = size;
+        while (left > 0) {
+            int n = in.read(buffer, 0, (int) Math.min(buffer.length, left));
+            if (n < 0) {
+                throw new BadRequestException("The upload ended before all the chat files arrived. Import again.");
+            }
+            out.write(buffer, 0, n);
+            left -= n;
+        }
+    }
+
     /** One session: the copy VS Code shows, read and saved; or the reason it can't be. */
-    private void importSession(List<SessionFile> copies, Map<String, String> folders, Map<SessionFile, Path> stored, Instant now,
-            Tally tally) throws IOException {
+    private void importSession(List<SessionFile> copies, Map<String, String> folders, Map<SessionFile, Path> stored,
+            Instant now, Tally tally) throws IOException {
         tally.sessions++;
         List<SessionFile> order = order(copies);
-        CopilotSession.Problem problem = null;
+        CopilotSession.Read failed = null;
         CopilotSession.Session session = null;
         SessionFile used = null;
         for (SessionFile file : order) {
@@ -253,6 +310,8 @@ public class CopilotImportService {
                 }
                 if ("too-large".equals(file.skip())) {
                     tally.tooLarge++;
+                    tally.note("A chat session's file is over " + MOST_BYTES / (1024 * 1024) + " MB, too large to "
+                            + "import for now");
                 } else {
                     tally.unreadable++;
                 }
@@ -264,17 +323,21 @@ public class CopilotImportService {
                 used = file;
                 break;
             }
-            problem = problem == null ? read.problem() : problem;
+            failed = failed == null ? read : failed;
         }
         if (session == null) {
-            switch (Objects.requireNonNull(problem)) {
+            switch (Objects.requireNonNull(failed).problem()) {
                 case UNKNOWN_FORMAT -> tally.unknownFormat++;
                 case DAMAGED -> tally.damaged++;
                 case EMPTY -> tally.empty++;
+                case TOO_LARGE -> tally.tooLarge++;
+            }
+            if (failed.why() != null) {
+                tally.note("A chat session wasn't imported: " + failed.why());
             }
             return;
         }
-        if (problem != null) {
+        if (failed != null) {
             tally.note("A chat session's newest file couldn't be read, so an older copy of it was imported");
         }
         tally.cutShort += session.cutShort() ? 1 : 0;
@@ -284,10 +347,18 @@ public class CopilotImportService {
             return;
         }
         VsCodeFolder.Project project = used.folder() == null ? null : project(folders.get(used.folder()));
-        String workspace = project == null ? NO_FOLDER
+        String workspace = (project == null ? NO_FOLDER
                 : Objects.requireNonNullElse(project.agents() ? VsCodeFolder.nameOf(session.workingDirectory())
-                        : project.name(), NO_FOLDER);
+                        : project.name(), NO_FOLDER)).strip();
         String path = project != null && !project.agents() && project.name() != null ? project.path() : null;
+        // the conversation as backup() keeps it (stripped, cut to its length), to find its chats again
+        String conversation = Text.meta(session.id(), PromptService.MAX_CONVERSATION);
+        // imported before from another place (a moved chat, a folder saved as a workspace): where it went then
+        String before = prompts.conversationWorkspace(ChatService.COPILOT.source(), conversation).orElse(null);
+        if (before != null && !before.equalsIgnoreCase(workspace)) {
+            workspace = before;
+            path = null;
+        }
         boolean writing = used.modified() != null && Instant.ofEpochMilli(used.modified()).isAfter(
                 now.minus(STILL_WRITING));
         List<CopilotSession.Turn> turns = session.turns();
@@ -298,9 +369,15 @@ public class CopilotImportService {
                 continue;
             }
             tally.chats++;
+            tally.truncated += turn.truncated() ? 1 : 0;
+            if (hasNul(turn.prompt(), turn.response(), turn.model(), session.title(), session.id(), workspace, path)) {
+                tally.skipped++; // PostgreSQL keeps no U+0000 in text
+                tally.note("A chat holds a null character (U+0000), which PromptBackup can't save, so it was skipped");
+                continue;
+            }
             tally.workspaces.add(workspace);
             Instant next = i + 1 < turns.size() ? turns.get(i + 1).at() : null;
-            if (savedWhileItRan(workspace, session.id(), turn, next, tally)) {
+            if (savedWhileItRan(workspace, conversation, turn, next, tally)) {
                 tally.alreadyThere++; // by Copilot through PromptBackup, or by an earlier import of this session
                 continue;
             }
@@ -310,7 +387,8 @@ public class CopilotImportService {
 
     /**
      * The order VS Code would pick a copy in: where it is (a storage folder or a window without a folder before a
-     * moved chat's copy; the place with the newest file first), then in one place the .jsonl before the .json.
+     * moved chat's copy; the place with the newest file first), then in a storage folder the .jsonl before the .json,
+     * and in the places of windows without a folder (more than one folder of VS Code) the newest first.
      */
     private static List<SessionFile> order(List<SessionFile> copies) {
         Map<String, List<SessionFile>> places = new LinkedHashMap<>();
@@ -319,13 +397,21 @@ public class CopilotImportService {
         }
         Comparator<List<SessionFile>> placeOrder = Comparator
                 .comparing((List<SessionFile> place) -> place.getFirst().transferred())
-                .thenComparing(place -> place.stream().mapToLong(f -> f.modified() == null ? Long.MIN_VALUE
-                        : f.modified()).max().orElse(Long.MIN_VALUE), Comparator.reverseOrder())
+                .thenComparing(place -> place.stream().mapToLong(CopilotImportService::date).max()
+                        .orElse(Long.MIN_VALUE), Comparator.reverseOrder())
                 .thenComparing(place -> Objects.requireNonNullElse(place.getFirst().folder(), ""));
+        Comparator<SessionFile> inFolder = Comparator.comparing((SessionFile f) -> !f.jsonl())
+                .thenComparing(SessionFile::name);
+        Comparator<SessionFile> byDate = Comparator.comparing(CopilotImportService::date, Comparator.reverseOrder())
+                .thenComparing(inFolder);
         List<SessionFile> order = new ArrayList<>();
         places.values().stream().sorted(placeOrder).forEach(place -> place.stream()
-                .sorted(Comparator.comparing((SessionFile f) -> !f.jsonl()).thenComparing(SessionFile::name)).forEach(order::add));
+                .sorted(place.getFirst().folder() == null ? byDate : inFolder).forEach(order::add));
         return order;
+    }
+
+    private static long date(SessionFile file) {
+        return file.modified() == null ? Long.MIN_VALUE : file.modified();
     }
 
     /**
@@ -364,7 +450,8 @@ public class CopilotImportService {
         String chat = session.title() == null ? "An untitled chat" : "Chat \"" + session.title() + "\"";
         try {
             BackupResult result = prompts.backup(new PromptInput(workspace, null, turn.prompt(), turn.response(),
-                    turn.model(), ChatService.COPILOT.source(), List.of(), session.id(), turn.at(), path,
+                    turn.model(), ChatService.COPILOT.source(), turn.typed() ? List.of() : List.of(NOT_TYPED),
+                    session.id(), turn.at(), path,
                     PromptService.cutConversationTitle(session.title())), ChatService.COPILOT.source());
             tally.taken.add(result.id());
             if (result.duplicate()) {
@@ -376,6 +463,15 @@ public class CopilotImportService {
             tally.skipped++;
             tally.note(chat + ": " + e.getMessage());
         }
+    }
+
+    private static boolean hasNul(String... texts) {
+        for (String text : texts) {
+            if (text != null && text.indexOf('\u0000') >= 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Instant modified(SessionFile file, Instant now) {
@@ -404,7 +500,9 @@ public class CopilotImportService {
         int empty;
         int unreadable;
         int cutShort;
+        int truncated;
         int unknownParts;
+        boolean failureLogged;
         final Set<String> workspaces = new LinkedHashSet<>();
         /** The chats that stand for a request of this part already: each one for one request at most. */
         final Set<Long> taken = new HashSet<>();
@@ -420,7 +518,7 @@ public class CopilotImportService {
         CopilotImportResult result() {
             return new CopilotImportResult(sessions, chats, added, alreadyThere, skipped, inProgress,
                     List.copyOf(workspaces), unknownFormat, damaged, tooLarge, empty, unreadable, cutShort,
-                    unknownParts, List.copyOf(problems));
+                    truncated, unknownParts, List.copyOf(problems));
         }
     }
 }

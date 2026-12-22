@@ -5,12 +5,19 @@ import static org.assertj.core.groups.Tuple.tuple;
 
 import com.kvn.promptstore.ApiTestSupport;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
@@ -393,13 +400,179 @@ class CopilotImportApiTest extends ApiTestSupport {
         String fine = snapshot("fine", null, request("r1", "hi", text("Hello."), T0, T0.plusSeconds(1), ""));
         assertThat(upload("no line break, no list".getBytes(StandardCharsets.UTF_8))).hasStatus(400);
         assertThat(upload("[1,2]\n".getBytes(StandardCharsets.UTF_8))).hasStatus(400);
-        assertThat(upload(part(Map.of(), List.of(Sent.of(null, "../state.vscdb", fine, OLD))))).hasStatus(400);
-        assertThat(upload(part(Map.of(), List.of(Sent.of(null, "notes.txt", fine, OLD))))).hasStatus(400);
         assertThat(upload(part(Map.of(), List.of(Sent.left(null, "x.json", 10, "because"))))).hasStatus(400);
-        byte[] cut = part(Map.of(), List.of(Sent.of(null, "fine.json", fine, OLD)));
-        MvcTestResult shortened = upload(java.util.Arrays.copyOf(cut, cut.length - 5));
+        byte[] whole = part(Map.of(), List.of(Sent.of(null, "fine.json", fine, OLD)));
+        MvcTestResult shortened = upload(Arrays.copyOf(whole, whole.length - 5));
         assertThat(shortened).hasStatus(400);
         assertThat((String) read(shortened, "$.detail")).contains("ended before all the chat files arrived");
+        MvcTestResult longer = upload(Arrays.copyOf(whole, whole.length + 3));
+        assertThat(longer).hasStatus(400);
+        assertThat((String) read(longer, "$.detail")).contains("holds more than the chat files it lists");
         assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isZero();
+    }
+
+    /** The first line of a part alone, listing {@code files}. */
+    private byte[] manifest(List<Map<String, Object>> files) {
+        return (json.writeValueAsString(Map.of("folders", Map.of(), "files", files)) + "\n")
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static Map<String, Object> listed(String name, long size, String skip) {
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("folder", null);
+        entry.put("name", name);
+        entry.put("size", size);
+        entry.put("modified", OLD);
+        entry.put("transferred", false);
+        entry.put("skip", skip);
+        return entry;
+    }
+
+    @Test
+    void aPartsLimitsAreCheckedBeforeAnyFileIsRead() {
+        long most = CopilotImportService.MOST_BYTES;
+        assertThat(upload(manifest(List.of(listed(null, 10, null))))).hasStatus(400);
+        assertThat(upload(manifest(List.of(listed("", 10, null))))).hasStatus(400);
+        MvcTestResult tooBig = upload(manifest(List.of(listed("big.json", most + 1, null))));
+        assertThat(tooBig).hasStatus(400);
+        assertThat((String) read(tooBig, "$.detail")).contains("at most 100 MB");
+        // left out by the page as too large, it is counted, not refused
+        assertThat(readLong(upload(manifest(List.of(listed("big.json", most + 1, "too-large")))), "$.tooLarge"))
+                .isEqualTo(1);
+        List<Map<String, Object>> many = new ArrayList<>();
+        for (int i = 0; i <= CopilotImportService.MOST_FILES; i++) {
+            many.add(listed("s-" + i + ".json", 10, "unreadable"));
+        }
+        assertThat(upload(manifest(many))).hasStatus(400);
+        List<Map<String, Object>> heavy = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            heavy.add(listed("s-" + i + ".json", most, null));
+        }
+        MvcTestResult tooHeavy = upload(manifest(heavy));
+        assertThat(tooHeavy).hasStatus(400);
+        assertThat((String) read(tooHeavy, "$.detail")).contains("at most 400 MB of chat files");
+        byte[] endless = ("[" + " ".repeat(CopilotImportService.MANIFEST_MOST) + "]\n").getBytes(StandardCharsets.UTF_8);
+        assertThat(upload(endless)).hasStatus(400);
+        assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isZero();
+    }
+
+    @Test
+    void aFileNotNamedLikeASessionIsCountedAndTheOthersGoOn() {
+        String fine = snapshot("fine", null, request("r1", "hi", text("Hello."), T0, T0.plusSeconds(1), ""));
+        MvcTestResult result = upload(part(Map.of(), List.of(Sent.of(null, "../state.vscdb", fine, OLD),
+                Sent.of(null, "notes.txt", fine, OLD), Sent.of(null, "a:b.json", fine, OLD),
+                Sent.of(null, "x".repeat(251) + ".json", fine, OLD), Sent.of(null, "fine.json", fine, OLD))));
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.sessions")).isEqualTo(5);
+        assertThat(readLong(result, "$.unknownFormat")).isEqualTo(4);
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(list(result, "$.problems")).containsExactly(
+                "A file that isn't one of VS Code's chat sessions (by its name) was left out");
+    }
+
+    private static Set<Path> temporaryFiles() throws IOException {
+        try (Stream<Path> files = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
+            return files.filter(f -> f.getFileName().toString().startsWith(CopilotImportService.TEMP_PREFIX))
+                    .collect(Collectors.toSet());
+        }
+    }
+
+    @Test
+    void noTemporaryFileIsLeftBehindWhateverHappens() throws IOException {
+        Set<Path> before = temporaryFiles();
+        String one = snapshot("s-1", null, request("r1", "first", text("One."), T0, T0.plusSeconds(1), ""));
+        String two = snapshot("s-2", null, request("r1", "second", text("Two."), T0, T0.plusSeconds(1), ""));
+        byte[] whole = part(Map.of(), List.of(Sent.of(null, "s-1.json", one, OLD), Sent.of(null, "s-2.json", two, OLD)));
+
+        assertThat(upload(whole)).hasStatusOk();
+        assertThat(upload(Arrays.copyOf(whole, whole.length - 5))).hasStatus(400); // the second file cut off
+        assertThat(upload(Arrays.copyOf(whole, whole.length + 5))).hasStatus(400); // more than listed
+
+        assertThat(temporaryFiles()).isSubsetOf(before);
+    }
+
+    @Test
+    void aChatWithANullCharacterIsSkippedAndTheRestOfTheSessionSaved() {
+        String session = snapshot("s-nul", null,
+                request("r1", "Why does NUL break the parser?", text("Odd bytes."), T0, T0.plusSeconds(5), ""),
+                request("r2", "And the next one?", text("Fine."), T0.plusSeconds(10), T0.plusSeconds(15), ""))
+                .replace("Why does NUL", "Why does \\u0000");
+
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-nul.json", session, OLD))));
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.chats")).isEqualTo(2);
+        assertThat(readLong(result, "$.skipped")).isEqualTo(1);
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(list(result, "$.problems")).containsExactly(
+                "A chat holds a null character (U+0000), which PromptBackup can't save, so it was skipped");
+        // named after the first message that could be saved
+        assertThat(jdbc.sql("select prompt, conversation_title from prompt_entry").query().listOfRows())
+                .containsExactly(Map.of("prompt", "And the next one?", "conversation_title", "And the next one?"));
+    }
+
+    @Test
+    void aSessionImportedBeforeKeepsItsWorkspaceWhenItsFileMoves() {
+        String r1 = request("r1", "Why does checkout fail?", text("Null cart."), T0, T0.plusSeconds(20), "");
+        assertThat(readLong(upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-moved.json",
+                snapshot("s-moved", "Checkout", r1), OLD)))), "$.added")).isEqualTo(1);
+        // VS Code moved the chat to a window without a folder, and it went on there
+        String later = snapshot("s-moved", "Checkout", r1, request("r2", "Add a test for the empty cart",
+                text("Added."), T0.plusSeconds(60), T0.plusSeconds(70), ""));
+
+        MvcTestResult again = upload(part(Map.of(), List.of(Sent.of(null, "s-moved.json", later, OLD + 60_000))));
+
+        assertThat(readLong(again, "$.added")).isEqualTo(1);
+        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(1);
+        assertThat(list(again, "$.workspaces")).containsExactly("shop-api");
+        assertThat(jdbc.sql("select distinct w.name from prompt_entry p join workspace w on w.id = p.workspace_id")
+                .query(String.class).list()).containsExactly("shop-api");
+    }
+
+    @Test
+    void aRequestVsCodeSentItselfIsKeptAndMarked() {
+        String session = snapshot("s-sys", null,
+                request("r1", "Summarize the changes on this branch", text("Three files changed."), T0,
+                        T0.plusSeconds(5), "\"isSystemInitiated\":true"),
+                request("r2", "Fix the failing test please", text("Fixed."), T0.plusSeconds(10), T0.plusSeconds(15), ""),
+                request("r3", "Continue the work from the plan", text("Carried on."), T0.plusSeconds(20),
+                        T0.plusSeconds(25), "\"requestHiddenFromTranscript\":true"));
+
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-sys.json", session, OLD))));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(3);
+        assertThat(jdbc.sql("select prompt from prompt_entry where ? = any(tags) order by created_at")
+                .param(CopilotImportService.NOT_TYPED).query(String.class).list())
+                .containsExactly("Summarize the changes on this branch", "Continue the work from the plan");
+        // with no title of its own, the session is named after the first thing the person typed
+        assertThat(jdbc.sql("select distinct conversation_title from prompt_entry").query(String.class).list())
+                .containsExactly("Fix the failing test please");
+    }
+
+    @Test
+    void aChatVsCodeShortenedIsSavedAndCounted() {
+        String answer = "The build log: [VS Code: value truncated for persistence; original 2000000 chars]";
+        String session = snapshot("s-cut", null,
+                request("r1", "Show me the whole build log", text(answer), T0, T0.plusSeconds(5), ""));
+
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-cut.json", session, OLD))));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(readLong(result, "$.truncated")).isEqualTo(1);
+        assertThat(jdbc.sql("select response from prompt_entry").query(String.class).single()).isEqualTo(answer);
+    }
+
+    @Test
+    void inTheWindowsWithoutAFolderTheNewestCopyIsImported() {
+        String older = "{\"kind\":0,\"v\":" + snapshot("s-x", null,
+                request("r1", "from the older copy", text("Old."), T0, T0.plusSeconds(1), "")) + "}\n";
+        String newer = snapshot("s-x", null, request("r1", "from the newer copy", text("New."), T0, T0.plusSeconds(1), ""));
+
+        upload(part(Map.of(), List.of(Sent.of(null, "s-x.jsonl", older, OLD), Sent.of(null, "s-x.json", newer,
+                OLD + 60_000))));
+
+        assertThat(jdbc.sql("select prompt from prompt_entry").query(String.class).list())
+                .containsExactly("from the newer copy");
     }
 }
