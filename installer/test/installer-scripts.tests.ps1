@@ -849,6 +849,16 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
             Assert ((Get-AnySidRules $place $serviceSid).Count -eq 0) "$place kept the access"
         }
     }
+    Check 'allow: icacls that says "Failed processing" failed, whatever its exit code; an error after it takes the access away' {
+        Assert (Test-IcaclsWorked @{ Code = 0; Output = 'processed file: E:\x Successfully processed 1 files; Failed processing 0 files' }) 'all done'
+        Assert (-not (Test-IcaclsWorked @{ Code = 0; Output = 'E:\x: Access is denied. Successfully processed 0 files; Failed processing 1 files' })) 'exit 0, one failed'
+        Assert (-not (Test-IcaclsWorked @{ Code = 1332; Output = 'No mapping between account names and security IDs was done.' })) 'exit 1332'
+        $folder = New-AllowFolder 'breaks-after'
+        $r = Grant-CopyFolder -Folder $folder -ServiceSid $serviceSid @noRules -AfterGrant { param($f) throw 'the disk went away' }
+        Assert ($r.Code -eq 2 -and $r.Text -eq 'something went wrong while it was allowed (the disk went away); the access was taken away again') `
+            "code $($r.Code): $($r.Text)"
+        Assert ((Get-AnySidRules $folder $serviceSid).Count -eq 0) 'the access stayed after an error'
+    }
     Check 'allow: a folder a program is using right now gets nothing (code 3); one with other files in it neither (code 2)' {
         $folder = New-AllowFolder 'busy'
         # a program that has the folder open to delete or rename it

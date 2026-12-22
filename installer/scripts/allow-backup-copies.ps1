@@ -468,6 +468,11 @@ function Invoke-Icacls([string[]]$Arguments) {
     } finally { $ErrorActionPreference = $previous }
 }
 
+# True when icacls did all it was asked: exit 0 and no "Failed processing 1 files" (it can say that and exit 0).
+function Test-IcaclsWorked([hashtable]$Result) {
+    return $Result.Code -eq 0 -and $Result.Output -notmatch 'Failed processing [1-9]'
+}
+
 # The Win32 error of an exception from the native helper (32: the folder is in use), 0 for any other exception.
 function Get-NativeError($Exception) {
     $e = $Exception
@@ -488,13 +493,13 @@ function Get-HeldPath($Handle) {
     The run with administrator rights: checks the folder again, holds every folder on its way open from the drive root
     down (none can be renamed or swapped for a link until the end), checks that the folder it holds is the folder that
     was checked and what is in it, gives the service's SID "Modify" on it, nothing else, and checks it all again;
-    anything that changed meanwhile takes the access away again. $BeforeGrant: the installer checks try to change the
-    folder there. @{ Code (0: given, 1: icacls failed, 2: refused, 3: a program is using the folder, 4: no service);
-    Text }.
+    anything that changed meanwhile, or anything that goes wrong after icacls ran, takes the access away again.
+    $BeforeGrant and $AfterGrant: the installer checks try to change the folder, or break the run, there.
+    @{ Code (0: given, 1: icacls failed, 2: refused, 3: a program is using the folder, 4: no service); Text }.
 #>
 function Grant-CopyFolder([string]$Folder, [string]$ServiceSid, [string[]]$Protected = (Get-ProtectedFolders),
         [string]$ProfilesDir = (Get-ProfilesFolder), [string[]]$PathFolders = (Get-PathFolders),
-        [string[]]$KnownFolders = (Get-KnownFolderPaths), [scriptblock]$BeforeGrant) {
+        [string[]]$KnownFolders = (Get-KnownFolderPaths), [scriptblock]$BeforeGrant, [scriptblock]$AfterGrant) {
     $check = Test-CopyFolder -Folder $Folder -Protected $Protected -ProfilesDir $ProfilesDir -PathFolders $PathFolders `
         -KnownFolders $KnownFolders
     if (-not $check.Ok) { return @{ Code = $script:Refused; Text = $check.Reason } }
@@ -526,25 +531,31 @@ function Grant-CopyFolder([string]$Folder, [string]$ServiceSid, [string[]]$Prote
         if ($contents) { return @{ Code = $script:Refused; Text = $contents } }
 
         if ($BeforeGrant) { & $BeforeGrant $check.Folder }
-        $granted = Invoke-Icacls (Get-GrantArguments $check.Folder $ServiceSid)
-        if ($granted.Code -ne 0) {
-            return @{ Code = $script:IcaclsFailed; Text = "icacls failed (exit $($granted.Code)): $($granted.Output)" }
-        }
-        # the same checks with the access in place: what changed meanwhile (a hard link put in) gets no access
-        $after = ''
-        if (-not $check.Folder.Equals((Get-HeldPath $held[$held.Count - 1]), [StringComparison]::OrdinalIgnoreCase)) {
-            $after = 'the folder changed while it was allowed'
-        } else {
-            $after = Get-ContentsReason $check.Folder
-        }
-        if ($after) {
+        # from here on, whatever goes wrong (a refusal, an error) takes away what icacls may have given
+        $undo = {
             $removed = Invoke-Icacls (Get-RemoveArguments $check.Folder $ServiceSid)
-            $undone = if ($removed.Code -eq 0) { 'the access was taken away again' } else {
-                "the access couldn't be taken away again (icacls exit $($removed.Code))" }
-            return @{ Code = $script:Refused; Text = "$after; $undone" }
+            if (Test-IcaclsWorked $removed) { 'the access was taken away again' } else {
+                "the access couldn't be taken away again (icacls exit $($removed.Code)): $($removed.Output)" }
         }
-        if (-not (Test-ServiceMayWrite $check.Folder $ServiceSid)) {
-            return @{ Code = $script:IcaclsFailed; Text = 'the access is not there after icacls' }
+        try {
+            $granted = Invoke-Icacls (Get-GrantArguments $check.Folder $ServiceSid)
+            if (-not (Test-IcaclsWorked $granted)) {
+                return @{ Code = $script:IcaclsFailed; Text = "icacls failed (exit $($granted.Code)): $($granted.Output); $(& $undo)" }
+            }
+            if ($AfterGrant) { & $AfterGrant $check.Folder }
+            # the same checks with the access in place: what changed meanwhile (a hard link put in) gets no access
+            $after = ''
+            if (-not $check.Folder.Equals((Get-HeldPath $held[$held.Count - 1]), [StringComparison]::OrdinalIgnoreCase)) {
+                $after = 'the folder changed while it was allowed'
+            } else {
+                $after = Get-ContentsReason $check.Folder
+            }
+            if ($after) { return @{ Code = $script:Refused; Text = "$after; $(& $undo)" } }
+            if (-not (Test-ServiceMayWrite $check.Folder $ServiceSid)) {
+                return @{ Code = $script:IcaclsFailed; Text = "the access is not there after icacls; $(& $undo)" }
+            }
+        } catch {
+            return @{ Code = $script:Refused; Text = "something went wrong while it was allowed ($($_.Exception.Message)); $(& $undo)" }
         }
         return @{ Code = $script:Given; Text = "PromptBackup's service may now change $($check.Folder) and what is in it" }
     } finally {
