@@ -7,6 +7,10 @@ stored in PostgreSQL with powerful search, curated notes in notebooks, and a web
 computer. The Windows setup is at https://promptbackups.com.
 
 > [!TIP]
+> **On Windows, three steps:** download the setup from https://promptbackups.com, run it, then restart your AI
+> tool. Your next answer is saved; open http://localhost:18080 to find it.
+
+> [!TIP]
 > **Quick start: run it from source in three steps.** Start PostgreSQL in Docker, put its password in `.env`, then run
 > `./mvnw spring-boot:run` and open http://localhost:18080. Step by step, with the tests and fixes for common problems:
 > **[QUICKSTART.md](QUICKSTART.md)**
