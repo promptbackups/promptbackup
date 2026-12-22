@@ -370,6 +370,18 @@ can be changed on a Ports page. Updates keep the data and the ports; uninstallin
   while reading it on one page opens that conversation in your browser, and a Claude Code session has **Copy resume
   command** (`cd '<project folder>'; claude --resume <session id>`). They are built only from the id the service
   itself made (a UUID), show nothing for other chats, and open only on your click: the app sends nothing.
+- **A second copy of the backups** — so a failed or stolen disk, or a fresh install of Windows, can't take the chats
+  and every backup at once: in **Backup & restore**, **Also keep a copy in…** takes a folder on another drive, a USB
+  drive, or a folder OneDrive or Google Drive syncs (not a network drive). After each backup the app copies it there,
+  reads the copy back and checks its size and SHA-256. If the drive isn't plugged in, the copy waits and is made when
+  it is back; after 7 days without a copy the page says so. **Back up now** waits at most 20 s for the copy, then says
+  it is still being made. Nothing there is deleted unless **Keep only the newest N copies** is ticked, and then only
+  older copies this PC made. The same section lists the backups in that folder, **Made by** "This PC" or "Another PC
+  or an earlier install", to restore on a new PC or after Windows was reinstalled; one this PC didn't make is restored
+  only after you confirm. On Windows the service can't write to your own folders at first: **PromptBackup - Allow
+  backup copies** in the Start menu asks Windows for permission and lets the app's service write to that one folder
+  only. A sync app uploads the copies, with every chat and note in them, to its own cloud; PromptBackup only writes
+  the file. How it works: [docs/architecture.md](docs/architecture.md).
 - **Database outages** — the app starts and keeps serving the UI while PostgreSQL is unreachable; the API and MCP
   answer `503 Database unavailable`, the UI shows a banner, and migrations retry every 15 s until it is back.
 - **Chrome extension** — load `chrome-extension` unpacked: a **Save note** button on ChatGPT, Gemini, Claude.ai,
@@ -542,16 +554,37 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | GET | `/api/attachments/{id}[/{name}]` | the file (range requests for video), served sandboxed (`Content-Security-Policy: sandbox`, `nosniff`). Notes show it with `![alt](/api/attachments/{id}/{name})`; files no note or prompt mentions are deleted nightly at 03:15 once 24 h old |
 | GET | `/api/backup/export` | gzip JSON download (`promptbackup-export` v2: everything, attachments base64, saved searches, templates, highlights; v1 files still import) |
 | POST | `/api/backup/import` | body = an export (`.json.gz` or `.json`) → merge restore `{workspacesCreated, notebooksCreated, promptsImported, promptsSkipped, notesImported, notesSkipped, attachmentsImported, attachmentsSkipped, savedSearchesImported, savedSearchesSkipped, templatesImported, templatesSkipped, highlightsImported, highlightsSkipped}`; a saved search whose name is taken is skipped, and a highlight the chat already has |
-| POST | `/api/backup/run` | write a backup file now → 201 `{name, size, createdAt}` |
+| POST | `/api/backup/run` | write a backup file now → 201 `{name, size, createdAt, copies}`; `copies`: how its second copy went, as `GET /api/backup/copies` gives it (waits at most 20 s for it: `copying` while it is still being made), null when no folder was chosen |
 | GET | `/api/backup/files`, `/api/backup/files/{name}` | backup folder, schedule, files (newest first) / download one |
 | GET | `/api/space` | Space used (it only reads) → `{chats, notes, files, recentlyDeleted, largest}`: each part `{count, bytes}` (text in UTF-8 bytes as stored; a note counts its title, text and the question it was kept from); `largest`: the 10 largest stored files, the biggest first, each `{id (SHA-256), filename, contentType, size, createdAt, usedIn, usedMore, inRecentlyDeleted}`, `usedIn` the 3 newest chats and notes that show it (`{kind: chat or note, id, title}`, a chat by its conversation's name else its question, cut to 80 characters), `usedMore` how many more, `inRecentlyDeleted` whether a chat in Recently deleted shows it |
 | POST | `/api/backup/files/{name}/restore` | merge restore from a backup file |
+| GET / PUT / DELETE | `/api/backup/copies` | Also keep a copy in…: GET → `{folder, chosenAt, keepNewest, lastCopyName, lastCopyAt, waiting, copying, problem, problemDetail, triedAt, nextTryAt, windows}` (`folder` null: none chosen; `problem`: `unplugged`, `missing`, `denied`, `failed` or null; `nextTryAt`: the next background try); PUT `{folder, keepNewest}` chooses the folder (made when the folder it goes in is there; a test file says whether the app may write there; a network path, the backups folder, a folder in it or one holding it → 400) and copies the newest backup, waiting at most 20 s; `keepNewest` 1-1000, or null to keep every copy; DELETE → 204, no more copies, the ones there stay. The folder belongs to this PC: backups don't carry it |
+| POST | `/api/backup/copies/sync` | try again now (**Try again now**, and the Start-menu step **PromptBackup - Allow backup copies** once it allowed the folder) → the same as GET `/api/backup/copies` |
+| GET | `/api/backup/copies/files` | the backups in the folder of the copies, newest first → `{folder, problem, problemDetail, files}`, each `{name, size, createdAt, madeHere}` (`madeHere`: this PC made it; shown as **Made by** "This PC" or "Another PC or an earlier install") |
+| POST | `/api/backup/copies/files/{name}/restore` | `?fromElsewhere=true` once the person confirmed → merge restore, the same answer as `/api/backup/import`. A backup this PC didn't make, or that changed since (not the size and SHA-256 written down when it was made), → 409 without `fromElsewhere`. This PC's copies restore at any size; one from elsewhere that is too big is refused, and the message points to **Restore from a file** |
 | POST | `/api/claude-code/sessions` | body = one Claude Code session (a `.jsonl` file), `?round=` the hook's run → the same answer as `/api/import/chats`; only a session is taken (400 otherwise), and 409 while keeping is turned off. What Claude Code's SessionEnd hook calls |
 | GET, PUT | `/api/claude-code/keeping` | the line in Backup & restore → `{turnedOff, turnedOffAt, hookAddedAt, hookRemovedAt, lastKeptAt, lastAdded, sessionsKept}` (`lastAdded`: what the hook's last run added); PUT `{turnedOff}` turns keeping off or on again. POST `/keeping/connected` (Connect AI tools put the hook in) and `/keeping/hook-removed` (the hook took itself out) |
 | POST | `/api/import/chats` | body = a ChatGPT or Claude history download (the `.zip`, or its conversations JSON) or one Claude Code session (a `.jsonl` file from `.claude/projects`), `?workspace=` optional → `{service, workspace, chats, exchanges, added, alreadyThere, skipped, problems, savedByTool, inProgress}`. Each exchange is saved like a backed-up prompt (same dedupe, its original date). A Claude Code session: each typed message with all the text Claude wrote back (no thinking, tool calls or tool output), in the workspace named after the project folder; not added again: what Claude Code saved itself through the MCP server (`savedByTool`) and the same question the workspace already holds from the time the exchange ran (`alreadyThere`); the last exchange of a session still running waits for the next import (`inProgress`) |
 
 Errors are RFC 9457 problem details (`400` invalid input/regex or text with a NUL character, `403` foreign origin/host,
-`404` missing, `409` duplicate, `413` attachment too large, `415` not an image/video/audio file, `503` database unavailable, `500` database error — details in the server log).
+`404` missing, `409` duplicate or a backup copy this PC didn't make, `413` attachment too large, `415` not an image/video/audio file, `503` database unavailable, `500` database error — details in the server log).
+
+## More documentation
+
+- [QUICKSTART.md](QUICKSTART.md) — run it from source, step by step
+- [docs/architecture.md](docs/architecture.md) — how it is built, in diagrams: context, building blocks, key flows
+  (saving a chat, a backup and its second copy, the allow step, restoring a copy) and deployment, with checks after an
+  update
+- [docs/adr/](docs/adr/) — decision records
+- [docs/release-notes/](docs/release-notes/) — what changed in each release, in plain words
+- [installer/README.md](installer/README.md) — the Windows setup; [docker/README.md](docker/README.md) and
+  [k8s/kubernetes.yaml](k8s/kubernetes.yaml) — containers
+- [mcp/README.md](mcp/README.md), [integrations/claude-code](integrations/claude-code/README.md),
+  [integrations/copilot](integrations/copilot/README.md) — connecting AI tools
+- [chrome-extension/README.md](chrome-extension/README.md) — the browser extension
+- [website/README.md](website/README.md) — the download site promptbackups.com
+- [docs/legal/](docs/legal/README.md) — license, privacy policy and the promises they make;
+  [docs/store/microsoft-store.md](docs/store/microsoft-store.md) — the Microsoft Store listing
 
 ## Develop and verify
 
