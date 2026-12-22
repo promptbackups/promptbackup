@@ -12,9 +12,30 @@ create table backup_copies (
     copied_name text,
     copied_as text,
     copied_at timestamptz,
-    -- why the last try failed: 'missing' (the folder isn't there), 'denied' (PromptBackup may not write there) or
-    -- 'failed' (anything else, said in problem_detail); null once a copy or a check worked
-    problem text check (problem in ('missing', 'denied', 'failed')),
+    -- why the last try failed: 'unplugged' (the folder's drive isn't there), 'missing' (the drive is, the folder
+    -- isn't), 'denied' (PromptBackup may not see or write to the folder) or 'failed' (anything else, said in
+    -- problem_detail); null once a copy or a check worked
+    problem text check (problem in ('unplugged', 'missing', 'denied', 'failed')),
     problem_detail text,
-    tried_at timestamptz
+    tried_at timestamptz,
+    -- 'failed' tries in a row: each makes the next background try wait longer (a whole backup isn't copied again every
+    -- few minutes); a new backup is still tried at once
+    failures integer not null default 0 check (failures >= 0)
+);
+
+-- The files this PC wrote to a folder of copies: its copies (name there, size, SHA-256) and the temporary files of
+-- copies under way (temporary). "Keep only the newest N copies" deletes only these copies, and only while a file still
+-- has the size and SHA-256 written down here: other PCs' backups in a synced folder, exports of the same name and
+-- every other file are never deleted. The copies list marks these as made by this PC. A temporary file left behind
+-- (the service stopped half way) is deleted before the next copy to that folder. Like backup_copies, it belongs to
+-- this PC: backups don't carry it.
+create table backup_copy_file (
+    folder text not null,
+    name text not null,
+    size bigint check (size >= 0),
+    sha256 text check (sha256 ~ '^[0-9a-f]{64}$'),
+    made_at timestamptz not null default clock_timestamp(),
+    temporary boolean not null default false,
+    primary key (folder, name),
+    check (temporary or (size is not null and sha256 is not null))
 );

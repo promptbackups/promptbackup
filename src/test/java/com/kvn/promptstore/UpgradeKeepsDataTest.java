@@ -1,6 +1,7 @@
 package com.kvn.promptstore;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.Map;
 import java.util.TreeMap;
@@ -552,23 +553,31 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
         assertThat(db.sql(keeping).query().listOfRows().toString()).isEqualTo(keepingBefore);
         assertThat(db.sql("select count(*) from backup_copies").query(Long.class).single())
                 .as("no folder for copies until its user chooses one").isZero();
+        assertThat(db.sql("select count(*) from backup_copy_file").query(Long.class).single())
+                .as("no copies made by this PC yet").isZero();
 
         db.sql("""
                 insert into backup_copies(folder, keep_newest, copied_name, copied_as, copied_at)
                 values ('E:\\PromptBackup', 10, 'promptbackup-20261219-023000.json.gz',
                         'promptbackup-20261219-023000.json.gz', now())""").update();
-        String setting = "select folder, chosen_at, keep_newest, copied_name, copied_as, copied_at, problem "
+        db.sql("""
+                insert into backup_copy_file(folder, name, size, sha256)
+                values ('E:\\PromptBackup', 'promptbackup-20261219-023000.json.gz', 2048, repeat('ab', 32))""").update();
+        String setting = "select folder, chosen_at, keep_newest, copied_name, copied_as, copied_at, problem, failures "
                 + "from backup_copies";
+        String made = "select folder, name, size, sha256, made_at, temporary from backup_copy_file";
         String settingBefore = db.sql(setting).query().listOfRows().toString();
+        String madeBefore = db.sql(made).query().listOfRows().toString();
 
         Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // every later update
 
         assertThat(db.sql(setting).query().listOfRows().toString()).as("the folder stays chosen")
                 .isEqualTo(settingBefore);
+        assertThat(db.sql(made).query().listOfRows().toString()).as("this PC's copies stay known as its own")
+                .isEqualTo(madeBefore);
         assertThat(db.sql("select folder from backup_copies").query(String.class).single())
                 .isEqualTo("E:\\PromptBackup");
-        org.assertj.core.api.Assertions
-                .assertThatThrownBy(() -> db.sql("insert into backup_copies(id, folder) values (2, 'F:\\x')").update())
+        assertThatThrownBy(() -> db.sql("insert into backup_copies(id, folder) values (2, 'F:\\x')").update())
                 .as("one folder per PC").isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
 }

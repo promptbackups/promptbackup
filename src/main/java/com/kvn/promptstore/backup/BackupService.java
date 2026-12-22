@@ -149,13 +149,33 @@ public class BackupService {
 
     /** Parses an export, gzip-compressed or plain JSON; anything else is a 400. */
     public BackupDocument parse(byte[] body) {
+        return parse(body, Long.MAX_VALUE);
+    }
+
+    /**
+     * Like {@link #parse(byte[])}, but an export that unpacks to more than {@code maxUnpacked} bytes is a 400 before it
+     * is unpacked any further (a file from a shared folder can't fill the memory: the service has 512 MB).
+     */
+    public BackupDocument parse(byte[] body, long maxUnpacked) {
         if (body == null || body.length == 0) {
             throw new BadRequestException("The file is empty");
         }
         BackupDocument doc;
         try {
-            byte[] raw = body.length > 2 && (body[0] & 0xff) == 0x1f && (body[1] & 0xff) == 0x8b
-                    ? new GZIPInputStream(new ByteArrayInputStream(body)).readAllBytes() : body;
+            boolean gzip = body.length > 2 && (body[0] & 0xff) == 0x1f && (body[1] & 0xff) == 0x8b;
+            byte[] raw;
+            if (!gzip) {
+                raw = body;
+            } else if (maxUnpacked == Long.MAX_VALUE) {
+                raw = new GZIPInputStream(new ByteArrayInputStream(body)).readAllBytes();
+            } else {
+                raw = new GZIPInputStream(new ByteArrayInputStream(body))
+                        .readNBytes((int) Math.min(maxUnpacked + 1, Integer.MAX_VALUE - 8));
+            }
+            if (raw.length > maxUnpacked) {
+                throw new BadRequestException("This backup is too big to restore here: it unpacks to more than "
+                        + maxUnpacked / (1024 * 1024) + " MB");
+            }
             doc = json.readValue(raw, BackupDocument.class);
         } catch (JacksonException e) {
             throw new BadRequestException("This file is not a PromptBackup export: it is not valid JSON"

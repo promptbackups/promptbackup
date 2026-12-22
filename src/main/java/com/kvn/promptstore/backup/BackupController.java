@@ -62,8 +62,8 @@ class BackupController {
     @ResponseStatus(HttpStatus.CREATED)
     Written run() throws IOException {
         BackupFile file = files.run();
-        BackupCopies.Status copy = copies.status();
-        return new Written(file.name(), file.size(), file.createdAt(), copy.folder() == null ? null : copy);
+        // its copy is made on the copies' own thread: waited for a little while at most (copying: still under way)
+        return new Written(file.name(), file.size(), file.createdAt(), copies.afterBackup());
     }
 
     @GetMapping("/files")

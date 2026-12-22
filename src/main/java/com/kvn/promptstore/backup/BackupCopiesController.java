@@ -1,8 +1,6 @@
 package com.kvn.promptstore.backup;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -11,15 +9,16 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import com.kvn.promptstore.backup.BackupDocument.ImportResult;
-import com.kvn.promptstore.web.NotFoundException;
 
 /**
  * Backup & restore › Also keep a copy in…: the folder ({@code PUT} chooses it, {@code DELETE} stops the copies and
  * leaves the ones there), {@code POST /sync} tries again now (the page's Try again now, and the Start-menu step once
- * the folder is allowed), and the backups in that folder to restore from.
+ * the folder is allowed), and the backups in that folder to restore from: one this PC didn't make is a 409 unless
+ * {@code fromElsewhere=true} (the person confirmed it).
  */
 @RestController
 @RequestMapping("/api/backup/copies")
@@ -64,9 +63,8 @@ class BackupCopiesController {
     }
 
     @PostMapping("/files/{name}/restore")
-    ImportResult restore(@PathVariable String name) throws IOException {
-        Path path = copies.find(name)
-                .orElseThrow(() -> new NotFoundException("No backup named \"" + name + "\" in the folder of the copies"));
-        return service.importDocument(service.parse(Files.readAllBytes(path)));
+    ImportResult restore(@PathVariable String name,
+            @RequestParam(defaultValue = "false") boolean fromElsewhere) throws IOException {
+        return service.importDocument(service.parse(copies.restore(name, fromElsewhere), copies.restoreLimit()));
     }
 }

@@ -1,97 +1,200 @@
 package com.kvn.promptstore.backup;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
-import com.kvn.promptstore.backup.BackupFiles.BackupFile;
 import com.kvn.promptstore.database.DatabaseStatus;
 import com.kvn.promptstore.web.BadRequestException;
+import com.kvn.promptstore.web.ConflictException;
+import com.kvn.promptstore.web.NotFoundException;
 
 /**
  * A second copy of the backups (Backup & restore › Also keep a copy in…), so a failed or stolen disk, or a fresh
  * install of Windows, doesn't take the chats and every backup at once: the folder is on another drive, a USB drive, or
  * synced by OneDrive or Google Drive (PromptBackup only writes the file; that app uploads it).
  *
- * <p>After each backup (nightly or Back up now) the newest backup is copied there and checked ({@link BackupCopier}).
- * When the folder isn't there (a drive not plugged in) or PromptBackup may not write to it, the copy waits: a
+ * <p>After each backup (nightly or Back up now) the newest backup is copied there; the copy is read back and its size
+ * and SHA-256 compared with the backup's ({@link BackupCopier}): that is what "checked" means. Copies are made on a
+ * thread of their own, so a drive that hangs never holds up a backup; Back up now waits for its copy a little while
+ * at most. When the folder isn't there (a drive not plugged in) or PromptBackup may not write to it, the copy waits: a
  * background check tries again every few minutes and copies the newest backup once it can (each backup holds
- * everything, so the newest is enough). Nothing there is deleted unless "Keep only the newest N copies" is on; then
- * older backup files there go after each new copy, never other files. The folder belongs to this PC: it lives in its
- * own table, which backups ({@link BackupDocument}) don't carry, and updates keep.
+ * everything, so the newest is enough); after copies that failed in a row it waits longer each time.
+ *
+ * <p>Each copy this PC makes is written down (folder, name, size, SHA-256, in {@code backup_copy_file}). Nothing there
+ * is deleted unless "Keep only the newest N copies" is on, and then only older copies this PC made that still match
+ * what was written down: other PCs' backups in a synced folder and every other file stay. A backup in that folder this
+ * PC didn't make is restored only when the person confirms it. The folder belongs to this PC: its tables aren't in
+ * backups ({@link BackupDocument}), and updates keep them.
  */
 @Service
-public class BackupCopies {
+public class BackupCopies implements DisposableBean {
 
     static final int MAX_FOLDER = 1000;
     static final int MAX_KEEP = 1000;
+    /** The longest wait between background tries after copies that failed in a row. */
+    static final Duration MAX_BACKOFF = Duration.ofHours(6);
+    static final String NOT_MADE_HERE = "This backup wasn't made by this PC: restore it only if you know where it came "
+            + "from, such as your previous PC";
     private static final Logger log = LoggerFactory.getLogger(BackupCopies.class);
     private static final byte[] TEST_FILE = "PromptBackup checks that it may write here. This file is deleted at once.\n"
             .getBytes(StandardCharsets.UTF_8);
+    private static final LinkOption NOFOLLOW = LinkOption.NOFOLLOW_LINKS;
     private static final String ANOTHER_FOLDER = "choose a folder on another drive, a USB drive, or a folder that "
             + "OneDrive or Google Drive syncs";
+    private static final String NETWORK = "PromptBackup can't use network drives or folders: " + ANOTHER_FOLDER;
+    private static final String BACKUPS_IN_IT = "The backups folder is inside that folder: " + ANOTHER_FOLDER;
+    private static final String BACKUPS_ALREADY = "The backups are written to that folder already: " + ANOTHER_FOLDER;
 
     /**
      * The copies for Backup & restore: the folder ({@code null} when none was chosen), when it was chosen, "Keep only
      * the newest N copies" ({@code null}: off), the last copy (its name there, when it was made and checked), whether
-     * the newest backup still waits to be copied, why the last try failed ({@code missing}: the folder isn't there,
-     * {@code denied}: PromptBackup may not write there, {@code failed}: see {@code problemDetail}; {@code null} once
-     * a copy or a check worked) and when that was, and whether the Start-menu step can allow the folder (Windows).
+     * the newest backup still waits to be copied and whether a copy is being made now, why the last try failed
+     * ({@code unplugged}: the folder's drive isn't there, {@code missing}: the drive is, the folder isn't,
+     * {@code denied}: PromptBackup may not see or write to it, {@code failed}: see {@code problemDetail}; {@code null}
+     * once a copy or a check worked), when that was and when the next background try is, and whether the Start-menu
+     * step can allow the folder (Windows).
      */
     public record Status(String folder, Instant chosenAt, Integer keepNewest, String lastCopyName, Instant lastCopyAt,
-            boolean waiting, String problem, String problemDetail, Instant triedAt, boolean windows) {
+            boolean waiting, boolean copying, String problem, String problemDetail, Instant triedAt, Instant nextTryAt,
+            boolean windows) {
+    }
+
+    /** A backup in the folder of the copies: {@code madeHere} when this PC made it (written down, same size). */
+    public record CopyFile(String name, long size, Instant createdAt, boolean madeHere) {
     }
 
     /** The backups in the folder of the copies, newest first, to restore from; or why they can't be read. */
-    public record Listing(String folder, String problem, String problemDetail, List<BackupFile> files) {
+    public record Listing(String folder, String problem, String problemDetail, List<CopyFile> files) {
     }
 
     record Problem(String kind, String detail) {
+        static final Problem UNPLUGGED = new Problem("unplugged", null);
         static final Problem MISSING = new Problem("missing", null);
         static final Problem DENIED = new Problem("denied", null);
+        static final Problem NOT_A_FOLDER = new Problem("failed", "it is a file, not a folder");
     }
 
     private record Settings(String folder, Instant chosenAt, Integer keepNewest, String copiedName, String copiedAs,
-            Instant copiedAt, String problem, String problemDetail, Instant triedAt) {
+            Instant copiedAt, String problem, String problemDetail, Instant triedAt, int failures) {
+    }
+
+    private record Made(String name, long size, String sha256) {
     }
 
     private final JdbcClient jdbc;
     private final BackupFiles files;
     private final DatabaseStatus database;
     private final boolean windows;
+    private volatile Duration retry;
+    private volatile Duration wait;
+    private final ExecutorService worker;
+    private final AtomicInteger pending = new AtomicInteger();
+    private volatile Thread workerThread;
+    private volatile Future<Status> last = CompletableFuture.completedFuture(null);
     private volatile BackupCopier copier = new BackupCopier();
+    private volatile long restoreLimit = Math.max(64L << 20, Runtime.getRuntime().maxMemory() / 4);
 
-    BackupCopies(JdbcClient jdbc, BackupFiles files, DatabaseStatus database) {
+    BackupCopies(JdbcClient jdbc, BackupFiles files, DatabaseStatus database,
+            @Value("${promptstore.backup.copies.retry-ms:300000}") long retryMs,
+            @Value("${promptstore.backup.copies.wait-ms:20000}") long waitMs) {
         this.jdbc = jdbc;
         this.files = files;
         this.database = database;
         this.windows = System.getProperty("os.name", "").startsWith("Windows");
+        this.retry = Duration.ofMillis(retryMs);
+        this.wait = Duration.ofMillis(waitMs);
+        this.worker = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "backup-copies");
+            thread.setDaemon(true);
+            workerThread = thread;
+            return thread;
+        });
+    }
+
+    @Override
+    public void destroy() {
+        worker.shutdownNow();
     }
 
     /** Tests break the copy on the way. */
     void useCopier(BackupCopier copier) {
         this.copier = copier;
+    }
+
+    /** Tests: the time between background checks that the waits after failed copies are counted in. */
+    void retryEvery(Duration retry) {
+        this.retry = retry;
+    }
+
+    /** Tests: how long a request waits for the copies' thread before it answers "copying". */
+    void waitFor(Duration wait) {
+        this.wait = wait;
+    }
+
+    /** Tests restore with a smaller limit. */
+    void restoreLimit(long bytes) {
+        this.restoreLimit = bytes;
+    }
+
+    long restoreLimit() {
+        return restoreLimit;
+    }
+
+    /** Tests: everything handed to the copies' thread so far is done. */
+    void drain() {
+        try {
+            submit(() -> null).get(2, TimeUnit.MINUTES);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        } catch (ExecutionException | TimeoutException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     public Status status() throws IOException {
@@ -105,98 +208,58 @@ public class BackupCopies {
      * there, and the newest backup is copied at once. A folder PromptBackup can't use yet is kept all the same: the
      * copy waits for the drive, or for the person to allow it.
      */
-    public synchronized Status choose(String typed, Integer keepNewest) throws IOException {
+    public Status choose(String typed, Integer keepNewest) throws IOException {
         Path folder = folder(typed);
         if (keepNewest != null && (keepNewest < 1 || keepNewest > MAX_KEEP)) {
             throw new BadRequestException("Keep from 1 to " + MAX_KEEP + " copies there, or keep them all");
         }
-        Problem problem = prepare(folder);
-        jdbc.sql("""
-                insert into backup_copies (id, folder, keep_newest, problem, problem_detail, tried_at)
-                values (1, :folder, cast(:keep as integer), cast(:problem as text), cast(:detail as text), now())
-                on conflict (id) do update set folder = :folder, keep_newest = cast(:keep as integer),
-                    problem = cast(:problem as text), problem_detail = cast(:detail as text), tried_at = now(),
-                    chosen_at = case when backup_copies.folder = :folder then backup_copies.chosen_at else now() end,
-                    copied_name = case when backup_copies.folder = :folder then backup_copies.copied_name end,
-                    copied_as = case when backup_copies.folder = :folder then backup_copies.copied_as end,
-                    copied_at = case when backup_copies.folder = :folder then backup_copies.copied_at end""")
-                .param("folder", folder.toString()).param("keep", keepNewest)
-                .param("problem", problem == null ? null : problem.kind())
-                .param("detail", problem == null ? null : problem.detail()).update();
-        log.info("Backups are copied to {} from now on{}", folder,
-                keepNewest == null ? "" : " (only the newest " + copies(keepNewest) + " are kept there)");
-        return sync();
+        return await(submit(() -> chooseNow(folder, keepNewest)));
     }
 
-    /** No more copies; the ones in the folder stay. */
-    public synchronized void stop() {
+    /** No more copies; the ones in the folder stay (and stay known as this PC's, should it be chosen again). */
+    public void stop() {
         jdbc.sql("delete from backup_copies").update();
     }
 
-    /**
-     * Copies the newest backup when it isn't there yet (and then, with "Keep only the newest N copies" on, deletes the
-     * older backup files there). With nothing to copy, a problem of the last try is checked again. A copy that can't
-     * be made is noted for the page, never thrown: the backup itself is fine.
-     */
-    public synchronized Status sync() throws IOException {
-        Optional<Settings> found = load();
-        if (found.isEmpty()) {
-            return none();
-        }
-        Settings settings = found.get();
-        Path folder = Path.of(settings.folder());
-        Optional<Path> waiting = waiting(settings);
-        if (waiting.isEmpty()) {
-            if (settings.problem() != null) {
-                note(probe(folder), settings);
-            }
-            return status();
-        }
-        BackupCopier.Copied copied;
-        try {
-            if (!Files.isDirectory(folder)) {
-                throw new NoSuchFileException(folder.toString());
-            }
-            copied = copier.copy(waiting.get(), folder);
-        } catch (IOException | UncheckedIOException e) {
-            note(problem(folder, e instanceof UncheckedIOException u ? u.getCause() : e), settings);
-            return status();
-        }
-        jdbc.sql("""
-                update backup_copies set copied_name = :name, copied_as = :as, copied_at = now(), problem = null,
-                    problem_detail = null, tried_at = now()""")
-                .param("name", waiting.get().getFileName().toString()).param("as", copied.name()).update();
-        log.info("Backup copied to {} ({} bytes; size and SHA-256 checked{})", folder.resolve(copied.name()),
-                copied.size(), copied.alreadyThere() ? ", it was there already" : "");
-        if (settings.keepNewest() != null) {
-            keepOnlyTheNewest(folder, settings.keepNewest(), copied.name());
-        }
-        return status();
+    /** Try again now (the page's button, and the Start-menu step once the folder is allowed). */
+    public Status sync() throws IOException {
+        return await(submit(this::syncNow));
     }
 
-    /** After each backup: its copy. Nothing here may stop a backup. */
+    /** After Back up now: how its copy went, waiting a little while at most; {@code null} with no folder chosen. */
+    public Status afterBackup() throws IOException {
+        return load().isEmpty() ? null : await(last);
+    }
+
+    /** After each backup: its copy, on the copies' own thread. Nothing here may stop or hold up a backup. */
     @EventListener
     void backupWritten(BackupWritten event) {
         try {
             if (load().isPresent()) {
-                sync();
+                submit(this::syncNow);
             }
-        } catch (IOException | RuntimeException e) {
+        } catch (RuntimeException e) {
             log.warn("The backup {} could not be copied yet, will retry: {}", event.name(), e.getMessage());
         }
     }
 
-    /** Every few minutes while a copy waits or the last try failed: the drive may be back, or the folder allowed. */
+    /**
+     * Every few minutes while a copy waits or the last try failed: the drive may be back, or the folder allowed. After
+     * copies that failed in a row ({@code failed}) it waits longer each time, up to {@link #MAX_BACKOFF}.
+     */
     @Scheduled(initialDelayString = "${promptstore.backup.copies.retry-ms:300000}",
             fixedDelayString = "${promptstore.backup.copies.retry-ms:300000}")
     void catchUp() {
-        if (!database.ready()) {
+        if (!database.ready() || pending.get() > 0) {
             return;
         }
         try {
-            Optional<Settings> settings = load();
-            if (settings.isPresent() && (settings.get().problem() != null || waiting(settings.get()).isPresent())) {
-                sync();
+            Optional<Settings> found = load();
+            if (found.isEmpty()) {
+                return;
+            }
+            if (due(found.get())) {
+                submit(this::syncNow);
             }
         } catch (IOException | RuntimeException e) {
             log.warn("Copying the newest backup failed, will retry: {}", e.getMessage());
@@ -209,22 +272,207 @@ public class BackupCopies {
         if (settings.isEmpty()) {
             return new Listing(null, null, null, List.of());
         }
-        String text = settings.get().folder();
-        Path folder = Path.of(text);
-        if (!Files.isDirectory(folder)) {
-            return new Listing(text, Problem.MISSING.kind(), null, List.of());
+        String key = settings.get().folder();
+        Path folder = Path.of(key);
+        Problem seen = look(folder);
+        if (seen != null) {
+            return new Listing(key, seen.kind(), seen.detail(), List.of());
         }
         try {
-            return new Listing(text, null, null, BackupFiles.list(folder));
-        } catch (IOException | UncheckedIOException e) {
+            Map<String, Long> mine = madeHere(key);
+            List<CopyFile> found = new ArrayList<>();
+            for (Path p : BackupFiles.backupsIn(folder)) {
+                try {
+                    BasicFileAttributes a = Files.readAttributes(p, BasicFileAttributes.class, NOFOLLOW);
+                    if (a.isRegularFile()) {
+                        String name = p.getFileName().toString();
+                        found.add(new CopyFile(name, a.size(), a.lastModifiedTime().toInstant(),
+                                Objects.equals(mine.get(name), a.size())));
+                    }
+                } catch (IOException | RuntimeException e) {
+                    // gone meanwhile, or can't be read: not listed
+                }
+            }
+            return new Listing(key, null, null, found);
+        } catch (IOException | RuntimeException e) {
             Problem problem = problem(folder, e instanceof UncheckedIOException u ? u.getCause() : e);
-            return new Listing(text, problem.kind(), problem.detail(), List.of());
+            return new Listing(key, problem.kind(), problem.detail(), List.of());
         }
     }
 
-    /** The backup of this exact name in the folder of the copies; anything else is "not found". */
-    public Optional<Path> find(String name) {
-        return load().flatMap(settings -> BackupFiles.find(Path.of(settings.folder()), name));
+    /**
+     * The backup of this exact name in the folder of the copies, to restore: refused when it is bigger than the
+     * service can unpack, and, unless {@code fromElsewhere} (the person confirmed it), when this PC didn't make it
+     * (written down here with the same size and SHA-256): a file anyone put in a shared folder isn't merged unasked.
+     */
+    public byte[] restore(String name, boolean fromElsewhere) throws IOException {
+        Settings settings = load().orElseThrow(() -> notFound(name));
+        if (name == null || !BackupFiles.NAME.matcher(name).matches()) {
+            throw notFound(name);
+        }
+        Path file = Path.of(settings.folder()).resolve(name);
+        BasicFileAttributes a;
+        try {
+            a = Files.readAttributes(file, BasicFileAttributes.class, NOFOLLOW);
+        } catch (NoSuchFileException e) {
+            throw notFound(name);
+        }
+        if (!a.isRegularFile()) {
+            throw notFound(name);
+        }
+        long limit = restoreLimit;
+        if (a.size() > limit) {
+            throw new BadRequestException("This backup is too big to restore here: it is more than "
+                    + limit / (1024 * 1024) + " MB");
+        }
+        byte[] bytes;
+        try (InputStream in = Files.newInputStream(file, NOFOLLOW)) {
+            bytes = in.readNBytes((int) Math.min(limit + 1, Integer.MAX_VALUE - 8));
+        }
+        if (bytes.length > limit) {
+            throw new BadRequestException("This backup is too big to restore here: it is more than "
+                    + limit / (1024 * 1024) + " MB");
+        }
+        if (!fromElsewhere && !madeHere(settings.folder(), name, bytes)) {
+            throw new ConflictException(NOT_MADE_HERE);
+        }
+        return bytes;
+    }
+
+    // ------------------------------------------------------------------ the copies' thread
+
+    private Future<Status> submit(Callable<Status> task) {
+        pending.incrementAndGet();
+        try {
+            Future<Status> future = worker.submit(() -> {
+                try {
+                    return task.call();
+                } finally {
+                    pending.decrementAndGet();
+                }
+            });
+            last = future;
+            return future;
+        } catch (RuntimeException e) {
+            pending.decrementAndGet();
+            throw e;
+        }
+    }
+
+    /** The task's outcome, or, when it takes longer than a little while (a slow drive), the status: copying. */
+    private Status await(Future<Status> future) throws IOException {
+        try {
+            Status done = future.get(wait.toMillis(), TimeUnit.MILLISECONDS);
+            return done == null ? status() : done;
+        } catch (TimeoutException e) {
+            return status();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return status();
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException io) {
+                throw io;
+            }
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (cause instanceof Error error) {
+                throw error;
+            }
+            throw new IllegalStateException(cause);
+        }
+    }
+
+    private Status chooseNow(Path folder, Integer keepNewest) throws IOException {
+        String why = overlap(realPath(folder));
+        if (why != null) {
+            throw new BadRequestException(why);
+        }
+        Problem problem = prepare(folder);
+        jdbc.sql("""
+                insert into backup_copies (id, folder, keep_newest, problem, problem_detail, tried_at)
+                values (1, :folder, cast(:keep as integer), cast(:problem as text), cast(:detail as text), now())
+                on conflict (id) do update set folder = :folder, keep_newest = cast(:keep as integer),
+                    problem = cast(:problem as text), problem_detail = cast(:detail as text), tried_at = now(),
+                    failures = 0,
+                    chosen_at = case when backup_copies.folder = :folder then backup_copies.chosen_at else now() end,
+                    copied_name = case when backup_copies.folder = :folder then backup_copies.copied_name end,
+                    copied_as = case when backup_copies.folder = :folder then backup_copies.copied_as end,
+                    copied_at = case when backup_copies.folder = :folder then backup_copies.copied_at end""")
+                .param("folder", folder.toString()).param("keep", keepNewest)
+                .param("problem", problem == null ? null : problem.kind())
+                .param("detail", problem == null ? null : problem.detail()).update();
+        log.info("Backups are copied to {} from now on{}", folder,
+                keepNewest == null ? "" : " (only the newest " + copies(keepNewest) + " this PC made are kept there)");
+        return syncNow();
+    }
+
+    /**
+     * Copies the newest backup when it isn't there yet (and then, with "Keep only the newest N copies" on, deletes
+     * older copies this PC made there). With nothing to copy, a problem of the last try is checked again. A copy that
+     * can't be made is noted for the page, never thrown: the backup itself is fine.
+     */
+    private Status syncNow() throws IOException {
+        Optional<Settings> found = load();
+        if (found.isEmpty()) {
+            return none();
+        }
+        Settings settings = found.get();
+        String key = settings.folder();
+        Path folder = Path.of(key);
+        Problem seen = look(folder);
+        if (seen == null) {
+            String why = overlap(realPath(folder));
+            seen = why == null ? null : new Problem("failed", why);
+        }
+        if (seen != null) {
+            note(seen, settings);
+            return status();
+        }
+        Optional<Path> waiting = waiting(settings);
+        if (waiting.isEmpty()) {
+            if (settings.problem() != null) {
+                note(probe(folder), settings);
+            }
+            return status();
+        }
+        BackupCopier.Copied copied;
+        String temp = BackupCopier.tempName();
+        try {
+            removeTemporaryFiles(folder, key);
+            jdbc.sql("insert into backup_copy_file (folder, name, temporary) values (:folder, :name, true)")
+                    .param("folder", key).param("name", temp).update();
+            try {
+                copied = copier.copy(waiting.get(), folder, temp);
+                forget(key, temp);
+            } catch (IOException | RuntimeException e) {
+                if (Files.notExists(folder.resolve(temp), NOFOLLOW)) {
+                    forget(key, temp); // otherwise removed before the next copy (a drive pulled out half way)
+                }
+                throw e;
+            }
+        } catch (IOException | UncheckedIOException e) {
+            note(problem(folder, e instanceof UncheckedIOException u ? u.getCause() : e), settings);
+            return status();
+        }
+        jdbc.sql("""
+                insert into backup_copy_file (folder, name, size, sha256)
+                values (:folder, :name, :size, :sha)
+                on conflict (folder, name) do update set size = :size, sha256 = :sha, temporary = false,
+                    made_at = clock_timestamp()""")
+                .param("folder", key).param("name", copied.name()).param("size", copied.size())
+                .param("sha", copied.sha256()).update();
+        jdbc.sql("""
+                update backup_copies set copied_name = :name, copied_as = :as, copied_at = now(), problem = null,
+                    problem_detail = null, tried_at = now(), failures = 0""")
+                .param("name", waiting.get().getFileName().toString()).param("as", copied.name()).update();
+        log.info("Backup copied to {} ({} bytes; read back, size and SHA-256 match{})", folder.resolve(copied.name()),
+                copied.size(), copied.alreadyThere() ? "; it was there already" : "");
+        if (settings.keepNewest() != null) {
+            keepOnlyTheNewest(folder, key, settings.keepNewest(), copied.name());
+        }
+        return status();
     }
 
     // ------------------------------------------------------------------ the folder
@@ -244,8 +492,11 @@ public class BackupCopies {
         if (text.chars().anyMatch(Character::isISOControl)) {
             throw new BadRequestException("That isn't a folder name this computer can use: type it again");
         }
+        if (text.codePoints().anyMatch(c -> Character.getType(c) == Character.FORMAT)) {
+            throw new BadRequestException("The folder's name has characters in it that can't be seen: type it again");
+        }
         if (windows && (text.startsWith("\\\\") || text.startsWith("//"))) {
-            throw new BadRequestException("PromptBackup can't write to network folders: " + ANOTHER_FOLDER);
+            throw new BadRequestException(NETWORK);
         }
         Path path;
         try {
@@ -263,15 +514,59 @@ public class BackupCopies {
                     "Choose a folder on the drive, for example E:\\PromptBackup, not the whole drive");
         }
         if (path.startsWith(files.directory())) {
-            throw new BadRequestException("The backups are written to that folder already: " + ANOTHER_FOLDER);
+            throw new BadRequestException(BACKUPS_ALREADY);
+        }
+        if (files.directory().startsWith(path)) {
+            throw new BadRequestException(BACKUPS_IN_IT);
         }
         return path;
+    }
+
+    /**
+     * The folder's real path (links, short names and subst drives resolved): through its nearest part that is there,
+     * so a folder not made yet is checked too; {@code null} when not even that can be read.
+     */
+    private static Path realPath(Path folder) {
+        Path tail = null;
+        for (Path p = folder; p != null; p = p.getParent()) {
+            try {
+                Path real = p.toRealPath();
+                return tail == null ? real : real.resolve(tail);
+            } catch (IOException | RuntimeException e) {
+                Path name = p.getFileName();
+                if (name == null) {
+                    return null;
+                }
+                tail = tail == null ? name : name.resolve(tail);
+            }
+        }
+        return null;
+    }
+
+    /** Why a folder (its real path) can't hold the copies: on a network, or the backups folder, in it or holding it. */
+    private String overlap(Path real) {
+        if (real == null) {
+            return null; // can't be read: the copy says why
+        }
+        if (windows && real.toString().startsWith("\\\\")) {
+            return NETWORK;
+        }
+        Path backups = files.directory();
+        try {
+            backups = backups.toRealPath();
+        } catch (IOException | RuntimeException e) {
+            // not made yet: its name as configured
+        }
+        if (real.startsWith(backups)) {
+            return BACKUPS_ALREADY;
+        }
+        return backups.startsWith(real) ? BACKUPS_IN_IT : null;
     }
 
     /** A folder chosen just now is made when the folder it goes in is there; then the test file. */
     private static Problem prepare(Path folder) {
         Path parent = folder.getParent();
-        if (!Files.exists(folder) && parent != null && Files.isDirectory(parent)) {
+        if (look(folder) == Problem.MISSING && parent != null && look(parent) == null) {
             try {
                 Files.createDirectory(folder);
             } catch (FileAlreadyExistsException e) {
@@ -283,37 +578,79 @@ public class BackupCopies {
         return probe(folder);
     }
 
+    /**
+     * {@code null} when the folder is there and is a folder; otherwise why not: its drive isn't there
+     * ({@code unplugged}), the drive is but the folder isn't ({@code missing}), PromptBackup may not see it
+     * ({@code denied}: the service gets "access denied" for a folder in a person's own folders, so it can't even tell
+     * whether it is there), or it is a file.
+     */
+    static Problem look(Path folder) {
+        try {
+            return Files.readAttributes(folder, BasicFileAttributes.class).isDirectory() ? null : Problem.NOT_A_FOLDER;
+        } catch (AccessDeniedException e) {
+            return Problem.DENIED;
+        } catch (NoSuchFileException e) {
+            return driveThere(folder) ? Problem.MISSING : Problem.UNPLUGGED;
+        } catch (IOException | RuntimeException e) {
+            if (!driveThere(folder)) {
+                return Problem.UNPLUGGED; // "The device is not ready."
+            }
+            if (!Files.exists(folder) && !Files.notExists(folder)) {
+                return Problem.DENIED;
+            }
+            return failed(e);
+        }
+    }
+
+    private static boolean driveThere(Path folder) {
+        Path root = folder.getRoot();
+        if (root == null) {
+            return true;
+        }
+        try {
+            Files.readAttributes(root, BasicFileAttributes.class);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
     /** {@code null} when PromptBackup may write there: a small test file is written there and deleted at once. */
     static Problem probe(Path folder) {
-        if (!Files.exists(folder)) {
-            return Problem.MISSING;
-        }
-        if (!Files.isDirectory(folder)) {
-            return new Problem("failed", "it is a file, not a folder");
+        Problem seen = look(folder);
+        if (seen != null) {
+            return seen;
         }
         Path test = folder.resolve("promptbackup-write-test-" + UUID.randomUUID() + ".tmp");
-        try {
-            Files.write(test, TEST_FILE, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        boolean made = false;
+        try (FileChannel out = FileChannel.open(test, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
+                NOFOLLOW)) {
+            made = true;
+            out.write(ByteBuffer.wrap(TEST_FILE));
             return null;
         } catch (IOException e) {
             return problem(folder, e);
         } finally {
-            try {
-                Files.deleteIfExists(test);
-            } catch (IOException e) {
-                log.warn("The test file {} could not be deleted: {}", test, e.getMessage());
+            if (made) {
+                try {
+                    Files.deleteIfExists(test);
+                } catch (IOException e) {
+                    log.warn("The test file {} could not be deleted: {}", test, e.getMessage());
+                }
             }
         }
     }
 
     /** Why a copy or the test file couldn't be written, in the page's words. */
     static Problem problem(Path folder, Throwable e) {
-        if (!Files.isDirectory(folder)) {
-            return Problem.MISSING;
-        }
         if (e instanceof AccessDeniedException) {
             return Problem.DENIED;
         }
+        Problem seen = look(folder);
+        return seen != null ? seen : failed(e);
+    }
+
+    private static Problem failed(Throwable e) {
         if (e instanceof FileSystemException f && f.getReason() != null && !f.getReason().isBlank()) {
             return new Problem("failed", f.getReason().strip());
         }
@@ -322,15 +659,166 @@ public class BackupCopies {
                 : message.strip().lines().findFirst().orElse(message));
     }
 
+    // ------------------------------------------------------------------ the files this PC wrote there
+
+    /** Temporary files of copies this PC didn't finish (the service stopped half way): deleted, never anything else. */
+    private void removeTemporaryFiles(Path folder, String key) {
+        List<String> names = jdbc.sql("select name from backup_copy_file where folder = :folder and temporary")
+                .param("folder", key).query(String.class).list();
+        for (String name : names) {
+            try {
+                if (BackupCopier.TEMP.matcher(name).matches()) {
+                    Path p = folder.resolve(name);
+                    if (Files.readAttributes(p, BasicFileAttributes.class, NOFOLLOW).isRegularFile()) {
+                        Files.delete(p);
+                        log.info("Deleted {}, left by a copy that stopped half way", p);
+                    }
+                }
+                forget(key, name);
+            } catch (NoSuchFileException e) {
+                forget(key, name);
+            } catch (IOException | RuntimeException e) {
+                log.warn("{} in {} could not be deleted yet: {}", name, folder, e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Keep only the newest N copies: older copies this PC made there go (the newest made first are kept, never the
+     * copy just made), and only while a file still has the size and SHA-256 written down when it was made. Anything
+     * else there (another PC's backups, an export of the same name, other files) is never deleted.
+     */
+    private void keepOnlyTheNewest(Path folder, String key, int keep, String justMade) {
+        List<Made> made;
+        try {
+            made = jdbc.sql("""
+                    select name, size, sha256 from backup_copy_file
+                    where folder = :folder and not temporary and name <> :just
+                    order by made_at desc, name desc""")
+                    .param("folder", key).param("just", justMade)
+                    .query((rs, n) -> new Made(rs.getString(1), rs.getLong(2), rs.getString(3))).list();
+        } catch (RuntimeException e) {
+            log.warn("Older copies in {} could not be listed: {}", folder, e.getMessage());
+            return;
+        }
+        int kept = 1; // the copy just made
+        for (Made m : made) {
+            try {
+                if (!BackupFiles.NAME.matcher(m.name()).matches()) {
+                    forget(key, m.name());
+                    continue;
+                }
+                Path p = folder.resolve(m.name());
+                BasicFileAttributes a;
+                try {
+                    a = Files.readAttributes(p, BasicFileAttributes.class, NOFOLLOW);
+                } catch (NoSuchFileException gone) {
+                    forget(key, m.name());
+                    continue;
+                }
+                if (!a.isRegularFile() || a.size() != m.size()) {
+                    forget(key, m.name());
+                    log.info("{} changed since this PC copied it there: it is left alone", p);
+                    continue;
+                }
+                if (kept < keep) {
+                    kept++;
+                    continue;
+                }
+                if (!BackupCopier.digest(p).equals(new BackupCopier.Digest(m.size(), m.sha256()))) {
+                    forget(key, m.name());
+                    log.info("{} changed since this PC copied it there: it is left alone", p);
+                    continue;
+                }
+                Files.delete(p);
+                forget(key, m.name());
+                log.info("Deleted the older copy {} (only the newest {} this PC made are kept there)", p,
+                        copies(keep));
+            } catch (IOException | RuntimeException e) {
+                log.warn("The older copy {} in {} could not be deleted: {}", m.name(), folder, e.getMessage());
+            }
+        }
+    }
+
+    /** The copies this PC made in the folder: name → size. */
+    private Map<String, Long> madeHere(String key) {
+        Map<String, Long> made = new HashMap<>();
+        jdbc.sql("select name, size from backup_copy_file where folder = :folder and not temporary")
+                .param("folder", key).query(rs -> {
+                    made.put(rs.getString(1), rs.getLong(2));
+                });
+        return made;
+    }
+
+    private boolean madeHere(String key, String name, byte[] bytes) {
+        Optional<Made> made = jdbc.sql("""
+                select name, size, sha256 from backup_copy_file
+                where folder = :folder and name = :name and not temporary""")
+                .param("folder", key).param("name", name)
+                .query((rs, n) -> new Made(rs.getString(1), rs.getLong(2), rs.getString(3))).optional();
+        if (made.isEmpty() || made.get().size() != bytes.length) {
+            return false;
+        }
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+                    .equals(made.get().sha256());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private void forget(String key, String name) {
+        jdbc.sql("delete from backup_copy_file where folder = :folder and name = :name")
+                .param("folder", key).param("name", name).update();
+    }
+
+    private static NotFoundException notFound(String name) {
+        return new NotFoundException("No backup named \"" + name + "\" in the folder of the copies");
+    }
+
     // ------------------------------------------------------------------ state
 
     private Status none() {
-        return new Status(null, null, null, null, null, false, null, null, null, windows);
+        return new Status(null, null, null, null, null, false, copying(), null, null, null, null, windows);
+    }
+
+    /** Whether a copy is under way: on the copies' own thread, other than the task asking. */
+    private boolean copying() {
+        return pending.get() > (Thread.currentThread() == workerThread ? 1 : 0);
     }
 
     private Status status(Settings s) throws IOException {
         return new Status(s.folder(), s.chosenAt(), s.keepNewest(), s.copiedAs(), s.copiedAt(),
-                waiting(s).isPresent(), s.problem(), s.problemDetail(), s.triedAt(), windows);
+                waiting(s).isPresent(), copying(), s.problem(), s.problemDetail(), s.triedAt(),
+                s.problem() == null ? null : nextTryAt(s), windows);
+    }
+
+    /**
+     * Whether the background check tries now: when the newest backup waits, or the folder wasn't there or allowed
+     * (only a look and a test file, at every check), or after a copy that failed once; after copies that failed in a
+     * row, once {@link #nextTryAt} has come (within half a check).
+     */
+    private boolean due(Settings s) throws IOException {
+        if (s.problem() == null) {
+            return waiting(s).isPresent();
+        }
+        if (!"failed".equals(s.problem()) || s.failures() <= 1) {
+            return true;
+        }
+        return !Instant.now().plus(retry.dividedBy(2)).isBefore(nextTryAt(s));
+    }
+
+    /**
+     * When the background check tries again: a few minutes after the last try; after copies that failed in a row,
+     * twice as long for each failure after the first, at most {@link #MAX_BACKOFF}.
+     */
+    private Instant nextTryAt(Settings s) {
+        Instant tried = s.triedAt() == null ? Instant.EPOCH : s.triedAt();
+        if (!"failed".equals(s.problem()) || s.failures() <= 1) {
+            return tried.plus(retry);
+        }
+        Duration backoff = retry.multipliedBy(1L << Math.min(s.failures() - 1, 20));
+        return tried.plus(backoff.compareTo(MAX_BACKOFF) > 0 ? MAX_BACKOFF : backoff);
     }
 
     /** The newest backup here, when it is newer than the last one copied (or none was copied to this folder yet). */
@@ -349,12 +837,14 @@ public class BackupCopies {
         String kind = problem == null ? null : problem.kind();
         String detail = problem == null ? null : problem.detail();
         if (kind != null && !(kind.equals(before.problem()) && Objects.equals(detail, before.problemDetail()))) {
-            log.warn("The newest backup can't be copied to {} yet ({}{}): it is tried again in a few minutes",
-                    before.folder(), kind, detail == null ? "" : ": " + detail);
+            log.warn("The newest backup can't be copied to {} yet ({}{}): it is tried again later", before.folder(),
+                    kind, detail == null ? "" : ": " + detail);
         }
         jdbc.sql("""
                 update backup_copies set problem = cast(:kind as text), problem_detail = cast(:detail as text),
-                    tried_at = now()""").param("kind", kind).param("detail", detail).update();
+                    tried_at = now(),
+                    failures = case when cast(:kind as text) = 'failed' then failures + 1 else 0 end""")
+                .param("kind", kind).param("detail", detail).update();
     }
 
     /** "1 copy", "10 copies": for the log. */
@@ -362,31 +852,17 @@ public class BackupCopies {
         return n == 1 ? "1 copy" : n + " copies";
     }
 
-    /** Keep only the newest N copies: older backup files there go, never the copy just made, never other files. */
-    private static void keepOnlyTheNewest(Path folder, int keep, String justMade) {
-        try {
-            List<Path> copies = BackupFiles.backupsIn(folder).stream()
-                    .filter(p -> !p.getFileName().toString().equals(justMade)).toList();
-            for (Path older : copies.subList(Math.min(Math.max(keep - 1, 0), copies.size()), copies.size())) {
-                Files.deleteIfExists(older);
-                log.info("Deleted the older copy {} (only the newest {} are kept there)", older, copies(keep));
-            }
-        } catch (IOException | UncheckedIOException e) {
-            log.warn("Older copies in {} could not be deleted: {}", folder, e.getMessage());
-        }
-    }
-
     private Optional<Settings> load() {
         return jdbc.sql("""
                 select folder, chosen_at, keep_newest, copied_name, copied_as, copied_at, problem, problem_detail,
-                    tried_at
+                    tried_at, failures
                 from backup_copies where id = 1""").query(BackupCopies::row).optional();
     }
 
     private static Settings row(ResultSet rs, int n) throws SQLException {
         return new Settings(rs.getString(1), instant(rs.getTimestamp(2)), rs.getObject(3, Integer.class),
                 rs.getString(4), rs.getString(5), instant(rs.getTimestamp(6)), rs.getString(7), rs.getString(8),
-                instant(rs.getTimestamp(9)));
+                instant(rs.getTimestamp(9)), rs.getInt(10));
     }
 
     private static Instant instant(Timestamp at) {

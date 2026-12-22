@@ -3,27 +3,36 @@ package com.kvn.promptstore.backup;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assumptions.assumeThat;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystemException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.AclEntry;
-import java.nio.file.attribute.AclEntryPermission;
-import java.nio.file.attribute.AclEntryType;
 import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
-import java.nio.file.attribute.UserPrincipal;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,19 +41,22 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import com.kvn.promptstore.ApiTestSupport;
 
 /**
- * Backup & restore › Also keep a copy in…: each backup is copied to a second folder and checked; a folder that isn't
- * there waits and catches up; nothing there is deleted unless "Keep only the newest N copies" is on; the folder
- * belongs to this PC, so backups don't carry it; restore lists the backups in that folder.
+ * Backup & restore › Also keep a copy in…: each backup is copied to a second folder and checked; a drive that isn't
+ * there, a folder that isn't, and a folder PromptBackup may not see are told apart, and the copy waits and catches
+ * up; nothing there is deleted unless "Keep only the newest N copies" is on, and then only older copies this PC made;
+ * copies never hold up a backup; the folder belongs to this PC, so backups don't carry it; restore lists the backups
+ * in that folder and asks before one this PC didn't make.
  */
 class BackupCopiesApiTest extends ApiTestSupport {
 
     /** promptstore.backup.dir in ApiTestSupport. */
     private static final Path DIR = Path.of("target/test-backups");
+    private static final boolean WINDOWS = FileSystems.getDefault().getSeparator().equals("\\");
 
     @TempDir
     Path tmp;
 
-    private Runnable restoreRights = () -> { };
+    private final List<Runnable> undo = new ArrayList<>();
 
     @BeforeEach
     void emptyTheBackupsFolder() throws IOException {
@@ -58,8 +70,15 @@ class BackupCopiesApiTest extends ApiTestSupport {
     }
 
     @AfterEach
-    void giveTheRightsBack() {
-        restoreRights.run();
+    void putThingsBack() {
+        for (int i = undo.size() - 1; i >= 0; i--) {
+            undo.get(i).run();
+        }
+        BackupCopies copies = copies();
+        copies.drain();
+        copies.useCopier(new BackupCopier());
+        copies.waitFor(Duration.ofSeconds(20));
+        copies.retryEvery(Duration.ofDays(1));
     }
 
     private MvcTestResult choose(Object folder, Integer keepNewest) {
@@ -90,6 +109,16 @@ class BackupCopiesApiTest extends ApiTestSupport {
         return getBean(BackupCopies.class);
     }
 
+    /** The background check, and its copy (made on the copies' own thread). */
+    private void catchUp() {
+        copies().catchUp();
+        copies().drain();
+    }
+
+    private long temporaryRows() {
+        return jdbc.sql("select count(*) from backup_copy_file where temporary").query(Long.class).single();
+    }
+
     @Test
     void noFolderIsChosenAtFirstAndBackingUpWorksAsBefore() throws IOException {
         MvcTestResult status = get("/api/backup/copies");
@@ -97,6 +126,7 @@ class BackupCopiesApiTest extends ApiTestSupport {
         assertThat(value(status, "$.folder")).isNull();
         assertThat(value(status, "$.lastCopyAt")).isNull();
         assertThat((Boolean) read(status, "$.waiting")).isFalse();
+        assertThat((Boolean) read(status, "$.copying")).isFalse();
 
         MvcTestResult run = mvc.post().uri("/api/backup/run").exchange();
         assertThat(run).hasStatus(201);
@@ -117,11 +147,21 @@ class BackupCopiesApiTest extends ApiTestSupport {
         assertThat((String) read(chosen, "$.lastCopyName")).isEqualTo(newest);
         assertThat(Instant.parse(read(chosen, "$.lastCopyAt"))).isCloseTo(Instant.now(), within(60));
         assertThat((Boolean) read(chosen, "$.waiting")).isFalse();
+        assertThat((Boolean) read(chosen, "$.copying")).isFalse();
         assertThat(value(chosen, "$.problem")).isNull();
         assertThat(value(chosen, "$.keepNewest")).isNull();
         assertThat(names(copiesDir)).as("only the newest: each backup holds everything").containsExactly(newest);
         assertThat(Files.readAllBytes(copiesDir.resolve(newest))).isEqualTo(Files.readAllBytes(DIR.resolve(newest)));
-        assertThat((String) read(get("/api/backup/copies"), "$.lastCopyName")).isEqualTo(newest);
+        assertThat(Files.getLastModifiedTime(copiesDir.resolve(newest))).as("the backup's own time")
+                .isEqualTo(Files.getLastModifiedTime(DIR.resolve(newest)));
+        assertThat(jdbc.sql("select name, size, sha256 from backup_copy_file where folder = :f")
+                .param("f", copiesDir.toString()).query().listOfRows())
+                .as("this PC writes down the copy it made").singleElement().satisfies(row -> {
+                    assertThat(row.get("name")).isEqualTo(newest);
+                    assertThat(row.get("size")).isEqualTo(Files.size(DIR.resolve(newest)));
+                    assertThat(row.get("sha256")).isEqualTo(BackupCopier.digest(DIR.resolve(newest)).sha256());
+                });
+        assertThat(temporaryRows()).isZero();
     }
 
     @Test
@@ -138,6 +178,7 @@ class BackupCopiesApiTest extends ApiTestSupport {
         assertThat(Files.readAllBytes(copiesDir.resolve(first))).isEqualTo(Files.readAllBytes(DIR.resolve(first)));
 
         getBean(BackupFiles.class).nightly();
+        copies().drain();
 
         List<String> local = newestFirst();
         assertThat(local).hasSize(2);
@@ -150,13 +191,13 @@ class BackupCopiesApiTest extends ApiTestSupport {
 
     @Test
     void aFolderThatIsNotThereWaitsAndTheNewestBackupIsCopiedWhenItIsBack() throws IOException {
-        Path drive = tmp.resolve("unplugged-drive");
-        Path copiesDir = drive.resolve("PromptBackup");
+        Path parent = tmp.resolve("removed-folder");
+        Path copiesDir = parent.resolve("PromptBackup");
 
         MvcTestResult chosen = choose(copiesDir.toString(), null);
         assertThat(chosen).hasStatusOk();
-        assertThat((String) read(chosen, "$.problem")).isEqualTo("missing");
-        assertThat(drive).as("the drive is never made up").doesNotExist();
+        assertThat((String) read(chosen, "$.problem")).as("its drive is there, the folder isn't").isEqualTo("missing");
+        assertThat(parent).as("a folder whose parent isn't there is never made up").doesNotExist();
 
         backUpNow();
         String newest = backUpNow();
@@ -165,11 +206,12 @@ class BackupCopiesApiTest extends ApiTestSupport {
         assertThat((Boolean) read(waiting, "$.waiting")).isTrue();
         assertThat(value(waiting, "$.lastCopyAt")).isNull();
         assertThat(read(waiting, "$.triedAt").toString()).isNotBlank();
-        copies().catchUp();
-        assertThat(drive).as("still not there: the background check makes nothing").doesNotExist();
+        assertThat(read(waiting, "$.nextTryAt").toString()).isNotBlank();
+        catchUp();
+        assertThat(parent).as("still not there: the background check makes nothing").doesNotExist();
 
-        Files.createDirectories(copiesDir); // the drive is plugged in again
-        copies().catchUp();
+        Files.createDirectories(copiesDir); // made again
+        catchUp();
 
         MvcTestResult caughtUp = get("/api/backup/copies");
         assertThat(value(caughtUp, "$.problem")).isNull();
@@ -177,6 +219,24 @@ class BackupCopiesApiTest extends ApiTestSupport {
         assertThat((String) read(caughtUp, "$.lastCopyName")).isEqualTo(newest);
         assertThat(names(copiesDir)).containsExactly(newest);
         assertThat(Files.readAllBytes(copiesDir.resolve(newest))).isEqualTo(Files.readAllBytes(DIR.resolve(newest)));
+    }
+
+    @Test
+    void aDriveThatIsNotPluggedInIsToldApartFromAFolderThatIsNotThere() {
+        assumeThat(WINDOWS).as("drive letters").isTrue();
+        char free = 0;
+        for (char c = 'Z'; c >= 'G' && free == 0; c--) {
+            if (!Files.exists(Path.of(c + ":\\"))) {
+                free = c;
+            }
+        }
+        assumeThat(free).as("a drive letter no drive uses").isNotEqualTo((char) 0);
+
+        MvcTestResult chosen = choose(free + ":\\PromptBackup", null);
+
+        assertThat(chosen).hasStatusOk();
+        assertThat((String) read(chosen, "$.problem")).isEqualTo("unplugged");
+        assertThat((String) read(get("/api/backup/copies/files"), "$.problem")).isEqualTo("unplugged");
     }
 
     @Test
@@ -194,31 +254,81 @@ class BackupCopiesApiTest extends ApiTestSupport {
     }
 
     @Test
-    void nothingThereIsDeletedUnlessKeepOnlyTheNewestIsOn() throws IOException {
+    void keepOnlyTheNewestDeletesOnlyOlderCopiesThisPcMadeAndNothingElse() throws IOException {
         Path copiesDir = Files.createDirectories(tmp.resolve("synced"));
+        List<String> others = new ArrayList<>();
         for (int i = 10; i < 15; i++) {
-            Files.writeString(copiesDir.resolve("promptbackup-20200101-0000" + i + ".json.gz"), "from another PC");
+            String name = "promptbackup-20200101-0000" + i + ".json.gz";
+            Files.writeString(copiesDir.resolve(name), "another PC's backup");
+            others.add(name);
         }
-        Files.writeString(copiesDir.resolve("my-notes.txt"), "not a backup");
-        Files.writeString(copiesDir.resolve("promptbackup-20200101-000009.json.gz.tmp"), "not a backup either");
+        others.add("my-notes.txt");
+        others.add("promptbackup-20200101-000009.json.gz.tmp");
+        others.add("promptbackup-copy-" + UUID.randomUUID() + ".tmp"); // another PC's copy under way
+        Files.writeString(copiesDir.resolve(others.get(5)), "not a backup");
+        Files.writeString(copiesDir.resolve(others.get(6)), "not a backup either");
+        Files.writeString(copiesDir.resolve(others.get(7)), "another PC writing");
         assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
         for (int i = 0; i < 3; i++) {
             backUpNow();
         }
-        assertThat(names(copiesDir)).hasSize(5 + 3 + 2);
+        assertThat(names(copiesDir)).hasSize(others.size() + 3);
 
         MvcTestResult keepTwo = choose(copiesDir.toString(), 2);
         assertThat(keepTwo).hasStatusOk();
         assertThat(readLong(keepTwo, "$.keepNewest")).isEqualTo(2);
-        assertThat(names(copiesDir)).as("turning it on deletes nothing by itself").hasSize(10);
+        assertThat(names(copiesDir)).as("turning it on deletes nothing by itself").hasSize(others.size() + 3);
 
         String newest = backUpNow();
 
         List<String> local = newestFirst();
         assertThat(local.get(0)).isEqualTo(newest);
-        assertThat(names(copiesDir)).containsExactlyInAnyOrder(newest, local.get(1), "my-notes.txt",
-                "promptbackup-20200101-000009.json.gz.tmp");
+        List<String> expected = new ArrayList<>(others);
+        expected.add(newest);
+        expected.add(local.get(1));
+        assertThat(names(copiesDir)).as("the newest two this PC made, and everything else")
+                .containsExactlyInAnyOrderElementsOf(expected);
         assertThat(local).as("the backups here are never touched").hasSize(4);
+        assertThat(jdbc.sql("select count(*) from backup_copy_file where not temporary").query(Long.class).single())
+                .as("the deleted copies are forgotten").isEqualTo(2);
+    }
+
+    @Test
+    void keepOnlyTheNewestGoesByWhenThisPcMadeACopyNeverByItsName() throws IOException {
+        Path copiesDir = Files.createDirectories(tmp.resolve("synced"));
+        // a copy this PC made while its clock was years ahead: its name sorts after every new copy
+        byte[] earlier = "a copy made earlier".getBytes(StandardCharsets.UTF_8);
+        String ahead = "promptbackup-20991231-235959.json.gz";
+        Files.write(copiesDir.resolve(ahead), earlier);
+        assertThat(choose(copiesDir.toString(), 1)).hasStatusOk();
+        jdbc.sql("""
+                insert into backup_copy_file (folder, name, size, sha256, made_at)
+                values (:folder, :name, :size, :sha, now() - interval '1 day')""")
+                .param("folder", copiesDir.toString()).param("name", ahead).param("size", (long) earlier.length)
+                .param("sha", BackupCopier.digest(copiesDir.resolve(ahead)).sha256()).update();
+        // and another PC's backup whose name sorts after it too
+        Files.writeString(copiesDir.resolve("promptbackup-20991231-235958.json.gz"), "another PC's");
+
+        String newest = backUpNow();
+
+        assertThat(names(copiesDir)).as("the new copy stays though it sorts older; the other PC's file stays")
+                .containsExactlyInAnyOrder(newest, "promptbackup-20991231-235958.json.gz");
+    }
+
+    @Test
+    void aCopyThatChangedSinceThisPcMadeItIsLeftAlone() throws IOException {
+        Path copiesDir = Files.createDirectories(tmp.resolve("synced"));
+        assertThat(choose(copiesDir.toString(), 1)).hasStatusOk();
+        String first = backUpNow();
+        // another PC put its own file of that name there, of the same size
+        byte[] theirs = Files.readAllBytes(copiesDir.resolve(first));
+        theirs[theirs.length / 2] ^= 0x01;
+        Files.write(copiesDir.resolve(first), theirs);
+
+        String second = backUpNow();
+
+        assertThat(names(copiesDir)).containsExactlyInAnyOrder(first, second);
+        assertThat(Files.readAllBytes(copiesDir.resolve(first))).isEqualTo(theirs);
     }
 
     @Test
@@ -229,34 +339,80 @@ class BackupCopiesApiTest extends ApiTestSupport {
         byte[] firstCopy = Files.readAllBytes(copiesDir.resolve(first));
         BackupCopies copies = copies();
         copies.useCopier(new BackupCopier(path -> {
-            throw new java.nio.file.FileSystemException(path.toString(), null, "The device is not ready.");
+            throw new FileSystemException(path.toString(), null, "The device is not ready.");
         }));
-        try {
-            String second = backUpNow();
+        String second = backUpNow();
 
-            MvcTestResult failed = get("/api/backup/copies");
-            assertThat((String) read(failed, "$.problem")).isEqualTo("failed");
-            assertThat((String) read(failed, "$.problemDetail")).isEqualTo("The device is not ready.");
-            assertThat((Boolean) read(failed, "$.waiting")).isTrue();
-            assertThat((String) read(failed, "$.lastCopyName")).isEqualTo(first);
-            assertThat(names(copiesDir)).as("keep only the newest 1: nothing goes before a new copy is there")
-                    .containsExactly(first);
-            assertThat(Files.readAllBytes(copiesDir.resolve(first))).isEqualTo(firstCopy);
+        MvcTestResult failed = get("/api/backup/copies");
+        assertThat((String) read(failed, "$.problem")).isEqualTo("failed");
+        assertThat((String) read(failed, "$.problemDetail")).isEqualTo("The device is not ready.");
+        assertThat((Boolean) read(failed, "$.waiting")).isTrue();
+        assertThat((String) read(failed, "$.lastCopyName")).isEqualTo(first);
+        assertThat(names(copiesDir)).as("keep only the newest 1: nothing goes before a new copy is there")
+                .containsExactly(first);
+        assertThat(Files.readAllBytes(copiesDir.resolve(first))).isEqualTo(firstCopy);
+        assertThat(temporaryRows()).as("the temporary file was removed, so it isn't written down").isZero();
 
-            copies.useCopier(new BackupCopier());
-            copies.catchUp();
+        copies.useCopier(new BackupCopier());
+        catchUp();
 
-            assertThat(names(copiesDir)).containsExactly(second);
-            assertThat(value(get("/api/backup/copies"), "$.problem")).isNull();
-        } finally {
-            copies.useCopier(new BackupCopier());
-        }
+        assertThat(names(copiesDir)).containsExactly(second);
+        assertThat(value(get("/api/backup/copies"), "$.problem")).isNull();
     }
 
     @Test
-    void aFolderPromptBackupMayNotWriteToIsSavedAndSaidPlainly() throws IOException {
-        Path copiesDir = Files.createDirectories(tmp.resolve("OneDrive").resolve("PromptBackup"));
-        denyWrites(copiesDir);
+    void afterCopiesThatFailedInARowTheBackgroundCheckWaitsLongerEachTime() throws IOException {
+        Path copiesDir = Files.createDirectories(tmp.resolve("full-disk"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        BackupCopies copies = copies();
+        copies.retryEvery(Duration.ofMinutes(1));
+        AtomicInteger tries = new AtomicInteger();
+        copies.useCopier(new BackupCopier(path -> {
+            tries.incrementAndGet();
+            throw new FileSystemException(path.toString(), null, "There is not enough space on the disk.");
+        }));
+
+        backUpNow();
+        assertThat(tries).hasValue(1);
+        catchUp();
+        assertThat(tries).as("after one failure: at the next check").hasValue(2);
+        MvcTestResult twice = get("/api/backup/copies");
+        Instant tried = Instant.parse(read(twice, "$.triedAt"));
+        assertThat(Instant.parse(read(twice, "$.nextTryAt"))).isEqualTo(tried.plus(Duration.ofMinutes(2)));
+
+        catchUp();
+        assertThat(tries).as("two in a row: not before twice the time").hasValue(2);
+        jdbc.sql("update backup_copies set tried_at = now() - interval '2 minutes'").update();
+        catchUp();
+        assertThat(tries).hasValue(3);
+        MvcTestResult thrice = get("/api/backup/copies");
+        assertThat(Instant.parse(read(thrice, "$.nextTryAt")))
+                .isEqualTo(Instant.parse(read(thrice, "$.triedAt")).plus(Duration.ofMinutes(4)));
+
+        jdbc.sql("update backup_copies set failures = 40").update();
+        MvcTestResult many = get("/api/backup/copies");
+        assertThat(Instant.parse(read(many, "$.nextTryAt"))).as("at most six hours")
+                .isEqualTo(Instant.parse(read(many, "$.triedAt")).plus(Duration.ofHours(6)));
+
+        backUpNow();
+        assertThat(tries).as("a new backup is tried at once").hasValue(4);
+        copies.useCopier(new BackupCopier());
+        jdbc.sql("update backup_copies set tried_at = now() - interval '7 hours'").update();
+        catchUp();
+        assertThat(value(get("/api/backup/copies"), "$.problem")).isNull();
+        assertThat(jdbc.sql("select failures from backup_copies").query(Integer.class).single()).isZero();
+    }
+
+    @Test
+    void aFolderPromptBackupMayNotSeeIsNotAllowedNotMissing() throws IOException {
+        // what the service (LocalService) gets for a folder in a person's own folders: it can't see the folder or
+        // the one it is in, so it can't even tell whether the folder is there
+        Path parent = Files.createDirectories(tmp.resolve("Users-ana"));
+        Path copiesDir = Files.createDirectories(parent.resolve("OneDrive").resolve("PromptBackup"));
+        hide(copiesDir);
+        hide(parent.resolve("OneDrive"));
+        assertThat(Files.exists(copiesDir)).isFalse();
+        assertThat(Files.notExists(copiesDir)).as("can't tell").isFalse();
 
         MvcTestResult chosen = choose(copiesDir.toString(), null);
 
@@ -264,16 +420,35 @@ class BackupCopiesApiTest extends ApiTestSupport {
         assertThat((String) read(chosen, "$.problem")).isEqualTo("denied");
         assertThat((String) read(chosen, "$.folder")).isEqualTo(copiesDir.toString());
         String waits = backUpNow();
-        assertThat((Boolean) read(get("/api/backup/copies"), "$.waiting")).isTrue();
+        MvcTestResult waiting = get("/api/backup/copies");
+        assertThat((String) read(waiting, "$.problem")).as("never \"is the drive plugged in?\"").isEqualTo("denied");
+        assertThat((Boolean) read(waiting, "$.waiting")).isTrue();
+        assertThat((String) read(get("/api/backup/copies/files"), "$.problem")).isEqualTo("denied");
 
-        restoreRights.run(); // the person allowed it (the Start-menu step)
-        restoreRights = () -> { };
+        for (int i = undo.size() - 1; i >= 0; i--) { // the person allowed it (the Start-menu step)
+            undo.remove(i).run();
+        }
         MvcTestResult now = mvc.post().uri("/api/backup/copies/sync").exchange();
 
         assertThat(now).hasStatusOk();
         assertThat(value(now, "$.problem")).isNull();
         assertThat((String) read(now, "$.lastCopyName")).isEqualTo(waits);
         assertThat(names(copiesDir)).containsExactly(waits);
+    }
+
+    @Test
+    void aPathThatIsAFileIsSaidTheSameWayWhenChosenAndWhenCopying() throws IOException {
+        Path file = Files.writeString(tmp.resolve("not-a-folder"), "a file");
+
+        MvcTestResult chosen = choose(file.toString(), null);
+        assertThat((String) read(chosen, "$.problem")).isEqualTo("failed");
+        assertThat((String) read(chosen, "$.problemDetail")).isEqualTo("it is a file, not a folder");
+
+        backUpNow();
+        MvcTestResult after = get("/api/backup/copies");
+        assertThat((String) read(after, "$.problem")).isEqualTo("failed");
+        assertThat((String) read(after, "$.problemDetail")).isEqualTo("it is a file, not a folder");
+        assertThat(Files.readString(file)).isEqualTo("a file");
     }
 
     @Test
@@ -288,6 +463,94 @@ class BackupCopiesApiTest extends ApiTestSupport {
         assertThat(value(now, "$.problem")).isNull();
         assertThat((Boolean) read(now, "$.waiting")).isFalse();
         assertThat(value(now, "$.lastCopyAt")).isNull();
+    }
+
+    @Test
+    void aTemporaryFileLeftByACopyThatStoppedHalfWayIsRemovedBeforeTheNextCopy() throws IOException {
+        Path copiesDir = Files.createDirectories(tmp.resolve("usb"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        String mine = "promptbackup-copy-" + UUID.randomUUID() + ".tmp";
+        String theirs = "promptbackup-copy-" + UUID.randomUUID() + ".tmp";
+        Files.writeString(copiesDir.resolve(mine), "half a copy: the service stopped");
+        Files.writeString(copiesDir.resolve(theirs), "another PC's copy under way");
+        jdbc.sql("insert into backup_copy_file (folder, name, temporary) values (:folder, :name, true)")
+                .param("folder", copiesDir.toString()).param("name", mine).update();
+
+        String copied = backUpNow();
+
+        assertThat(names(copiesDir)).containsExactlyInAnyOrder(copied, theirs);
+        assertThat(temporaryRows()).isZero();
+    }
+
+    @Test
+    void aCopyThatTakesLongNeverHoldsUpABackupAndBackUpNowSaysItIsUnderWay() throws Exception {
+        Path copiesDir = Files.createDirectories(tmp.resolve("slow-usb"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        BackupCopies copies = copies();
+        CountDownLatch release = new CountDownLatch(1);
+        copies.useCopier(new BackupCopier(path -> {
+            try {
+                release.await(60, TimeUnit.SECONDS); // a USB drive that hangs
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return Files.newInputStream(path);
+        }));
+        copies.waitFor(Duration.ofMillis(300));
+
+        long start = System.nanoTime();
+        MvcTestResult run = mvc.post().uri("/api/backup/run").exchange();
+        assertThat(run).hasStatus(201);
+        assertThat((Boolean) read(run, "$.copies.copying")).isTrue();
+        assertThat((Boolean) read(run, "$.copies.waiting")).isTrue();
+        getBean(BackupFiles.class).nightly();
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).as("neither backup waited for the copy")
+                .isLessThan(Duration.ofSeconds(10));
+        assertThat(newestFirst()).hasSize(2);
+        assertThat((Boolean) read(get("/api/backup/copies"), "$.copying")).isTrue();
+
+        release.countDown();
+        copies.drain();
+
+        MvcTestResult done = get("/api/backup/copies");
+        assertThat((Boolean) read(done, "$.copying")).isFalse();
+        assertThat((Boolean) read(done, "$.waiting")).isFalse();
+        assertThat((String) read(done, "$.lastCopyName")).isEqualTo(newestFirst().get(0));
+    }
+
+    @Test
+    void aNightlyBackupAndBackUpNowAtTheSameTimeAreBothWrittenAndTheNewestIsCopied() throws Exception {
+        Path copiesDir = Files.createDirectories(tmp.resolve("usb"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService two = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> nightly = two.submit(() -> {
+                start.await();
+                getBean(BackupFiles.class).nightly();
+                return null;
+            });
+            Future<MvcTestResult> now = two.submit(() -> {
+                start.await();
+                return mvc.post().uri("/api/backup/run").exchange();
+            });
+            start.countDown();
+            nightly.get(60, TimeUnit.SECONDS);
+            assertThat(now.get(60, TimeUnit.SECONDS)).hasStatus(201);
+        } finally {
+            two.shutdownNow();
+        }
+        copies().drain();
+
+        List<String> local = newestFirst();
+        assertThat(local).hasSize(2).doesNotHaveDuplicates();
+        assertThat(names(copiesDir)).contains(local.get(0)).allMatch(n -> n.endsWith(".json.gz"));
+        assertThat(Files.readAllBytes(copiesDir.resolve(local.get(0))))
+                .isEqualTo(Files.readAllBytes(DIR.resolve(local.get(0))));
+        MvcTestResult status = get("/api/backup/copies");
+        assertThat(value(status, "$.problem")).isNull();
+        assertThat((Boolean) read(status, "$.waiting")).isFalse();
+        assertThat(temporaryRows()).isZero();
     }
 
     @Test
@@ -335,6 +598,7 @@ class BackupCopiesApiTest extends ApiTestSupport {
         assertThat(value(list, "$.problem")).isNull();
         assertThat(list(list, "$.files[*].name")).containsExactly(copied);
         assertThat(readLong(list, "$.files[0].size")).isEqualTo(Files.size(copiesDir.resolve(copied)));
+        assertThat((Boolean) read(list, "$.files[0].madeHere")).isTrue();
 
         MvcTestResult restored = mvc.post().uri("/api/backup/copies/files/{name}/restore", copied).exchange();
         assertThat(restored).hasStatusOk();
@@ -346,6 +610,68 @@ class BackupCopiesApiTest extends ApiTestSupport {
                 .hasStatus(404);
         assertThat(mvc.post().uri("/api/backup/copies/files/{name}/restore", "..\\..\\pom.xml").exchange())
                 .hasStatus(404);
+    }
+
+    @Test
+    void aBackupThisPcDidNotMakeIsRestoredOnlyOnceThePersonConfirms() throws Exception {
+        Path copiesDir = Files.createDirectories(tmp.resolve("shared"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        String mine = backUpNow();
+        // the previous PC's backup (or anyone's) synced into the same folder
+        String theirs = "promptbackup-20200101-000000.json.gz";
+        Files.write(copiesDir.resolve(theirs), Files.readAllBytes(DIR.resolve(mine)));
+        jdbc.sql("TRUNCATE workspace CASCADE").update();
+
+        MvcTestResult list = get("/api/backup/copies/files");
+        assertThat(list(list, "$.files[*].name")).containsExactly(mine, theirs);
+        assertThat(list(list, "$.files[*].madeHere")).containsExactly(true, false);
+
+        MvcTestResult asked = mvc.post().uri("/api/backup/copies/files/{name}/restore", theirs).exchange();
+        assertThat(asked).hasStatus(409);
+        assertThat((String) read(asked, "$.detail")).startsWith("This backup wasn't made by this PC");
+        assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isZero();
+
+        MvcTestResult confirmed = mvc.post().uri("/api/backup/copies/files/{name}/restore?fromElsewhere=true", theirs)
+                .exchange();
+        assertThat(confirmed).hasStatusOk();
+        assertThat(readLong(confirmed, "$.promptsImported")).isEqualTo(1);
+
+        // this PC's own copy, changed there since (same size): not this PC's any more
+        byte[] changed = Files.readAllBytes(copiesDir.resolve(mine));
+        changed[changed.length - 9] ^= 0x01;
+        Files.write(copiesDir.resolve(mine), changed);
+        assertThat(mvc.post().uri("/api/backup/copies/files/{name}/restore", mine).exchange()).hasStatus(409);
+    }
+
+    @Test
+    void aBackupTooBigToUnpackIsRefusedBeforeItFillsTheMemory() throws Exception {
+        Path copiesDir = Files.createDirectories(tmp.resolve("shared"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        BackupCopies copies = copies();
+        long limit = copies.restoreLimit();
+        undo.add(() -> copies.restoreLimit(limit));
+        copies.restoreLimit(1 << 20);
+        // 8 MB of spaces packed into a few KB
+        ByteArrayOutputStream packed = new ByteArrayOutputStream();
+        try (GZIPOutputStream gz = new GZIPOutputStream(packed)) {
+            gz.write("{\"format\":\"promptbackup\",\"x\":\"".getBytes(StandardCharsets.UTF_8));
+            gz.write(" ".repeat(8 << 20).getBytes(StandardCharsets.UTF_8));
+        }
+        Files.write(copiesDir.resolve("promptbackup-20200101-000000.json.gz"), packed.toByteArray());
+        byte[] big = new byte[2 << 20];
+        new Random(1).nextBytes(big);
+        Files.write(copiesDir.resolve("promptbackup-20200101-000001.json.gz"), big);
+
+        MvcTestResult bomb = mvc.post().uri("/api/backup/copies/files/{name}/restore?fromElsewhere=true",
+                "promptbackup-20200101-000000.json.gz").exchange();
+        assertThat(bomb).hasStatus(400);
+        assertThat((String) read(bomb, "$.detail")).isEqualTo("This backup is too big to restore here: it unpacks to "
+                + "more than 1 MB");
+        MvcTestResult large = mvc.post().uri("/api/backup/copies/files/{name}/restore?fromElsewhere=true",
+                "promptbackup-20200101-000001.json.gz").exchange();
+        assertThat(large).hasStatus(400);
+        assertThat((String) read(large, "$.detail")).isEqualTo("This backup is too big to restore here: it is more "
+                + "than 1 MB");
     }
 
     @Test
@@ -381,7 +707,7 @@ class BackupCopiesApiTest extends ApiTestSupport {
             json = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
         assertThat(json).doesNotContain("PromptBackup-copies-marker").doesNotContain("keepNewest")
-                .doesNotContain("copies");
+                .doesNotContain("copies").doesNotContain(BackupCopier.digest(DIR.resolve(name)).sha256());
         byte[] export = mvc.get().uri("/api/backup/export").exchange().getResponse().getContentAsByteArray();
         try (var in = new GZIPInputStream(new java.io.ByteArrayInputStream(export))) {
             assertThat(new String(in.readAllBytes(), StandardCharsets.UTF_8)).doesNotContain("copies-marker");
@@ -402,10 +728,13 @@ class BackupCopiesApiTest extends ApiTestSupport {
         refused.put(root, "not the whole drive");
         refused.put(DIR.toAbsolutePath().toString(), "The backups are written to that folder already");
         refused.put(DIR.toAbsolutePath().resolve("inside").toString(), "The backups are written to that folder already");
+        refused.put(DIR.toAbsolutePath().getParent().toString(), "The backups folder is inside that folder");
         refused.put(tmp.resolve("ab") + "\u0007", "isn't a folder name");
+        refused.put(tmp.resolve("copies\u202Egpj.exe").toString(), "characters in it that can't be seen");
+        refused.put(tmp.resolve("zero\u200Bwidth").toString(), "characters in it that can't be seen");
         refused.put("x".repeat(1001), "too long");
-        if (FileSystems.getDefault().getSeparator().equals("\\")) {
-            refused.put("\\\\server\\share\\PromptBackup", "network folders");
+        if (WINDOWS) {
+            refused.put("\\\\server\\share\\PromptBackup", "can't use network drives or folders");
             refused.put("E:\\a|b", "isn't a folder name");
         }
         for (var entry : refused.entrySet()) {
@@ -421,6 +750,30 @@ class BackupCopiesApiTest extends ApiTestSupport {
         }
         assertThat(putJson("/api/backup/copies", Map.of()).getResponse().getStatus()).isEqualTo(400);
         assertThat(value(get("/api/backup/copies"), "$.folder")).as("nothing refused was saved").isNull();
+    }
+
+    @Test
+    void aLinkToTheBackupsFolderIsRefusedByItsRealPathWhenChosenAndWhenCopying() throws Exception {
+        Path link = tmp.resolve("looks-like-another-drive");
+        link(link, DIR.toAbsolutePath());
+
+        MvcTestResult refused = choose(link.toString(), null);
+        assertThat(refused).hasStatus(400);
+        assertThat((String) read(refused, "$.detail")).contains("The backups are written to that folder already");
+        MvcTestResult inside = choose(link.resolve("copies").toString(), null);
+        assertThat(inside).hasStatus(400);
+        assertThat(DIR.resolve("copies")).as("nothing was made there").doesNotExist();
+
+        // a folder chosen as it was, replaced later by a link to the backups folder
+        Path later = tmp.resolve("later");
+        assertThat(choose(later.toString(), null)).hasStatusOk();
+        Files.delete(later);
+        link(later, DIR.toAbsolutePath());
+        String name = backUpNow();
+        MvcTestResult status = get("/api/backup/copies");
+        assertThat((String) read(status, "$.problem")).isEqualTo("failed");
+        assertThat((String) read(status, "$.problemDetail")).contains("The backups are written to that folder already");
+        assertThat(names(DIR)).containsExactly(name);
     }
 
     @Test
@@ -440,8 +793,7 @@ class BackupCopiesApiTest extends ApiTestSupport {
     @Test
     void theStatusSaysWhetherTheStartMenuStepCanAllowTheFolder() {
         MvcTestResult status = get("/api/backup/copies");
-        assertThat((Boolean) read(status, "$.windows"))
-                .isEqualTo(System.getProperty("os.name").startsWith("Windows"));
+        assertThat((Boolean) read(status, "$.windows")).isEqualTo(WINDOWS);
     }
 
     // ------------------------------------------------------------------ helpers
@@ -450,37 +802,70 @@ class BackupCopiesApiTest extends ApiTestSupport {
         return org.assertj.core.api.Assertions.within(seconds, ChronoUnit.SECONDS);
     }
 
-    /** Takes away this test's right to add files to the folder (as the PromptBackup service has none in a profile). */
-    private void denyWrites(Path dir) throws IOException {
+    /**
+     * Takes away every right to the folder, as the PromptBackup service has none in a person's own folders: an empty
+     * access list (Windows), or no permissions at all (elsewhere). Its owner can give them back.
+     */
+    private void hide(Path dir) throws IOException {
         AclFileAttributeView acl = Files.getFileAttributeView(dir, AclFileAttributeView.class);
         if (acl != null) {
             List<AclEntry> before = acl.getAcl();
-            UserPrincipal me = dir.getFileSystem().getUserPrincipalLookupService()
-                    .lookupPrincipalByName(System.getProperty("user.name"));
-            List<AclEntry> denied = new ArrayList<>(before);
-            denied.add(0, AclEntry.newBuilder().setType(AclEntryType.DENY).setPrincipal(me)
-                    .setPermissions(AclEntryPermission.ADD_FILE, AclEntryPermission.WRITE_DATA,
-                            AclEntryPermission.ADD_SUBDIRECTORY, AclEntryPermission.APPEND_DATA)
-                    .build());
-            acl.setAcl(denied);
-            restoreRights = () -> {
+            acl.setAcl(List.of());
+            undo.add(() -> {
                 try {
                     acl.setAcl(before);
                 } catch (IOException e) {
                     throw new IllegalStateException(e);
                 }
-            };
+            });
         } else {
-            assumeThat(System.getProperty("user.name")).as("root may write anywhere").isNotEqualTo("root");
+            assumeThat(System.getProperty("user.name")).as("root may see anything").isNotEqualTo("root");
             Set<PosixFilePermission> before = Files.getPosixFilePermissions(dir);
-            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("r-xr-xr-x"));
-            restoreRights = () -> {
+            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("---------"));
+            undo.add(() -> {
                 try {
                     Files.setPosixFilePermissions(dir, before);
                 } catch (IOException e) {
                     throw new IllegalStateException(e);
                 }
-            };
+            });
+        }
+    }
+
+    /**
+     * A link to another folder: a junction on Windows (no rights needed), a symbolic link elsewhere. It is taken away
+     * again (never what it points to) before the temporary folder is cleaned up.
+     */
+    private void link(Path link, Path target) throws Exception {
+        if (WINDOWS) {
+            String[] made = new String[1];
+            int code = cmd(out -> made[0] = out, "mklink", "/J", link.toAbsolutePath().toString(), target.toString());
+            assumeThat(code).as("mklink /J: %s", made[0]).isZero();
+            undo.add(() -> cmd(out -> { }, "rmdir", link.toAbsolutePath().toString())); // the junction only
+        } else {
+            Files.createSymbolicLink(link, target);
+            undo.add(() -> {
+                try {
+                    Files.deleteIfExists(link);
+                } catch (IOException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+        }
+    }
+
+    private static int cmd(java.util.function.Consumer<String> output, String... arguments) {
+        List<String> command = new ArrayList<>(List.of("cmd.exe", "/c"));
+        command.addAll(List.of(arguments));
+        try {
+            Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            output.accept(new String(process.getInputStream().readAllBytes()));
+            return process.waitFor();
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
         }
     }
 }
