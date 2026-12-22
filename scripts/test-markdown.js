@@ -8729,6 +8729,11 @@ test('Prompt library: Escape in Use or Edit goes back to the library, as Back an
     assert.match(functionSource(app, 'function closeModal('), /modal\.escape = null;/);
 });
 
+test('Prompt library: a long tag wraps in its chip, in the list and the filters, never wider than its line', () => {
+    assert.match(STYLES, /\.lib-tags \.chip, \.lib-filters \.chip \{ max-width: 100%; white-space: normal; overflow-wrap: anywhere; \}/);
+    assert.match(STYLES, /\.chip \{[^}]*white-space: nowrap;/, 'the chips elsewhere stay on one line');
+});
+
 test('Popup: an Escape the browser won\'t let be stopped never loses what was typed, and leaves no question behind', () => {
     const { escapeStep, showAgain } = render;
     // the browser lets it be stopped: as before

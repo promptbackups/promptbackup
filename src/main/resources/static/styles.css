@@ -2119,6 +2119,8 @@ dialog.modal:has(.library) .modal-body { flex: 1; min-height: 0; overflow: hidde
 .lib-start { color: var(--muted); font-family: var(--mono); font-size: 12px; white-space: nowrap; overflow: hidden;
     text-overflow: ellipsis; }
 .lib-tags { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }
+/* a tag of 40 wide characters (emoji) wraps in its chip instead of pushing the list sideways */
+.lib-tags .chip, .lib-filters .chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .lib-uses { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
 .lib-acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 6px; }
 .lib-use { color: var(--teal-700); }
