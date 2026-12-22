@@ -1,0 +1,183 @@
+package com.kvn.promptstore.cloud;
+
+import com.kvn.promptstore.backup.BackupService;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseCookie;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtException;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * Sign-in ({@code /api/session}) and the profile page's requests ({@code /api/account...}). The filter lets the latter
+ * through for a signed-in browser only, never for an API token.
+ */
+@RestController
+@org.springframework.context.annotation.Profile("cloud")
+class AccountController {
+
+    record SignIn(String idToken) {
+    }
+
+    record NewToken(String name) {
+    }
+
+    record TokenRow(long id, String name, Instant createdAt, Instant lastUsedAt) {
+    }
+
+    private final JdbcClient jdbc;
+    private final JwtDecoder decoder;
+    private final AccountStore accounts;
+    private final SessionService sessions;
+    private final TokenService tokens;
+    private final AccountSchemas schemas;
+    private final BackupService backups;
+    private final Set<String> invited;
+
+    AccountController(JdbcClient jdbc, JwtDecoder decoder, AccountStore accounts, SessionService sessions,
+            TokenService tokens, AccountSchemas schemas, BackupService backups, Set<String> invitedEmails) {
+        this.jdbc = jdbc;
+        this.decoder = decoder;
+        this.accounts = accounts;
+        this.sessions = sessions;
+        this.tokens = tokens;
+        this.schemas = schemas;
+        this.backups = backups;
+        this.invited = invitedEmails;
+    }
+
+    @PostMapping("/api/session")
+    ResponseEntity<Object> signIn(@RequestBody SignIn body) {
+        Jwt jwt = verified(body.idToken());
+        if (jwt == null) {
+            return refuse(HttpStatus.UNAUTHORIZED, "That sign-in didn't check out. Try again.");
+        }
+        String email = jwt.getClaimAsString("email");
+        if (email == null || !Boolean.TRUE.equals(jwt.getClaimAsBoolean("email_verified"))) {
+            return refuse(HttpStatus.FORBIDDEN, "Confirm your email address first: open the link we sent you.");
+        }
+        if (!invited.contains(email.toLowerCase(Locale.ROOT))) {
+            return refuse(HttpStatus.FORBIDDEN, "This beta is by invitation, and this address isn't on the list yet.");
+        }
+        Account account = accounts.signedIn(jwt.getSubject(), email);
+        schemas.create(account.id());
+        return cookie(sessions.start(account.id()), SessionService.LIFETIME.toSeconds());
+    }
+
+    @DeleteMapping("/api/session")
+    ResponseEntity<Object> signOut(HttpServletRequest request) {
+        BearerAuthFilter.sessionCookie(request).ifPresent(sessions::end);
+        return cookie("", 0);
+    }
+
+    @GetMapping("/api/account")
+    Map<String, Object> account(@RequestAttribute(BearerAuthFilter.ACCOUNT) Account me) {
+        String phone = jdbc.sql("select coalesce(phone, '') from cloud.account where id = ?").param(me.id())
+                .query(String.class).single();
+        List<TokenRow> list = jdbc.sql("""
+                select id, name, created_at, last_used_at from cloud.api_token
+                where account_id = ? and revoked_at is null order by id desc""")
+                .param(me.id())
+                .query((rs, n) -> {
+                    OffsetDateTime used = rs.getObject("last_used_at", OffsetDateTime.class);
+                    return new TokenRow(rs.getLong("id"), rs.getString("name"),
+                            rs.getObject("created_at", OffsetDateTime.class).toInstant(),
+                            used == null ? null : used.toInstant());
+                })
+                .list();
+        return Map.of("email", me.email(), "phone", phone, "tokens", list);
+    }
+
+    @PostMapping("/api/account/tokens")
+    ResponseEntity<Object> newToken(@RequestAttribute(BearerAuthFilter.ACCOUNT) Account me,
+            @RequestBody NewToken body) {
+        String name = body.name() == null ? "" : body.name().strip();
+        if (name.isEmpty() || name.length() > 60) {
+            return refuse(HttpStatus.BAD_REQUEST, "Name the token, in 60 characters or fewer.");
+        }
+        return ResponseEntity.ok(Map.of("token", tokens.issue(me.id(), name)));
+    }
+
+    @DeleteMapping("/api/account/tokens/{id}")
+    ResponseEntity<Object> revoke(@RequestAttribute(BearerAuthFilter.ACCOUNT) Account me, @PathVariable long id) {
+        return tokens.revoke(me.id(), id) ? ResponseEntity.noContent().build()
+                : refuse(HttpStatus.NOT_FOUND, "No such token.");
+    }
+
+    /** The number is whatever Firebase verified by SMS for this same person; the browser can't just type one in. */
+    @PutMapping("/api/account/phone")
+    ResponseEntity<Object> phone(@RequestAttribute(BearerAuthFilter.ACCOUNT) Account me, @RequestBody SignIn body) {
+        Jwt jwt = verified(body.idToken());
+        if (jwt == null || !me.subject().equals(jwt.getSubject())) {
+            return refuse(HttpStatus.FORBIDDEN, "That verification isn't for this account.");
+        }
+        String phone = jwt.getClaimAsString("phone_number");
+        if (phone == null) {
+            return refuse(HttpStatus.BAD_REQUEST, "Verify the number with the code first.");
+        }
+        jdbc.sql("update cloud.account set phone = ? where id = ?").params(phone, me.id()).update();
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Everything the account holds, in the format the desktop edition restores. */
+    @GetMapping("/api/account/export")
+    void export(@RequestAttribute(BearerAuthFilter.ACCOUNT) Account me, HttpServletResponse response)
+            throws IOException {
+        response.setContentType("application/gzip");
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"promptbackup-export.json.gz\"");
+        // written on this thread, which is bound to the account
+        Tenant.call(AccountSchemas.name(me.id()), () -> {
+            try {
+                backups.writeGzip(response.getOutputStream());
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+            return null;
+        });
+    }
+
+    @DeleteMapping("/api/account")
+    ResponseEntity<Object> delete(@RequestAttribute(BearerAuthFilter.ACCOUNT) Account me) {
+        // the name is "acct_" and digits only
+        jdbc.sql("drop schema if exists " + AccountSchemas.name(me.id()) + " cascade").update();
+        jdbc.sql("delete from cloud.account where id = ?").param(me.id()).update();
+        return cookie("", 0);
+    }
+
+    private Jwt verified(String idToken) {
+        try {
+            return idToken == null ? null : decoder.decode(idToken);
+        } catch (JwtException e) {
+            return null;
+        }
+    }
+
+    private static ResponseEntity<Object> cookie(String value, long seconds) {
+        ResponseCookie cookie = ResponseCookie.from(SessionService.COOKIE, value).httpOnly(true).secure(true)
+                .sameSite("Strict").path("/").maxAge(seconds).build();
+        return ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE, cookie.toString()).build();
+    }
+
+    private static ResponseEntity<Object> refuse(HttpStatus status, String why) {
+        return ResponseEntity.status(status).body(Map.of("detail", why));
+    }
+}

@@ -23,14 +23,21 @@ class BearerAuthFilter extends OncePerRequestFilter {
             + "|conversations|highlights|code|checklists|tags|templates|saved-searches|secrets|suggestions|trash"
             + "|recap|attachments|ai-reads)(?:/.*)?");
     /** The pages and their files: the same for everyone, no data in them. */
-    private static final Pattern PUBLIC_PATHS = Pattern.compile("/|/[A-Za-z0-9_-]+\\.(?:html|js|css|svg|png|ico)"
+    private static final Pattern PUBLIC_PATHS = Pattern.compile("/[A-Za-z0-9_-]+\\.(?:html|js|css|svg|png|ico)"
             + "|/webjars/[A-Za-z0-9_./-]+|/actuator/health");
 
+    /** Request attribute: the signed-in {@link Account}. */
+    static final String ACCOUNT = "promptstore.account";
+    private static final int REQUESTS_A_MINUTE = 300;
+
+    private final SessionService sessions;
+    private final ConcurrentHashMap<Long, long[]> rate = new ConcurrentHashMap<>();
     private final TokenService tokens;
     private final AccountSchemas schemas;
     private final Set<Long> ready = ConcurrentHashMap.newKeySet();
 
-    BearerAuthFilter(TokenService tokens, AccountSchemas schemas) {
+    BearerAuthFilter(TokenService tokens, SessionService sessions, AccountSchemas schemas) {
+        this.sessions = sessions;
         this.tokens = tokens;
         this.schemas = schemas;
     }
@@ -40,18 +47,43 @@ class BearerAuthFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         // the container's decoded, normalised path: what the request is really routed by
         String path = request.getServletPath() + (request.getPathInfo() == null ? "" : request.getPathInfo());
-        if (PUBLIC_PATHS.matcher(path).matches() && !path.contains("..")) {
+        secure(response);
+        if (path.equals("/") || path.equals("/index.html")) {
+            // the app is useless signed out: send the visitor to sign in
+            if (sessionCookie(request).flatMap(sessions::verify).isEmpty()) {
+                response.sendRedirect("/signin.html");
+                return;
+            }
             chain.doFilter(request, response);
             return;
         }
-        if (!ACCOUNT_PATHS.matcher(path).matches()) {
+        if (path.equals("/api/session") || (PUBLIC_PATHS.matcher(path).matches() && !path.contains(".."))) {
+            chain.doFilter(request, response);
+            return;
+        }
+        boolean profile = path.equals("/api/account") || path.startsWith("/api/account/");
+        if (!profile && !ACCOUNT_PATHS.matcher(path).matches()) {
             response.sendError(HttpServletResponse.SC_NOT_FOUND);
             return;
         }
-        Optional<Account> account = bearer(request).flatMap(tokens::verify);
+        // a token that is sent but wrong is refused, not replaced by the cookie; tokens never manage the account
+        Optional<String> bearer = bearer(request);
+        Optional<Account> account = bearer.isPresent()
+                ? (profile ? Optional.empty() : bearer.flatMap(tokens::verify))
+                : sessionCookie(request).flatMap(sessions::verify);
         if (account.isEmpty()) {
             response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
             response.sendError(HttpServletResponse.SC_UNAUTHORIZED);
+            return;
+        }
+        if (tooMany(account.get().id())) {
+            response.setHeader(HttpHeaders.RETRY_AFTER, "60");
+            response.sendError(429, "Too many requests; wait a minute and try again.");
+            return;
+        }
+        request.setAttribute(ACCOUNT, account.get());
+        if (profile) {
+            chain.doFilter(request, response);
             return;
         }
         long id = account.get().id();
@@ -74,6 +106,31 @@ class BearerAuthFilter extends OncePerRequestFilter {
             }
             throw (ServletException) e.getCause();
         }
+    }
+
+    /** Fixed one-minute window per account. */
+    private boolean tooMany(long account) {
+        long minute = System.currentTimeMillis() / 60_000;
+        long[] window = rate.compute(account, (id, w) -> w == null || w[0] != minute
+                ? new long[] {minute, 1} : new long[] {minute, w[1] + 1});
+        return window[1] > REQUESTS_A_MINUTE;
+    }
+
+    private static void secure(HttpServletResponse response) {
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader("X-Frame-Options", "DENY");
+        response.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+        response.setHeader("Strict-Transport-Security", "max-age=31536000");
+    }
+
+    static Optional<String> sessionCookie(HttpServletRequest request) {
+        if (request.getCookies() == null) {
+            return Optional.empty();
+        }
+        return java.util.Arrays.stream(request.getCookies())
+                .filter(c -> c.getName().equals(SessionService.COOKIE))
+                .map(jakarta.servlet.http.Cookie::getValue)
+                .findFirst();
     }
 
     private static Optional<String> bearer(HttpServletRequest request) {

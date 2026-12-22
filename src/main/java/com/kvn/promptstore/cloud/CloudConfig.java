@@ -1,11 +1,19 @@
 package com.kvn.promptstore.cloud;
 
+import java.util.Arrays;
+import java.util.Locale;
+import java.util.Set;
+import java.util.stream.Collectors;
 import javax.sql.DataSource;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
+import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.Ordered;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -13,6 +21,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 /** Everything the {@code cloud} profile adds; the desktop edition has none of it. */
 @Configuration(proxyBeanMethods = false)
 @Profile("cloud")
+@Import(AccountController.class)
+@EnableScheduling
 class CloudConfig {
 
     /** Every connection the app borrows is scoped to the bound account. */
@@ -48,8 +58,26 @@ class CloudConfig {
     }
 
     @Bean
-    FilterRegistrationBean<BearerAuthFilter> bearerAuth(TokenService tokens, AccountSchemas schemas) {
-        var registration = new FilterRegistrationBean<>(new BearerAuthFilter(tokens, schemas));
+    SessionService sessionService(JdbcClient jdbc) {
+        return new SessionService(jdbc);
+    }
+
+    @Bean
+    JwtDecoder firebaseDecoder(@Value("${promptstore.cloud.firebase-project:promptbackups}") String project) {
+        return FirebaseSignIn.decoder(project);
+    }
+
+    /** Who may sign up while the beta is by invitation; empty means nobody. */
+    @Bean
+    Set<String> invitedEmails(@Value("${promptstore.cloud.invited:}") String invited) {
+        return Arrays.stream(invited.split(",")).map(e -> e.strip().toLowerCase(Locale.ROOT))
+                .filter(e -> !e.isEmpty()).collect(Collectors.toUnmodifiableSet());
+    }
+
+    @Bean
+    FilterRegistrationBean<BearerAuthFilter> bearerAuth(TokenService tokens, SessionService sessions,
+            AccountSchemas schemas) {
+        var registration = new FilterRegistrationBean<>(new BearerAuthFilter(tokens, sessions, schemas));
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 10); // after the Host and Origin check
         return registration;
     }
