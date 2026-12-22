@@ -3,6 +3,7 @@ package com.kvn.promptstore.backup;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assumptions.assumeThat;
 
 import java.io.ByteArrayInputStream;
 import java.io.FilterInputStream;
@@ -12,7 +13,12 @@ import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Instant;
 import java.util.List;
 import java.util.Random;
@@ -210,6 +216,45 @@ class BackupCopierTest {
 
         assertThat(copied.name()).isEqualTo("promptbackup-20261219-023000-1.json.gz");
         assertThat(copies.resolve("promptbackup-20261219-023000.json.gz")).isDirectory();
+    }
+
+    @Test
+    void aFileOfTheSameNameAndSizeWhoseDataCannotBeReadIsLeftAsItIsAndTheCopyTakesTheNextName() throws IOException {
+        Path source = backup("promptbackup-20261219-023000.json.gz", 10_000, 14);
+        Path copies = folder();
+        // the very same backup, kept only online by a sync app: its size is there, its data can't be read
+        Path there = Files.write(copies.resolve("promptbackup-20261219-023000.json.gz"), Files.readAllBytes(source));
+        AclFileAttributeView acl = Files.getFileAttributeView(there, AclFileAttributeView.class);
+        List<AclEntry> before = null;
+        if (acl != null) {
+            before = acl.getAcl();
+            acl.setAcl(List.of(AclEntry.newBuilder().setType(AclEntryType.ALLOW)
+                    .setPrincipal(there.getFileSystem().getUserPrincipalLookupService()
+                            .lookupPrincipalByName(System.getProperty("user.name")))
+                    .setPermissions(AclEntryPermission.READ_ATTRIBUTES, AclEntryPermission.READ_ACL,
+                            AclEntryPermission.WRITE_ACL, AclEntryPermission.SYNCHRONIZE)
+                    .build()));
+        } else {
+            assumeThat(System.getProperty("user.name")).as("root may read anything").isNotEqualTo("root");
+            Files.setPosixFilePermissions(there, PosixFilePermissions.fromString("---------"));
+        }
+        FileTime touched = Files.getLastModifiedTime(there);
+        try {
+            assertThatThrownBy(() -> Files.readAllBytes(there)).isInstanceOf(IOException.class);
+
+            BackupCopier.Copied copied = new BackupCopier().copy(source, copies);
+
+            assertThat(copied.name()).isEqualTo("promptbackup-20261219-023000-1.json.gz");
+            assertThat(Files.readAllBytes(copies.resolve(copied.name()))).isEqualTo(Files.readAllBytes(source));
+            assertThat(Files.getLastModifiedTime(there)).as("never written").isEqualTo(touched);
+        } finally {
+            if (acl != null) {
+                acl.setAcl(before);
+            } else {
+                Files.setPosixFilePermissions(there, PosixFilePermissions.fromString("rw-r--r--"));
+            }
+        }
+        assertThat(Files.readAllBytes(there)).isEqualTo(Files.readAllBytes(source));
     }
 
     @Test
