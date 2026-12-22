@@ -2214,6 +2214,13 @@ test('VS Code: a part PromptBackup turns down is counted, and the parts after it
     assert.deepEqual(totals.problems, ['A part can hold at most 400 MB of chat files'], 'said once');
 });
 
+test('VS Code: a part turned down (4xx) lets the next go, but the local-origin guard (403) stops the import', () => {
+    const { copilotTurnedDown } = render;
+    for (const status of [400, 413, 415, 422]) assert.equal(copilotTurnedDown(status), true, String(status));
+    // 403: this page may not import at all, so every part after it would be turned down too
+    for (const status of [403, 0, 500, 503, 200]) assert.equal(copilotTurnedDown(status), false, String(status));
+});
+
 test('VS Code: sessions VS Code was still writing and texts it shortened, listed under the summary', () => {
     const { copilotTotals, addCopilotImport, copilotProblems } = render;
     const totals = copilotTotals(3);
@@ -2261,7 +2268,7 @@ test('VS Code: the import in Backup & restore, after Import from Claude Code, wi
     assert.match(wire, /plan = await api\.copilotFolders\(folders\);/);
     assert.match(wire, /addCopilotImport\(totals, await api\.importCopilot\(await copilotPart\(part, metas, plan\.mostBytes\)\)\);/);
     // a part turned down (4xx) is counted and the next goes; PromptBackup unreachable or failing stops it
-    assert.match(wire, /if \(e\.status >= 400 && e\.status < 500\) \{\s*addCopilotRefusal\(totals, part, e\.message\);[^\n]*\n\s*continue;/);
+    assert.match(wire, /if \(copilotTurnedDown\(e\.status\)\) \{\s*addCopilotRefusal\(totals, part, e\.message\);[^\n]*\n\s*continue;/);
     // the keyboard: on Stop while it runs, then on the result (unless it went on elsewhere)
     assert.ok(wire.indexOf('stop.focus();') > wire.indexOf('progress.hidden = false;'));
     assert.match(wire, /if \(focusHere\) result\.focus\(\{ preventScroll: true \}\);/);

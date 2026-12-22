@@ -13341,6 +13341,15 @@ function addCopilotImport(totals, r) {
     return totals;
 }
 
+/**
+ * Whether the service turned a part down for something in it (a 4xx), so the next part may well go in. Not a 403:
+ * that is the guard letting only PromptBackup's own page in, and it would turn every part down; nor PromptBackup
+ * out of reach (0) or failing (5xx).
+ */
+function copilotTurnedDown(status) {
+    return status >= 400 && status < 500 && status !== 403;
+}
+
 /** A part the service turned down (a 4xx, with its reason): its sessions aren't imported, and the others go on. */
 function addCopilotRefusal(totals, part, reason) {
     totals.sessions += part.length;
@@ -13471,11 +13480,11 @@ function wireCopilotImport(body) {
             try {
                 addCopilotImport(totals, await api.importCopilot(await copilotPart(part, metas, plan.mostBytes)));
             } catch (e) {
-                if (e.status >= 400 && e.status < 500) {
+                if (copilotTurnedDown(e.status)) {
                     addCopilotRefusal(totals, part, e.message); // this part only: the next one may well go in
                     continue;
                 }
-                failure = e.message; // PromptBackup unreachable, or its database: the parts after it would fail too
+                failure = e.message; // unreachable, failing or not letting this page in: the next parts would fail too
                 break;
             }
         }
@@ -16680,7 +16689,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     readerAsideLine, asideTitle, asideMessage,
     keptMessage,
     claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine,
-    addCopilotImport, addCopilotRefusal, copilotBatches, copilotFiles, copilotFolder, copilotFolderList, copilotFoundText, copilotPart, copilotProblems,
+    addCopilotImport, addCopilotRefusal, copilotTurnedDown, copilotBatches, copilotFiles, copilotFolder, copilotFolderList, copilotFoundText, copilotPart, copilotProblems,
     copilotSummary, copilotTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate, savedFileText, webPageDocument,

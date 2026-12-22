@@ -67,11 +67,11 @@ files by their relative path, reads the session files and `workspace.json` files
   name stands for the session id, the title falls back to the first message, the model or working directory is left
   out, a folder name sends the chats to the no-folder workspace); a file not named like a session is counted as
   unknown; a chat that fails is skipped and the session's others go on, a session that fails before its chats is
-  counted as damaged (each logged once per part), and the other sessions go on; any other
-  database error (the database down, or a query failing for every session) fails the part. The page counts a part the service turns down (4xx) and goes on, and stops only
-  when the service can't be reached or fails. Under the summary it lists sessions VS Code hadn't finished writing and
-  chats holding a text VS Code had shortened ("value truncated for persistence"); answer parts of unknown kinds are
-  only counted in the answer and the log.
+  counted as damaged (each logged once per part), and the other sessions go on; any other database error (the database
+  down, or a query failing for every session) fails the part. The page counts a part the service turns down (4xx) and
+  goes on, and stops when the service can't be reached, fails, or won't let the page in (403, the local-origin guard).
+  Under the summary it lists sessions VS Code hadn't finished writing and chats holding a text VS Code had shortened
+  ("value truncated for persistence"); answer parts of unknown kinds are only counted in the answer and the log.
 - "Folders VS Code no longer shows": a storage folder without `workspace.json`, with an `obsolete` marker, or one of
   several storage folders of the same project (the same decoded folder or workspace URI, any case for `file:` URIs)
   that is not the newest (by its `workspace.json` date).
