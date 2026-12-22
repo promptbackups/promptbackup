@@ -662,6 +662,26 @@ class CopilotImportApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aNullCharacterInTheSessionIdOrItsFolderLeavesThatOutAndSavesTheChats() {
+        String session = snapshot("s-\\u0000x", null,
+                request("r1", "Why does checkout fail on empty?", text("A."), T0, T0.plusSeconds(5), ""));
+        String odd = "Code/User/workspaceStorage/odd";
+
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META, odd, "{\"folder\":\"file:///c%3A/work/shop%00api\"}"),
+                List.of(Sent.of(SHOP, "s-nul.json", session, OLD), Sent.of(odd, "s-odd.json", snapshot("s-odd", null,
+                        request("r1", "Why is the folder odd?", text("B."), T0, T0.plusSeconds(5), "")), OLD))));
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.added")).isEqualTo(2);
+        assertThat(readLong(result, "$.damaged")).isZero();
+        assertThat(readLong(result, "$.skipped")).isZero();
+        assertThat(jdbc.sql("select p.conversation_id || ' in ' || w.name || ' at ' || coalesce(w.path, '-') "
+                + "from prompt_entry p join workspace w on w.id = p.workspace_id order by p.conversation_id")
+                .query(String.class).list()).containsExactly("s-nul in shop-api at C:\\work\\shop-api",
+                        "s-odd in " + CopilotImportService.NO_FOLDER + " at -");
+    }
+
+    @Test
     void aSessionImportedBeforeKeepsItsWorkspaceWhenItsFileMoves() {
         String r1 = request("r1", "Why does checkout fail?", text("Null cart."), T0, T0.plusSeconds(20), "");
         assertThat(readLong(upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-moved.json",

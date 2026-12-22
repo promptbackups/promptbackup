@@ -29,9 +29,8 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.dao.DataAccessResourceFailureException;
-import org.springframework.dao.RecoverableDataAccessException;
-import org.springframework.dao.TransientDataAccessException;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionException;
 import tools.jackson.core.JacksonException;
@@ -198,9 +197,10 @@ public class CopilotImportService {
             for (List<SessionFile> copies : sessions.values()) {
                 try {
                     importSession(copies, batch.folders(), stored, now, tally);
-                } catch (TransientDataAccessException | DataAccessResourceFailureException
-                        | RecoverableDataAccessException | TransactionException e) {
-                    throw e; // the database, not the session: the part fails, and the page says so
+                } catch (DataAccessException | TransactionException e) {
+                    // the database, not the session: down, or a query that fails for every session; the part fails,
+                    // and the page says so (ApiExceptionHandler tells the two apart with ErrorText)
+                    throw e;
                 } catch (RuntimeException e) {
                     tally.damaged++;
                     tally.note("A chat session couldn't be imported because of an error (the service's log says more)");
@@ -351,6 +351,11 @@ public class CopilotImportService {
                 : Objects.requireNonNullElse(project.agents() ? VsCodeFolder.nameOf(session.workingDirectory())
                         : project.name(), NO_FOLDER)).strip();
         String path = project != null && !project.agents() && project.name() != null ? project.path() : null;
+        if (CopilotSession.saveable(workspace) == null) {
+            workspace = NO_FOLDER; // a folder name PostgreSQL can't keep: the chats go where a window without one's do
+            path = null;
+        }
+        path = CopilotSession.saveable(path);
         // the conversation as backup() keeps it (stripped, cut to its length), to find its chats again
         String conversation = Text.meta(session.id(), PromptService.MAX_CONVERSATION);
         // imported before from another place (a moved chat, a folder saved as a workspace): where it went then
@@ -469,6 +474,13 @@ public class CopilotImportService {
         } catch (BadRequestException e) {
             tally.skipped++;
             tally.note(chat + ": " + e.getMessage());
+        } catch (DataIntegrityViolationException e) {
+            tally.skipped++; // this chat only: a text or value the database turns down; the others go on
+            tally.note("A chat the database couldn't store was skipped (the service's log says more)");
+            if (!tally.refusalLogged) {
+                tally.refusalLogged = true;
+                log.warn("Copilot import: the database turned down a chat of session {}", session.id(), e);
+            }
         }
     }
 
@@ -510,6 +522,7 @@ public class CopilotImportService {
         int truncated;
         int unknownParts;
         boolean failureLogged;
+        boolean refusalLogged;
         final Set<String> workspaces = new LinkedHashSet<>();
         /** The chats that stand for a request of this part already: each one for one request at most. */
         final Set<Long> taken = new HashSet<>();

@@ -9,12 +9,14 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.kvn.promptstore.prompt.BackupResult;
+import com.kvn.promptstore.prompt.PromptInput;
 import com.kvn.promptstore.prompt.PromptService;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,6 +24,8 @@ import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.BadSqlGrammarException;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -36,17 +40,38 @@ class CopilotImportServiceTest {
     private final CopilotImportService service = new CopilotImportService(prompts, json);
 
     private static String session(String id) {
-        return "{\"version\":3,\"sessionId\":\"" + id + "\",\"creationDate\":" + T0 + ",\"requests\":[{\"requestId\":"
-                + "\"r1\",\"timestamp\":" + T0 + ",\"message\":{\"text\":\"Why does checkout fail?\"},\"response\":"
-                + "[{\"value\":\"A null cart.\"}],\"modelState\":{\"value\":1,\"completedAt\":" + (T0 + 5000) + "}}]}";
+        return session(id, "Why does checkout fail?");
+    }
+
+    /** A session asking each question a minute after the last. */
+    private static String session(String id, String... questions) {
+        List<String> requests = new ArrayList<>();
+        for (int i = 0; i < questions.length; i++) {
+            long at = T0 + i * 60_000L;
+            requests.add("{\"requestId\":\"r" + i + "\",\"timestamp\":" + at + ",\"message\":{\"text\":\""
+                    + questions[i] + "\"},\"response\":[{\"value\":\"An answer.\"}],\"modelState\":{\"value\":1,"
+                    + "\"completedAt\":" + (at + 5000) + "}}");
+        }
+        return "{\"version\":3,\"sessionId\":\"" + id + "\",\"creationDate\":" + T0 + ",\"requests\":["
+                + String.join(",", requests) + "]}";
     }
 
     /** A part of windows without a folder, one file per session. */
     private InputStream part(String... ids) {
+        Map<String, String> sessions = new LinkedHashMap<>();
+        for (String id : ids) {
+            sessions.put(id, session(id));
+        }
+        return part(sessions);
+    }
+
+    /** A part of windows without a folder: each session id and its file. */
+    private InputStream part(Map<String, String> sessions) {
         List<Map<String, Object>> files = new ArrayList<>();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        for (String id : ids) {
-            byte[] file = session(id).getBytes(StandardCharsets.UTF_8);
+        for (Map.Entry<String, String> session : sessions.entrySet()) {
+            String id = session.getKey();
+            byte[] file = session.getValue().getBytes(StandardCharsets.UTF_8);
             Map<String, Object> entry = new LinkedHashMap<>(); // as the page sends it
             entry.put("folder", null);
             entry.put("name", id + ".json");
@@ -77,6 +102,35 @@ class CopilotImportServiceTest {
         assertThat(result.added()).isEqualTo(2);
         assertThat(result.problems()).containsExactly(
                 "A chat session couldn't be imported because of an error (the service's log says more)");
+    }
+
+    @Test
+    void aChatTheDatabaseTurnsDownIsSkippedAndTheRestSaved() throws IOException {
+        when(prompts.conversationWorkspace(anyString(), anyString())).thenReturn(Optional.empty());
+        when(prompts.backup(any(), anyString())).thenAnswer(call -> {
+            if (call.getArgument(0, PromptInput.class).prompt().startsWith("Turned down")) {
+                throw new DataIntegrityViolationException("made up");
+            }
+            return new BackupResult(7, 1, CopilotImportService.NO_FOLDER, false, null);
+        });
+
+        CopilotImportResult result = service.importBatch(part(Map.of("s-1",
+                session("s-1", "Why does checkout fail?", "Turned down by the database", "And the next one?"))));
+
+        assertThat(result.chats()).isEqualTo(3);
+        assertThat(result.added()).isEqualTo(2);
+        assertThat(result.skipped()).isEqualTo(1);
+        assertThat(result.damaged()).isZero();
+        assertThat(result.problems()).containsExactly(
+                "A chat the database couldn't store was skipped (the service's log says more)");
+    }
+
+    @Test
+    void anErrorInTheDatabaseQueriesFailsThePartInsteadOfEverySession() {
+        when(prompts.conversationWorkspace(anyString(), anyString()))
+                .thenThrow(new BadSqlGrammarException("made up", "select", new SQLException("made up", "42601")));
+
+        assertThatThrownBy(() -> service.importBatch(part("s-1", "s-2"))).isInstanceOf(BadSqlGrammarException.class);
     }
 
     @Test

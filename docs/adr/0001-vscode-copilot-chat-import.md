@@ -62,9 +62,11 @@ files by their relative path, reads the session files and `workspace.json` files
   tag `sent-by-vs-code`; the title VS Code gave the session, else the first line (200 characters at most) of the
   first message typed that can be saved; the model resolved, else the one chosen (not "auto"), else the one auto
   mode picked.
-- Errors stay with what they are about: a chat holding a null character is skipped, a file not named like a session
-  is counted as unknown, a session that fails is counted as damaged (logged once per part) and the others go on; a
-  database failure fails the part. The page counts a part the service turns down (4xx) and goes on, and stops only
+- Errors stay with what they are about: a chat holding a null character, or one the database turns down (a data
+  integrity error), is skipped; a null character in the session id or the folder's name drops only that (the file's
+  name stands for the id, the chats go to the no-folder workspace); a file not named like a session is counted as
+  unknown, a session that fails is counted as damaged (logged once per part) and the others go on; any other
+  database error (the database down, or a query failing for every session) fails the part. The page counts a part the service turns down (4xx) and goes on, and stops only
   when the service can't be reached or fails. Under the summary it lists sessions VS Code hadn't finished writing and
   chats holding a text VS Code had shortened ("value truncated for persistence"); answer parts of unknown kinds are
   only counted in the answer and the log.

@@ -636,7 +636,7 @@ final class CopilotSession {
         if (version == null || !(state.get("requests") instanceof ArrayNode requests)) {
             return Read.failed(Problem.UNKNOWN_FORMAT);
         }
-        String id = text(state.get("sessionId"));
+        String id = saveable(text(state.get("sessionId"))); // else the file's name, which never holds one
         Instant created = time(state.get("creationDate"));
         int[] unknownParts = {0};
         List<Turn> turns = new ArrayList<>();
@@ -965,6 +965,11 @@ final class CopilotSession {
             }
         }
         return null;
+    }
+
+    /** The text, or null when it holds a null character (U+0000), which PostgreSQL can't keep in a text. */
+    static String saveable(String text) {
+        return text == null || text.indexOf('\0') >= 0 ? null : text;
     }
 
     private static String nonNull(String text) {
