@@ -2244,6 +2244,16 @@ test('VS Code: the import in Backup & restore, after Import from Claude Code, wi
     assert.match(dialog, /<p class="chats-result copilot-result" role="status" tabindex="-1" hidden><\/p>/);
     assert.match(dialog, /data-copy-copilot-folder>Copy<\/button>/);
     assert.match(dialog, /If your browser won't open that folder, copy its <code>workspaceStorage<\/code> folder/);
+    // the steps as Chrome and Edge take them: the address box, Upload with nothing selected, a wait, Upload again
+    const help = functionSource(app, 'async function openBackupDialog(').replace(/\s+/g, ' ');
+    assert.ok(help.includes('In the window that opens, paste it into the address box at the top and press Enter. '
+        + 'Then click Upload with no subfolder selected (a selected subfolder would be picked instead).'));
+    assert.ok(help.includes('Stay on this tab while the browser lists the files; with many VS Code folders this can '
+        + 'take a minute.'));
+    assert.ok(help.includes('When it asks to upload the files to this site, click Upload (Enter cancels): they go '
+        + 'only to PromptBackup on this PC, and nothing leaves it.'));
+    assert.ok(!help.includes('folder box of the window that opens. Your browser asks before this page may read the '
+        + 'folder; only the chat files'), 'the old Copilot steps are gone');
     assert.match(dialog, /wireClaudeCodeImport\(body\);\s*wireCopilotImport\(body\);/);
     const wire = functionSource(app, 'function wireCopilotImport(');
     assert.match(wire, /const box = body\.querySelector\('\.copilot-import'\);/, 'its own part of the dialog');

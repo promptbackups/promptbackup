@@ -13662,10 +13662,12 @@ async function openBackupDialog() {
                     importing again adds only what is new.</p>
                 <p>Folder: <code class="copilot-folder-path"></code>
                     <button type="button" class="text-btn" data-copy-copilot-folder>Copy</button>
-                    (for VS Code Insiders, <code>Code - Insiders</code> in place of <code>Code</code>)<br>
-                    Paste it into the folder box of the window that opens. Your browser asks before this page may read
-                    the folder; only the chat files and each folder's workspace.json are read, and nothing leaves this
-                    PC.</p>
+                    (for VS Code Insiders, <code>Code - Insiders</code> in place of <code>Code</code>)</p>
+                <p>In the window that opens, paste it into the address box at the top and press Enter. Then click
+                    Upload with no subfolder selected (a selected subfolder would be picked instead). Stay on this tab
+                    while the browser lists the files; with many VS Code folders this can take a minute. When it asks
+                    to upload the files to this site, click Upload (Enter cancels): they go only to PromptBackup on
+                    this PC, and nothing leaves it. Only the chat files and each folder's workspace.json are read.</p>
                 <p>If your browser won't open that folder, copy its <code>workspaceStorage</code> folder, and the
                     <code>emptyWindowChatSessions</code> folder inside <code>globalStorage</code>, into a new folder in
                     Documents and choose that one.</p>
