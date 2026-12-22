@@ -8445,7 +8445,7 @@ test('Copies: the section in Backup & restore, labelled for screen readers, with
     assert.match(app, /restoreBackupCopy: \(name, fromElsewhere = false\) => request\('POST',\s*`\/api\/backup\/copies\/files\/\$\{encodeURIComponent\(name\)\}\/restore\$\{fromElsewhere \? '\?fromElsewhere=true' : ''\}`\),/);
     const dialog = functionSource(app, 'async function openBackupDialog(');
     // between the backups and Space used
-    assert.match(dialog, /<p class="muted small backup-total" hidden><\/p>\s*<div class="section-label" id="copies-label">Also keep a copy in\\u2026<\/div>\s*<div class="copies" role="group" aria-labelledby="copies-label">\s*<p class="copies-status" role="status" data-state="none">Checking\\u2026<\/p>/);
+    assert.match(dialog, /<p class="muted small backup-total" hidden><\/p>\s*<div class="section-label" id="copies-label">Also keep a copy in\\u2026<\/div>\s*<div class="copies" role="group" aria-labelledby="copies-label">\s*<p class="copies-status" role="status" data-state="none" tabindex="-1">Checking\\u2026<\/p>/);
     assert.ok(dialog.indexOf('id="copies-label"') < dialog.indexOf('id="space-label"'));
     assert.match(dialog, /<input type="text" class="form-field copies-folder" data-copies-folder spellcheck="false"\s+autocomplete="off" placeholder="E:\\\\PromptBackup" aria-label="Folder for a second copy of each backup">/);
     assert.match(dialog, /<button type="button" class="btn btn-outline" data-copies-save>Keep copies here<\/button>/);
@@ -8482,7 +8482,7 @@ test('Copies: the switches work from the keyboard and nothing is deleted from th
         'no number unless Keep only the newest is ticked');
     assert.match(wire, /if \(event\.key !== 'Enter'\) return;\s*event\.preventDefault\(\);\s*save\.click\(\);/, 'Enter saves');
     assert.match(wire, /count\.disabled = !prune\.checked;\s*if \(prune\.checked\) count\.focus\(\);/);
-    assert.match(wire, /if \(!button\.hidden\) button\.focus\(\);/, 'the keyboard stays on the button');
+    assert.match(wire, /\(button\.hidden \? status : button\)\.focus\(\);/, 'the keyboard stays on the button, or the line');
     assert.match(wire, /again\.hidden = !copies\.folder \|\| copies\.copying \|\| \(!copies\.problem && !copies\.waiting\);/);
     assert.match(wire, /confirmDialog\(`Stop copying backups to \$\{folder\.value\}\? The copies already there stay\.`,\s*'Stop copying', 'btn btn-primary'\)/);
     assert.match(wire, /catch \(e\) \{\s*status\.textContent = `Copies: couldn\\u2019t be checked\. \$\{e\.message\}`;/);
@@ -8569,6 +8569,39 @@ await testAsync('Copies: while a copy is made, the line is asked again but what 
     assert.equal(els['[data-copies-save]'].focused, 1, 'the keyboard stays on Save');
 });
 
+await testAsync('Copies: once Try again now worked and hides, the keyboard is on the line, not lost', async () => {
+    const { els, body } = copiesPage();
+    const copies = laterAnswers();
+    const sync = laterAnswers();
+    const done = render.wireBackupCopies(body, { copies: copies.call, sync: sync.call, stop: async () => {},
+        later: () => {}, cancel: () => {}, list: () => {} });
+    copies.next().resolve({ ...COPIES, problem: 'unplugged', waiting: true });
+    await done;
+    const again = els['[data-copies-sync]'];
+    assert.equal(again.hidden, false);
+    again.click();
+    assert.equal(again.disabled, true, 'not pressed twice while it works');
+    sync.next().resolve({ ...COPIES, lastCopyAt: '2026-12-19T10:00:00Z' });
+    await settle();
+    assert.equal(again.hidden, true);
+    assert.equal(again.focused, 0);
+    assert.equal(els['.copies-status'].focused, 1, 'the line (it says the copy was made) has the focus');
+
+    // it didn't work: the button stays, and so does the focus
+    const still = copiesPage();
+    const ask = laterAnswers();
+    const fails = laterAnswers();
+    const wired = render.wireBackupCopies(still.body, { copies: ask.call, sync: fails.call, stop: async () => {},
+        later: () => {}, cancel: () => {}, list: () => {} });
+    ask.next().resolve({ ...COPIES, problem: 'unplugged', waiting: true });
+    await wired;
+    still.els['[data-copies-sync]'].click();
+    fails.next().resolve({ ...COPIES, problem: 'unplugged', waiting: true });
+    await settle();
+    assert.equal(still.els['[data-copies-sync]'].focused, 1);
+    assert.equal(still.els['.copies-status'].focused, 0);
+});
+
 await testAsync('Copies: an answer to an earlier question never covers a later one', async () => {
     const { els, body } = copiesPage();
     const copies = laterAnswers();
@@ -8619,10 +8652,15 @@ test('Copies: its styles take the theme\'s colours only, the heads-up the theme\
     for (const [, selector, body] of rules) {
         for (const [, property, value] of body.matchAll(/([\w-]+)\s*:\s*([^;]+)/g)) {
             if (!/color|background|border|outline|shadow|fill|stroke/.test(property)) continue;
-            assert.match(value.trim(), /^var\(--[\w-]+\)$/, `${selector.trim()} sets a colour of its own: ${property}: ${value}`);
+            // a width or a style may come with it (outline: 2px solid var(--…)); a colour only as a theme variable
+            assert.ok(!/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|\b(?:white|black|gr[ae]y|red|green|blue|teal|orange|yellow)\b/i
+                .test(value.replace(/var\(--[\w-]+\)/g, '')), `${selector.trim()} sets a colour of its own: ${property}: ${value}`);
+            if (/color|background/.test(property)) assert.match(value.trim(), /^var\(--[\w-]+\)$/, `${selector.trim()} ${property}`);
         }
     }
     assert.match(STYLES, /\.copies-status\[data-state="overdue"\] \{ color: var\(--warn-text\); font-weight: 600; \}/);
+    assert.match(STYLES, /\.copies-status:focus-visible \{ outline: 2px solid var\(--teal-500\); outline-offset: 2px; border-radius: 2px; \}/,
+        'the line can hold the focus (after Try again now worked) and shows it in the app\'s teal');
     assert.match(STYLES, /\.toast \{[^}]*overflow-wrap: anywhere;/, 'a toast with a long folder path wraps inside the toast');
 });
 

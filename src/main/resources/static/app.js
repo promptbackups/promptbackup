@@ -13398,7 +13398,8 @@ async function wireBackupCopies(body, use = {}) {
             toast(e.message, 'error');
         } finally {
             button.disabled = false;
-            if (!button.hidden) button.focus(); // a disabled button lets go of the focus
+            // a disabled button lets go of the focus: back to it, or, once it's hidden (the copy worked), to the line
+            (button.hidden ? status : button).focus();
         }
     };
     prune.addEventListener('change', () => {
@@ -13549,7 +13550,7 @@ async function openBackupDialog() {
         <p class="muted small backup-total" hidden></p>
         <div class="section-label" id="copies-label">Also keep a copy in\u2026</div>
         <div class="copies" role="group" aria-labelledby="copies-label">
-            <p class="copies-status" role="status" data-state="none">Checking\u2026</p>
+            <p class="copies-status" role="status" data-state="none" tabindex="-1">Checking\u2026</p>
             <div class="file-row">
                 <input type="text" class="form-field copies-folder" data-copies-folder spellcheck="false"
                     autocomplete="off" placeholder="E:\\PromptBackup" aria-label="Folder for a second copy of each backup">
