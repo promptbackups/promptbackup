@@ -1,7 +1,7 @@
 # Each release: build, then deploy. -Invited is who may sign up (comma-separated addresses).
 param([Parameter(Mandatory)][string]$Invited, [string]$Service = 'promptbackup-cloud',
       [string]$HostName = 'app.promptbackups.com')
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'  # gcloud reports success on stderr; exit codes are checked
 $p = 'promptbackups'; $r = 'asia-south1'
 Set-Location (Split-Path $PSScriptRoot)
 mvn -q -Prelease package
