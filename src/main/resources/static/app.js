@@ -13315,8 +13315,18 @@ function backupWrittenText(file) {
 /**
  * Backup & restore › Also keep a copy in…: the line, the folder (Keep copies here; then Save, Try again now and Stop
  * copying), "Keep only the newest N copies" (off unless ticked) and the backups in that folder to restore from.
+ * What the person types stays: the folder, the tick box and the number are filled when the dialog opens and after Save
+ * or Stop only. While a copy is being made the line and its buttons are asked for again every few seconds (an answer
+ * to an earlier question is dropped); the backups there are listed again only when the copy ends or the folder
+ * changes, so the focus stays where it is. `use` (tests): the calls to the server, the timer and the list.
  */
-async function wireBackupCopies(body) {
+async function wireBackupCopies(body, use = {}) {
+    const ask = use.copies ?? api.backupCopies;
+    const choose = use.choose ?? api.chooseBackupCopies;
+    const sync = use.sync ?? api.syncBackupCopies;
+    const stopCopies = use.stop ?? api.stopBackupCopies;
+    const later = use.later ?? setTimeout;
+    const cancel = use.cancel ?? clearTimeout;
     const status = body.querySelector('.copies-status');
     const folder = body.querySelector('[data-copies-folder]');
     const save = body.querySelector('[data-copies-save]');
@@ -13324,32 +13334,50 @@ async function wireBackupCopies(body) {
     const stop = body.querySelector('[data-copies-stop]');
     const prune = body.querySelector('[data-copies-prune]');
     const count = body.querySelector('[data-copies-count]');
-    const files = body.querySelector('.copies-files');
+    const list = use.list ?? copyFilesList(body.querySelector('.copies-files'));
     let recheck = null;
-    const draw = copies => {
-        const line = copiesLine(copies);
-        status.textContent = line.text;
-        status.dataset.state = line.state;
+    let asked = 0; // each question to the server; only the answer to the latest one is shown
+    let listed = null; // what the list shows: the folder, the last copy and the last try's problem
+    let wasCopying = false;
+    const fill = copies => {
         folder.value = copies.folder ?? '';
         prune.checked = copies.keepNewest != null;
         if (copies.keepNewest != null) count.value = copies.keepNewest;
         count.disabled = !prune.checked;
+    };
+    const show = copies => {
+        const line = copiesLine(copies);
+        status.textContent = line.text;
+        status.dataset.state = line.state;
         save.textContent = copies.folder ? 'Save' : 'Keep copies here';
         again.hidden = !copies.folder || copies.copying || (!copies.problem && !copies.waiting);
         stop.hidden = !copies.folder;
-        showCopyFiles(files, copies.folder);
+        const shown = JSON.stringify([copies.folder ?? null, copies.lastCopyAt ?? null, copies.problem ?? null]);
+        if (shown !== listed || (wasCopying && !copies.copying)) {
+            listed = shown;
+            list(copies.folder);
+        }
+        wasCopying = Boolean(copies.copying);
         // while a copy is being made, the line is asked again until it's done (as long as the dialog is open)
-        clearTimeout(recheck);
+        cancel(recheck);
         if (copies.copying) {
-            recheck = setTimeout(() => {
-                if (status.isConnected) api.backupCopies().then(draw, () => {});
+            recheck = later(() => {
+                if (status.isConnected) answer(ask).catch(() => {});
             }, COPYING_RECHECK_MS);
         }
     };
-    const act = async (button, call) => {
+    // the answer to a question, shown (and the fields filled) unless a later question was asked meanwhile
+    const answer = async (call, refill = false) => {
+        const mine = ++asked;
+        const copies = await call();
+        if (mine !== asked) return;
+        if (refill) fill(copies);
+        show(copies);
+    };
+    const act = async (button, call, refill) => {
         button.disabled = true;
         try {
-            draw(await call()); // the line is a live region (role=status): it says what happened, no toast on top
+            await answer(call, refill); // the line is a live region (role=status): it says what happened, no toast
         } catch (e) {
             toast(e.message, 'error');
         } finally {
@@ -13361,20 +13389,20 @@ async function wireBackupCopies(body) {
         count.disabled = !prune.checked;
         if (prune.checked) count.focus();
     });
-    save.addEventListener('click', () => act(save, () => api.chooseBackupCopies(folder.value,
-        prune.checked ? Number(count.value) : null)));
+    save.addEventListener('click', () => act(save, () => choose(folder.value,
+        prune.checked ? Number(count.value) : null), true));
     folder.addEventListener('keydown', event => {
         if (event.key !== 'Enter') return;
         event.preventDefault();
         save.click();
     });
-    again.addEventListener('click', () => act(again, api.syncBackupCopies));
+    again.addEventListener('click', () => act(again, sync));
     stop.addEventListener('click', async () => {
         if (!await confirmDialog(`Stop copying backups to ${folder.value}? The copies already there stay.`,
             'Stop copying', 'btn btn-primary')) return;
         try {
-            await api.stopBackupCopies();
-            draw(await api.backupCopies());
+            await stopCopies();
+            await answer(ask, true);
             toast('No more copies: the ones already there stay');
             folder.focus();
         } catch (e) {
@@ -13382,25 +13410,54 @@ async function wireBackupCopies(body) {
         }
     });
     try {
-        draw(await api.backupCopies());
+        await answer(ask, true);
     } catch (e) {
         status.textContent = `Copies: couldn\u2019t be checked. ${e.message}`;
     }
 }
 
-/** The backups in the folder of the copies, newest first, each to restore: a new PC or a fresh install starts here. */
-async function showCopyFiles(box, folder) {
-    box.hidden = !folder;
+/**
+ * The list of the backups in the folder of the copies (a new PC or a fresh install starts here): show(folder) lists
+ * them. One request at a time: asked again while one is under way, it asks once more when that answer is in, and an
+ * answer meant for an earlier folder is dropped. The list is replaced only once the answer is in. `load` and `draw`:
+ * tests.
+ */
+function copyFilesList(box, load = api.backupCopyFiles, draw = drawCopyFiles) {
+    let wanted = 0; // each folder asked for; an answer to an earlier one is dropped
+    let busy = false;
+    let folderNow = null;
+    const show = async folder => {
+        folderNow = folder ?? null;
+        const ticket = ++wanted;
+        if (!folder) {
+            box.hidden = true;
+            box.replaceChildren();
+            return;
+        }
+        if (busy) return; // asked again once the answer under way is in
+        busy = true;
+        let listing = null;
+        let error = null;
+        try {
+            listing = await load();
+        } catch (e) {
+            error = e;
+        } finally {
+            busy = false;
+        }
+        if (ticket !== wanted) return folderNow ? show(folderNow) : undefined;
+        draw(box, listing, error);
+    };
+    return show;
+}
+
+/** The backups in the folder of the copies, newest first, each to restore; the focus stays on its Restore button. */
+function drawCopyFiles(box, listing, error) {
+    const focused = box.contains(document.activeElement) ? document.activeElement.dataset.copy : null;
+    box.hidden = false;
     box.replaceChildren();
-    if (!folder) return;
     const say = text => box.append(Object.assign(document.createElement('p'), { className: 'muted small', textContent: text }));
-    let listing;
-    try {
-        listing = await api.backupCopyFiles();
-    } catch (e) {
-        say(`The backups there couldn\u2019t be listed: ${e.message}`);
-        return;
-    }
+    if (error) return say(`The backups there couldn\u2019t be listed: ${error.message}`);
     const heading = `Backups in ${listing.folder}`;
     if (listing.problem || !listing.files.length) {
         box.append(Object.assign(document.createElement('p'), { className: 'copies-sub', textContent: heading }));
@@ -13434,9 +13491,11 @@ async function showCopyFiles(box, folder) {
             }
         });
         restore.title = `Restore ${f.name}`;
+        restore.dataset.copy = f.name;
         actions.append(restore);
     }
     box.append(table);
+    if (focused) [...box.querySelectorAll('button[data-copy]')].find(b => b.dataset.copy === focused)?.focus();
 }
 
 /**
@@ -16556,7 +16615,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     conversationNoteText, KEEP_MOST, keepChoice, keepCountText, keepListHtml, keepProblem, keepSummary, keepToolsHtml,
     readerAsideLine, asideTitle, asideMessage,
     keptMessage,
-    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, copiesLine, copyWhen,
+    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, copiesLine, copyFilesList, copyWhen, COPYING_RECHECK_MS, wireBackupCopies,
     calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate, savedFileText, webPageDocument,

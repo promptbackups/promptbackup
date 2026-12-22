@@ -8415,14 +8415,14 @@ test('Copies: the section in Backup & restore, labelled for screen readers, with
 test('Copies: the switches work from the keyboard and nothing is deleted from the page', () => {
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
     const wire = functionSource(app, 'async function wireBackupCopies(');
-    assert.equal((wire.match(/api\.backupCopies\(\)/g) ?? []).length, 3,
-        'asked when the dialog opens, after Stop, and again while a copy is being made');
-    assert.match(wire, /if \(copies\.copying\) \{\s*recheck = setTimeout\(\(\) => \{\s*if \(status\.isConnected\) api\.backupCopies\(\)\.then\(draw, \(\) => \{\}\);\s*\}, COPYING_RECHECK_MS\);/,
+    assert.match(wire, /const ask = use\.copies \?\? api\.backupCopies;/);
+    assert.match(wire, /if \(copies\.copying\) \{\s*recheck = later\(\(\) => \{\s*if \(status\.isConnected\) answer\(ask\)\.catch\(\(\) => \{\}\);\s*\}, COPYING_RECHECK_MS\);/,
         'only while the dialog is open');
-    assert.match(wire, /try \{\s*draw\(await call\(\)\);/, 'the line (a live region) says what happened');
+    assert.match(wire, /try \{\s*await answer\(call, refill\);/, 'the line (a live region) says what happened');
     assert.ok(!/toast\(copiesLine/.test(wire), 'no toast on top of the live region: said once');
     assert.match(wire, /status\.textContent = line\.text;\s*status\.dataset\.state = line\.state;/, 'text, never markup');
-    assert.match(wire, /api\.chooseBackupCopies\(folder\.value,\s*prune\.checked \? Number\(count\.value\) : null\)/,
+    assert.match(wire, /const choose = use\.choose \?\? api\.chooseBackupCopies;/);
+    assert.match(wire, /choose\(folder\.value,\s*prune\.checked \? Number\(count\.value\) : null\), true\)/,
         'no number unless Keep only the newest is ticked');
     assert.match(wire, /if \(event\.key !== 'Enter'\) return;\s*event\.preventDefault\(\);\s*save\.click\(\);/, 'Enter saves');
     assert.match(wire, /count\.disabled = !prune\.checked;\s*if \(prune\.checked\) count\.focus\(\);/);
@@ -8430,7 +8430,7 @@ test('Copies: the switches work from the keyboard and nothing is deleted from th
     assert.match(wire, /again\.hidden = !copies\.folder \|\| copies\.copying \|\| \(!copies\.problem && !copies\.waiting\);/);
     assert.match(wire, /confirmDialog\(`Stop copying backups to \$\{folder\.value\}\? The copies already there stay\.`,\s*'Stop copying', 'btn btn-primary'\)/);
     assert.match(wire, /catch \(e\) \{\s*status\.textContent = `Copies: couldn\\u2019t be checked\. \$\{e\.message\}`;/);
-    const files = functionSource(app, 'async function showCopyFiles(');
+    const files = functionSource(app, 'function drawCopyFiles(');
     assert.match(files, /const heading = `Backups in \$\{listing\.folder\}`;/);
     assert.match(files, /<caption class="copies-sub"><\/caption><thead><tr><th>Created<\/th><th>Size<\/th><th>Made by<\/th>/,
         'the table has a caption (its name for screen readers) and says which copies this PC made');
@@ -8453,6 +8453,126 @@ test('Copies: the switches work from the keyboard and nothing is deleted from th
     assert.match(STYLES, /\.copies-table caption \{ caption-side: top; text-align: left; margin: 4px 0 2px; \}/);
     assert.match(STYLES, /#confirm-body \{ overflow-wrap: anywhere; \}/, 'a long folder path in a question wraps in the box');
     assert.ok(!/innerHTML = `/.test(files), 'names and folders go in as text');
+});
+
+/** Lets every answer already given (resolved promises) be handled. */
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+/** A stand-in for the page's elements of Also keep a copy in…: what wireBackupCopies reads and sets. */
+function copiesPage() {
+    const element = () => ({ textContent: '', dataset: {}, value: '', checked: false, disabled: false, hidden: false,
+        isConnected: true, focused: 0, listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; },
+        focus() { this.focused++; }, click() { this.listeners.click?.(); } });
+    const els = { '.copies-status': element(), '[data-copies-folder]': element(), '[data-copies-save]': element(),
+        '[data-copies-sync]': element(), '[data-copies-stop]': element(), '[data-copies-prune]': element(),
+        '[data-copies-count]': element(), '.copies-files': element() };
+    return { els, body: { querySelector: selector => els[selector] } };
+}
+
+/** Answers that come when the test says so: next() is what the page asked for, in order. */
+function laterAnswers() {
+    const asked = [];
+    const call = (...args) => new Promise(resolve => asked.push({ args, resolve }));
+    return { call, asked, next: () => asked.shift() };
+}
+
+await testAsync('Copies: while a copy is made, the line is asked again but what the person typed and the list stay', async () => {
+    const { els, body } = copiesPage();
+    const copies = laterAnswers();
+    const choose = laterAnswers();
+    const timers = [];
+    const listed = [];
+    const done = render.wireBackupCopies(body, { copies: copies.call, choose: choose.call, sync: copies.call,
+        stop: async () => {}, later: (fn, ms) => timers.push({ fn, ms }), cancel: () => {}, list: f => listed.push(f) });
+    const copying = { ...COPIES, keepNewest: 5, waiting: true, copying: true };
+    copies.next().resolve(copying);
+    await done;
+    const folder = els['[data-copies-folder]'];
+    const prune = els['[data-copies-prune]'];
+    const count = els['[data-copies-count]'];
+    assert.equal(folder.value, 'E:\\PromptBackup', 'filled when the dialog opens');
+    assert.equal(prune.checked, true);
+    assert.equal(count.value, 5);
+    assert.deepEqual(listed, ['E:\\PromptBackup']);
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].ms, render.COPYING_RECHECK_MS);
+
+    // the person types another folder and number meanwhile (and the focus is on a Restore button in the list)
+    folder.value = 'F:\\New';
+    prune.checked = false;
+    count.value = '3';
+    for (let i = 0; i < 2; i++) {
+        timers.shift().fn();
+        copies.next().resolve({ ...copying, problem: null });
+        await settle();
+        assert.equal(folder.value, 'F:\\New', 'the recheck never puts the folder back');
+        assert.equal(prune.checked, false);
+        assert.equal(count.value, '3');
+        assert.deepEqual(listed, ['E:\\PromptBackup'], 'the list is not drawn again while the copy goes on');
+        assert.equal(timers.length, 1, 'asked again a few seconds later');
+    }
+    assert.match(els['.copies-status'].textContent, /copying the newest backup now/);
+
+    // the copy ends: the line says so and the list is drawn once more; nothing is asked any more
+    timers.shift().fn();
+    copies.next().resolve({ ...copying, copying: false, waiting: false, lastCopyAt: '2026-12-19T10:00:00Z' });
+    await settle();
+    assert.deepEqual(listed, ['E:\\PromptBackup', 'E:\\PromptBackup']);
+    assert.equal(timers.length, 0);
+    assert.equal(folder.value, 'F:\\New');
+
+    // Save: what was typed is sent, and the answer fills the fields
+    els['[data-copies-save]'].click();
+    assert.deepEqual(choose.asked[0].args, ['F:\\New', null]);
+    choose.next().resolve({ ...COPIES, folder: 'F:\\New', lastCopyAt: '2026-12-19T10:01:00Z' });
+    await settle();
+    assert.equal(folder.value, 'F:\\New');
+    assert.deepEqual(listed.at(-1), 'F:\\New', 'another folder: its list');
+    assert.equal(els['[data-copies-save]'].focused, 1, 'the keyboard stays on Save');
+});
+
+await testAsync('Copies: an answer to an earlier question never covers a later one', async () => {
+    const { els, body } = copiesPage();
+    const copies = laterAnswers();
+    const timers = [];
+    const done = render.wireBackupCopies(body, { copies: copies.call, sync: copies.call, stop: async () => {},
+        later: fn => timers.push(fn), cancel: () => {}, list: () => {} });
+    copies.next().resolve({ ...COPIES, waiting: true, copying: true });
+    await done;
+    timers.shift()(); // the recheck asks ...
+    const slow = copies.next();
+    els['[data-copies-sync]'].click(); // ... and Try again now asks after it
+    copies.next().resolve({ ...COPIES, problem: 'unplugged', waiting: true });
+    await settle();
+    slow.resolve({ ...COPIES, waiting: true, copying: true }); // the recheck's answer comes last
+    await settle();
+    assert.match(els['.copies-status'].textContent, /isn\u2019t there/, 'Try again now\'s answer stays');
+});
+
+await testAsync('Copies: the list asks one question at a time and drops an answer meant for an earlier folder', async () => {
+    const box = { hidden: false, replaceChildren() { this.cleared = (this.cleared ?? 0) + 1; } };
+    const load = laterAnswers();
+    const drawn = [];
+    const show = render.copyFilesList(box, load.call, (into, listing, error) => drawn.push({ listing, error }));
+    show('E:\\A');
+    show('E:\\A');
+    show('F:\\B');
+    assert.equal(load.asked.length, 1, 'never a second request while one is under way');
+    load.next().resolve({ folder: 'E:\\A', files: [] });
+    await settle();
+    assert.equal(drawn.length, 0, 'meant for E:\\A: dropped');
+    assert.equal(load.asked.length, 1, 'asked once more, for F:\\B');
+    assert.equal(box.cleared, undefined, 'the list there stays until the new one is in');
+    load.next().resolve({ folder: 'F:\\B', files: [] });
+    await settle();
+    assert.deepEqual(drawn.map(d => d.listing.folder), ['F:\\B']);
+    show('F:\\B');
+    show(null); // Stop meanwhile
+    assert.equal(box.hidden, true);
+    load.next().resolve({ folder: 'F:\\B', files: [] });
+    await settle();
+    assert.equal(drawn.length, 1, 'nothing drawn after Stop');
+    assert.equal(load.asked.length, 0);
 });
 
 test('Copies: its styles take the theme\'s colours only, the heads-up the theme\'s warning colour', () => {
