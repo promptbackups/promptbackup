@@ -59,7 +59,9 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonGenerator;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
+import tools.jackson.core.StreamWriteFeature;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectWriter;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -84,6 +86,8 @@ public class BackupService {
     private final HighlightService highlights;
     private final AdvisoryLocks locks;
     private final JsonMapper json;
+    /** Writes JSON that, on failure, stays unfinished: closing brackets are written only by a backup written whole. */
+    private final ObjectWriter unfinishedOnFailure;
     private final TransactionTemplate snapshot;
     private final TransactionTemplate writing;
 
@@ -100,6 +104,7 @@ public class BackupService {
         this.highlights = highlights;
         this.locks = locks;
         this.json = json.rebuild().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
+        this.unfinishedOnFailure = this.json.writer().without(StreamWriteFeature.AUTO_CLOSE_CONTENT);
         this.snapshot = new TransactionTemplate(transactionManager);
         this.snapshot.setReadOnly(true);
         this.snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
@@ -111,12 +116,23 @@ public class BackupService {
      * read: a stored file's bytes are read {@link AttachmentService#read a piece at a time} and written out at once,
      * so no picture, nor the backup, is ever whole in memory. The file is the {@link BackupDocument} the whole
      * document would make, byte for byte (earlier versions read it).
+     * <p>
+     * When something fails on the way, what was written is left unfinished and {@code out} open: no closing brackets,
+     * no gzip trailer. So it can never pass for a whole backup with data missing, and a download that broke off is
+     * cut off for the browser (the server ends the connection), which says the download failed.
      */
     public void writeGzip(OutputStream out) throws IOException {
         try {
             snapshot.executeWithoutResult(status -> {
-                try (GZIPOutputStream gz = new GZIPOutputStream(out, 1 << 16);
-                        JsonGenerator gen = json.createGenerator(gz)) {
+                Gzip gz;
+                try {
+                    gz = new Gzip(out);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+                boolean whole = false;
+                try {
+                    JsonGenerator gen = unfinishedOnFailure.createGenerator(gz);
                     gen.writeStartObject();
                     gen.writeStringProperty("format", BackupDocument.FORMAT);
                     gen.writeNumberProperty("version", BackupDocument.VERSION);
@@ -146,12 +162,29 @@ public class BackupService {
                     gen.writePOJOProperty("templates", repository.templates());
                     gen.writePOJOProperty("highlights", repository.highlights());
                     gen.writeEndObject();
+                    gen.close(); // finishes the gzip data and closes out
+                    whole = true;
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
+                } finally {
+                    if (!whole) {
+                        gz.abandon();
+                    }
                 }
             });
         } catch (UncheckedIOException e) {
             throw e.getCause();
+        }
+    }
+
+    /** Gzip that can be given up: its compressor freed, its data left without an end. */
+    private static final class Gzip extends GZIPOutputStream {
+        Gzip(OutputStream out) throws IOException {
+            super(out, 1 << 16);
+        }
+
+        void abandon() {
+            def.end();
         }
     }
 

@@ -1,6 +1,7 @@
 package com.kvn.promptstore.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.kvn.promptstore.ApiTestSupport;
 import java.io.IOException;
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 
@@ -135,6 +137,29 @@ class ErrorMessagesApiTest extends ApiTestSupport {
         assertThat(ErrorText.OUT_OF_MEMORY).isEqualTo("PromptBackup ran out of memory, so this could not be finished. "
                 + "Try again in a minute: an installed PromptBackup restarts by itself. If it keeps happening, the "
                 + "app's log has the details.");
+    }
+
+    @Test
+    void anAnswerAlreadyOnItsWayIsNeverTurnedIntoAnErrorTheServerBreaksItOff() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/backup/export");
+        MockHttpServletResponse started = new MockHttpServletResponse();
+        started.getOutputStream().write(new byte[] {0x1f, (byte) 0x8b});
+        started.flushBuffer(); // part of a download sent (PBACKUP-30 review, MAJOR 1)
+        ApiExceptionHandler handler = new ApiExceptionHandler();
+        var database = new org.springframework.jdbc.BadSqlGrammarException("PreparedStatementCallback",
+                "select ... from prompt_template", new java.sql.SQLException("relation does not exist", "42P01"));
+        var unexpected = new IllegalStateException("a bug");
+        var transaction = new org.springframework.transaction.CannotCreateTransactionException("no connection");
+        assertThatThrownBy(() -> handler.database(database, started)).isSameAs(database);
+        assertThatThrownBy(() -> handler.transaction(transaction, started)).isSameAs(transaction);
+        assertThatThrownBy(() -> handler.unexpected(unexpected, request, started)).isSameAs(unexpected);
+
+        MockHttpServletResponse notStarted = new MockHttpServletResponse();
+        assertThat(handler.database(database, notStarted).getStatus()).isEqualTo(500);
+        assertThat(handler.transaction(transaction, notStarted).getStatus()).isEqualTo(503);
+        assertThat(handler.unexpected(unexpected, request, notStarted).getStatus()).isEqualTo(500);
+        assertThat(handler.unexpected(new IOException("Broken pipe"), request, started))
+                .as("a client gone is still nothing to answer").isNull();
     }
 
     @Test
