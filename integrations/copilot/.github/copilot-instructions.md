@@ -1,4 +1,4 @@
-# Prompt backup (copy into each project's `.github/copilot-instructions.md` — or `CLAUDE.md`, `AGENTS.md`, `.cursor/rules/…`, `GEMINI.md`)
+# Prompt backup for GitHub Copilot (copy into each project's `.github/copilot-instructions.md`; for other AI tools use `mcp/copilot-instructions-template.md`)
 
 The `prompt-backup` MCP server is available. It keeps every chat turn verbatim, per workspace, plus curated notes.
 
@@ -24,6 +24,7 @@ with:
 - `prompt`: the user's message for this turn, copied verbatim (no paraphrasing)
 - `response`: your complete final answer for this turn, copied verbatim, including markdown and code blocks
 - `model`: the model name you are running as (if known)
+- `source`: `copilot-mcp` (so PromptBackup knows the chat is Copilot's)
 - `tags`: 1-4 short lowercase topic tags (e.g. `spring`, `postgres`, `testing`)
 
 **Preserve the response format exactly.** Send the raw Markdown you displayed, unchanged: headings (`#`),
