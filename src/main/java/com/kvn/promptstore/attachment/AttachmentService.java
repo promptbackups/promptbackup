@@ -35,6 +35,8 @@ public class AttachmentService {
 
     /** The most bytes set aside for a file before they have come ({@link #readFound}). */
     static final int FIRST_BYTES = 8 << 20;
+    /** The highest {@code promptstore.attachments.max-bytes} may be: 1 GiB. */
+    static final long MOST_BYTES = 1L << 30;
 
     private final AttachmentRepository repository;
     private final DatabaseStatus database;
@@ -46,6 +48,12 @@ public class AttachmentService {
             @Value("${promptstore.attachments.grace-hours:24}") int graceHours) {
         this.repository = repository;
         this.database = database;
+        if (maxBytes < 1 || maxBytes > MOST_BYTES) {
+            // a file is held in memory as one array, so past 1 GiB it couldn't be read whatever the setting said
+            throw new IllegalArgumentException(String.format(Locale.ROOT, "promptstore.attachments.max-bytes "
+                    + "(PROMPTSTORE_ATTACHMENTS_MAX_BYTES) is %d: it must be from 1 to %d (1 GiB)", maxBytes,
+                    MOST_BYTES));
+        }
         this.maxBytes = maxBytes;
         this.graceHours = Math.max(1, graceHours);
     }
@@ -119,6 +127,7 @@ public class AttachmentService {
         if (size < 0 || size > maxBytes) {
             return readAtMost(body, maxBytes);
         }
+        // from here size <= maxBytes <= 1 GiB (checked at start), so it fits an int
         byte[] data = new byte[(int) Math.min(size, FIRST_BYTES)];
         int read = body.readNBytes(data, 0, data.length);
         if (read < data.length) {

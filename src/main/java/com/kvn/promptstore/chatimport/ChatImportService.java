@@ -71,6 +71,14 @@ public class ChatImportService {
         this.reader = reader;
         this.prompts = prompts;
         this.attachments = attachments;
+        if (mostMediaBytes < 1) {
+            throw new IllegalArgumentException("promptstore.import.max-media-bytes (PROMPTSTORE_IMPORT_MAX_MEDIA_BYTES) "
+                    + "is " + mostMediaBytes + ": it must be 1 or more");
+        }
+        if (mostMediaFiles < 1) {
+            throw new IllegalArgumentException("promptstore.import.max-media-files (PROMPTSTORE_IMPORT_MAX_MEDIA_FILES) "
+                    + "is " + mostMediaFiles + ": it must be 1 or more");
+        }
         this.mostMediaBytes = mostMediaBytes;
         this.mostMediaFiles = mostMediaFiles;
     }
