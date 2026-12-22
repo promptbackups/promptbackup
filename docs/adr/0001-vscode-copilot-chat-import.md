@@ -60,8 +60,8 @@ files by their relative path, reads the session files and `workspace.json` files
   cancelled within 5 minutes of the file's date, waits while VS Code wrote the file in the last 5 minutes.
 - What is saved: requests VS Code or an extension sent (`isSystemInitiated`, `requestHiddenFromTranscript`) with the
   tag `sent-by-vs-code`; the title VS Code gave the session, else the first line (200 characters at most) of the
-  first message typed that can be saved; the model resolved, else the one chosen (not "auto"), else the one auto
-  mode picked.
+  first message typed that can be saved; the model resolved, else the one chosen, else the one auto mode picked
+  (never "auto" or "copilot/auto" itself, wherever VS Code wrote it).
 - Errors stay with what they are about: a chat whose question or answer holds a null character, or one the database
   turns down (a data integrity error), is skipped; a null character in a detail drops only that detail (the file's
   name stands for the session id, the title falls back to the first message, the model or working directory is left

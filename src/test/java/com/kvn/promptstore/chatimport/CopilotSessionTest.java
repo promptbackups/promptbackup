@@ -432,6 +432,19 @@ class CopilotSessionTest {
     }
 
     @Test
+    void aResolvedModelOfAutoIsNoModelEither() {
+        String file = """
+                {"version":3,"sessionId":"s","requests":[%s,%s,%s]}""".formatted(
+                request("r1", "a", markdown("A"), "\"result\":{\"metadata\":{\"resolvedModel\":\"copilot/auto\"},"
+                        + "\"details\":\"Claude Sonnet 4 • 1x\"},\"modelId\":\"copilot/auto\""),
+                request("r2", "b", markdown("B"), "\"result\":{\"metadata\":{\"resolvedModel\":\"Auto\"}}"),
+                request("r3", "c", markdown("C"), "\"result\":{\"metadata\":{\"resolvedModel\":\"copilot/gpt-4.1\"}}"));
+
+        assertThat(ok("s.json", file).session().turns()).extracting(Turn::response, Turn::model).containsExactly(
+                tuple("A", "Claude Sonnet 4"), tuple("B", null), tuple("C", "gpt-4.1"));
+    }
+
+    @Test
     void aRequestVsCodeOrAnExtensionSentIsKeptAndMarked() {
         String file = """
                 {"version":3,"sessionId":"s","customTitle":"Merge","requests":[%s,%s]}""".formatted(

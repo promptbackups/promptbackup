@@ -691,7 +691,7 @@ final class CopilotSession {
         parts.forEach(answer::part);
         unknownParts[0] += answer.unknown;
         JsonNode result = request.path("result");
-        String model = firstOf(saveable(text(result.path("metadata").get("resolvedModel"))),
+        String model = firstOf(modelId(saveable(text(result.path("metadata").get("resolvedModel")))),
                 modelId(saveable(text(request.get("modelId")))), displayName(saveable(text(result.get("details")))),
                 saveable(answer.routedTo));
         JsonNode state = request.path("modelState");
@@ -876,7 +876,10 @@ final class CopilotSession {
         return fence + pad + text + pad + fence;
     }
 
-    /** "copilot/gpt-4.1" is GitHub's gpt-4.1; another maker's id stays as it is; "auto" names no model. */
+    /**
+     * A model id VS Code wrote (chosen or resolved): "copilot/gpt-4.1" is GitHub's gpt-4.1; another maker's id stays as
+     * it is; "auto" ("copilot/auto") names no model.
+     */
     private static String modelId(String id) {
         if (id == null) {
             return null;
