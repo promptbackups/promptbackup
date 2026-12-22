@@ -13454,6 +13454,8 @@ async function wireBackupCopies(body, use = {}) {
         count.disabled = !prune.checked;
         edited();
     }
+    // the folder box was filled again, which puts the caret at its end: back where it was, if the keyboard is still there
+    if (use.caret && (folder.ownerDocument?.activeElement ?? folder) === folder) putCaret(folder, use.caret);
 }
 
 /**
@@ -13559,7 +13561,11 @@ async function restoreCopy(name, fromElsewhere, question) {
     }
 }
 
-async function openBackupDialog(typed = null) {
+/**
+ * Backup & restore. `typed`: what was typed in "Also keep a copy in…" and not saved yet; `keyboard`: where the keyboard
+ * was when Back up now drew the dialog again ({ caret } in the folder box, else on Back up now), so it stays there.
+ */
+async function openBackupDialog(typed = null, keyboard = null) {
     let info;
     try {
         info = await api.backupFiles();
@@ -13763,7 +13769,7 @@ async function openBackupDialog(typed = null) {
         }
     });
 
-    wireBackupCopies(body, { typed });
+    wireBackupCopies(body, { typed, caret: keyboard?.caret });
     wireClaudeCodeKeeping(body);
     wireClaudeCodeImport(body);
 
@@ -13774,6 +13780,8 @@ async function openBackupDialog(typed = null) {
     exportLink.textContent = 'Download export';
     const spacer = document.createElement('span');
     spacer.className = 'spacer';
+    const folderBox = body.querySelector('[data-copies-folder]');
+    const backUp = button('Back up now', 'btn btn-primary', event => backUpNow(event.currentTarget));
     openModal({
         title: 'Backup & restore',
         body,
@@ -13781,15 +13789,34 @@ async function openBackupDialog(typed = null) {
             exportLink,
             spacer,
             button('Close', 'btn btn-outline', closeModal),
-            button('Back up now', 'btn btn-primary', event => backUpNow(event.currentTarget)),
+            backUp,
         ],
     });
+    // drawn again by Back up now: the keyboard stays where it was, not on the page behind the dialog
+    if (keyboard?.caret) putCaret(folderBox, keyboard.caret);
+    else if (keyboard) backUp.focus();
+}
+
+/** Where the keyboard is, for Backup & restore drawn again: in the folder box (with its caret), or anywhere else. */
+function keyboardIn(active) {
+    if (!active?.matches?.('[data-copies-folder]')) return { button: true };
+    const end = active.value.length;
+    return { caret: [active.selectionStart ?? end, active.selectionEnd ?? end, active.selectionDirection ?? 'none'] };
+}
+
+/** The keyboard in a text box, with the caret (or the selection) where it was: [start, end, direction]. */
+function putCaret(box, [start, end, direction]) {
+    box.focus();
+    const length = box.value.length;
+    box.setSelectionRange?.(Math.min(start, length), Math.min(end, length), direction);
 }
 
 /**
  * Back up now: the button is disabled, and says so, while the backup is written and its copy made (which waits a
- * little while for a slow drive), so it isn't pressed twice. Then the dialog is drawn again; when it failed, the
- * keyboard is back on the button. `use` (tests): the call to the server, the toast and what follows.
+ * little while for a slow drive), so it isn't pressed twice. Then the dialog is drawn again, with the keyboard where
+ * it was: in the folder box, with its caret, when someone typed there meanwhile; else on Back up now (a disabled
+ * button lets go of the focus). When it failed, the keyboard is back on the button. `use` (tests): the call to the
+ * server, the toast, where the keyboard is and what follows.
  */
 async function backUpNow(btn, use = {}) {
     const label = btn.textContent;
@@ -13800,7 +13827,8 @@ async function backUpNow(btn, use = {}) {
         (use.say ?? toast)(backupWrittenText(await (use.run ?? api.runBackup)()));
         written = true;
         // what was typed in "Also keep a copy in…" meanwhile stays in the dialog drawn again
-        (use.then ?? openBackupDialog)((use.typed ?? (() => copiesTyped(document)))());
+        await (use.then ?? openBackupDialog)((use.typed ?? (() => copiesTyped(document)))(),
+            keyboardIn((use.active ?? (() => document.activeElement))()));
     } catch (e) {
         (use.say ?? toast)(e.message, 'error');
     } finally {
@@ -16679,7 +16707,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     conversationNoteText, KEEP_MOST, keepChoice, keepCountText, keepListHtml, keepProblem, keepSummary, keepToolsHtml,
     readerAsideLine, asideTitle, asideMessage,
     keptMessage,
-    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, backUpNow, copiesLine, copiesTyped, copyFilesList, COPYING_RECHECK_MS, wireBackupCopies,
+    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, backUpNow, keyboardIn, copiesLine, copiesTyped, copyFilesList, COPYING_RECHECK_MS, wireBackupCopies,
     calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate, savedFileText, webPageDocument,

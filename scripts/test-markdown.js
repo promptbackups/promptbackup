@@ -8453,7 +8453,7 @@ await testAsync('Copies: Back up now can\'t be pressed twice while it waits for 
     const said = [];
     let drawn = 0;
     const done = render.backUpNow(btn, { run: run.call, say: (...a) => said.push(a), typed: () => null,
-        then: () => { drawn++; } });
+        active: () => null, then: () => { drawn++; } });
     assert.equal(btn.disabled, true);
     assert.equal(btn.textContent, 'Backing up\u2026');
     run.next().resolve({ name: 'promptbackup-20261219-100000.json.gz', size: 2 * 1024 * 1024, copies: null });
@@ -8492,7 +8492,7 @@ await testAsync('Copies: a folder typed and not saved yet survives Back up now d
     const btn = { textContent: 'Back up now', disabled: false, focus() {} };
     let drawnWith;
     await render.backUpNow(btn, { run: async () => ({ name: 'promptbackup-20261219-100000.json.gz', size: 1024, copies: null }),
-        say: () => {}, typed: () => typed, then: t => { drawnWith = t; } });
+        say: () => {}, typed: () => typed, active: () => null, then: t => { drawnWith = t; } });
     assert.deepEqual(drawnWith, typed);
 
     // ... which shows it in place of what is saved, still to be saved
@@ -8514,6 +8514,51 @@ await testAsync('Copies: a folder typed and not saved yet survives Back up now d
     choose.next().resolve({ ...COPIES, folder: 'F:\\New', keepNewest: 5 });
     await settle();
     assert.equal(render.copiesTyped(third.body), null);
+});
+
+await testAsync('Copies: Back up now draws the dialog again with the keyboard where it was', async () => {
+    const run = async () => ({ name: 'promptbackup-20261219-100000.json.gz', size: 1024, copies: null });
+    // typing in the folder box while the backup and its copy were made: the box keeps the keyboard and the caret
+    const box = { value: 'F:\\New folder', selectionStart: 3, selectionEnd: 6, selectionDirection: 'backward',
+        matches: selector => selector === '[data-copies-folder]' };
+    const btn = { textContent: 'Back up now', disabled: false, focused: 0, focus() { this.focused++; } };
+    let drawn;
+    await render.backUpNow(btn, { run, say: () => {}, typed: () => ({ folder: box.value, prune: false, count: '10' }),
+        active: () => box, then: (typed, keyboard) => { drawn = { typed, keyboard }; } });
+    assert.deepEqual(drawn.keyboard, { caret: [3, 6, 'backward'] });
+    assert.equal(drawn.typed.folder, 'F:\\New folder');
+    assert.equal(btn.focused, 0, 'not on the old button');
+
+    // pressed with the keyboard (the disabled button let go of it: on the page now) or anywhere else: on Back up now
+    for (const active of [{ matches: () => false, tagName: 'BODY' }, null]) {
+        await render.backUpNow(btn, { run, say: () => {}, typed: () => null, active: () => active,
+            then: (typed, keyboard) => { drawn = { typed, keyboard }; } });
+        assert.deepEqual(drawn.keyboard, { button: true });
+    }
+    assert.deepEqual(render.keyboardIn({ value: 'E:\\x', matches: () => true }), { caret: [4, 4, 'none'] },
+        'no caret known: at the end');
+
+    // the dialog drawn again puts the caret back once the box is filled again (filling it puts the caret at the end)
+    const { els, body } = copiesPage();
+    const folder = els['[data-copies-folder]'];
+    folder.setSelectionRange = (...range) => { folder.range = range; };
+    await render.wireBackupCopies(body, { copies: async () => ({ ...COPIES, keepNewest: null }), later: () => {},
+        cancel: () => {}, list: () => {}, typed: drawn.typed ?? { folder: 'F:\\New folder', prune: false, count: '10' },
+        caret: [3, 6, 'backward'] });
+    assert.equal(folder.value, 'F:\\New folder');
+    assert.equal(folder.focused, 1);
+    assert.deepEqual(folder.range, [3, 6, 'backward']);
+    // a caret past the end of what the box holds now: at its end
+    const short = copiesPage();
+    short.els['[data-copies-folder]'].setSelectionRange = (...range) => { short.els['[data-copies-folder]'].range = range; };
+    await render.wireBackupCopies(short.body, { copies: async () => ({ ...COPIES, keepNewest: null }), later: () => {},
+        cancel: () => {}, list: () => {}, caret: [40, 41, 'none'] });
+    assert.deepEqual(short.els['[data-copies-folder]'].range, [15, 15, 'none'], short.els['[data-copies-folder]'].value);
+
+    // and the dialog itself: the box with its caret, or Back up now, once it is drawn
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /wireBackupCopies\(body, \{ typed, caret: keyboard\?\.caret \}\);/);
+    assert.match(app, /openModal\(\{\s+title: 'Backup & restore',[\s\S]*?\}\);\s+\/\/ [^\n]*\n\s+if \(keyboard\?\.caret\) putCaret\(folderBox, keyboard\.caret\);\s+else if \(keyboard\) backUp\.focus\(\);/);
 });
 
 test('Copies: the section in Backup & restore, labelled for screen readers, with the words about synced folders', () => {
@@ -8545,7 +8590,7 @@ test('Copies: the section in Backup & restore, labelled for screen readers, with
         + 'that app uploads each copy to its cloud. A backup holds every chat and note word for word, so choose a '
         + 'synced folder only if you\\u2019re happy for your chats to be kept there. PromptBackup itself never connects '
         + 'to the internet: it only writes the file to the folder.');
-    assert.match(dialog, /wireBackupCopies\(body, \{ typed \}\);\s*wireClaudeCodeKeeping\(body\);/);
+    assert.match(dialog, /wireBackupCopies\(body, \{ typed, caret: keyboard\?\.caret \}\);\s*wireClaudeCodeKeeping\(body\);/);
     assert.match(dialog, /button\('Back up now', 'btn btn-primary', event => backUpNow\(event\.currentTarget\)\)/);
 });
 
