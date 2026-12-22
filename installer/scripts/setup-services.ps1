@@ -42,6 +42,8 @@ $LocalService = '*S-1-5-19'
 $Admins = '*S-1-5-32-544'
 $System = '*S-1-5-18'
 $Users = '*S-1-5-32-545'
+$AppPackages = '*S-1-15-2-1' # ALL APPLICATION PACKAGES
+$RestrictedAppPackages = '*S-1-15-2-2' # ALL RESTRICTED APPLICATION PACKAGES
 
 $java = Join-Path $AppDir 'jre\bin\java.exe'
 $war = Join-Path $AppDir 'prompt-store.war'
@@ -55,7 +57,8 @@ $envFile = Join-Path $DataDir '.env'
 $superFile = Join-Path $secrets 'postgres-superuser.txt'
 
 # Windows PowerShell 5.1 turns stderr output of native programs into errors while ErrorActionPreference is Stop.
-function Invoke-Native([string]$What, [scriptblock]$Command, [switch]$AllowFailure) {
+# $FailWhen: output that means it failed whatever the exit code (icacls /C says "Failed processing 1 files", exit 0).
+function Invoke-Native([string]$What, [scriptblock]$Command, [switch]$AllowFailure, [string]$FailWhen) {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
@@ -66,7 +69,47 @@ function Invoke-Native([string]$What, [scriptblock]$Command, [switch]$AllowFailu
     }
     $output | ForEach-Object { Write-Host "  $_" }
     if ($code -ne 0 -and -not $AllowFailure) { throw "$What failed (exit $code)" }
+    if ($FailWhen -and ($output -match $FailWhen)) { throw "$What failed: $(@($output -match $FailWhen)[0])" }
     return $code
+}
+
+# The first link (junction, symbolic link, mount point) in the folder or anywhere in it, $null when there is none; links
+# are never followed.
+function Find-Link([string]$Folder) {
+    $todo = New-Object Collections.Generic.Queue[IO.DirectoryInfo]
+    $todo.Enqueue((New-Object IO.DirectoryInfo $Folder))
+    while ($todo.Count) {
+        $dir = $todo.Dequeue()
+        if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $dir.FullName }
+        foreach ($item in $dir.EnumerateFileSystemInfos()) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $item.FullName }
+            if ($item -is [IO.DirectoryInfo]) { $todo.Enqueue($item) }
+        }
+    }
+    return $null
+}
+
+<#
+    Only Administrators and SYSTEM may change the program folder; users, the services' account and apps (app packages)
+    may read and run it. Program Files gives that anyway, but a program folder chosen elsewhere (C:\PromptBackup) may
+    already let users change it: an entry for Everyone, a file owned by someone else, or a link that would make the
+    steps below change another folder. So: no links anywhere in it (else nothing is changed); Administrators own all of
+    it; the folder's own entries are replaced by ours; everything in it takes only those. $Owner: only for the tests,
+    which run without administrator rights.
+#>
+function Set-ProgramFolderAccess([string]$AppDir, [string]$Owner = $Admins) {
+    $link = Find-Link $AppDir
+    if ($link) {
+        throw "The program folder has a link in it ($link), so its permissions can't be set safely. Remove the link, " +
+            'or install PromptBackup in another folder (such as C:\Program Files\PromptBackup), then run the setup again.'
+    }
+    $failed = 'Failed processing [1-9]'
+    Invoke-Native 'icacls (program, owner)' { icacls $AppDir /setowner $Owner /T /C /L /Q } -FailWhen $failed | Out-Null
+    Invoke-Native 'icacls (program, reset)' { icacls $AppDir /reset /L /Q } -FailWhen $failed | Out-Null
+    Invoke-Native 'icacls (program)' { icacls $AppDir /inheritance:r /grant:r "${Admins}:(OI)(CI)F" "${System}:(OI)(CI)F" "${Users}:(OI)(CI)RX" "${LocalService}:(OI)(CI)RX" "${AppPackages}:(OI)(CI)RX" "${RestrictedAppPackages}:(OI)(CI)RX" /L /Q } -FailWhen $failed | Out-Null
+    Invoke-Native 'icacls (program, inherit)' { icacls "$AppDir\*" /reset /T /C /L /Q } -FailWhen $failed | Out-Null
+    $link = Find-Link $AppDir # one put in meanwhile: say so, the setup stops
+    if ($link) { throw "A link was put in the program folder while its permissions were set ($link). Remove it, then run the setup again." }
 }
 
 function New-Secret {
@@ -138,13 +181,10 @@ try {
     Stop-IfRunning $AppService
 
     # ------------------------------------------------------------------ program folder permissions
-    # Only Administrators and SYSTEM may change the program; users and the services' account may read and run it.
-    # Program Files gives that anyway, but a program folder chosen elsewhere (C:\PromptBackup) would let every user
-    # change the programs the services run. Nothing writes to the program folder while PromptBackup runs: logs, data
-    # and settings live in DataDir, and the two files written there (service\PromptBackup.xml and the Chrome
-    # extension's install-config.json) are written by this setup, as administrator.
-    Invoke-Native 'icacls (program)' { icacls $AppDir /inheritance:r /grant:r "${Admins}:(OI)(CI)F" "${System}:(OI)(CI)F" "${Users}:(OI)(CI)RX" "${LocalService}:(OI)(CI)RX" /Q } | Out-Null
-    Invoke-Native 'icacls (program, inherit)' { icacls "$AppDir\*" /reset /T /C /Q } | Out-Null
+    # Nothing writes to the program folder while PromptBackup runs: logs, data and settings live in DataDir, and the
+    # two files written there (service\PromptBackup.xml and the Chrome extension's install-config.json) are written by
+    # this setup, as administrator.
+    Set-ProgramFolderAccess $AppDir
 
     # ------------------------------------------------------------------ data folder permissions
     # Administrators + SYSTEM full control, the service account may change everything but secrets\, users may read logs.

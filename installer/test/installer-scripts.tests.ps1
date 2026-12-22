@@ -1046,13 +1046,68 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         Assert ($sid -lt $text.IndexOf('Start-Service -Name $AppService')) 'the SID type is set after the service started'
     }
     Check 'setup-services.ps1: only Administrators and SYSTEM may change the program folder; users may read and run it' {
-        $text = [IO.File]::ReadAllText((Join-Path $scripts 'setup-services.ps1'))
-        $grant = @([regex]::Matches($text, 'icacls \$AppDir /inheritance:r /grant:r ([^\r\n]*) /Q') | ForEach-Object { $_.Groups[1].Value })
-        Assert ($grant.Count -eq 1) 'the program folder''s permissions are not set (inheritance removed)'
-        $entries = @([regex]::Matches($grant[0], '"\$\{(\w+)\}:([^"]+)"') | ForEach-Object { "$($_.Groups[1].Value)=$($_.Groups[2].Value)" })
-        Assert (($entries -join ' ') -eq 'Admins=(OI)(CI)F System=(OI)(CI)F Users=(OI)(CI)RX LocalService=(OI)(CI)RX') "entries: $($entries -join ' ')"
-        Assert ($text -match 'icacls "\$AppDir\\\*" /reset /T /C /Q') 'what is in the program folder keeps permissions of its own'
-        Assert ($text.IndexOf('icacls (program)') -lt $text.IndexOf('Start-Service -Name $DbService')) 'set after a service started'
+        $file = Join-Path $scripts 'setup-services.ps1'
+        $text = [IO.File]::ReadAllText($file)
+        Assert ($text.IndexOf('Set-ProgramFolderAccess $AppDir') -gt 0 -and
+            $text.IndexOf('Set-ProgramFolderAccess $AppDir') -lt $text.IndexOf('Start-Service -Name $DbService')) 'not set, or set after a service started'
+        # the script's own functions and names, without running the setup
+        $ast = [Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
+        foreach ($f in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+                    @('Invoke-Native', 'Find-Link', 'Set-ProgramFolderAccess') -contains $n.Name }, $true)) {
+            . ([scriptblock]::Create($f.Extent.Text))
+        }
+        foreach ($line in $text -split "`r?`n" | Where-Object { $_ -match '^\$(Admins|System|Users|LocalService|AppPackages|RestrictedAppPackages) = ' }) {
+            . ([scriptblock]::Create($line))
+        }
+        $failedOne = $false
+        try { Invoke-Native 'icacls (x)' { cmd.exe /c 'echo Successfully processed 3 files; Failed processing 1 files' } -FailWhen 'Failed processing [1-9]' | Out-Null } catch {
+            $failedOne = $_.Exception.Message -eq 'icacls (x) failed: Successfully processed 3 files; Failed processing 1 files' }
+        Assert $failedOne 'icacls saying "Failed processing 1 files" with exit 0 is taken as done'
+
+        # a program folder made beforehand, open to Everyone, with a junction in it: nothing is changed
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
+        $owner = if ($elevated) { $Admins } else { "*$me" } # only administrators may give Administrators a folder
+        $app = Join-Path $tmp 'program'
+        $outside = Join-Path $tmp 'program-outside'
+        New-Item -ItemType Directory -Force -Path (Join-Path $app 'jre\bin'), $outside | Out-Null
+        Set-Content -LiteralPath (Join-Path $app 'jre\bin\java.exe') -Value 'x'
+        & icacls.exe $app /grant '*S-1-1-0:(OI)(CI)F' /Q | Out-Null
+        & icacls.exe $outside /grant '*S-1-1-0:(OI)(CI)M' /Q | Out-Null
+        & cmd.exe /c mklink /J "$app\jre\elsewhere" "$outside" | Out-Null
+        $refused = ''
+        try { Set-ProgramFolderAccess $app -Owner $owner } catch { $refused = $_.Exception.Message }
+        Assert ($refused -ceq "The program folder has a link in it ($app\jre\elsewhere), so its permissions can't be set safely. " +
+            'Remove the link, or install PromptBackup in another folder (such as C:\Program Files\PromptBackup), then run the setup again.') "refused: $refused"
+        $everyone = { param($p) @((Get-Acl -LiteralPath $p).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
+                Where-Object { $_.IdentityReference.Value -eq 'S-1-1-0' }).Count }
+        Assert ((& $everyone $app) -eq 1 -and (& $everyone $outside) -eq 1) 'something was changed although the folder has a link'
+
+        # without the link: Everyone's entry is gone, the owner is set everywhere, and everything in it takes our entries
+        & cmd.exe /c rmdir "$app\jre\elsewhere" | Out-Null
+        try {
+            Set-ProgramFolderAccess $app -Owner $owner
+            $expected = @('S-1-5-32-544 FullControl', 'S-1-5-18 FullControl', 'S-1-5-32-545 ReadAndExecute, Synchronize',
+                'S-1-5-19 ReadAndExecute, Synchronize', 'S-1-15-2-1 ReadAndExecute, Synchronize', 'S-1-15-2-2 ReadAndExecute, Synchronize') |
+                Sort-Object
+            $acl = Get-Acl -LiteralPath $app
+            $entries = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
+                ForEach-Object { "$($_.IdentityReference.Value) $($_.FileSystemRights)" } | Sort-Object)
+            Assert ($acl.AreAccessRulesProtected) 'the program folder still takes its permissions from the folder above'
+            Assert (($entries -join '; ') -eq ($expected -join '; ')) "entries: $($entries -join '; ')"
+            $deep = Get-Acl -LiteralPath (Join-Path $app 'jre\bin\java.exe')
+            $own = @($deep.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])).Count
+            $inherited = @($deep.GetAccessRules($false, $true, [Security.Principal.SecurityIdentifier]) |
+                ForEach-Object { "$($_.IdentityReference.Value) $($_.FileSystemRights)" } | Sort-Object)
+            Assert ($own -eq 0 -and ($inherited -join '; ') -eq ($expected -join '; ')) "a file deep in it: own $own, inherited $($inherited -join '; ')"
+            foreach ($p in $app, (Join-Path $app 'jre\bin\java.exe')) {
+                $o = (Get-Acl -LiteralPath $p).GetOwner([Security.Principal.SecurityIdentifier]).Value
+                Assert ("*$o" -eq $owner) "$p is owned by $o"
+            }
+            Assert ((& $everyone $outside) -eq 1) 'the folder outside was changed'
+        } finally {
+            if (-not $elevated) { & icacls.exe $app /grant "*${me}:(OI)(CI)F" /T /C /Q | Out-Null } # so the test folder can go
+        }
     }
     Check 'WinSW is gone: no license file for it, the notices do not list it' {
         Assert (-not (Test-Path (Join-Path $installer 'licenses\components\WinSW-2.12.0-LICENSE.txt'))) 'WinSW license file'

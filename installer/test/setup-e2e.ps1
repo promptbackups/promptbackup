@@ -133,9 +133,11 @@ foreach ($path in $appDir, (Join-Path $appDir 'jre\bin\java.exe')) {
             @('S-1-5-32-544', 'S-1-5-18') -notcontains $_.IdentityReference.Value } |
         ForEach-Object { "$($_.IdentityReference.Value) $($_.FileSystemRights)" })
     Assert ($writers.Count -eq 0) "others may change $path`: $($writers -join '; ')"
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    Assert ($owner -eq 'S-1-5-32-544') "$path is owned by $owner, not Administrators"
 }
 Assert (Get-Acl -LiteralPath $appDir).AreAccessRulesProtected "the program folder still takes its permissions from $(Split-Path $appDir -Parent)"
-Pass 'both services run as LocalService and start with Windows; the app runs the service host, after the database, restarts after a failure, has a SID of its own; only administrators may change the program'
+Pass 'both services run as LocalService and start with Windows; the app runs the service host, after the database, restarts after a failure, has a SID of its own; only administrators may change the program, and own it'
 
 # ---------------------------------------------------------------------- 3. the app answers
 Assert (Wait-Healthy 180) 'the app did not answer within 3 minutes'
