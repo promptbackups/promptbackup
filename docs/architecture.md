@@ -115,7 +115,7 @@ feature (see [CLAUDE.md](../CLAUDE.md)). Everything lives in PostgreSQL, the ima
 **The allow step (Windows).** The app's service runs as LocalService, which can't write to a person's own folders,
 such as a folder OneDrive syncs. The Start-menu item **PromptBackup - Allow backup copies** gives the service's own
 SID, `NT SERVICE\PromptBackup`, Modify on that one folder. See [the allow step](#allow-the-folder-of-copies) below and
-[ADR 0001](adr/0001-backup-copies-setting-and-allow-step.md) for why.
+[ADR 0002](adr/0002-backup-copies-setting-and-allow-step.md) for why.
 
 ## Key flows
 

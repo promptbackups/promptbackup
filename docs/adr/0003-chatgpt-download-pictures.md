@@ -1,4 +1,4 @@
-# 1. Keeping the pictures of a ChatGPT download with their chats
+# 3. Keeping the pictures of a ChatGPT download with their chats
 
 Date: 2026-12-22. Story: PBACKUP-15. Status: accepted.
 

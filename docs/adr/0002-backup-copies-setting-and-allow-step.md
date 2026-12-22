@@ -1,4 +1,4 @@
-# 1. Where "Also keep a copy in…" lives, and what the allow step grants
+# 2. Where "Also keep a copy in…" lives, and what the allow step grants
 
 - Status: accepted (PBACKUP-14)
 - Date: 2026-12-19; revised 2026-12-22 after the code and security reviews
