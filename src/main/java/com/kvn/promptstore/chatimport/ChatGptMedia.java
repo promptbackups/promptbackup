@@ -34,12 +34,14 @@ final class ChatGptMedia {
 
     /**
      * How much one import keeps: at most {@code bytes} read from the download, from at most {@code files} files;
-     * {@code packed}: the size of the download, which the packed sizes its files claim can't add up to more than.
+     * {@code packed}: the size of the download, which the packed sizes its files claim can't add up to more than;
+     * {@code bySetting}: the bytes are the setting's ({@code promptstore.import.max-media-bytes}), which can be raised,
+     * not about twice the download's size.
      */
-    record Limits(long bytes, int files, long packed) {
+    record Limits(long bytes, int files, long packed, boolean bySetting) {
 
         Limits(long bytes, int files) {
-            this(bytes, files, Long.MAX_VALUE);
+            this(bytes, files, Long.MAX_VALUE, true);
         }
 
         /** Room for a small .zip whose voice clips hold some silence (which packs well). */
@@ -48,7 +50,7 @@ final class ChatGptMedia {
         /** Twice the size of the file chosen and {@link #SLACK} bytes more, at most {@code most}. */
         static Limits forUpload(long uploadBytes, long most, int files) {
             long twice = uploadBytes > (Long.MAX_VALUE - SLACK) / 2 ? Long.MAX_VALUE : 2 * uploadBytes + SLACK;
-            return new Limits(Math.min(twice, most), files, uploadBytes);
+            return new Limits(Math.min(twice, most), files, uploadBytes, most <= twice);
         }
     }
 
@@ -159,7 +161,8 @@ final class ChatGptMedia {
             if (!saidFiles) {
                 saidFiles = true;
                 note.accept(String.format(Locale.ROOT, "Pictures and voice clips stopped at %,d files, the most one "
-                        + "import keeps, so the rest weren't kept", limits.files()));
+                        + "import keeps, so the rest weren't kept. This limit can be raised with the setting "
+                        + "PROMPTSTORE_IMPORT_MAX_MEDIA_FILES.", limits.files()));
             }
             return new Result(Outcome.OVER_LIMIT, null);
         }
@@ -214,15 +217,23 @@ final class ChatGptMedia {
     private Result overBytes(Consumer<String> note) {
         if (!saidBytes) {
             saidBytes = true;
-            note.accept("Pictures and voice clips stopped at " + size(limits.bytes()) + ", the most one import of "
-                    + "this file keeps, so the rest weren't kept");
+            note.accept(stoppedAtBytes(limits));
         }
         return new Result(Outcome.OVER_LIMIT, null);
     }
 
+    /** What an import says when it read as many bytes of pictures as it may: how to raise that when a setting can. */
+    static String stoppedAtBytes(Limits limits) {
+        String stopped = "Pictures and voice clips stopped at " + size(limits.bytes());
+        return limits.bySetting()
+                ? stopped + ", the most one import keeps, so the rest weren't kept. This limit can be raised with the "
+                        + "setting PROMPTSTORE_IMPORT_MAX_MEDIA_BYTES."
+                : stopped + ", about twice the size of the file chosen and far more than pictures and sounds usually "
+                        + "unpack to, so the rest weren't kept";
+    }
+
     private static String tooPacked(String chat, String what) {
-        return chat + ": " + what + " unpacks to more than " + RATIO + " times its packed size, which no real picture "
-                + "or sound does, so it wasn't kept";
+        return chat + ": " + what + " unpacks to far more than pictures and sounds usually do, so it wasn't kept";
     }
 
     /** A file's bytes up to {@code most}; reading past that throws {@link Exceeded}. Counts what was read. */
@@ -308,10 +319,15 @@ final class ChatGptMedia {
         return flat;
     }
 
-    /** "100 MB", "640 KB" or "12 bytes". */
+    /** "16 GB", "1.5 GB", "100 MB", "640 KB" or "12 bytes", rounded up (app.js limitSize says them the same). */
     static String size(long bytes) {
         long kb = 1024;
         long mb = kb * kb;
+        long gb = mb * kb;
+        if (bytes >= gb) {
+            long tenths = (long) Math.ceil(bytes / (double) gb * 10);
+            return (tenths % 10 == 0 ? Long.toString(tenths / 10) : tenths / 10 + "." + tenths % 10) + " GB";
+        }
         if (bytes >= mb) {
             return (bytes + mb - 1) / mb + " MB";
         }

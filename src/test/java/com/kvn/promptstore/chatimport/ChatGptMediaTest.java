@@ -54,5 +54,20 @@ class ChatGptMediaTest {
         assertThat(ChatGptMedia.size(1024)).isEqualTo("1 KB");
         assertThat(ChatGptMedia.size(100L * 1024 * 1024)).isEqualTo("100 MB");
         assertThat(ChatGptMedia.size(100L * 1024 * 1024 + 1)).isEqualTo("101 MB");
+        assertThat(ChatGptMedia.size(1L << 30)).isEqualTo("1 GB");
+        assertThat(ChatGptMedia.size(16L << 30)).isEqualTo("16 GB"); // the default limit of an import, not 16384 MB
+        assertThat(ChatGptMedia.size((3L << 30) / 2)).isEqualTo("1.5 GB");
+        assertThat(ChatGptMedia.size((1L << 30) + 1)).isEqualTo("1.1 GB");
+    }
+
+    @Test
+    void theByteLimitSaysHowToRaiseItWhenASettingCan() {
+        assertThat(ChatGptMedia.stoppedAtBytes(new ChatGptMedia.Limits(16L << 30, 50_000, 1L << 40, true)))
+                .isEqualTo("Pictures and voice clips stopped at 16 GB, the most one import keeps, so the rest weren't "
+                        + "kept. This limit can be raised with the setting PROMPTSTORE_IMPORT_MAX_MEDIA_BYTES.");
+        // about twice the download: no setting raises it, as a real download doesn't unpack to more
+        assertThat(ChatGptMedia.stoppedAtBytes(ChatGptMedia.Limits.forUpload(10L << 20, 16L << 30, 50_000)))
+                .isEqualTo("Pictures and voice clips stopped at 36 MB, about twice the size of the file chosen and far "
+                        + "more than pictures and sounds usually unpack to, so the rest weren't kept");
     }
 }

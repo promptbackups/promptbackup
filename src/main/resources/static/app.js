@@ -12931,10 +12931,12 @@ function chatImportSummary(r) {
 /** The marker an import leaves where a picture was that the download didn't hold. */
 const MISSING_PICTURE = '[image not imported]';
 
-/** A size limit as the import's problems say it (ChatGptMedia.size): "100 MB", "512 KB", "32 bytes". */
+/** A size limit as the import's problems say it (ChatGptMedia.size): "1.5 GB", "100 MB", "512 KB", "32 bytes". */
 function limitSize(bytes) {
     const kb = 1024;
     const mb = kb * kb;
+    const gb = mb * kb;
+    if (bytes >= gb) return `${(Math.ceil(bytes / gb * 10) / 10).toLocaleString('en-US')} GB`;
     if (bytes >= mb) return `${Math.ceil(bytes / mb).toLocaleString('en-US')} MB`;
     if (bytes >= kb) return `${Math.ceil(bytes / kb).toLocaleString('en-US')} KB`;
     return bytes === 1 ? '1 byte' : `${bytes} bytes`;

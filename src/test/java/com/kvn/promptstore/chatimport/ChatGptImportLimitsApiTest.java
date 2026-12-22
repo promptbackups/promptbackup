@@ -42,8 +42,8 @@ class ChatGptImportLimitsApiTest extends ApiTestSupport {
         assertThat(result).hasStatusOk();
         assertThat(readLong(result, "$.pictures.tooPacked")).isEqualTo(2);
         assertThat(readLong(result, "$.pictures.kept")).isEqualTo(1);
-        assertThat(ApiTestSupport.<String>list(result, "$.problems")).contains("Chat \"Packed\": a picture unpacks to more than "
-                + "20 times its packed size, which no real picture or sound does, so it wasn't kept");
+        assertThat(ApiTestSupport.<String>list(result, "$.problems")).contains("Chat \"Packed\": a picture unpacks to far "
+                + "more than pictures and sounds usually do, so it wasn't kept");
         assertThat(jdbc.sql("select sha256 from attachment").query(String.class).list())
                 .containsExactly(AttachmentService.sha256(ChatGptPicturesApiTest.PNG));
     }
@@ -63,7 +63,8 @@ class ChatGptImportLimitsApiTest extends ApiTestSupport {
         assertThat(readLong(result, "$.pictures.kept")).isEqualTo(2);
         assertThat(readLong(result, "$.pictures.overLimit")).isEqualTo(1);
         assertThat(ApiTestSupport.<String>list(result, "$.problems")).containsExactly("Pictures and voice clips stopped at 3 MB, "
-                + "the most one import of this file keeps, so the rest weren't kept");
+                + "the most one import keeps, so the rest weren't kept. This limit can be raised with the setting "
+                + "PROMPTSTORE_IMPORT_MAX_MEDIA_BYTES.");
         assertThat(jdbc.sql("select count(*) from attachment").query(Long.class).single()).isEqualTo(2);
     }
 
@@ -82,7 +83,8 @@ class ChatGptImportLimitsApiTest extends ApiTestSupport {
         assertThat(readLong(result, "$.pictures.kept")).isEqualTo(3);
         assertThat(readLong(result, "$.pictures.overLimit")).isEqualTo(2);
         assertThat(ApiTestSupport.<String>list(result, "$.problems")).containsExactly("Pictures and voice clips stopped at 3 "
-                + "files, the most one import keeps, so the rest weren't kept");
+                + "files, the most one import keeps, so the rest weren't kept. This limit can be raised with the setting "
+                + "PROMPTSTORE_IMPORT_MAX_MEDIA_FILES.");
         assertThat(jdbc.sql("select prompt from prompt_entry").query(String.class).single())
                 .contains("[image not imported]");
     }
@@ -90,7 +92,8 @@ class ChatGptImportLimitsApiTest extends ApiTestSupport {
     @Test
     void theLimitOfAnImportIsAboutTwiceTheSizeOfTheFileChosen() {
         assertThat(ChatGptMedia.Limits.forUpload(10L * MIB, 1L << 34, 7))
-                .isEqualTo(new ChatGptMedia.Limits(20L * MIB + ChatGptMedia.Limits.SLACK, 7, 10L * MIB));
+                .isEqualTo(new ChatGptMedia.Limits(20L * MIB + ChatGptMedia.Limits.SLACK, 7, 10L * MIB, false));
+        assertThat(ChatGptMedia.Limits.forUpload(10L * MIB, 3L * MIB, 7).bySetting()).isTrue();
         assertThat(ChatGptMedia.Limits.forUpload(20L << 30, 1L << 34, 7).bytes()).isEqualTo(1L << 34);
         assertThat(ChatGptMedia.Limits.forUpload(Long.MAX_VALUE, 1L << 34, 7).bytes()).isEqualTo(1L << 34);
     }

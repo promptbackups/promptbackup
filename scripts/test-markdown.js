@@ -2072,6 +2072,11 @@ test('Import from ChatGPT: what became of the download\'s pictures, and where th
     assert.equal(pictureSummary({ ...none, kept: 4, tooLarge: 2, unreadable: 1 }), '4 pictures kept. 2 files are over '
         + 'the 100 MB limit for stored files and weren\u2019t kept. 1 file couldn\u2019t be read as a picture or a sound '
         + 'and wasn\u2019t kept.');
+    // the limit as ChatGptMedia.size says it: whole gigabytes, not 1,024 MB
+    assert.equal(pictureSummary({ ...none, tooLarge: 1, limitBytes: 1073741824 }), '1 file is over the 1 GB limit for '
+        + 'stored files and wasn\u2019t kept.');
+    assert.equal(pictureSummary({ ...none, tooLarge: 1, limitBytes: 1073741825 }), '1 file is over the 1.1 GB limit '
+        + 'for stored files and wasn\u2019t kept.');
     assert.equal(pictureSummary({ ...none, kept: 3, tooPacked: 1, overLimit: 2 }), '3 pictures kept. 1 file unpacks to '
         + 'far more than a picture or a sound does and wasn\u2019t kept. 2 files weren\u2019t kept: they were past the '
         + 'most one import keeps.');
