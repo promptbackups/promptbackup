@@ -1,4 +1,4 @@
-# Prompt backup (copy into each project's `.github/copilot-instructions.md` — or `CLAUDE.md`, `AGENTS.md`, `.cursor/rules/…`, `GEMINI.md`)
+# Prompt backup (copy into each project's `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/…` or `GEMINI.md`; for GitHub Copilot use `integrations/copilot/.github/copilot-instructions.md`)
 
 The `prompt-backup` MCP server is available. It keeps every chat turn verbatim, per workspace, plus curated notes.
 

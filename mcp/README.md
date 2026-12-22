@@ -3,7 +3,7 @@
 | File | What it is |
 |------|------------|
 | `mcp.json` | Registers the MCP server `prompt-backup` (streamable HTTP at `http://localhost:18080/mcp`) in the standard `{ "servers": … }` shape |
-| `copilot-instructions-template.md` | Instructions for the agent: **Workspace** (one per project, root folder name), **Back up every turn** (`backup_prompt`), **My Notes** (only on explicit request: `save_note` / `promote_prompt_to_note`, notebooks via `list_notebooks`), **Recall** (search/get tools) |
+| `copilot-instructions-template.md` | Instructions for any agent but GitHub Copilot (Copilot's copy, `../integrations/copilot/.github/copilot-instructions.md`, is the same plus `source` `copilot-mcp`, so Import from VS Code knows its chats): **Workspace** (one per project, root folder name), **Back up every turn** (`backup_prompt`), **My Notes** (only on explicit request: `save_note` / `promote_prompt_to_note`, notebooks via `list_notebooks`), **Recall** (search/get tools) |
 
 Prompt Backup must be running (Windows service `PromptBackup`, or `mvn spring-boot:run` here); it accepts local
 connections only. Use streamable HTTP (`"type": "http"`, `/mcp`): it is stateless, so connections survive app
@@ -12,12 +12,12 @@ streamable HTTP.
 
 ## Where the files go
 
-| Tool | MCP config | Instructions (copy `copilot-instructions-template.md`) |
+| Tool | MCP config | Instructions (copy `copilot-instructions-template.md`; for GitHub Copilot `integrations/copilot/.github/copilot-instructions.md`) |
 |------|------------|---------------------------------------------------------|
-| **GitHub Copilot — VS Code** | `.vscode/mcp.json` = `mcp.json` as-is, or *MCP: Open User Configuration* for all workspaces | `.github/copilot-instructions.md`, or `~/.copilot/copilot-instructions.md` for all |
-| **GitHub Copilot — IntelliJ / JetBrains** | Copilot Chat → Agent mode → tools icon → *Add MCP Tools*: paste `mcp.json` | `.github/copilot-instructions.md`, or *Settings → Tools → GitHub Copilot → Customizations → Global* |
+| **GitHub Copilot — VS Code** | `.vscode/mcp.json` = `mcp.json` as-is, or *MCP: Open User Configuration* for all workspaces | the Copilot copy into `.github/copilot-instructions.md`, or `~/.copilot/copilot-instructions.md` for all (the PromptBackup setup writes it there) |
+| **GitHub Copilot — IntelliJ / JetBrains** | Copilot Chat → Agent mode → tools icon → *Add MCP Tools*: paste `mcp.json` | the Copilot copy into `.github/copilot-instructions.md`, or *Settings → Tools → GitHub Copilot → Customizations → Global* |
 | **Claude Code** | `.mcp.json` with `mcpServers` (below), or `claude mcp add --scope user --transport http prompt-backup http://localhost:18080/mcp` | `integrations/claude-code/CLAUDE.md` into `CLAUDE.md` / `~/.claude/CLAUDE.md` — or run `node integrations/install-backup-integrations.mjs` (all projects) |
-| **GitHub Copilot CLI** | `~/.copilot/mcp-config.json` with `mcpServers` (below) | `~/.copilot/copilot-instructions.md` or `AGENTS.md` |
+| **GitHub Copilot CLI** | `~/.copilot/mcp-config.json` with `mcpServers` (below) | the Copilot copy into `~/.copilot/copilot-instructions.md` |
 | **Cursor** | `.cursor/mcp.json` / `~/.cursor/mcp.json` with `mcpServers` (below) | `.cursor/rules/prompt-backup.mdc` or `AGENTS.md` |
 | **Windsurf** | `~/.codeium/windsurf/mcp_config.json`: `{"mcpServers": {"prompt-backup": {"serverUrl": "http://localhost:18080/mcp"}}}` | `.windsurfrules` |
 | **Gemini CLI** | `~/.gemini/settings.json`: `{"mcpServers": {"prompt-backup": {"httpUrl": "http://localhost:18080/mcp"}}}` | `GEMINI.md` |
