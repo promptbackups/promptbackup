@@ -64,6 +64,21 @@ class TagExtractorTest {
     }
 
     @Test
+    void runsOfSpacesAroundAPictureAddressCostLittle() {
+        String at = "/api/attachments/" + "ab".repeat(32);
+        String spaces = " ".repeat(1000);
+        for (String unit : List.of("![a](" + at + spaces + "x", "![a](" + at + "/k.png" + spaces + "x",
+                "![a](" + spaces + at + spaces + "x", "![a](" + spaces + "<" + spaces + at + spaces + ">" + spaces + "x",
+                "![a](" + at + "\t".repeat(1000) + "'t" + spaces + "x")) {
+            String text = unit.repeat(TagExtractor.MAX_CHARS / unit.length() + 1);
+            long start = System.nanoTime();
+            assertThat(extractor.extract(text, text, 4)).doesNotContain("attachments", "api");
+            assertThat(java.time.Duration.ofNanos(System.nanoTime() - start)).as(unit.substring(0, 12))
+                    .isLessThan(java.time.Duration.ofMillis(500));
+        }
+    }
+
+    @Test
     void aLongLineAfterAnImageMarkIsReadWithoutTrouble() throws InterruptedException {
         String sha = "0123456789abcdef".repeat(4);
         String picture = "![kite](/api/attachments/" + sha + "/kite.png)";

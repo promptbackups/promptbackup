@@ -44,11 +44,15 @@ public final class TagExtractor {
      * A picture, video or sound stored here as markdown.js shows it ({@code ![words](/api/attachments/<sha256>/name)},
      * in angle brackets or not, with a title or not), or its bare address: a file name and an address, not a topic.
      * Only character classes repeat, each at most {@value #MOST_WORDS} times: no repeated group, whose matching
-     * recurses once a character and runs out of stack on a long line after "![".
+     * recurses once a character and runs out of stack on a long line after "![". Each run is possessive, and "<" or
+     * ">" takes the spaces next to it with it, so no two runs can share the same spaces: one try costs time in
+     * proportion to its length, not its square or cube (a chat of "![a](", spaces, "<", spaces, an address and spaces
+     * took minutes to tag).
      */
-    private static final Pattern STORED_FILE = Pattern.compile("!\\[[^\\[\\]\\n]{0,1000}\\]\\([ \\t]{0,1000}<?[ \\t]{0,1000}"
-            + "/api/attachments/[0-9a-fA-F]{64}(?:/[\\w.-]{0,1000})?[ \\t]{0,1000}>?(?:[ \\t]{1,1000}(?:\"[^\"\\n]{0,1000}\""
-            + "|'[^'\\n]{0,1000}'))?[ \\t]{0,1000}\\)|/api/attachments/[0-9a-fA-F]{64}(?:/[\\w.-]{0,1000})?");
+    private static final Pattern STORED_FILE = Pattern.compile("!\\[[^\\[\\]\\n]{0,1000}+\\]\\([ \\t]{0,1000}+"
+            + "(?:<[ \\t]{0,1000}+)?/api/attachments/[0-9a-fA-F]{64}(?:/[\\w.-]{0,1000}+)?(?:[ \\t]{0,1000}+>)?"
+            + "(?:[ \\t]{1,1000}+(?:\"[^\"\\n]{0,1000}+\"|'[^'\\n]{0,1000}+'))?[ \\t]{0,1000}+\\)"
+            + "|/api/attachments/[0-9a-fA-F]{64}(?:/[\\w.-]{0,1000}+)?");
     /**
      * What a chat import writes for a file it couldn't keep ({@code [image not imported]}, {@code [file not imported]},
      * {@code [file not imported: report.pdf]}): not a topic, though the file's name may tell one.
