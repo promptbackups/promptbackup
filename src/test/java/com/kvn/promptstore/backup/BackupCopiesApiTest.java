@@ -14,6 +14,7 @@ import java.nio.file.attribute.AclEntry;
 import java.nio.file.attribute.AclEntryPermission;
 import java.nio.file.attribute.AclEntryType;
 import java.nio.file.attribute.AclFileAttributeView;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
@@ -1048,11 +1049,15 @@ class BackupCopiesApiTest extends ApiTestSupport {
         // the previous PC's backup (or anyone's) synced into the same folder
         String theirs = "promptbackup-20200101-000000.json.gz";
         Files.write(copiesDir.resolve(theirs), Files.readAllBytes(DIR.resolve(mine)));
+        Files.setLastModifiedTime(copiesDir.resolve(theirs), FileTime.from(Instant.parse("2020-01-01T00:00:00Z")));
         jdbc.sql("TRUNCATE workspace CASCADE").update();
 
         MvcTestResult list = get("/api/backup/copies/files");
         assertThat(list(list, "$.files[*].name")).containsExactly(mine, theirs);
         assertThat(list(list, "$.files[*].madeHere")).containsExactly(true, false);
+        // another PC whose clock was ahead, or a file restored with a later time: listed by the time shown
+        Files.setLastModifiedTime(copiesDir.resolve(theirs), FileTime.from(Instant.now().plusSeconds(3600)));
+        assertThat(list(get("/api/backup/copies/files"), "$.files[*].name")).containsExactly(theirs, mine);
 
         MvcTestResult asked = mvc.post().uri("/api/backup/copies/files/{name}/restore", theirs).exchange();
         assertThat(asked).hasStatus(409);

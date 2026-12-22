@@ -13244,19 +13244,6 @@ const COPY_NOT_MADE_HERE = 'This backup wasn\u2019t made by this PC: restore it 
 /** How often the line is asked again while a copy is being made, as long as the dialog is open. */
 const COPYING_RECHECK_MS = 3000;
 
-/** "today 02:31", "yesterday 14:05", "Dec 12 02:31" (with the year when it isn't this year), on this PC's clock. */
-function copyWhen(iso, now = Date.now()) {
-    const at = new Date(iso);
-    const today = new Date(now);
-    const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
-    const day = localDay(at);
-    if (day === localDay(today)) return `today ${time}`;
-    if (day === shiftDay(localDay(today), -1)) return `yesterday ${time}`;
-    const date = at.toLocaleDateString('en-US', at.getFullYear() === today.getFullYear()
-        ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
-    return `${date} ${time}`;
-}
-
 /**
  * The line in Backup & restore › Also keep a copy in…, from GET /api/backup/copies: where the copies go and when the
  * last one was made and checked (read back: same size and SHA-256), or that one is being made, or why the newest
@@ -13283,7 +13270,7 @@ function copiesLine(c, now = Date.now()) {
 function copiesLineNow(c, now) {
     if (!c?.folder && c?.next) return { state: 'ok', text: `Copies: checking ${c.next.folder}\u2026` };
     if (!c?.folder) return { state: 'none', text: 'No second copy yet: your backups are only on this PC\u2019s disk.' };
-    const last = c.lastCopyAt ? copyWhen(c.lastCopyAt, now) : null;
+    const last = c.lastCopyAt ? formatDate(c.lastCopyAt) : null; // as the list of backups there shows it
     let text;
     if (c.copying) {
         text = `Copies: ${c.folder}, copying the newest backup now\u2026`;
@@ -13299,12 +13286,13 @@ function copiesLineNow(c, now) {
         text = `Copies: PromptBackup may not see or write to ${c.folder} yet. ` + (c.windows
             ? `If the folder isn\u2019t there, make it first. Then, to allow it once, ${ALLOW_COPIES}: Windows asks `
                 + 'for your permission, then PromptBackup may write to this folder only.'
-            : 'Give the account PromptBackup runs as permission to write to this folder.');
+            : 'Give the account PromptBackup runs as permission to write to this folder.')
+            + (c.waiting ? ' The newest backup waits until then.' : '');
     } else if (c.problem) {
-        text = `Copies: the last copy to ${c.folder} didn\u2019t work (${c.problemDetail || 'no reason given'}). `
-            + `It\u2019s tried again ${c.nextTryAt ? copyWhen(c.nextTryAt, now) : 'in a few minutes'}.`;
+        text = `Copies: the last copy to ${c.folder} didn\u2019t work (${(c.problemDetail || 'no reason given')
+            .replace(/\.$/, '')}). It\u2019s tried again ${c.nextTryAt ? `at ${formatDate(c.nextTryAt)}` : 'in a few minutes'}.`;
     } else if (!c.waiting) {
-        return { state: 'ok', text: last ? `Copies: ${c.folder}, last one ${last}, checked`
+        return { state: 'ok', text: last ? `Copies: ${c.folder}. Last copy: ${last}, checked.`
             : `Copies: ${c.folder}. The first one is made after the next backup.` };
     } else {
         text = `Copies: ${c.folder}. The newest backup is copied in a few minutes.`;
@@ -13342,6 +13330,7 @@ async function wireBackupCopies(body, use = {}) {
     const sync = use.sync ?? api.syncBackupCopies;
     const stopCopies = use.stop ?? api.stopBackupCopies;
     const later = use.later ?? setTimeout;
+    const confirm = use.confirm ?? confirmDialog;
     const cancel = use.cancel ?? clearTimeout;
     const status = body.querySelector('.copies-status');
     const folder = body.querySelector('[data-copies-folder]');
@@ -13355,6 +13344,7 @@ async function wireBackupCopies(body, use = {}) {
     let asked = 0; // each question to the server; only the answer to the latest one is shown
     let listed = null; // what the list shows: the folder, the last copy and the last try's problem
     let wasCopying = false;
+    let inUse = null; // the folder the copies go to, as the line last said
     const fill = copies => { // the copies' settings, or the folder chosen next
         folder.value = copies.folder ?? '';
         prune.checked = copies.keepNewest != null;
@@ -13362,6 +13352,7 @@ async function wireBackupCopies(body, use = {}) {
         count.disabled = !prune.checked;
     };
     const show = copies => {
+        inUse = copies.folder ?? null;
         const line = copiesLine(copies);
         status.textContent = line.text;
         status.dataset.state = line.state;
@@ -13415,12 +13406,14 @@ async function wireBackupCopies(body, use = {}) {
     });
     again.addEventListener('click', () => act(again, sync));
     stop.addEventListener('click', async () => {
-        if (!await confirmDialog(`Stop copying backups to ${folder.value}? The copies already there stay.`,
+        const stopping = inUse; // not what may be typed in the field meanwhile
+        if (!await confirm(`Stop copying backups to ${stopping}? The copies already there stay.`,
             'Stop copying', 'btn btn-primary')) return;
         try {
             await stopCopies();
             await answer(ask, true);
-            toast('No more copies: the ones already there stay');
+            // the line (a live region) says it once: later, as when the dialog opens again, it says there is no copy
+            if (!inUse) status.textContent = `Not copying any more. The copies already in ${stopping} stay there.`;
             folder.focus();
         } catch (e) {
             toast(e.message, 'error');
@@ -16637,7 +16630,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     conversationNoteText, KEEP_MOST, keepChoice, keepCountText, keepListHtml, keepProblem, keepSummary, keepToolsHtml,
     readerAsideLine, asideTitle, asideMessage,
     keptMessage,
-    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, copiesLine, copyFilesList, copyWhen, COPYING_RECHECK_MS, wireBackupCopies,
+    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, copiesLine, copyFilesList, COPYING_RECHECK_MS, wireBackupCopies,
     calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate, savedFileText, webPageDocument,

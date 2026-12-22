@@ -137,7 +137,7 @@ public class BackupCopies implements DisposableBean {
     public record CopyFile(String name, long size, Instant createdAt, boolean madeHere, boolean tooLarge) {
     }
 
-    /** The backups in the folder of the copies, newest first, to restore from; or why they can't be read. */
+    /** The backups in the folder of the copies, newest first by their time, to restore from; or why they can't be read. */
     public record Listing(String folder, String problem, String problemDetail, List<CopyFile> files) {
     }
 
@@ -448,6 +448,9 @@ public class BackupCopies implements DisposableBean {
                     // gone meanwhile, or can't be read: not listed
                 }
             }
+            // newest first by the time the page shows (another PC's clock or a restored file can disagree with the
+            // names); the same time keeps the names' order
+            found.sort(java.util.Comparator.comparing(CopyFile::createdAt).reversed());
             return new Listing(key, null, null, found);
         } catch (IOException | RuntimeException e) {
             Problem problem = problem(folder, e instanceof UncheckedIOException u ? u.getCause() : e);
