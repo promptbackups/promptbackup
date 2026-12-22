@@ -8679,5 +8679,53 @@ test('Prompt library: each prompt\'s text is read once per load, not at every ke
     assert.deepEqual(libraryTags([...counted]), libraryTags(counted));
 });
 
+test('Prompt library: full at 200 prompts, said before anything is typed', () => {
+    const { libraryFull, LIBRARY_FULL_TEXT, LIBRARY_MAX, finderEntries } = render;
+    assert.equal(LIBRARY_MAX, 200);
+    assert.equal(libraryFull(Array.from({ length: 199 }, (_, id) => ({ id }))), false);
+    assert.equal(libraryFull(Array.from({ length: 200 }, (_, id) => ({ id }))), true);
+    assert.equal(LIBRARY_FULL_TEXT, 'The prompt library is full: 200 prompts. Delete one you no longer use to add another.');
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    // New prompt (the sidebar's +, Quick actions) shows that in place of an empty form
+    assert.match(functionSource(app, 'function openTemplateForm('),
+        /^function openTemplateForm\(template = null, \{ body = '', back = null \} = \{\}\) \{\s+if \(!template && libraryFull\(\)\) return openLibraryFull\(\{ back \}\);/);
+    // the library's New prompt and an answer's Save to library are off, with the reason next to them
+    const library = functionSource(app, 'async function openLibrary(');
+    assert.match(library, /newButton\.disabled = full;\s+fullNote\.hidden = !full;/);
+    assert.match(library, /foot: \[fullNote, button\('Close', 'btn btn-outline', closeModal\),\s+newButton\]/);
+    assert.match(functionSource(app, 'async function openPrompt('), /\$\{saveToLibraryHtml\(entry\.id\)\}<\/span><\/div>/);
+    const { saveToLibraryHtml } = render;
+    const room = saveToLibraryHtml(5, false);
+    assert.ok(!room.includes('disabled') && room.includes('>Save to library</button>'));
+    const full = saveToLibraryHtml('5"><x', true);
+    assert.match(full, /^<button class="text-btn" data-template disabled aria-describedby="lib-full-NaN">Save to library<\/button>/);
+    assert.match(full, /<span class="lib-full-note" id="lib-full-NaN">The prompt library is full<\/span>$/);
+    assert.match(STYLES, /\.text-btn:disabled \{ opacity: \.55; cursor: default; \}/);
+});
+
+test('Prompt library: the keys of its list are named on its buttons and on the shortcuts sheet', () => {
+    const { libraryItemHtml, LIBRARY_ITEM_KEYS, SHORTCUTS } = render;
+    const html = libraryItemHtml(LIBRARY[1]);
+    assert.equal(LIBRARY_ITEM_KEYS, 'ArrowUp ArrowDown Home End');
+    assert.equal((html.match(/aria-keyshortcuts="ArrowUp ArrowDown Home End"/g) ?? []).length, 5, 'each button');
+    const group = SHORTCUTS.find(g => g.where === 'In the prompt library');
+    assert.deepEqual(group.keys.map(k => k.keys), [['ArrowUp', 'ArrowDown'], ['Home', 'End'], ['Escape']]);
+});
+
+test('Prompt library: Escape in Use or Edit goes back to the library, as Back and Cancel do; Ctrl+Enter on Copy prompt', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const use = functionSource(app, 'function openTemplate(');
+    assert.match(use, /escape: back, \/\/ Escape goes back to the library, as Back does/);
+    assert.match(use, /copyButton\.addEventListener\('keydown', ctrlEnter\);/, 'focus on Copy prompt, which says Ctrl+Enter');
+    const form = functionSource(app, 'function openTemplateForm(');
+    assert.match(form, /const cancel = back && template \? \(\) => back\(template\) : back;/);
+    assert.match(form, /button\('Cancel', 'btn btn-outline', \(\) => leaveModal\(cancel \?\? closeModal\)\)/);
+    assert.match(form, /form: true,\s+escape: cancel,/);
+    // the popup: Escape does what its escape says, asking first when a form was edited
+    assert.match(functionSource(app, 'function openModal('), /travel = false, escape = null \}\) \{\s+stopListening\(\);\s+modal\.escape = escape;/);
+    assert.match(app, /\} else if \(modal\.escape\) \{ \/\/ back where it came from[^\n]*\n\s+e\.preventDefault\(\);\s+leaveModal\(modal\.escape\);/);
+    assert.match(functionSource(app, 'function closeModal('), /modal\.escape = null;/);
+});
+
 await Promise.all(running);
 console.log(`\n${passed} passed`);

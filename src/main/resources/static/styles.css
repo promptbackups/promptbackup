@@ -2137,3 +2137,8 @@ dialog.modal:has(.library) .modal-body { flex: 1; min-height: 0; overflow: hidde
     .lib-acts { grid-column: 2; justify-content: flex-start; }
 }
 .lib-more-tags { font-size: 12.5px; }
+/* the library full: New prompt and Save to library are off, and say why next to them */
+.lib-full-note { margin: 0 auto 0 0; font-size: 13px; }
+.section-label .lib-full-note { margin: 0 0 0 4px; font-size: 12px; align-self: center; }
+.text-btn:disabled { opacity: .55; cursor: default; }
+.text-btn:disabled:hover { background: none; }

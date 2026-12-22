@@ -3273,9 +3273,12 @@ function openTemplate(t, { back = null } = {}) {
     });
     const spacer = document.createElement('span');
     spacer.className = 'spacer';
+    const copyButton = button('Copy prompt', 'btn btn-primary', copy, { title: 'Copy the filled-in prompt (Ctrl+Enter)',
+        'aria-keyshortcuts': 'Control+Enter' });
     openModal({
         title: t.name,
         body: [...(t.description ? [about] : []), ...(t.fields.length ? [grid] : []), body],
+        escape: back, // Escape goes back to the library, as Back does
         foot: [
             ...(back ? [button('Back', 'btn btn-outline', back, { title: 'Back to the prompt library' })] : []),
             button('Delete', 'btn btn-danger', async () => {
@@ -3286,11 +3289,10 @@ function openTemplate(t, { back = null } = {}) {
             }),
             spacer,
             button('Edit', 'btn btn-outline', () => openTemplateForm(t, { back: saved => openTemplate(saved, { back }) })),
-            button('Copy prompt', 'btn btn-primary', copy, { title: 'Copy the filled-in prompt (Ctrl+Enter)',
-                'aria-keyshortcuts': 'Control+Enter' }),
+            copyButton,
         ],
     });
-    // on this dialog's own content, which goes when the popup shows something else
+    // on this dialog's own content and its Copy prompt, which go when the popup shows something else
     const ctrlEnter = e => {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
@@ -3299,6 +3301,7 @@ function openTemplate(t, { back = null } = {}) {
     };
     grid.addEventListener('keydown', ctrlEnter);
     body.addEventListener('keydown', ctrlEnter);
+    copyButton.addEventListener('keydown', ctrlEnter);
     (boxes[0] ?? el.modalFoot.querySelector('.btn-primary')).focus();
 }
 
@@ -3308,6 +3311,7 @@ function openTemplate(t, { back = null } = {}) {
  * its name selected to type over. Cancel and Save lead to {@code back} (it gets the saved prompt), else close.
  */
 function openTemplateForm(template = null, { body = '', back = null } = {}) {
+    if (!template && libraryFull()) return openLibraryFull({ back }); // said before anything is typed
     const source = template?.body ?? body;
     const name = input(template?.name ?? defaultTemplateName(body), { maxlength: TEMPLATE_NAME_MAX,
         placeholder: 'e.g. Security review' });
@@ -3385,13 +3389,15 @@ function openTemplateForm(template = null, { body = '', back = null } = {}) {
         }
     };
     name.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+    const cancel = back && template ? () => back(template) : back; // where Cancel and Escape lead
     openModal({
         title: template ? 'Edit prompt' : body ? 'Save to library' : 'New prompt',
         body: [formRow('Name', name), formRow('Description (optional)', about), tagsRow, formRow('Prompt', text),
             tools, hint],
-        foot: [error, button('Cancel', 'btn btn-outline', () => leaveModal(back && template ? () => back(template)
-            : back ?? closeModal)), button(template ? 'Save' : 'Save to library', 'btn btn-primary', save)],
+        foot: [error, button('Cancel', 'btn btn-outline', () => leaveModal(cancel ?? closeModal)),
+            button(template ? 'Save' : 'Save to library', 'btn btn-primary', save)],
         form: true,
+        escape: cancel,
     });
     about.dispatchEvent(new Event('input')); // a description that was saved shows whole
     name.focus();
@@ -3435,6 +3441,11 @@ const LIBRARY_TAGS_OFFERED = 12;
 const LIBRARY_TAGS_SHOWN = 16;
 /** How much of its first line a prompt without a description shows (the rest would only be clipped). */
 const LIBRARY_START_MAX = 200;
+/** What New prompt and Save to library say when the library holds all it keeps. */
+const LIBRARY_FULL_TEXT = `The prompt library is full: ${LIBRARY_MAX} prompts. Delete one you no longer use to add `
+    + 'another.';
+/** The keys of each prompt's buttons in the list (the same button of the prompt above or below, first or last). */
+const LIBRARY_ITEM_KEYS = 'ArrowUp ArrowDown Home End';
 /** Names compared as people read them: without case or accents. */
 const LIBRARY_COLLATOR = new Intl.Collator('en', { sensitivity: 'base' });
 
@@ -3639,9 +3650,10 @@ function libraryItemHtml(t, now = Date.now()) {
     const tags = t.tags?.length ? `<ul class="lib-tags" aria-label="Tags">${t.tags.map(tag =>
         `<li class="chip">${escapeHtml(tag)}</li>`).join('')}</ul>` : '';
     const fields = t.fields?.length ? ` · ${plural(t.fields.length, 'field')} to fill in` : '';
+    const keys = `aria-keyshortcuts="${LIBRARY_ITEM_KEYS}"`;
     return `<li class="lib-item${starred ? ' starred' : ''}" data-id="${Number(t.id)}">
         <button type="button" class="lib-star star-btn" data-act="star" aria-pressed="${starred}"
-            aria-label="Star ${name}" title="${starred ? 'Starred: click to take the star off'
+            aria-label="Star ${name}" ${keys} title="${starred ? 'Starred: click to take the star off'
                 : 'Star it: starred prompts come first'}">${ICONS.star}</button>
         <div class="lib-main">
             <h3 class="lib-name">${name}</h3> <code class="lib-command">${escapeHtml(slashCommand(t))}</code>
@@ -3651,12 +3663,13 @@ function libraryItemHtml(t, now = Date.now()) {
             <p class="lib-uses">${escapeHtml(libraryUsesText(t, now))}${fields}</p>
         </div>
         <div class="lib-acts">
-            <button type="button" class="btn btn-outline btn-sm lib-use" data-act="use" aria-label="Use ${name}"
+            <button type="button" class="btn btn-outline btn-sm lib-use" data-act="use" aria-label="Use ${name}" ${keys}
                 title="Fill in its fields and copy it">Use</button>
-            <button type="button" class="btn btn-outline btn-sm" data-act="copy" aria-label="Copy ${name}"
+            <button type="button" class="btn btn-outline btn-sm" data-act="copy" aria-label="Copy ${name}" ${keys}
                 title="Copy it as it is, {{fields}} and all">Copy</button>
-            <button type="button" class="text-btn" data-act="edit" aria-label="Edit ${name}">Edit</button>
-            <button type="button" class="text-btn lib-delete" data-act="delete" aria-label="Delete ${name}">Delete</button>
+            <button type="button" class="text-btn" data-act="edit" aria-label="Edit ${name}" ${keys}>Edit</button>
+            <button type="button" class="text-btn lib-delete" data-act="delete" aria-label="Delete ${name}" ${keys}
+                >Delete</button>
         </div>
     </li>`;
 }
@@ -3745,6 +3758,34 @@ function replaceTemplate(updated) {
     if (updated) state.templates = state.templates.map(t => (t.id === updated.id ? updated : t));
 }
 
+/** An answer's Save to library: off while the library is full, with the reason next to it. */
+function saveToLibraryHtml(id, full = libraryFull()) {
+    if (!full) {
+        return '<button class="text-btn" data-template title="Keep this prompt in your prompt library to reuse, with {{fields}} for the parts that change">Save to library</button>';
+    }
+    const note = `lib-full-${Number(id)}`;
+    return `<button class="text-btn" data-template disabled aria-describedby="${note}">Save to library</button>
+        <span class="lib-full-note" id="${note}">The prompt library is full</span>`;
+}
+
+/** Whether the library holds all the prompts it keeps: nothing new goes in until one is deleted. */
+function libraryFull(templates = state.templates) {
+    return templates.length >= LIBRARY_MAX;
+}
+
+/**
+ * Says the library is full, in place of an empty New prompt or Save to library form ({@code back}: where Back and
+ * Escape lead, else they close), with the way to the library to make room.
+ */
+function openLibraryFull({ back = null } = {}) {
+    const text = document.createElement('p');
+    text.textContent = LIBRARY_FULL_TEXT;
+    openModal({ title: 'The prompt library is full', body: text, narrow: true, escape: back,
+        foot: [button(back ? 'Back' : 'Close', 'btn btn-outline', back ?? closeModal),
+            button('Open the prompt library', 'btn btn-primary', () => openLibrary())] });
+    el.modalFoot.querySelector('.btn-primary').focus();
+}
+
 /** The sidebar's way into the prompt library, first under its heading, with how many prompts it holds. */
 function librarySideItem() {
     return sideItem({ name: 'All prompts', count: state.templates.length, active: false,
@@ -3786,6 +3827,13 @@ async function openLibrary({ focus = null, show = null, load = true } = {}) {
         <div class="lib-empty" hidden></div>
         <p class="muted small lib-note"><span id="lib-keys">Up and Down move to the prompt above or below.</span>
             Uses are counted on this PC only: Copy, Use, and each run of a slash command.</p>`);
+    // the library full: New prompt is off, and says why where it is
+    const fullNote = document.createElement('p');
+    fullNote.className = 'lib-full-note';
+    fullNote.id = 'lib-full-note';
+    fullNote.textContent = LIBRARY_FULL_TEXT;
+    const newButton = button('New prompt', 'btn btn-primary', () => newPrompt(), {
+        title: 'Add a prompt to reuse, with {{fields}} for the parts that change' });
     root.className = 'library';
     const q = root.querySelector('.lib-q');
     const sort = root.querySelector('.lib-sort');
@@ -3828,6 +3876,11 @@ async function openLibrary({ focus = null, show = null, load = true } = {}) {
         empty.hidden = shown.length > 0;
         empty.innerHTML = shown.length ? '' : libraryEmptyHtml(state.templates.length > 0);
         for (const part of tools) part.hidden = !state.templates.length;
+        const full = libraryFull();
+        newButton.disabled = full;
+        fullNote.hidden = !full;
+        if (full) newButton.setAttribute('aria-describedby', fullNote.id);
+        else newButton.removeAttribute('aria-describedby');
         if (next) refocus(next);
     };
     const reset = () => {
@@ -3932,9 +3985,8 @@ async function openLibrary({ focus = null, show = null, load = true } = {}) {
         if (act === 'delete') return remove(t, index);
     });
 
-    openModal({ title: 'Prompt library', body: root, foot: [button('Close', 'btn btn-outline', closeModal),
-        button('New prompt', 'btn btn-primary', newPrompt, { title: 'Add a prompt to reuse, with {{fields}} for '
-            + 'the parts that change' })] });
+    openModal({ title: 'Prompt library', body: root, foot: [fullNote, button('Close', 'btn btn-outline', closeModal),
+        newButton] });
     // the sidebar is drawn anew while the page is open: closed, the keys go back to its entry all the same
     if (fromSidebar) modal.focusBack = '#templates-list .side-item[data-template="library"]';
     draw();
@@ -3942,10 +3994,11 @@ async function openLibrary({ focus = null, show = null, load = true } = {}) {
 }
 
 // Pure helpers of the prompt library for scripts/test-markdown.js (the browser ignores these exports).
-export { addTagText, charCount, copyAndCount, firstChars, foldText, LIBRARY_SORT_KEY, LIBRARY_SORTS,
-    LIBRARY_START_MAX, libraryCompare, libraryCountText, libraryEmptyHtml, libraryFacts, libraryFiltered,
-    libraryFiltersHtml, libraryItemHtml, libraryMatches, libraryShown, libraryStart, libraryTagOffer, libraryTags,
-    libraryUsesText, libraryWords, onePerKey, storedLibrarySort, storeLibrarySort, tagKey, withUses };
+export { addTagText, charCount, copyAndCount, firstChars, foldText, LIBRARY_FULL_TEXT, LIBRARY_ITEM_KEYS, LIBRARY_MAX,
+    LIBRARY_SORT_KEY, LIBRARY_SORTS, LIBRARY_START_MAX, libraryCompare, libraryCountText, libraryEmptyHtml,
+    libraryFacts, libraryFiltered, libraryFiltersHtml, libraryFull, libraryItemHtml, libraryMatches, libraryShown,
+    libraryStart, libraryTagOffer, libraryTags, libraryUsesText, libraryWords, onePerKey, saveToLibraryHtml,
+    storedLibrarySort, storeLibrarySort, tagKey, withUses };
 
 // ---------------------------------------------------------------- AI tools
 
@@ -10658,7 +10711,8 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
 
 // ---------------------------------------------------------------- modal + confirm
 
-const modal = { snapshot: null, focusBack: null, place: null };
+/** {@code escape}: what Escape does instead of closing (a page opened from another goes back to it, like its Back). */
+const modal = { snapshot: null, focusBack: null, place: null, escape: null };
 
 /** Values of every form control in the modal: a form is "dirty" when they differ from the snapshot taken at open. */
 function formValues() {
@@ -10712,8 +10766,9 @@ function cardButtonSelector(cardData, act) {
 }
 
 function openModal({ title, body, foot = [], narrow = false, form = false, reader = false, place = null, step = false,
-    travel = false }) {
+    travel = false, escape = null }) {
     stopListening();
+    modal.escape = escape;
     hideContinue(); // reading something now: the offer to go back to where you stopped is not needed
     el.modalTitle.textContent = title;
     el.modalBody.replaceChildren(...(Array.isArray(body) ? body : [body]));
@@ -10744,6 +10799,7 @@ function openModal({ title, body, foot = [], narrow = false, form = false, reade
 function closeModal() {
     modal.snapshot = null;
     modal.place = null;
+    modal.escape = null;
     if (el.modal.open) el.modal.close();
     trailClosed(); // back to the list under it: Forward opens it again
 }
@@ -10864,7 +10920,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
             title="${QUESTION_NAME_TITLE}">${entry.questionName ? 'Rename' : 'Name it'}</button>
             <button class="text-btn" data-raw>Raw</button>
             <button class="text-btn" data-copy="prompt">Copy</button>
-            <button class="text-btn" data-template title="Keep this prompt in your prompt library to reuse, with {{fields}} for the parts that change">Save to library</button></span></div>
+            ${saveToLibraryHtml(entry.id)}</span></div>
         <div class="prompt-full md"></div>
         <div class="section-label">Response <span><button class="text-btn" data-sections aria-expanded="false"
             aria-controls="sections-${entry.id}" title="Go to a part of this answer by its headings"
@@ -14992,6 +15048,9 @@ function bind() {
             e.preventDefault();
             closeHighlightBar();
             window.getSelection()?.removeAllRanges();
+        } else if (modal.escape) { // back where it came from, as its Back or Cancel does (asking first if edited)
+            e.preventDefault();
+            leaveModal(modal.escape);
         } else if (isDirty()) {
             e.preventDefault();
             leaveModal();
@@ -15000,6 +15059,7 @@ function bind() {
     el.modal.addEventListener('close', () => {
         stopListening();
         modal.snapshot = null;
+        modal.escape = null;
         if (!el.modal.open) { // closed with Escape: the history goes back to the list, as with Close
             modal.place = null;
             trailClosed();
@@ -15596,6 +15656,12 @@ const SHORTCUTS = [
         { keys: ['ArrowUp', 'ArrowDown'], what: 'Choose' },
         { keys: ['Enter'], what: 'Go there, or do it' },
     ] },
+    { where: 'In the prompt library', keys: [
+        { keys: ['ArrowUp', 'ArrowDown'], what: 'The same button of the prompt above or below' },
+        { keys: ['Home', 'End'], what: 'The same button of the first or the last prompt' },
+        { keys: ['Escape'], what: 'Clear the search; pressed again, close the library. In a prompt opened from it '
+            + '(Use or Edit): back to the library' },
+    ] },
 ];
 
 const KEY_CAPS = { Control: 'Ctrl', Escape: 'Esc', ArrowLeft: '\u2190', ArrowRight: '\u2192', ArrowUp: '\u2191',
@@ -15847,7 +15913,8 @@ function finderEntries(s) {
     add('Create', 'Add a prompt and response', { create: 'chat' }, { words: 'new add chat answer by hand' });
     add('Create', 'New note', { create: 'note' }, { words: 'add write' });
     add('Create', 'New workspace', { create: 'workspace' }, { words: 'add project' });
-    add('Create', 'New prompt in the library', { create: 'template' }, { words: 'add prompt reuse template' });
+    add('Create', 'New prompt in the library', { create: 'template' }, { words: 'add prompt reuse template',
+        hint: libraryFull(s.templates ?? []) ? 'the library is full' : '' });
     add('Tags', 'Manage tags', { open: 'tags' }, { words: 'tags labels rename merge delete remove tidy clean up' });
     add('Backup and import', 'Backup & restore', { open: 'backup' }, { words: 'export download restore copy' });
     add('Backup and import', 'Import a ChatGPT or Claude export', { open: 'import-chats' },
