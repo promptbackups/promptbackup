@@ -1,5 +1,6 @@
 package com.kvn.promptstore.chatimport;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -28,6 +29,21 @@ class ChatImportSettingsTest {
                     .hasMessageContaining("PROMPTSTORE_IMPORT_MAX_MEDIA_FILES")
                     .hasMessageContaining(Integer.toString(wrong));
         }
+    }
+
+    /** The pictures ChatGPT made that a chat left out are said with the limit that left them out. */
+    @Test
+    void picturesMadePastALimitNameThatLimit() {
+        ChatGptFiles.Limits limits = new ChatGptFiles.Limits(100_000, 2_000, 8_000_000);
+        assertThat(ChatImportService.leftOutNote("Chat \"Kites\"", new ChatGptFiles.LeftOut(3, 0), limits))
+                .isEqualTo("Chat \"Kites\": 3 pictures ChatGPT made weren't kept, past the most one import keeps "
+                        + "(2,000 in a chat)");
+        assertThat(ChatImportService.leftOutNote("A chat", new ChatGptFiles.LeftOut(0, 1), limits))
+                .isEqualTo("A chat: 1 picture ChatGPT made wasn't kept, past the most one import keeps (100,000 in a "
+                        + "download)");
+        assertThat(ChatImportService.leftOutNote("A chat", new ChatGptFiles.LeftOut(2, 5), limits))
+                .isEqualTo("A chat: 7 pictures ChatGPT made weren't kept, past the most one import keeps (2,000 in a "
+                        + "chat, 100,000 in a download)");
     }
 
     @Test

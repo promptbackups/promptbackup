@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -40,10 +41,6 @@ import tools.jackson.databind.json.JsonMapper;
  */
 final class ChatGptFiles {
 
-    /** No download at hand (a conversations.json chosen on its own): nothing can be found. */
-    static final ChatGptFiles NONE = new ChatGptFiles(null, new TreeMap<>(), Map.of(), Map.of(), Map.of(), Map.of(),
-            false);
-
     /**
      * A picture ChatGPT made, as {@code library_files.json} lists it: the conversation it was made in, the message
      * that made it when known (it may be missing from the download) and when it was made.
@@ -61,6 +58,27 @@ final class ChatGptFiles {
 
     /** The limits of a real import: 8 million characters of names is 80 for each of 100,000 files. */
     static final Limits LIMITS = new Limits(100_000, 2_000, 8_000_000);
+
+    /** No download at hand (a conversations.json chosen on its own): nothing can be found. */
+    static final ChatGptFiles NONE = new ChatGptFiles(null, Collections.emptyNavigableMap(), Map.of(), Map.of(),
+            Map.of(), Map.of(), false, LIMITS);
+
+    /**
+     * How many pictures ChatGPT made in a chat were left out: past the most in a chat ({@link Limits#madePerChat}),
+     * or past the most in the download ({@link Limits#entries}).
+     */
+    record LeftOut(int pastChat, int pastDownload) {
+
+        static final LeftOut NONE = new LeftOut(0, 0);
+
+        int count() {
+            return pastChat + pastDownload;
+        }
+
+        LeftOut plus(LeftOut other) {
+            return new LeftOut(pastChat + other.pastChat, pastDownload + other.pastDownload);
+        }
+    }
 
     private static final Logger log = LoggerFactory.getLogger(ChatGptFiles.class);
     private static final Pattern EXPORT_ROOT = Pattern.compile("(?:.*/)?(?:conversations(?:-\\d+)?|export_manifest)"
@@ -98,11 +116,13 @@ final class ChatGptFiles {
     private final Map<String, String> indexNames;
     private final Map<String, String> libraryNames;
     private final Map<String, List<Generated>> generated;
-    private final Map<String, Integer> leftOut;
+    private final Map<String, LeftOut> leftOut;
     private final boolean listUnreadable;
+    private final Limits limits;
 
-    private ChatGptFiles(ZipFile zip, NavigableMap<String, Placed> byName, Map<String, String> indexNames, Map<String, String> libraryNames, Map<String, List<Generated>> generated,
-            Map<String, Integer> leftOut, boolean listUnreadable) {
+    private ChatGptFiles(ZipFile zip, NavigableMap<String, Placed> byName, Map<String, String> indexNames,
+            Map<String, String> libraryNames, Map<String, List<Generated>> generated, Map<String, LeftOut> leftOut,
+            boolean listUnreadable, Limits limits) {
         this.zip = zip;
         this.byName = byName;
         this.indexNames = indexNames;
@@ -110,14 +130,15 @@ final class ChatGptFiles {
         this.generated = generated;
         this.leftOut = leftOut;
         this.listUnreadable = listUnreadable;
+        this.limits = limits;
     }
 
     /** No .zip, only lists: for tests of where pictures go. */
     static ChatGptFiles of(Map<String, String> indexNames, Map<String, String> libraryNames, List<Generated> made) {
         Map<String, List<Generated>> byConversation = new HashMap<>();
         made.forEach(g -> byConversation.computeIfAbsent(g.conversationId(), c -> new ArrayList<>()).add(g));
-        return new ChatGptFiles(null, new TreeMap<>(), Map.copyOf(indexNames), Map.copyOf(libraryNames),
-                byConversation, Map.of(), false);
+        return new ChatGptFiles(null, Collections.emptyNavigableMap(), Map.copyOf(indexNames), Map.copyOf(libraryNames),
+                byConversation, Map.of(), false, LIMITS);
     }
 
     /** Reads the .zip's directory and its two lists (never its other files). */
@@ -188,7 +209,7 @@ final class ChatGptFiles {
             log.warn("Left out the files of the ChatGPT download past the first {} characters of their names",
                     limits.nameChars());
         }
-        return new ChatGptFiles(zip, byName, indexNames, lists.names, lists.made, lists.leftOut, unreadable);
+        return new ChatGptFiles(zip, byName, indexNames, lists.names, lists.made, lists.leftOut, unreadable, limits);
     }
 
     /** The file with this id: {@code <id>.dat}, else a name that is the id or starts with it and - _ or . */
@@ -299,9 +320,14 @@ final class ChatGptFiles {
         return listUnreadable;
     }
 
-    /** How many pictures ChatGPT made in this conversation were left out, past the limits. */
-    int leftOut(String conversationId) {
-        return conversationId == null ? 0 : leftOut.getOrDefault(conversationId, 0);
+    /** How many pictures ChatGPT made in this conversation were left out, past which limit. */
+    LeftOut leftOut(String conversationId) {
+        return conversationId == null ? LeftOut.NONE : leftOut.getOrDefault(conversationId, LeftOut.NONE);
+    }
+
+    /** The limits this download was read within. */
+    Limits limits() {
+        return limits;
     }
 
     /** True for a name that means something to people (not a UUID or a file id). */
@@ -315,7 +341,7 @@ final class ChatGptFiles {
         final Limits limits;
         final Map<String, String> names = new HashMap<>();
         final Map<String, List<Generated>> made = new HashMap<>();
-        final Map<String, Integer> leftOut = new HashMap<>();
+        final Map<String, LeftOut> leftOut = new HashMap<>();
         int madeCount;
 
         Library(Limits limits) {
@@ -337,8 +363,9 @@ final class ChatGptFiles {
                 return;
             }
             List<Generated> chat = made.get(conversation);
-            if (madeCount >= limits.entries() || chat != null && chat.size() >= limits.madePerChat()) {
-                leftOut.merge(conversation, 1, Integer::sum);
+            boolean chatFull = chat != null && chat.size() >= limits.madePerChat();
+            if (chatFull || madeCount >= limits.entries()) {
+                leftOut.merge(conversation, chatFull ? new LeftOut(1, 0) : new LeftOut(0, 1), LeftOut::plus);
                 return;
             }
             String message = text(entry.get("origination_message_id"));

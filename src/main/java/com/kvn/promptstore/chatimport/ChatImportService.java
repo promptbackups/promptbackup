@@ -145,14 +145,12 @@ public class ChatImportService {
             for (ChatGptExport.Exchange exchange : exchanges) {
                 saveChatGpt(exchange, media, workspace, tally);
             }
-            int leftOut = files.leftOut(ChatGptExport.id(conversation));
-            if (leftOut > 0) {
-                media.overLimit += leftOut;
+            ChatGptFiles.LeftOut leftOut = files.leftOut(ChatGptExport.id(conversation));
+            if (leftOut.count() > 0) {
+                media.overLimit += leftOut.count();
                 String chat = exchanges.isEmpty() ? "A chat"
                         : chatName(exchanges.getFirst().render(ChatGptExport.Version.EARLIER, null));
-                tally.note(String.format(Locale.ROOT, "%s: %,d %s ChatGPT made weren't kept, past the most one import "
-                        + "keeps (%,d in a chat)", chat, leftOut, leftOut == 1 ? "picture" : "pictures",
-                        ChatGptFiles.LIMITS.madePerChat()));
+                tally.note(leftOutNote(chat, leftOut, files.limits()));
             }
             return;
         }
@@ -219,6 +217,20 @@ public class ChatImportService {
     private static boolean hasNul(ChatExchange exchange) {
         return exchange.prompt().indexOf('\0') >= 0
                 || exchange.response() != null && exchange.response().indexOf('\0') >= 0;
+    }
+
+    /** What a chat says of the pictures ChatGPT made that it left out, with the limit or limits that did. */
+    static String leftOutNote(String chat, ChatGptFiles.LeftOut leftOut, ChatGptFiles.Limits limits) {
+        List<String> past = new ArrayList<>();
+        if (leftOut.pastChat() > 0) {
+            past.add(String.format(Locale.ROOT, "%,d in a chat", limits.madePerChat()));
+        }
+        if (leftOut.pastDownload() > 0) {
+            past.add(String.format(Locale.ROOT, "%,d in a download", limits.entries()));
+        }
+        int count = leftOut.count();
+        return String.format(Locale.ROOT, "%s: %,d %s ChatGPT made %s kept, past the most one import keeps (%s)", chat,
+                count, count == 1 ? "picture" : "pictures", count == 1 ? "wasn't" : "weren't", String.join(", ", past));
     }
 
     /** How problems name a chat: by its conversation's title. */

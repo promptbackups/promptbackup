@@ -261,7 +261,7 @@ class ChatGptFilesTest {
             ChatGptFiles[] files = new ChatGptFiles[1];
             long allocated = allocated(() -> files[0] = ChatGptFiles.of(zip, JSON)) - listing;
             assertThat(allocated).as("bytes allocated to index %,d names of %,d bytes, past listing them (%,d)", count,
-                    names, listing).isLessThan(2 * names); // 111.7 MB for these 10.7 MB of names before
+                    names, listing).isLessThan(2 * names); // 111.7 MB for 10.7 MB of names before
             String first = zip.stream().map(ZipEntry::getName).filter(n -> n.endsWith("\u4E01")).findFirst()
                     .orElseThrow();
             assertThat(files[0].find(first.substring(0, first.indexOf('-')))).isPresent();
@@ -303,9 +303,10 @@ class ChatGptFilesTest {
 
             assertThat(files.generated("conv-1")).extracting(ChatGptFiles.Generated::fileId)
                     .containsExactly("file_m1", "file_m2");
-            assertThat(files.leftOut("conv-1")).isEqualTo(3);
+            assertThat(files.leftOut("conv-1")).isEqualTo(new ChatGptFiles.LeftOut(3, 0)); // past 2 in a chat
             assertThat(files.generated("conv-2")).extracting(ChatGptFiles.Generated::fileId).containsExactly("file_o");
-            assertThat(files.leftOut("conv-2")).isZero();
+            assertThat(files.leftOut("conv-2").count()).isZero();
+            assertThat(files.leftOut(null).count()).isZero();
             assertThat(files.name("file_o")).isNull(); // a 2,000-character name is left out
             assertThat(files.indexName("file-a")).isEqualTo("a.png");
             assertThat(files.indexName("file-b")).isNull();
@@ -315,8 +316,8 @@ class ChatGptFilesTest {
         try (ZipFile zip = zip(entries)) { // at most as many names and pictures made as entries
             ChatGptFiles files = ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(3, 5, 1_000_000));
             assertThat(files.generated("conv-1")).hasSize(3);
-            assertThat(files.leftOut("conv-1")).isEqualTo(2);
-            assertThat(files.leftOut("conv-2")).isEqualTo(1);
+            assertThat(files.leftOut("conv-1")).isEqualTo(new ChatGptFiles.LeftOut(0, 2)); // past 3 in the download
+            assertThat(files.leftOut("conv-2")).isEqualTo(new ChatGptFiles.LeftOut(0, 1));
             assertThat(files.indexName("file-a")).isEqualTo("a.png");
             assertThat(files.indexName("file-e")).isEqualTo("e.png");
             assertThat(files.indexName("file-f")).isNull(); // the fourth name (a, d, e, f): past the limit of 3
