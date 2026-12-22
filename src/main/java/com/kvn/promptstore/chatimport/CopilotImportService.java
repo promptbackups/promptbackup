@@ -446,7 +446,7 @@ public class CopilotImportService {
         Instant end = turn.end() != null && !turn.end().isBefore(turn.at()) ? turn.end() : turn.at();
         for (PromptService.SavedChat chat : prompts.savedDuring(workspace, turn.prompt(), turn.response(), turn.at(),
                 until(turn, next), end, ChatService.SOURCES, ChatService.COPILOT.source(), conversation,
-                PromptService.tellsApart(turn.prompt()))) {
+                PromptService.tellsApart(turn.prompt()), null)) {
             if (!tally.taken.contains(chat.id()) && (chat.ours()
                     || prompts.claim(chat.id(), ChatService.SOURCES, ChatService.COPILOT.source(), conversation))) {
                 tally.taken.add(chat.id());

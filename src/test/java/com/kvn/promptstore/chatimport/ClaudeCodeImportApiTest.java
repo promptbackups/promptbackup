@@ -138,9 +138,9 @@ class ClaudeCodeImportApiTest extends ApiTestSupport {
         Instant start = Instant.parse("2026-03-04T09:00:00Z");
         String question = "Why does the checkout fail on Mondays?";
         // while the exchanges ran: Copilot's import of its own "yes", an export and another session's import of the
-        // same long question, and an AI tool's "yes" (too short to tell one asking from another)
+        // same long question, and another AI tool's "yes" (too short to tell one asking from another)
         saved("yes", "Copilot carried on.", "copilot-import", "s-y", start.minusSeconds(30));
-        saved("yes", "Saved by Claude Code", "claude-code-mcp", null, start.plusSeconds(3));
+        saved("yes", "Saved by Copilot", "copilot-mcp", null, start.plusSeconds(3));
         saved(question, "ChatGPT's answer", "chatgpt-export", null, start.plusSeconds(62));
         saved(question, "Claude's answer", "claude-export", null, start.plusSeconds(63));
         saved(question, "Another session's answer", "claude-code-import", "s-other", start.plusSeconds(64));
@@ -159,6 +159,28 @@ class ClaudeCodeImportApiTest extends ApiTestSupport {
         assertThat(readLong(again, "$.alreadyThere")).isEqualTo(2);
         assertThat(jdbc.sql("select response from prompt_entry where conversation_id = 's-1' order by created_at")
                 .query(String.class).list()).containsExactly("Claude carried on.", "Only on Mondays the cache is cold.");
+    }
+
+    @Test
+    void aShortQuestionCountsAsThereWhenClaudeCodeOrThisSessionSavedIt() {
+        Instant start = Instant.parse("2026-03-04T10:00:00Z");
+        saved("go on", "Saved by Claude Code", "claude-code-mcp", null, start.plusSeconds(3));
+        saved("do it", "Saved by a hook", "session-keeper", "s-1", start.plusSeconds(23));
+        saved("ok", "Saved by Copilot", "copilot-mcp", "s-9", start.plusSeconds(43));
+        byte[] session = String.join("\n",
+                prompt(start, "go on"), text(start.plusSeconds(1), "Going on."), turnEnd(start.plusSeconds(2)),
+                prompt(start.plusSeconds(20), "do it"), text(start.plusSeconds(21), "Done."),
+                turnEnd(start.plusSeconds(22)),
+                prompt(start.plusSeconds(40), "ok"), text(start.plusSeconds(41), "Fine."), turnEnd(start.plusSeconds(42)))
+                .getBytes(StandardCharsets.UTF_8);
+
+        MvcTestResult result = upload(null, session);
+
+        // Claude Code's own chat and this session's chat are the same exchange; another tool's "ok" may not be
+        assertThat(readLong(result, "$.alreadyThere")).isEqualTo(2);
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(jdbc.sql("select prompt from prompt_entry where source = 'claude-code-import'").query(String.class)
+                .list()).containsExactly("ok");
     }
 
     @Test

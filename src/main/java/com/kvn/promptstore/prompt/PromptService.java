@@ -221,21 +221,23 @@ public class PromptService {
     /**
      * The chats of the workspace asking this question, saved from {@code from} up to (not including) {@code until}:
      * an import's way to see an exchange it is saving already there. That is a chat an AI tool saved itself while the
-     * exchange ran (any source but one of the {@code imports}) and no other imported request took, looked for only
-     * when {@code byTools}; or one this import ({@code source}) saved before for the same {@code conversation}. A chat
+     * exchange ran (any source but one of the {@code imports}) and no other imported request took, looked for when
+     * {@code byTools}, when its source is like {@code family} (the importing tool's own ways to save a chat, such as
+     * {@code claude-code-%}; null for none) or when it names the same {@code conversation}; or one this import
+     * ({@code source}) saved before for the same {@code conversation}. A chat
      * another import or export saved is never one, so neither takes the other's chats. Best first: the
      * conversation's own, then the one with the same {@code response}, then the one saved nearest the exchange's
      * {@code end}.
      */
     public List<SavedChat> savedDuring(String workspace, String prompt, String response, java.time.Instant from,
             java.time.Instant until, java.time.Instant end, java.util.Collection<String> imports, String source,
-            String conversation, boolean byTools) {
+            String conversation, boolean byTools, String family) {
         if (workspace == null || prompt == null || !until.isAfter(from)) {
             return List.of();
         }
         String name = workspace.strip(); // as resolve() names it
         return readOnly.execute(status -> repository.savedDuring(name, prompt, response, from, until, end, imports,
-                source, conversation, byTools));
+                source, conversation, byTools, family));
     }
 
     /**

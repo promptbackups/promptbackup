@@ -40,6 +40,8 @@ public class ChatImportService {
     /** How far before an exchange's first and after its last line a chat saved by another tool can be dated. */
     static final Duration BEFORE = Duration.ofMinutes(1);
     static final Duration AFTER = Duration.ofMinutes(2);
+    /** Claude Code's own ways to save a chat (claude-code-mcp, the old Stop hook's claude-code-hook), for LIKE. */
+    static final String CLAUDE_CODE_TOOLS = "claude-code-%";
     private static final Logger log = LoggerFactory.getLogger(ChatImportService.class);
 
     private final ChatExportReader reader;
@@ -145,8 +147,9 @@ public class ChatImportService {
 
     /**
      * Whether this exchange was saved while it happened: by an AI tool or a hook (any source but an import or export;
-     * only for a question long enough to tell one asking from another, see {@link PromptService#tellsApart}), or by an
-     * earlier import of this session. Another import's chat ("yes" in Copilot) is never this one.
+     * for a question too short to tell one asking from another, see {@link PromptService#tellsApart}, only Claude
+     * Code's own or one naming this session), or by an earlier import of this session. Another import's chat ("yes"
+     * in Copilot) is never this one, nor another tool's short "yes".
      */
     private boolean savedMeanwhile(String workspace, ChatExchange chat, Instant until) {
         if (hasNul(chat.prompt()) || hasNul(chat.response())) {
@@ -155,7 +158,8 @@ public class ChatImportService {
         String conversation = Text.meta(chat.conversationId(), PromptService.MAX_CONVERSATION);
         return !prompts.savedDuring(workspace, chat.prompt(), chat.response(), chat.at().minus(BEFORE),
                 until.plus(AFTER), until, ChatService.SOURCES, ChatService.CLAUDE_CODE.source(),
-                hasNul(conversation) ? null : conversation, PromptService.tellsApart(chat.prompt())).isEmpty();
+                hasNul(conversation) ? null : conversation, PromptService.tellsApart(chat.prompt()), CLAUDE_CODE_TOOLS)
+                .isEmpty();
     }
 
     /** PostgreSQL text can't hold U+0000: such text is never sent to the database. */
