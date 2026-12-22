@@ -180,17 +180,91 @@ class ChatGptFilesTest {
         for (char c = 'b'; c <= 'k'; c++) {
             entries.put(c + "-".repeat(20_000), "long too");
         }
-        entries.put("l" + "-".repeat(254), "255 characters");
+        entries.put("l" + "-".repeat(4_095), "4,096 characters");
         entries.put("file-K1aB2-" + "x-".repeat(60) + "kite.png", "many dashes after the id");
-        long heapBefore = usedHeap();
+        try (ZipFile zip = zip(entries)) {
+            ChatGptFiles[] files = new ChatGptFiles[1];
+            long allocated = allocated(() -> files[0] = ChatGptFiles.of(zip, JSON));
+            assertThat(allocated).isLessThan(16L << 20); // the names themselves are 0.5 MB
+            assertThat(files[0].find("a")).isEmpty(); // over 4,096 characters: no file of a download is named so
+            assertThat(files[0].find("b")).isEmpty();
+            ChatGptFiles found = files[0];
+            assertThat(read(found, "l")).isEqualTo("4,096 characters");
+            assertThat(read(found, "file-K1aB2")).isEqualTo("many dashes after the id");
+            assertThat(found.find("file-K1aB2-x-x-x-x-x-x-x-x-x-x")).isEmpty(); // only the first few separators
+        }
+    }
+
+    @Test
+    void aLongOriginalNameOrADeepFolderIsStillFound() throws IOException {
+        String id = "file-K1aB2C3dE4fG5hI6jK7lM8";
+        String original = "Quarterly report for the board, final version with every chart ".repeat(5).strip() + ".png";
+        String uploaded = "file_00000000aad871f49969859f2bccd6cb";
+        String deep = "user-AbC123/" + "older chats/".repeat(30) + uploaded + "-photo.png";
+        Map<String, String> entries = new LinkedHashMap<>();
+        entries.put("conversations.json", "[]");
+        entries.put(id + "-" + original, "legacy");
+        entries.put(deep, "deep");
         try (ZipFile zip = zip(entries)) {
             ChatGptFiles files = ChatGptFiles.of(zip, JSON);
-            assertThat(usedHeap() - heapBefore).isLessThan(64L << 20);
-            assertThat(files.find("a")).isEmpty(); // over 255 characters: no ChatGPT name is that long
-            assertThat(files.find("b")).isEmpty();
-            assertThat(read(files, "l")).isEqualTo("255 characters");
-            assertThat(read(files, "file-K1aB2")).isEqualTo("many dashes after the id");
-            assertThat(files.find("file-K1aB2-x-x-x-x-x-x-x-x-x-x")).isEmpty(); // only the first few separators
+            assertThat((id + "-" + original).length()).isGreaterThan(255);
+            assertThat(deep.length()).isGreaterThan(255);
+            assertThat(read(files, id)).isEqualTo("legacy");
+            assertThat(files.name(id)).isEqualTo(original);
+            assertThat(read(files, uploaded)).isEqualTo("deep");
+        }
+    }
+
+    @Test
+    void theNamesIndexedHaveABudgetTheFirstFilesComeFirst() throws IOException {
+        Map<String, String> entries = new LinkedHashMap<>();
+        entries.put("conversations.json", "[]");
+        for (int k = 10; k < 60; k++) {
+            entries.put("file-K" + k + "-" + "n".repeat(390) + ".png", "file " + k); // 400 characters each
+        }
+        try (ZipFile zip = zip(entries)) {
+            ChatGptFiles files = ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(100, 2_000, 10_000));
+            assertThat(read(files, "file-K10")).isEqualTo("file 10");
+            assertThat(read(files, "file-K33")).isEqualTo("file 33"); // 18 + 24 x 400 characters: within 10,000
+            assertThat(files.find("file-K34")).isEmpty();
+            assertThat(files.find("file-K59")).isEmpty();
+        }
+    }
+
+    /**
+     * The largest index the limits allow (the security review's index-worst-100k.zip, 20,000 of its entries): names of
+     * 255 characters that take two bytes each, eight separators within the first 100, every start unique. Each used to
+     * cost eight keys; now its name is the only key.
+     */
+    @Test
+    void theIndexOfACraftedZipCostsLittleMoreThanItsNames() throws IOException {
+        Path file = dir.resolve("index-worst.zip");
+        int count = 20_000;
+        try (OutputStream out = Files.newOutputStream(file); ZipOutputStream zip = new ZipOutputStream(out)) {
+            zip.putNextEntry(new ZipEntry("conversations.json"));
+            zip.write("[]".getBytes(StandardCharsets.UTF_8));
+            for (int k = 0; k < count; k++) {
+                StringBuilder name = new StringBuilder();
+                for (int shift : new int[] {0, 8, 16}) {
+                    name.append((char) (0x4E00 + ((k >> shift) & 0xFF)));
+                }
+                name.append("\u4E00".repeat(81)).append("-a-b-c-d-e-f-g-h");
+                name.append("\u4E01".repeat(255 - name.length()));
+                zip.putNextEntry(new ZipEntry(name.toString()));
+                zip.closeEntry();
+            }
+        }
+        try (ZipFile zip = new ZipFile(file.toFile(), StandardCharsets.UTF_8)) {
+            long names = zip.stream().mapToLong(e -> 24 + 2L * e.getName().length()).sum(); // as Strings, about
+            // what any reader of the .zip pays: its entries, their names decoded
+            long listing = allocated(() -> zip.stream().filter(e -> !e.isDirectory()).toList());
+            ChatGptFiles[] files = new ChatGptFiles[1];
+            long allocated = allocated(() -> files[0] = ChatGptFiles.of(zip, JSON)) - listing;
+            assertThat(allocated).as("bytes allocated to index %,d names of %,d bytes, past listing them (%,d)", count,
+                    names, listing).isLessThan(2 * names); // 111.7 MB for these 10.7 MB of names before
+            String first = zip.stream().map(ZipEntry::getName).filter(n -> n.endsWith("\u4E01")).findFirst()
+                    .orElseThrow();
+            assertThat(files[0].find(first.substring(0, first.indexOf('-')))).isPresent();
         }
     }
 
@@ -201,10 +275,10 @@ class ChatGptFilesTest {
         entries.put("a.png", "a");
         entries.put("b.png", "b");
         try (ZipFile zip = zip(entries)) {
-            assertThatThrownBy(() -> ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(2, 2_000))).isInstanceOf(BadRequestException.class)
+            assertThatThrownBy(() -> ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(2, 2_000, 1_000_000))).isInstanceOf(BadRequestException.class)
                     .hasMessage("This .zip holds more than 2 files, more than a ChatGPT or Claude download has, so it "
                             + "wasn't read.");
-            assertThat(ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(3, 2_000)).find("a")).isPresent();
+            assertThat(ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(3, 2_000, 1_000_000)).find("a")).isPresent();
         }
     }
 
@@ -225,7 +299,7 @@ class ChatGptFilesTest {
                 {"file-a.dat": "a.png", "file-b.dat": {"not": "a name"}, "file-c.dat": "%s.png",
                  "file-d.dat": "d.png", "file-e.dat": "e.png", "file-f.dat": "f.png"}""".formatted("c".repeat(2_000)));
         try (ZipFile zip = zip(entries)) {
-            ChatGptFiles files = ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(10, 2));
+            ChatGptFiles files = ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(10, 2, 1_000_000));
 
             assertThat(files.generated("conv-1")).extracting(ChatGptFiles.Generated::fileId)
                     .containsExactly("file_m1", "file_m2");
@@ -239,7 +313,7 @@ class ChatGptFilesTest {
             assertThat(files.indexName("file-f")).isEqualTo("f.png");
         }
         try (ZipFile zip = zip(entries)) { // at most as many names and pictures made as entries
-            ChatGptFiles files = ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(3, 5));
+            ChatGptFiles files = ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(3, 5, 1_000_000));
             assertThat(files.generated("conv-1")).hasSize(3);
             assertThat(files.leftOut("conv-1")).isEqualTo(2);
             assertThat(files.leftOut("conv-2")).isEqualTo(1);
@@ -268,9 +342,12 @@ class ChatGptFilesTest {
         assertThat(ChatGptFiles.forLog(null)).isNull();
     }
 
-    private static long usedHeap() {
-        System.gc();
-        Runtime r = Runtime.getRuntime();
-        return r.totalMemory() - r.freeMemory();
+    /** Bytes this thread allocates while {@code work} runs: no garbage collection needed to tell. */
+    private static long allocated(Runnable work) {
+        var threads = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        long thread = Thread.currentThread().threadId();
+        long before = threads.getThreadAllocatedBytes(thread);
+        work.run();
+        return threads.getThreadAllocatedBytes(thread) - before;
     }
 }

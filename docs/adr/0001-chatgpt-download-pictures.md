@@ -81,8 +81,10 @@ Option 2.
   named in the problems, never stored partly. A known file
   isn't sent to the database again, but an import of the same download again reads and hashes every picture again
   to find that out (the result says "All 4 pictures were already kept").
-- Limits, so a crafted .zip costs little: a .zip of more than 100,000 entries is refused; names over 255 characters
-  are left out and an id is looked for only within a name's first 100 characters; the two lists are read an entry at a
+- Limits, so a crafted .zip costs little: a .zip of more than 100,000 entries is refused; names over 4,096
+  characters (folders included) are left out, and files past the first 8 million characters of names can't be found;
+  each file costs one key, its name, in a sorted map, and an id is found as a name, as a name plus `.dat`, or as the
+  start of a name before a - _ or . within its first 100 characters (at most 64 names looked at); the two lists are read an entry at a
   time and give at most 100,000 names and pictures made, 2,000 of them per chat. One import reads at most about twice
   the uploaded file's size of pictures and voice clips (plus 16 MiB), at most 16 GiB and 50,000 files
   (`promptstore.import.max-media-bytes`, `-files`), and no file that unpacks to more than 20 times its packed size
