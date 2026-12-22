@@ -86,6 +86,7 @@ class BackupCopiesApiTest extends ApiTestSupport {
         copies.useCopier(new BackupCopier());
         copies.waitFor(Duration.ofSeconds(20));
         copies.retryEvery(Duration.ofDays(1));
+        copies.refuseLinks(WINDOWS);
     }
 
     private MvcTestResult choose(Object folder, Integer keepNewest) {
@@ -1012,14 +1013,44 @@ class BackupCopiesApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aFolderChosenAgainThatHasTheNewestBackupSaysItsLastCopyIsThere() throws IOException {
+        Path a = Files.createDirectories(tmp.resolve("a"));
+        Path b = Files.createDirectories(tmp.resolve("b"));
+        assertThat(choose(a.toString(), null)).hasStatusOk();
+        String newest = backUpNow();
+        assertThat(choose(b.toString(), null)).hasStatusOk();
+
+        MvcTestResult again = choose(a.toString(), null);
+
+        assertThat((String) read(again, "$.folder")).isEqualTo(a.toString());
+        assertThat((Boolean) read(again, "$.waiting")).isFalse();
+        assertThat((String) read(again, "$.lastCopyName")).as("its checked copy of the newest backup is there")
+                .isEqualTo(newest);
+        assertThat(value(again, "$.lastCopyAt")).isNotNull();
+        assertThat(names(a)).as("not copied again").containsExactly(newest);
+        assertThat((String) read(get("/api/backup/copies"), "$.lastCopyName")).isEqualTo(newest);
+
+        // a copy changed there since is no checked copy: the newest backup is copied again
+        assertThat(choose(b.toString(), null)).hasStatusOk();
+        Files.writeString(a.resolve(newest), "changed by someone");
+        jdbc.sql("update backup_copy_file set size = size + 1 where folder = :a").param("a", a.toString()).update();
+        MvcTestResult changed = choose(a.toString(), null);
+        String copiedAs = read(changed, "$.lastCopyName");
+        assertThat(copiedAs).as("copied again, beside the changed file, which is left alone").isNotEqualTo(newest);
+        assertThat(Files.readAllBytes(a.resolve(copiedAs))).isEqualTo(Files.readAllBytes(DIR.resolve(newest)));
+        assertThat(Files.readString(a.resolve(newest))).isEqualTo("changed by someone");
+    }
+
+    @Test
     void restoreListsTheBackupsInThatFolderSoAFreshInstallCanRestoreFromIt() throws Exception {
         Path copiesDir = Files.createDirectories(tmp.resolve("from-the-old-pc"));
         assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
         String copied = backUpNow();
         Files.writeString(copiesDir.resolve("my-notes.txt"), "not a backup");
-        // a fresh install: empty database, no backups of its own
+        // a fresh install: empty database, no backups of its own, not even the folder for them yet
         jdbc.sql("TRUNCATE workspace CASCADE").update();
         Files.delete(DIR.resolve(copied));
+        Files.delete(DIR);
 
         MvcTestResult list = get("/api/backup/copies/files");
         assertThat(list).hasStatusOk();
@@ -1375,11 +1406,53 @@ class BackupCopiesApiTest extends ApiTestSupport {
         assertThat(choose(later.toString(), null)).hasStatusOk();
         Files.delete(later);
         link(later, DIR.toAbsolutePath());
+        copies().retryEvery(Duration.ofMinutes(1));
         String name = backUpNow();
         MvcTestResult status = get("/api/backup/copies");
         assertThat((String) read(status, "$.problem")).isEqualTo("unusable");
         assertThat((String) read(status, "$.problemDetail")).contains("The backups are written to that folder already");
         assertThat(names(DIR)).containsExactly(name);
+
+        // a folder that can't be used is looked at less often each time, as one that can't be written to
+        catchUp();
+        MvcTestResult twice = get("/api/backup/copies");
+        assertThat((String) read(twice, "$.problem")).isEqualTo("unusable");
+        assertThat(Instant.parse(read(twice, "$.nextTryAt"))).as("twice the time")
+                .isEqualTo(Instant.parse(read(twice, "$.triedAt")).plus(Duration.ofMinutes(2)));
+        String tried = read(twice, "$.triedAt");
+        catchUp();
+        assertThat((String) read(get("/api/backup/copies"), "$.triedAt")).as("not looked at again yet").isEqualTo(tried);
+    }
+
+    @Test
+    void aSymbolicLinkOnTheWayIsRefusedBeforeAnythingFollowsIt() throws IOException {
+        // on Windows a symbolic link may lead to another computer (\\host\share): following it, even to look, would
+        // connect there. Here it leads to a folder that isn't there, so anything that followed it would say "missing".
+        Path way = Files.createDirectories(tmp.resolve("way"));
+        Path link = way.resolve("to-another-computer");
+        try {
+            Files.createSymbolicLink(link, WINDOWS ? Path.of("\\\\192.0.2.1\\share") : tmp.resolve("not-there"));
+        } catch (IOException | UnsupportedOperationException e) {
+            assumeThat(e).as("symbolic links can't be made here (Windows without Developer Mode)").isNull();
+        }
+        copies().refuseLinks(true);
+        String why = "PromptBackup doesn't follow symbolic links, and the way to that folder goes through one (" + link
+                + "): choose the folder it leads to, on a drive of this PC";
+
+        MvcTestResult refused = choose(link.resolve("PromptBackup").toString(), null);
+        assertThat(refused).hasStatus(400);
+        assertThat((String) read(refused, "$.detail")).isEqualTo(why);
+        assertThat(BackupCopies.linkOnTheWay(way.resolve("PromptBackup"))).as("no link on the way").isNull();
+
+        // a folder saved before it was replaced by a link
+        jdbc.sql("insert into backup_copies (id, folder) values (1, :folder)")
+                .param("folder", link.resolve("PromptBackup").toString()).update();
+        backUpNow();
+        MvcTestResult status = get("/api/backup/copies");
+        assertThat((String) read(status, "$.problem")).isEqualTo("unusable");
+        assertThat((String) read(status, "$.problemDetail")).isEqualTo(why);
+        assertThat((String) read(get("/api/backup/copies/files"), "$.problemDetail")).isEqualTo(why);
+        assertThat(tmp.resolve("not-there")).as("nothing was made where it leads").doesNotExist();
     }
 
     @Test
