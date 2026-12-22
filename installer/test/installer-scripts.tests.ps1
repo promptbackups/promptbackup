@@ -1217,16 +1217,44 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         # the script's own functions and names, without running the setup
         $ast = [Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
         foreach ($f in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-                    @('Invoke-Native', 'Find-Link', 'Set-ProgramFolderAccess') -contains $n.Name }, $true)) {
+                    @('Invoke-Native', 'Test-Link', 'Find-Link', 'Get-ProgramFolderProblem', 'Set-ProgramFolderAccess') -contains $n.Name }, $true)) {
             . ([scriptblock]::Create($f.Extent.Text))
         }
         foreach ($line in $text -split "`r?`n" | Where-Object { $_ -match '^\$(Admins|System|Users|LocalService|AppPackages|RestrictedAppPackages) = ' }) {
             . ([scriptblock]::Create($line))
         }
-        $failedOne = $false
-        try { Invoke-Native 'icacls (x)' { cmd.exe /c 'echo Successfully processed 3 files; Failed processing 1 files' } -FailWhen 'Failed processing [1-9]' | Out-Null } catch {
-            $failedOne = $_.Exception.Message -eq 'icacls (x) failed: Successfully processed 3 files; Failed processing 1 files' }
-        Assert $failedOne 'icacls saying "Failed processing 1 files" with exit 0 is taken as done'
+        Assert ($text -notmatch 'Failed processing') 'icacls'' words are read (they are in the PC''s language): read the permissions back'
+
+        # links are reparse points that stand for another name; a cloud, deduplicated or compressed file is no link
+        Add-Type -Namespace PbInstallerTests -Name Tag -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, System.IntPtr security, uint disposition, uint flags, System.IntPtr template);
+[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle h, uint code, byte[] inBuffer, int inSize, System.IntPtr outBuffer, int outSize, out int returned, System.IntPtr overlapped);
+// marks a file with a reparse point of another vendor (as cloud and backup programs do; no driver here: only marked)
+public static void Mark(string path, uint tag) {
+    using (var h = CreateFileW(path, 0x40000000 | 0x80, 7, System.IntPtr.Zero, 3, 0x00200000, System.IntPtr.Zero)) {
+        if (h.IsInvalid) throw new System.ComponentModel.Win32Exception();
+        byte[] buffer = new byte[28]; // REPARSE_GUID_DATA_BUFFER: tag, length 4, reserved, a GUID, 4 bytes
+        System.BitConverter.GetBytes(tag).CopyTo(buffer, 0);
+        System.BitConverter.GetBytes((ushort) 4).CopyTo(buffer, 4);
+        System.Guid.NewGuid().ToByteArray().CopyTo(buffer, 8);
+        int returned;
+        if (!DeviceIoControl(h, 0x900A4 /* FSCTL_SET_REPARSE_POINT */, buffer, buffer.Length, System.IntPtr.Zero, 0, out returned, System.IntPtr.Zero)) {
+            throw new System.ComponentModel.Win32Exception();
+        }
+    }
+}
+'@
+        $marked = Join-Path $tmp 'program-marked'
+        New-Item -ItemType Directory -Force -Path "$marked\sub" | Out-Null
+        [IO.File]::WriteAllText("$marked\sub\placeholder.txt", 'x')
+        [PbInstallerTests.Tag]::Mark("$marked\sub\placeholder.txt", 0x00000123)
+        Assert ((Get-Item -LiteralPath "$marked\sub\placeholder.txt").Attributes -band [IO.FileAttributes]::ReparsePoint) 'the file was not marked'
+        Assert ($null -eq (Find-Link $marked)) "a marked file is taken for a link: $(Find-Link $marked)"
+        & cmd.exe /c mklink /J "$marked\sub\away" "$tmp" | Out-Null
+        Assert ((Find-Link $marked) -eq "$marked\sub\away") "a junction: $(Find-Link $marked)"
+        & cmd.exe /c rmdir "$marked\sub\away" | Out-Null
 
         # a program folder made beforehand, open to Everyone, with a junction in it: nothing is changed
         $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -1269,6 +1297,24 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
                 Assert ("*$o" -eq $owner) "$p is owned by $o"
             }
             Assert ((& $everyone $outside) -eq 1) 'the folder outside was changed'
+
+            # what icacls left is read back, not taken from its words: a file it couldn't change stops the setup
+            $expectedSids = @{ 'S-1-5-32-544' = 0x1F01FF; 'S-1-5-18' = 0x1F01FF; 'S-1-5-32-545' = 0x1200A9; 'S-1-5-19' = 0x1200A9
+                'S-1-15-2-1' = 0x1200A9; 'S-1-15-2-2' = 0x1200A9 }
+            Assert ($null -eq (Get-ProgramFolderProblem $app $owner $expectedSids)) "a problem: $(Get-ProgramFolderProblem $app $owner $expectedSids)"
+            $file = Join-Path $app 'jre\bin\java.exe'
+            & icacls.exe $file /grant '*S-1-1-0:R' /Q | Out-Null
+            $problem = Get-ProgramFolderProblem $app $owner $expectedSids
+            Assert ($problem -ceq "$file has permissions of its own") "an entry of its own: $problem"
+            & icacls.exe $file /reset /Q | Out-Null
+            & icacls.exe (Join-Path $app 'jre') /grant '*S-1-1-0:(OI)(CI)R' /Q | Out-Null
+            $problem = Get-ProgramFolderProblem $app $owner $expectedSids
+            Assert ($problem -ceq "$(Join-Path $app 'jre') has permissions of its own") "a folder's own entry: $problem"
+            & icacls.exe (Join-Path $app 'jre') /reset /T /Q | Out-Null
+            $problem = Get-ProgramFolderProblem $app '*S-1-5-18' $expectedSids
+            Assert ($problem -ceq "$app is owned by $($owner.TrimStart('*')), not *S-1-5-18") "another owner: $problem"
+            $problem = Get-ProgramFolderProblem $app $owner @{ 'S-1-5-32-544' = 0x1F01FF }
+            Assert ($problem -like "$app has the entries S-1-15-2-1 0x1200A9; *, not S-1-5-32-544 0x1F01FF") "other entries: $problem"
         } finally {
             if (-not $elevated) { & icacls.exe $app /grant "*${me}:(OI)(CI)F" /T /C /Q | Out-Null } # so the test folder can go
         }

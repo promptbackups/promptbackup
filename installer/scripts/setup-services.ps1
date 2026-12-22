@@ -57,8 +57,7 @@ $envFile = Join-Path $DataDir '.env'
 $superFile = Join-Path $secrets 'postgres-superuser.txt'
 
 # Windows PowerShell 5.1 turns stderr output of native programs into errors while ErrorActionPreference is Stop.
-# $FailWhen: output that means it failed whatever the exit code (icacls /C says "Failed processing 1 files", exit 0).
-function Invoke-Native([string]$What, [scriptblock]$Command, [switch]$AllowFailure, [string]$FailWhen) {
+function Invoke-Native([string]$What, [scriptblock]$Command, [switch]$AllowFailure) {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
@@ -69,8 +68,39 @@ function Invoke-Native([string]$What, [scriptblock]$Command, [switch]$AllowFailu
     }
     $output | ForEach-Object { Write-Host "  $_" }
     if ($code -ne 0 -and -not $AllowFailure) { throw "$What failed (exit $code)" }
-    if ($FailWhen -and ($output -match $FailWhen)) { throw "$What failed: $(@($output -match $FailWhen)[0])" }
     return $code
+}
+
+<#
+    Whether the file or folder is a link: a reparse point whose tag is a "name surrogate" (junction, symbolic link,
+    mount point; Windows' own test for "this stands for another name"). Compressed, deduplicated and cloud files
+    (OneDrive's placeholders) are reparse points too, but no links.
+#>
+function Test-Link([IO.FileSystemInfo]$Item) {
+    if (-not ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+    if (-not ('PromptBackupSetup.Reparse' -as [type])) {
+        Add-Type -Namespace PromptBackupSetup -Name Reparse -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, System.IntPtr security, uint disposition, uint flags, System.IntPtr template);
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+struct TagInfo { public uint Attributes; public uint ReparseTag; }
+[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+static extern bool GetFileInformationByHandleEx(Microsoft.Win32.SafeHandles.SafeFileHandle handle, int infoClass, out TagInfo info, uint size);
+// the reparse tag of the file or folder itself (never followed), 0 when it is none
+public static uint Tag(string path) {
+    // FILE_READ_ATTRIBUTES, shared, existing, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS (folders)
+    using (var handle = CreateFileW(path, 0x80, 7, System.IntPtr.Zero, 3, 0x00200000 | 0x02000000, System.IntPtr.Zero)) {
+        if (handle.IsInvalid) throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error(), path);
+        TagInfo info;
+        if (!GetFileInformationByHandleEx(handle, 9 /* FileAttributeTagInfo */, out info, 8)) {
+            throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error(), path);
+        }
+        return (info.Attributes & 0x400) != 0 ? info.ReparseTag : 0;
+    }
+}
+'@
+    }
+    return ([PromptBackupSetup.Reparse]::Tag($Item.FullName) -band 0x20000000) -ne 0
 }
 
 # The first link (junction, symbolic link, mount point) in the folder or anywhere in it, $null when there is none; links
@@ -80,9 +110,57 @@ function Find-Link([string]$Folder) {
     $todo.Enqueue((New-Object IO.DirectoryInfo $Folder))
     while ($todo.Count) {
         $dir = $todo.Dequeue()
-        if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $dir.FullName }
+        if (Test-Link $dir) { return $dir.FullName }
         foreach ($item in $dir.EnumerateFileSystemInfos()) {
-            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $item.FullName }
+            if (Test-Link $item) { return $item.FullName }
+            if ($item -is [IO.DirectoryInfo]) { $todo.Enqueue($item) }
+        }
+    }
+    return $null
+}
+
+<#
+    What is wrong with the program folder's permissions after Set-ProgramFolderAccess, $null when nothing is: read back,
+    not taken from what icacls printed (which is in the PC's language, and says "0 failed" in some cases that failed).
+    Every file and folder is owned by $Owner; the folder itself takes nothing from above and has exactly our entries,
+    for itself and passed on to everything in it; everything in it has no entries of its own and takes exactly those.
+    $Expected: SID (without the *) to rights (FileSystemRights as a number).
+#>
+function Get-ProgramFolderProblem([string]$AppDir, [string]$Owner, [hashtable]$Expected) {
+    $sections = [Security.AccessControl.AccessControlSections]::Access -bor [Security.AccessControl.AccessControlSections]::Owner
+    $sidType = [Security.Principal.SecurityIdentifier]
+    $want = @($Expected.Keys | Sort-Object | ForEach-Object { '{0} 0x{1:X}' -f $_, $Expected[$_] }) -join '; '
+    $both = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    $check = {
+        param([IO.FileSystemInfo]$Item, [bool]$IsRoot)
+        try { $acl = $Item.GetAccessControl($sections) } catch {
+            return "$($Item.FullName): its permissions can't be read ($($_.Exception.Message))"
+        }
+        $ownedBy = $acl.GetOwner($sidType)
+        if ($null -eq $ownedBy -or "*$($ownedBy.Value)" -ne $Owner) { return "$($Item.FullName) is owned by $ownedBy, not $Owner" }
+        $own = @($acl.GetAccessRules($true, $false, $sidType))
+        $inherited = @($acl.GetAccessRules($false, $true, $sidType))
+        if ($IsRoot -and (-not $acl.AreAccessRulesProtected -or $inherited.Count)) {
+            return "$($Item.FullName) still takes permissions from the folder above"
+        }
+        if (-not $IsRoot -and ($acl.AreAccessRulesProtected -or $own.Count)) { return "$($Item.FullName) has permissions of its own" }
+        $rules = if ($IsRoot) { $own } else { $inherited }
+        $bad = @($rules | Where-Object { $_.AccessControlType -ne 'Allow' -or
+                ($IsRoot -and ($_.InheritanceFlags -ne $both -or $_.PropagationFlags -ne 'None')) })
+        $have = @($rules | Sort-Object { $_.IdentityReference.Value } |
+                ForEach-Object { '{0} 0x{1:X}' -f $_.IdentityReference.Value, ([long]$_.FileSystemRights -band 0xFFFFFFFFL) }) -join '; '
+        if ($bad.Count -or $have -ne $want) { return "$($Item.FullName) has the entries $have, not $want" }
+        return $null
+    }
+    $root = New-Object IO.DirectoryInfo $AppDir
+    $problem = & $check $root $true
+    if ($problem) { return $problem }
+    $todo = New-Object Collections.Generic.Queue[IO.DirectoryInfo]
+    $todo.Enqueue($root)
+    while ($todo.Count) {
+        foreach ($item in $todo.Dequeue().EnumerateFileSystemInfos()) {
+            $problem = & $check $item $false
+            if ($problem) { return $problem }
             if ($item -is [IO.DirectoryInfo]) { $todo.Enqueue($item) }
         }
     }
@@ -103,13 +181,20 @@ function Set-ProgramFolderAccess([string]$AppDir, [string]$Owner = $Admins) {
         throw "The program folder has a link in it ($link), so its permissions can't be set safely. Remove the link, " +
             'or install PromptBackup in another folder (such as C:\Program Files\PromptBackup), then run the setup again.'
     }
-    $failed = 'Failed processing [1-9]'
-    Invoke-Native 'icacls (program, owner)' { icacls $AppDir /setowner $Owner /T /C /L /Q } -FailWhen $failed | Out-Null
-    Invoke-Native 'icacls (program, reset)' { icacls $AppDir /reset /L /Q } -FailWhen $failed | Out-Null
-    Invoke-Native 'icacls (program)' { icacls $AppDir /inheritance:r /grant:r "${Admins}:(OI)(CI)F" "${System}:(OI)(CI)F" "${Users}:(OI)(CI)RX" "${LocalService}:(OI)(CI)RX" "${AppPackages}:(OI)(CI)RX" "${RestrictedAppPackages}:(OI)(CI)RX" /L /Q } -FailWhen $failed | Out-Null
-    Invoke-Native 'icacls (program, inherit)' { icacls "$AppDir\*" /reset /T /C /L /Q } -FailWhen $failed | Out-Null
+    Invoke-Native 'icacls (program, owner)' { icacls $AppDir /setowner $Owner /T /C /L /Q } | Out-Null
+    Invoke-Native 'icacls (program, reset)' { icacls $AppDir /reset /L /Q } | Out-Null
+    Invoke-Native 'icacls (program)' { icacls $AppDir /inheritance:r /grant:r "${Admins}:(OI)(CI)F" "${System}:(OI)(CI)F" "${Users}:(OI)(CI)RX" "${LocalService}:(OI)(CI)RX" "${AppPackages}:(OI)(CI)RX" "${RestrictedAppPackages}:(OI)(CI)RX" /L /Q } | Out-Null
+    Invoke-Native 'icacls (program, inherit)' { icacls "$AppDir\*" /reset /T /C /L /Q } | Out-Null
     $link = Find-Link $AppDir # one put in meanwhile: say so, the setup stops
     if ($link) { throw "A link was put in the program folder while its permissions were set ($link). Remove it, then run the setup again." }
+    $full = 0x1F01FF; $readRun = 0x1200A9
+    $expected = @{ $Admins.TrimStart('*') = $full; $System.TrimStart('*') = $full; $Users.TrimStart('*') = $readRun
+        $LocalService.TrimStart('*') = $readRun; $AppPackages.TrimStart('*') = $readRun; $RestrictedAppPackages.TrimStart('*') = $readRun }
+    $problem = Get-ProgramFolderProblem $AppDir $Owner $expected
+    if ($problem) {
+        throw "The program folder's permissions couldn't be set ($problem). Run the setup again; if this comes back, " +
+            'install PromptBackup in another folder (such as C:\Program Files\PromptBackup).'
+    }
 }
 
 function New-Secret {
