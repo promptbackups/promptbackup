@@ -682,6 +682,22 @@ class CopilotImportApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aNullCharacterInTheTitleOnlyLeavesOutTheTitle() {
+        String session = snapshot("s-title", "Login TITLE bug",
+                request("r1", "Why does login fail?", text("A."), T0, T0.plusSeconds(5), ""),
+                request("r2", "And the redirect?", text("B."), T0.plusSeconds(10), T0.plusSeconds(15), ""))
+                .replace("Login TITLE bug", "Login \\u0000 bug");
+
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-title.json", session,
+                OLD))));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(2);
+        assertThat(readLong(result, "$.skipped")).isZero();
+        assertThat(jdbc.sql("select distinct conversation_title from prompt_entry").query(String.class).list())
+                .containsExactly("Why does login fail?");
+    }
+
+    @Test
     void aSessionImportedBeforeKeepsItsWorkspaceWhenItsFileMoves() {
         String r1 = request("r1", "Why does checkout fail?", text("Null cart."), T0, T0.plusSeconds(20), "");
         assertThat(readLong(upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-moved.json",

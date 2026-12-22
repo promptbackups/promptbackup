@@ -474,6 +474,26 @@ class CopilotSessionTest {
     }
 
     @Test
+    void aNullCharacterInADetailLeavesOutThatDetailOnly() {
+        // PostgreSQL keeps no U+0000 in a text: the title falls back, the model or folder is left out, the id is the
+        // file's name; the chats themselves stay
+        String file = """
+                {"version":3,"sessionId":"s-\\u0000x","customTitle":"Login \\u0000 bug",
+                 "workingDirectory":"file:///c%%3A/work/odd\\u0000","requests":[%s,%s]}""".formatted(
+                request("r1", "Fix the parser", markdown("Ok."), "\"result\":{\"metadata\":{\"resolvedModel\":"
+                        + "\"gpt\\u0000\"},\"details\":\"GPT-4.1 \\u0000\"},\"modelId\":\"copilot/claude-sonnet-4\""),
+                request("r2", "And now?", markdown("Done."), "\"modelId\":\"copilot/gpt-\\u0000\""));
+
+        Read read = ok("s-file.json", file);
+
+        assertThat(read.session().id()).isEqualTo("s-file");
+        assertThat(read.session().title()).isEqualTo("Fix the parser");
+        assertThat(read.session().workingDirectory()).isNull();
+        assertThat(read.session().turns()).extracting(Turn::prompt, Turn::model)
+                .containsExactly(tuple("Fix the parser", "claude-sonnet-4"), tuple("And now?", null));
+    }
+
+    @Test
     void textVsCodeShortenedWhenSavingIsMarked() {
         String marker = "[VS Code: value truncated for persistence; original 2097152 chars]";
         String file = """

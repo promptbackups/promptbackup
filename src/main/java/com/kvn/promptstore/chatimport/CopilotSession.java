@@ -646,13 +646,15 @@ final class CopilotSession {
                 turns.add(turn);
             }
         }
-        // no title of its own: the first line of the first message the person typed (else of the first one), of a
-        // message that can be saved (a null character can't be: it mustn't take the session's other chats with it)
-        String title = firstOf(text(state.get(version == 3 ? "customTitle" : version == 2 ? "computedTitle" : "-")),
+        // no title of its own (or one holding a null character, which can't be saved): the first line of the first
+        // message the person typed (else of the first one), of a message that can be saved; a detail that can't be
+        // saved is left out, so it never takes the session's chats with it
+        String title = firstOf(saveable(text(state.get(version == 3 ? "customTitle"
+                : version == 2 ? "computedTitle" : "-"))),
                 Stream.concat(turns.stream().filter(Turn::typed), turns.stream().filter(turn -> !turn.typed()))
                         .map(turn -> firstLine(turn.prompt())).filter(line -> line != null && line.indexOf('\0') < 0)
                         .findFirst().orElse(null));
-        return new Read(new Session(id != null ? id : fileId, title, text(state.get("workingDirectory")),
+        return new Read(new Session(id != null ? id : fileId, title, saveable(text(state.get("workingDirectory"))),
                 List.copyOf(turns), unknownParts[0], cutShort), null, null);
     }
 
@@ -689,8 +691,9 @@ final class CopilotSession {
         parts.forEach(answer::part);
         unknownParts[0] += answer.unknown;
         JsonNode result = request.path("result");
-        String model = firstOf(text(result.path("metadata").get("resolvedModel")), modelId(text(request.get("modelId"))),
-                displayName(text(result.get("details"))), answer.routedTo);
+        String model = firstOf(saveable(text(result.path("metadata").get("resolvedModel"))),
+                modelId(saveable(text(request.get("modelId")))), displayName(saveable(text(result.get("details")))),
+                saveable(answer.routedTo));
         JsonNode state = request.path("modelState");
         Instant end = time(state.get("completedAt"));
         Instant at = firstOf(time(request.get("timestamp")), time(request.get("responseTimestamp")), end, fallback);

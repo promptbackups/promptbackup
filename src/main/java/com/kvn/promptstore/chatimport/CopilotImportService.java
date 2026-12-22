@@ -375,7 +375,7 @@ public class CopilotImportService {
             }
             tally.chats++;
             tally.truncated += turn.truncated() ? 1 : 0;
-            if (hasNul(turn.prompt(), turn.response(), turn.model(), session.title(), session.id(), workspace, path)) {
+            if (hasNul(turn.prompt(), turn.response())) { // a detail holding one is left out instead
                 tally.skipped++; // PostgreSQL keeps no U+0000 in text
                 tally.note("A chat holds a null character (U+0000), which PromptBackup can't save, so it was skipped");
                 continue;
