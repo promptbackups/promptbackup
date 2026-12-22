@@ -416,12 +416,14 @@ class ChatGptExportTest {
                 "sediment://file_upload"), "And this one?");
         message(q2).put("create_time", 2_000.0);
         ObjectNode a2 = text("a2", "q2", "assistant", "A cat.");
-        ObjectNode conversation = conversation("a2", q1, a1, q2, a2);
+        ObjectNode a1b = text("a1b", "q1", "assistant", "A wolf, the answer not shown."); // another branch
+        ObjectNode conversation = conversation("a2", q1, a1, q2, a2, a1b);
         for (JsonNode n : conversation.get("mapping").values()) {
             ((ObjectNode) n).remove("children");
         }
         ChatGptFiles files = ChatGptFiles.of(Map.of(), Map.of("file_gen1", "Fox.png", "file_gen3", "Early.png"),
                 List.of(new ChatGptFiles.Generated("conv-1", "file_gen1", "image/png", "a1", Instant.ofEpochSecond(1_500)),
+                        new ChatGptFiles.Generated("conv-1", "file_wolf", "image/png", "a1b", Instant.ofEpochSecond(1_600)),
                         new ChatGptFiles.Generated("conv-1", "file_gen2", "image/webp", "gone", Instant.ofEpochSecond(2_500)),
                         new ChatGptFiles.Generated("conv-1", "file_gen3", "image/png", null, Instant.ofEpochSecond(10)),
                         new ChatGptFiles.Generated("conv-1", "file_upload", "image/png", null, Instant.ofEpochSecond(10)),

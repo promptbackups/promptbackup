@@ -33,8 +33,10 @@ Option 2.
   The type comes from the bytes, else the export's media type, else the extension of a name (`MediaTypes`).
 - Placement: a picture or voice clip where its message showed it; a picture from a tool message (DALL-E, image
   generation, a chart from code) in the answer; a picture only `library_files.json` lists (`image_gen_generation_id`
-  set, not deleted or trashed) after the message that made it when that message is on the path shown, else with the
-  exchange asked last at or before its date, else the first. A file id any message of the conversation points at is
+  set, not deleted or trashed) after the message that made it when that message is on the path shown; not at all
+  when that message is on a branch the chat doesn't show (as the answer it went with isn't kept); and only when the
+  message is missing from the download altogether (or not named) with the exchange asked last at or before its date,
+  else the first. A file id any message of the conversation points at is
   never added twice. A picture or voice clip kept is a paragraph of its own (a blank line around it), so the page
   draws it above or below the words of its message, not beside them. Other attachments are listed by name:
   `[file not imported: report.pdf]`.

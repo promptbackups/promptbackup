@@ -90,13 +90,20 @@ final class ChatGptExport {
             onPath.add(text(node.get("id")));
             onPath.add(text(node.path("message").get("id")));
         }
+        Set<String> inMapping = null;
         for (ChatGptFiles.Generated made : files.generated(id)) {
             if (pointedAt.add(made.fileId())) { // once, even when listed twice
                 if (made.messageId() != null && onPath.contains(made.messageId())) {
                     byMessage.computeIfAbsent(made.messageId(), m -> new ArrayList<>()).add(made);
-                } else {
-                    byDate.add(made);
+                    continue;
                 }
+                if (made.messageId() != null) {
+                    inMapping = inMapping != null ? inMapping : messageIds(mapping);
+                    if (inMapping.contains(made.messageId())) {
+                        continue; // made for an answer on a branch the chat doesn't show: as the chat isn't kept
+                    }
+                }
+                byDate.add(made); // its message isn't in the download: placed by its date
             }
         }
 
@@ -539,6 +546,23 @@ final class ChatGptExport {
 
     private static boolean blank(String s) {
         return s == null || s.isBlank();
+    }
+
+    /** The ids of every node and message of the mapping, on the path shown or not. */
+    private static Set<String> messageIds(JsonNode mapping) {
+        Set<String> ids = new HashSet<>();
+        for (Map.Entry<String, JsonNode> node : mapping.properties()) {
+            ids.add(node.getKey());
+            String nodeId = text(node.getValue().get("id"));
+            String messageId = text(node.getValue().path("message").get("id"));
+            if (nodeId != null) {
+                ids.add(nodeId);
+            }
+            if (messageId != null) {
+                ids.add(messageId);
+            }
+        }
+        return ids;
     }
 
     /** The conversation's id; null when it has none. */
