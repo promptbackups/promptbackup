@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.kvn.promptstore.ApiTestSupport;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -94,6 +95,26 @@ class ClaudeCodeKeepingApiTest extends ApiTestSupport {
         assertThat(readLong(status, "$.sessionsKept")).isEqualTo(1);
         assertThat(readLong(status, "$.lastAdded")).isEqualTo(1);
         assertThat((String) read(status, "$.lastKeptAt")).isNotNull();
+    }
+
+    @Test
+    void aSessionIdAndFolderHoldingANullCharacterNeverFailTheHandOver() {
+        Instant start = Instant.parse("2026-03-05T10:00:00Z");
+        byte[] session = String.join("\n", prompt(start, "Why does checkout fail on Mondays?"),
+                answer(start.plusSeconds(5), "A cold cache."), turnEnd(start.plusSeconds(6)))
+                .replace("\"sessionId\":\"s-1\"", "\"sessionId\":\"s-@NUL1\"").replace("shop-api\"", "shop@NUL-api\"")
+                .replace("@NUL", "\\u0000").getBytes(StandardCharsets.UTF_8);
+
+        // the hook hands the session over again at every run: it must not fail each time
+        for (String round : List.of("r-1", "r-2")) {
+            MvcTestResult kept = handOver(round, session);
+
+            assertThat(kept).hasStatusOk();
+            assertThat(readLong(kept, "$.added")).isEqualTo(round.equals("r-1") ? 1 : 0);
+        }
+        assertThat(jdbc.sql("select w.name || ' ' || coalesce(p.conversation_id, '-') from prompt_entry p "
+                + "join workspace w on w.id = p.workspace_id").query(String.class).list())
+                .containsExactly("Claude Code -");
     }
 
     @Test

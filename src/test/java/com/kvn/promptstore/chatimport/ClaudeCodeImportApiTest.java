@@ -210,7 +210,59 @@ class ClaudeCodeImportApiTest extends ApiTestSupport {
     }
 
     @Test
-    void aSessionIdHoldingANullCharacterNeverFailsTheMatch() {
+    void anExchangeOfASessionIdHoldingANullCharacterIsSavedWithoutOneAndOnlyOnce() {
+        Instant start = Instant.parse("2026-03-06T10:00:00Z");
+        byte[] session = String.join("\n", prompt(start, "Why does checkout fail on Mondays?"),
+                text(start.plusSeconds(5), "A cold cache."), turnEnd(start.plusSeconds(6)))
+                .replace("\"sessionId\":\"s-1\"", "\"sessionId\":\"s-@NUL1\"").replace("@NUL", "\\u0000")
+                .getBytes(StandardCharsets.UTF_8);
+
+        MvcTestResult result = upload(null, session);
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(jdbc.sql("select w.name || ' ' || coalesce(p.conversation_id, '-') from prompt_entry p "
+                + "join workspace w on w.id = p.workspace_id").query(String.class).list()).containsExactly("shop-api -");
+        assertThat(readLong(upload(null, session), "$.added")).isZero();
+    }
+
+    @Test
+    void aTitleOrModelHoldingANullCharacterIsLeftOutAndTheExchangeSaved() {
+        Instant start = Instant.parse("2026-03-06T12:00:00Z");
+        byte[] session = String.join("\n",
+                "{\"type\":\"custom-title\",\"customTitle\":\"Check@NULout\",\"sessionId\":\"s-1\"}",
+                prompt(start, "Why does checkout fail on Mondays?"), text(start.plusSeconds(5), "A cold cache."),
+                turnEnd(start.plusSeconds(6))).replace("claude-opus-5-5", "claude@NULopus").replace("@NUL", "\\u0000")
+                .getBytes(StandardCharsets.UTF_8);
+
+        MvcTestResult result = upload(null, session);
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(jdbc.sql("select conversation_id || ' ' || coalesce(conversation_title, '-') || ' '"
+                + " || coalesce(model, '-') from prompt_entry").query(String.class).list()).containsExactly("s-1 - -");
+    }
+
+    @Test
+    void aSessionWhoseFolderHoldsANullCharacterGoesWhereOneWithoutAFolderDoes() {
+        Instant start = Instant.parse("2026-03-06T11:00:00Z");
+        String session = String.join("\n", prompt(start, "Why does checkout fail on Mondays?"),
+                text(start.plusSeconds(5), "A cold cache."), turnEnd(start.plusSeconds(6)));
+        // in the folder's name, and in a folder above it
+        for (String folder : List.of("shop@NUL-api", "work@NUL\\\\shop-api")) {
+            MvcTestResult result = upload(null, session.replace("work\\\\shop-api", folder).replace("@NUL", "\\u0000")
+                    .getBytes(StandardCharsets.UTF_8));
+
+            assertThat(result).hasStatusOk();
+            assertThat((String) read(result, "$.workspace")).isEqualTo("Claude Code");
+        }
+        assertThat(jdbc.sql("select w.name || ' ' || coalesce(w.path, '-') from prompt_entry p "
+                + "join workspace w on w.id = p.workspace_id").query(String.class).list())
+                .containsExactly("Claude Code -");
+    }
+
+    @Test
+    void aSessionIdHoldingANullCharacterStillFindsTheChatClaudeCodeSaved() {
         Instant start = Instant.parse("2026-03-06T09:00:00Z");
         String question = "Why does checkout fail on Mondays?";
         saved(question, "Saved by Claude Code", "claude-code-mcp", null, start.plusSeconds(3));

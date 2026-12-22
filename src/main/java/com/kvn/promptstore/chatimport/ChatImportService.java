@@ -130,16 +130,19 @@ public class ChatImportService {
                     + " left out (the file may be cut short)");
         }
         for (ClaudeCodeSession.Exchange exchange : contents.exchanges()) {
-            String folder = ClaudeCodeSession.workspaceName(exchange.cwd());
+            // PostgreSQL text keeps no U+0000: a folder holding one counts as none (the chats go where a session's
+            // without one do), so does a session id, title or model (the exchange is saved without it)
+            String cwd = hasNul(exchange.cwd()) ? null : exchange.cwd();
+            String folder = ClaudeCodeSession.workspaceName(cwd);
             String workspace = chosen != null ? chosen : Objects.requireNonNullElse(folder, service.label());
             tally.workspaces.add(workspace);
-            ChatExchange chat = exchange.chat();
+            ChatExchange chat = withoutNulDetails(exchange.chat());
             if (chat.at() != null && exchange.until() != null && savedMeanwhile(workspace, chat, exchange.until())) {
                 tally.exchanges++; // saved while it happened, by a hook or another way: already there
                 tally.alreadyThere++;
                 continue;
             }
-            saveExchange(service, chat, workspace, chosen == null && folder != null ? exchange.cwd() : null, tally);
+            saveExchange(service, chat, workspace, chosen == null && folder != null ? cwd : null, tally);
         }
     }
 
@@ -152,11 +155,20 @@ public class ChatImportService {
         if (hasNul(chat.prompt()) || hasNul(chat.response())) {
             return false; // never sent to the database: saveExchange skips it, saying why
         }
-        String conversation = Text.meta(chat.conversationId(), PromptService.MAX_CONVERSATION);
         return !prompts.savedDuring(workspace, chat.prompt(), chat.response(), chat.at().minus(BEFORE),
                 until.plus(AFTER), until, ChatService.SOURCES, ChatService.CLAUDE_CODE.source(),
-                hasNul(conversation) ? null : conversation, ChatService.CLAUDE_CODE.tools(),
+                Text.meta(chat.conversationId(), PromptService.MAX_CONVERSATION), ChatService.CLAUDE_CODE.tools(),
                 ChatService.CLAUDE_CODE.unnamed()).isEmpty();
+    }
+
+    /**
+     * The exchange with its session id, title and model each left out when it holds U+0000; its messages stay as they
+     * are (saveExchange skips an exchange whose message holds one, saying why).
+     */
+    private static ChatExchange withoutNulDetails(ChatExchange chat) {
+        return new ChatExchange(hasNul(chat.conversationId()) ? null : chat.conversationId(),
+                hasNul(chat.title()) ? null : chat.title(), chat.prompt(), chat.response(),
+                hasNul(chat.model()) ? null : chat.model(), chat.at());
     }
 
     /** PostgreSQL text can't hold U+0000: such text is never sent to the database. */
