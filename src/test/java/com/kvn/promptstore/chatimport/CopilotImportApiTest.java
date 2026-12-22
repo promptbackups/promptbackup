@@ -303,6 +303,21 @@ class CopilotImportApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aShortQuestionImportedAgainWithItsAnswerWrittenOtherwiseIsStillThere() {
+        upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-s.json", snapshot("s-s", null,
+                request("r1", "continue", text("Carrying on."), T0, T0.plusSeconds(5), "")), OLD))));
+
+        MvcTestResult again = upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-s.json", snapshot("s-s", null,
+                request("r1", "continue", text("Carrying on (rendered differently)."), T0, T0.plusSeconds(5), "")),
+                OLD))));
+
+        assertThat(readLong(again, "$.added")).isZero();
+        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(1);
+        assertThat(jdbc.sql("select response from prompt_entry").query(String.class).list())
+                .containsExactly("Carrying on.");
+    }
+
+    @Test
     void oneChatSavedMeanwhileStandsForOneRequestOnly() {
         String question = "Why does checkout fail on an empty cart?";
         assertThat(postJson("/api/prompts", Map.of("workspace", "shop-api", "prompt", question, "response",

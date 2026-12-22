@@ -48,8 +48,8 @@ files by their relative path, reads the session files and `workspace.json` files
   count) or by an earlier import of the same session (this import's source and the session's conversation id), from
   the turn's start to 30 seconds after it ended, or 10 minutes when VS Code doesn't say, never past the next turn's
   start. Another import's or an export's chat never counts, so the Claude Code import (which uses the same rule) and
-  this one never take each other's chats. A question under 16 characters ("continue") counts only by the hash, and
-  one chat stands for one request at most.
+  this one never take each other's chats. For a question under 16 characters ("continue") an AI tool's chat counts
+  only by the hash; the session's own earlier import still counts. One chat stands for one request at most.
 - Workspace: the storage folder's project; a session imported before keeps the workspace it went to, wherever its
   file is now (a moved chat, a folder saved as a workspace).
 - Not finished: a request waiting for input is always left for the next import; one still being answered, or

@@ -418,16 +418,14 @@ public class CopilotImportService {
      * Whether a chat already saved is this request: the same question in the workspace, saved while it ran (see
      * {@link #until}) by an AI tool (any source but an import or export), or by an earlier import of this session;
      * another import's chat never is. A question shorter than {@link PromptService#SAME_QUESTION_MIN} characters
-     * ("continue") can't tell one asking from another, so only the same answer counts for it ({@link
-     * PromptService#backup}'s check). One chat stands for one request at most.
+     * ("continue") can't tell one asking from another, so an AI tool's chat counts for it only with the same answer
+     * ({@link PromptService#backup}'s check); this session's own earlier import still does, whatever its answer. One
+     * chat stands for one request at most.
      */
     private boolean savedWhileItRan(String workspace, String conversation, CopilotSession.Turn turn, Instant next,
             Tally tally) {
-        if (!PromptService.tellsApart(turn.prompt())) {
-            return false;
-        }
         for (long id : prompts.savedDuring(workspace, turn.prompt(), turn.at(), until(turn, next), ChatService.SOURCES,
-                ChatService.COPILOT.source(), conversation, true)) {
+                ChatService.COPILOT.source(), conversation, PromptService.tellsApart(turn.prompt()))) {
             if (tally.taken.add(id)) {
                 return true;
             }
