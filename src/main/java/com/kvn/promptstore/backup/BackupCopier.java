@@ -5,21 +5,38 @@ import java.io.InputStream;
 import java.io.Serial;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Copies one backup file into another folder and checks the copy: it is written under a temporary name
- * ({@code <name>.tmp}), flushed to the disk, read back, and renamed to its own name only when its size and SHA-256
- * match the backup's. A copy that fails or doesn't match is removed, so it never takes the place of a good one, and
- * no file there is ever replaced: when the folder has a file of that name with other contents (another PC backing up
- * into the same synced folder), the copy takes the next free name ({@code -1}, {@code -2}, ...).
+ * Copies one backup file into another folder and checks the copy: it is written under a temporary name of its own
+ * ({@code promptbackup-copy-<random>.tmp}, made new, never an existing file or a link), flushed to the disk, given the
+ * backup's own last-modified time, read back, and renamed to the backup's name only when what was read back has the
+ * backup's size and SHA-256. A copy that fails or doesn't match is removed, so it never takes the place of a good one,
+ * and no file there is ever replaced: when the folder has a file of that name with other contents (another PC backing
+ * up into the same synced folder), or one that can't be read, the copy takes the next free number after the backup's
+ * own ({@code -1}, {@code -2}, ...; a backup named {@code ...-1} goes on with {@code -2}), also when such a file turns
+ * up while the copy is written.
  */
 final class BackupCopier {
+
+    /** The temporary name of a copy under way. */
+    static final Pattern TEMP = Pattern.compile("promptbackup-copy-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.tmp");
+    /** The highest number a copy's name takes ({@link BackupFiles#NAME}: up to six digits). */
+    static final int MAX_NUMBER = 999_999;
+    private static final Pattern NUMBERED = Pattern.compile("(promptbackup-\\d{8}-\\d{6})(?:-(\\d{1,6}))?\\.json\\.gz");
+    private static final LinkOption NOFOLLOW = LinkOption.NOFOLLOW_LINKS;
 
     /** Opens the backup for copying: tests hand in streams that break or change bytes on the way. */
     @FunctionalInterface
@@ -34,7 +51,7 @@ final class BackupCopier {
     record Digest(long size, String sha256) {
     }
 
-    /** The copy was complete but didn't match the backup (size or SHA-256): it was removed. */
+    /** The copy was complete but what was read back didn't match the backup (size or SHA-256): it was removed. */
     static final class CheckFailed extends IOException {
         @Serial
         private static final long serialVersionUID = 1L;
@@ -54,45 +71,100 @@ final class BackupCopier {
         this.source = source;
     }
 
+    /** A new temporary name ({@link #TEMP}). */
+    static String tempName() {
+        return "promptbackup-copy-" + UUID.randomUUID() + ".tmp";
+    }
+
     Copied copy(Path backup, Path folder) throws IOException {
-        Digest expected = digest(backup);
+        return copy(backup, folder, tempName());
+    }
+
+    /** Copies {@code backup} into {@code folder} through the temporary file {@code tempName} ({@link #TEMP}). */
+    Copied copy(Path backup, Path folder, String tempName) throws IOException {
+        if (!TEMP.matcher(tempName).matches()) {
+            throw new IllegalArgumentException("not a temporary name of a copy: " + tempName);
+        }
         String name = backup.getFileName().toString();
+        Matcher parts = NUMBERED.matcher(name);
+        if (!parts.matches()) {
+            throw new IllegalArgumentException("not a backup's name: " + name);
+        }
+        Digest expected = digest(backup);
+        FileTime modified = Files.getLastModifiedTime(backup);
+        int number = parts.group(2) == null ? 0 : Integer.parseInt(parts.group(2));
         Path target = folder.resolve(name);
-        for (int i = 1; Files.exists(target); i++) {
-            if (Files.isRegularFile(target) && digest(target).equals(expected)) {
+        while (Files.exists(target, NOFOLLOW)) {
+            if (same(target, expected)) {
                 return new Copied(target.getFileName().toString(), expected.size(), expected.sha256(), true);
             }
-            target = folder.resolve(numbered(name, i));
+            target = folder.resolve(numbered(name, ++number));
         }
-        Path tmp = folder.resolve(target.getFileName() + ".tmp");
+        Path tmp = folder.resolve(tempName);
+        boolean made = false;
         try {
             try (InputStream in = source.open(backup);
-                    FileChannel out = FileChannel.open(tmp, StandardOpenOption.CREATE,
-                            StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+                    FileChannel out = FileChannel.open(tmp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
+                            NOFOLLOW)) {
+                made = true;
                 in.transferTo(Channels.newOutputStream(out));
                 out.force(true); // on the disk (or the USB drive) before it is read back
             }
+            Files.setLastModifiedTime(tmp, modified); // the list and the restore show the backup's own time
             if (!digest(tmp).equals(expected)) {
                 throw new CheckFailed();
             }
-            Files.move(tmp, target); // a rename that fails rather than replace a file of that name
+            while (true) {
+                try {
+                    Files.move(tmp, target); // a rename that fails rather than replace a file of that name
+                    return new Copied(target.getFileName().toString(), expected.size(), expected.sha256(), false);
+                } catch (FileAlreadyExistsException e) {
+                    // a file of that name turned up while the copy was written: it stays
+                    if (same(target, expected)) {
+                        Files.deleteIfExists(tmp);
+                        return new Copied(target.getFileName().toString(), expected.size(), expected.sha256(), true);
+                    }
+                    target = folder.resolve(numbered(name, ++number));
+                }
+            }
         } catch (IOException | RuntimeException e) {
-            try {
-                Files.deleteIfExists(tmp);
-            } catch (IOException gone) {
-                e.addSuppressed(gone);
+            if (made) { // never a file of that name that was there before
+                try {
+                    Files.deleteIfExists(tmp);
+                } catch (IOException gone) {
+                    e.addSuppressed(gone);
+                }
             }
             throw e;
         }
-        return new Copied(target.getFileName().toString(), expected.size(), expected.sha256(), false);
     }
 
-    /** "promptbackup-20261219-023000.json.gz", 2 → "promptbackup-20261219-023000-2.json.gz" (an earlier number goes). */
-    static String numbered(String name, int n) {
-        String stem = name.substring(0, name.length() - ".json.gz".length());
-        return stem.replaceFirst("^(promptbackup-\\d{8}-\\d{6})-\\d+$", "$1") + "-" + n + ".json.gz";
+    /**
+     * The backup's name with the number {@code n}: "promptbackup-20261219-023000.json.gz" or
+     * "promptbackup-20261219-023000-1.json.gz", 2 → "promptbackup-20261219-023000-2.json.gz".
+     */
+    static String numbered(String name, int n) throws IOException {
+        if (n > MAX_NUMBER) {
+            throw new IOException("there are too many files named like " + name + " there");
+        }
+        Matcher parts = NUMBERED.matcher(name);
+        if (!parts.matches() || n < 1) {
+            throw new IllegalArgumentException(name + ", " + n);
+        }
+        return parts.group(1) + "-" + n + ".json.gz";
     }
 
+    /** True when the file there is the backup: a file (not a link) of the same size and SHA-256 that can be read. */
+    static boolean same(Path file, Digest expected) {
+        try {
+            BasicFileAttributes there = Files.readAttributes(file, BasicFileAttributes.class, NOFOLLOW);
+            return there.isRegularFile() && there.size() == expected.size() && digest(file).equals(expected);
+        } catch (IOException | RuntimeException e) {
+            return false; // can't be read: it counts as another file
+        }
+    }
+
+    /** The size and SHA-256 of a file, never through a link. */
     static Digest digest(Path file) throws IOException {
         MessageDigest sha;
         try {
@@ -102,7 +174,7 @@ final class BackupCopier {
         }
         long size = 0;
         byte[] buffer = new byte[1 << 16];
-        try (InputStream in = Files.newInputStream(file)) {
+        try (InputStream in = Files.newInputStream(file, NOFOLLOW)) {
             for (int n; (n = in.read(buffer)) > 0;) {
                 sha.update(buffer, 0, n);
                 size += n;

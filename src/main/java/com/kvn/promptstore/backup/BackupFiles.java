@@ -31,7 +31,8 @@ import com.kvn.promptstore.database.DatabaseStatus;
 @Component
 public class BackupFiles {
 
-    static final Pattern NAME = Pattern.compile("promptbackup-\\d{8}-\\d{6}(-\\d+)?\\.json\\.gz");
+    /** A backup's name: its time, and a number (up to six digits) when two were written in the same second. */
+    static final Pattern NAME = Pattern.compile("promptbackup-\\d{8}-\\d{6}(-\\d{1,6})?\\.json\\.gz");
     static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss");
     private static final Logger log = LoggerFactory.getLogger(BackupFiles.class);
 
@@ -69,16 +70,17 @@ public class BackupFiles {
             return;
         }
         try {
-            BackupFile file = run();
+            BackupFile file = write();
             log.info("Nightly backup written: {} ({} bytes)", dir.resolve(file.name()), file.size());
+            events.publishEvent(new BackupWritten(file.name())); // its copy is made on a thread of its own
         } catch (Exception e) {
             log.error("Nightly backup failed", e);
         }
     }
 
     /**
-     * Writes a new backup (atomically: temp file, then rename), then announces it (a second copy is made, when a folder
-     * for copies was chosen). Older backups are left alone.
+     * Writes a new backup (atomically: temp file, then rename), then announces it: a second copy is made on a thread of
+     * its own ({@link BackupCopies}), when a folder for copies was chosen. Older backups are left alone.
      */
     public BackupFile run() throws IOException {
         BackupFile file = write();
