@@ -31,6 +31,7 @@ import com.kvn.promptstore.template.TemplatesChanged;
  * tool that connects right away sees every template; when the database comes up later, within seconds of that. Getting
  * a prompt reads the template's current text and fills in the arguments given; a field left out keeps its placeholder.
  */
+@org.springframework.context.annotation.Profile("!cloud")
 @Component
 class TemplatePrompts implements SmartInitializingSingleton {
 

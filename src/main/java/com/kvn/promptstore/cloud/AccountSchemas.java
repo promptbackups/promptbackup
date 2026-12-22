@@ -23,12 +23,13 @@ public class AccountSchemas {
     /** Creates the account's schema, or brings it up to date; safe to call again. */
     public String create(long accountId) {
         String schema = name(accountId);
-        Flyway.configure()
+        // bound to the account while migrating, so its connections also search public (extensions, shared functions)
+        Tenant.run(schema, () -> Flyway.configure()
                 .dataSource(dataSource)
                 .schemas(schema)
                 .locations("classpath:db/migration")
                 .load()
-                .migrate();
+                .migrate());
         return schema;
     }
 }

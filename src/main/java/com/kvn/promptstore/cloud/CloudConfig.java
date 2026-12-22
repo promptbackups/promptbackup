@@ -1,0 +1,56 @@
+package com.kvn.promptstore.cloud;
+
+import javax.sql.DataSource;
+import org.springframework.beans.factory.config.BeanPostProcessor;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
+import org.springframework.core.Ordered;
+import org.springframework.jdbc.core.simple.JdbcClient;
+
+/** Everything the {@code cloud} profile adds; the desktop edition has none of it. */
+@Configuration(proxyBeanMethods = false)
+@Profile("cloud")
+class CloudConfig {
+
+    /** Every connection the app borrows is scoped to the bound account. */
+    @Bean
+    static BeanPostProcessor tenantScopedDataSource() {
+        return new BeanPostProcessor() {
+            @Override
+            public Object postProcessAfterInitialization(Object bean, String name) {
+                return bean instanceof DataSource dataSource && !(bean instanceof TenantDataSource)
+                        ? new TenantDataSource(dataSource) : bean;
+            }
+        };
+    }
+
+    @Bean
+    ApplicationRunner controlSchema(DataSource dataSource) {
+        return args -> AccountStore.migrate(dataSource);
+    }
+
+    @Bean
+    AccountStore accountStore(JdbcClient jdbc) {
+        return new AccountStore(jdbc);
+    }
+
+    @Bean
+    TokenService tokenService(JdbcClient jdbc) {
+        return new TokenService(jdbc);
+    }
+
+    @Bean
+    AccountSchemas accountSchemas(DataSource dataSource) {
+        return new AccountSchemas(dataSource);
+    }
+
+    @Bean
+    FilterRegistrationBean<BearerAuthFilter> bearerAuth(TokenService tokens, AccountSchemas schemas) {
+        var registration = new FilterRegistrationBean<>(new BearerAuthFilter(tokens, schemas));
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 10); // after the Host and Origin check
+        return registration;
+    }
+}
