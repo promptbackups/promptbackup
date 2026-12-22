@@ -32,11 +32,23 @@ It follows `claude_code_keeping` (V42), the same kind of per-PC switch.
 ## Decision 2: the allow step grants PromptBackup's own service SID Modify on that one folder
 
 The Start-menu item "PromptBackup - Allow backup copies" (`installer/scripts/allow-backup-copies.ps1`) asks the running
-app which folder was chosen, checks it, asks the person, and runs itself elevated (UAC) to run
-`icacls "<folder>" /grant *<NT SERVICE\PromptBackup's SID>:(OI)(CI)M /L`: Modify on that folder and what is in it for
-the app's service alone, nothing else. `setup-services.ps1` runs `sc.exe sidtype PromptBackup unrestricted` on every
-install and update, so that SID is in the service's token; the service still runs as LocalService, and the data
-folder's grants are unchanged.
+app which folder was chosen, checks it, asks the person, and runs itself elevated (UAC) to give
+`NT SERVICE\PromptBackup`'s SID Modify on that folder and what is in it: the app's service alone, nothing else.
+`setup-services.ps1` runs `sc.exe sidtype PromptBackup unrestricted` on every install and update, so that SID is in the
+service's token; the service still runs as LocalService, and the data folder's grants are unchanged.
+
+The entry is written by hand, not with `icacls /grant`: icacls (like any `SetNamedSecurityInfo` caller) works out again
+what the folder and everything in it inherit from the folder above. A folder made elsewhere and moved on the same drive
+keeps its old entries until then, so icacls would quietly give it, and the copies in it, whatever its new parent gives
+(the review's case: Authenticated Users Modify). The elevated run reads each permission block on its own handle (the
+folder and each file in it, which it holds open), adds one entry (on the folder for itself, files and folders made in
+it; on each file as passed on from the folder, where Windows would put it) and writes it back as it is with
+`SetKernelObjectSecurity`, which works nothing out. Then it reads them all again and compares what everyone else may do
+(per person or group, allowed or denied, on the folder itself, on folders and on files made in it, generic rights
+spelled out) with before: any difference, or any error, puts every block back byte for byte (the "inherited
+automatically" mark too) and checks it is. It says "the access was taken away again" or "Nothing was changed" only
+when that check passed; otherwise it exits 5 and says where to remove `NT SERVICE\PromptBackup` by hand. A folder with
+no permissions at all (everyone may use it) is refused, and a drive that keeps none (FAT32, exFAT) needs nothing.
 
 The checks, in the person's run and again in the elevated one:
 
@@ -44,17 +56,19 @@ The checks, in the person's run and again in the elevated one:
   Google Drive's own drive), not a whole drive, no link on the way, no invisible format characters in its name as
   typed or in its real name, and not in a folder Windows, programs or other accounts depend on (Windows, Program
   Files* and the like on any drive, ProgramData, the profiles folder, whole user folders and whole known folders such
-  as Documents or OneDrive wherever they were moved, AppData, dot-folders, Public, Default, folders on the PATH).
+  as Documents or OneDrive wherever they were moved, AppData, dot-folders, Public, Default, folders on the PATH). The
+  elevated run may be another account (an administrator's), so the person's run passes its own known folders and PATH
+  folders along, and the elevated run checks against both its own and those.
 - What is in it (an allow list): nothing, or only PromptBackup's own files (its backups, the copy being written, the
   write test) and the files File Explorer adds by itself (desktop.ini, Thumbs.db), none a link or a hard link, no
   folders.
 
-The elevated run holds every folder on the way open, from the drive root down, shared for reading only, until icacls
-and the check after it are done, so none can be renamed or swapped for a junction meanwhile (the handles ask for
+The elevated run holds every folder on the way open, from the drive root down, shared for reading only, until the
+entries are written and checked, so none can be renamed or swapped for a junction meanwhile (the handles ask for
 `FILE_LIST_DIRECTORY`: Windows doesn't apply the share mode of a handle with `FILE_READ_ATTRIBUTES` alone). It compares
-the held folder's final path with the checked one, and checks the contents again after icacls: anything that turned up
-meanwhile (a folder made in it, a hard link in that), an icacls run that says "Failed processing", or any error after
-icacls ran has the access taken away again. When the elevated run gives nothing, it says why through a named pipe the
+the held folder's final path with the checked one, and checks the contents again after writing: anything that turned up
+meanwhile (a folder made in it, a hard link in that, and the entry they took on from the folder), a block that doesn't
+read back as written, or any error has the access taken away again. When the elevated run gives nothing, it says why through a named pipe the
 person's run opened (text only, at most 1000 characters; it connects for identification only), and the person reads
 that reason.
 

@@ -14,12 +14,16 @@
       - what is in it: nothing, or only PromptBackup's own files (its backups, and the temp and write-test files it
         makes), none of them a link or a hard link, no folders.
     Then it asks the person and starts itself again with administrator rights (Windows asks for permission) with
-    -Grant. That run checks everything again while it holds every folder on the way open (so none can be renamed or
-    swapped for a link), compares the folder's final path, and gives PromptBackup's own service SID
-    (NT SERVICE\PromptBackup, S-1-5-80-...; setup-services.ps1 turns it on) "Modify" on that folder and what is in it:
-    icacls <folder> /grant *<SID>:(OI)(CI)M /L. Other services that run as LocalService get nothing. Then it checks
-    again; anything that changed meanwhile takes the access away again. Nothing else changes. Then PromptBackup is
-    asked to copy the newest backup at once, and a message box says how it went.
+    -Grant (and the person's own known folders and PATH, so that run checks against them, not only its own). That run
+    checks everything again while it holds every folder on the way open (so none can be renamed or swapped for a
+    link), compares the folder's final path, and gives PromptBackup's own service SID (NT SERVICE\PromptBackup,
+    S-1-5-80-...; setup-services.ps1 turns it on) "Modify" on that folder and what is in it: one entry added to the
+    permissions of the folder and of each file in it, each written on its own handle, so Windows doesn't work out again
+    what they inherit (icacls would: a folder moved from elsewhere would take on its new parent's entries). Other
+    services that run as LocalService get nothing, and nobody else may do more or less than before: that is checked,
+    with the rest, once the entries are in. Anything that changed meanwhile, or went wrong, puts every permission back
+    as it was (and says so only when it is). Then PromptBackup is asked to copy the newest backup at once, and a
+    message box says how it went.
     The installer checks dot-source this file for its functions (installer\test\installer-scripts.tests.ps1).
 
     powershell -ExecutionPolicy Bypass -File allow-backup-copies.ps1 [-Server http://localhost:18080]
@@ -32,7 +36,11 @@ param(
     # with -Grant: the folder, as UTF-16 in base64, so no quoting can change it on the way
     [string]$FolderBase64 = '',
     # with -Grant: the pipe the Start-menu run reads why nothing was given from (Open-ReasonPipe)
-    [string]$ReasonPipe = ''
+    [string]$ReasonPipe = '',
+    # with -Grant: the person's known folders and PATH folders (Get-KnownFolderPaths, Get-PathFolders), as
+    # ConvertTo-FolderListArgument makes them: the run with administrator rights may be another user's
+    [string]$KnownFoldersBase64 = '',
+    [string]$PathFoldersBase64 = ''
 )
 
 # The app's service (setup-services.ps1): Windows gives it a SID of its own, and only that SID is allowed in the folder.
@@ -52,8 +60,21 @@ $script:DriveFolders = @('Program Files*', 'ProgramData', 'Windows', 'Recovery',
 $script:KnownFolders = @('Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Videos', 'Favorites', 'Links',
     'Contacts', 'Searches', 'Saved Games', '3D Objects', 'OneDrive', 'OneDrive - *', 'Dropbox', 'Google Drive', 'iCloudDrive')
 
-# Exit codes of the run with administrator rights.
-$script:Given = 0; $script:IcaclsFailed = 1; $script:Refused = 2; $script:Busy = 3; $script:NoService = 4
+# Exit codes of the run with administrator rights. NotUndone: something went wrong after the access was given, and it
+# couldn't be taken away again (the only case in which something stays changed without the access being given).
+$script:Given = 0; $script:NotGiven = 1; $script:Refused = 2; $script:Busy = 3; $script:NoService = 4; $script:NotUndone = 5
+
+# What the service's SID may do: Modify (icacls' M: read, write, delete, no change of permissions or owner).
+$script:ModifyMask = 0x1301BF
+
+# An entry's flags (AceFlags, as numbers: PowerShell can't -band that enum): for files made in the folder, for folders
+# made in it, for one level only, not for the folder itself, passed on from the folder above.
+$script:ForFiles = 0x1; $script:ForFolders = 0x2; $script:OneLevel = 0x4; $script:NotItself = 0x8; $script:PassedOn = 0x10
+
+# Why a folder on a drive that keeps no permissions isn't allowed: there is nothing to allow.
+$script:NoPermissions = 'its drive keeps no permissions (FAT32 or exFAT, as on many USB drives), so PromptBackup may ' +
+    'already write there: nothing needs to be allowed'
+
 
 if (-not ('PromptBackupAllow.Native' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -70,6 +91,8 @@ namespace PromptBackupAllow {
         const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
         const uint FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
         const uint NAME_SURROGATE = 0x20000000;
+        const uint READ_CONTROL = 0x20000, WRITE_DAC = 0x40000, DACL_SECURITY_INFORMATION = 0x4;
+        const uint FILE_PERSISTENT_ACLS = 0x8;
 
         [StructLayout(LayoutKind.Sequential)]
         struct TagInfo { public uint Attributes; public uint ReparseTag; }
@@ -91,6 +114,13 @@ namespace PromptBackupAllow {
         static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern uint QueryDosDeviceW(string device, StringBuilder target, uint size);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        static extern bool GetKernelObjectSecurity(SafeFileHandle handle, uint info, byte[] sd, uint length, out uint needed);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        static extern bool SetKernelObjectSecurity(SafeFileHandle handle, uint info, byte[] sd);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool GetVolumeInformationByHandleW(SafeFileHandle handle, StringBuilder name, uint nameSize,
+            out uint serial, out uint maxComponent, out uint flags, StringBuilder system, uint systemSize);
 
         static SafeFileHandle Open(string path, uint access, uint share) {
             SafeFileHandle handle = CreateFileW(@"\\?\" + path, access, share, IntPtr.Zero, OPEN_EXISTING,
@@ -110,6 +140,49 @@ namespace PromptBackupAllow {
         // Anything, to look at it: shared with everyone, a link opened itself.
         public static SafeFileHandle Look(string path) {
             return Open(path, FILE_READ_ATTRIBUTES, FILE_SHARE_ALL);
+        }
+
+        // A file or folder, to change who may use it (its permissions, nothing else): shared with everyone, a link
+        // opened itself.
+        public static SafeFileHandle OpenPermissions(string path) {
+            return Open(path, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES, FILE_SHARE_ALL);
+        }
+
+        // Its permissions (the DACL), as a self-relative security descriptor.
+        public static byte[] ReadPermissions(SafeFileHandle handle) {
+            uint needed;
+            GetKernelObjectSecurity(handle, DACL_SECURITY_INFORMATION, null, 0, out needed);
+            if (needed == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+            byte[] sd = new byte[needed];
+            if (!GetKernelObjectSecurity(handle, DACL_SECURITY_INFORMATION, sd, needed, out needed)) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            return sd;
+        }
+
+        // Writes the permissions exactly as given, to this file or folder only. Unlike icacls (SetNamedSecurityInfo),
+        // Windows doesn't work out again what it inherits from its parent (a folder moved from elsewhere keeps the
+        // entries it has), nor pass anything on to what is in it.
+        public static void WritePermissions(SafeFileHandle handle, byte[] sd) {
+            if (!SetKernelObjectSecurity(handle, DACL_SECURITY_INFORMATION, sd)) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+        }
+
+        // Which file or folder the handle is, on which volume: two handles of the same one say the same.
+        public static string FileId(SafeFileHandle handle) {
+            ByHandleInfo info;
+            if (!GetFileInformationByHandle(handle, out info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return info.VolumeSerial.ToString("X8") + "-" + info.IndexHigh.ToString("X8") + info.IndexLow.ToString("X8");
+        }
+
+        // Whether its drive keeps permissions at all (NTFS, ReFS); FAT32 and exFAT don't: everyone may write there.
+        public static bool KeepsPermissions(SafeFileHandle handle) {
+            uint serial, maxComponent, flags;
+            if (!GetVolumeInformationByHandleW(handle, null, 0, out serial, out maxComponent, out flags, null, 0)) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            return (flags & FILE_PERSISTENT_ACLS) != 0;
         }
 
         static TagInfo Tag(SafeFileHandle handle) {
@@ -433,15 +506,169 @@ function Test-CopyFolder([string]$Folder, [string[]]$Protected = (Get-ProtectedF
     return @{ Ok = $true; Folder = $real; Reason = ''; Missing = $false }
 }
 
-# icacls' arguments: the service's SID may change (M) this folder and what is in it, (OI)(CI) for files and folders
-# made later; /L: if the folder were a link, the link itself, never what it points to.
-function Get-GrantArguments([string]$Folder, [string]$Sid) {
-    return @($Folder, '/grant', "*${Sid}:(OI)(CI)M", '/L')
+<#
+    What everyone but $ExceptSid may do, as a DACL ($Acl, a RawAcl; $null: none, so everyone may do anything) says it:
+    per person or group, allowed or denied, on the folder or file itself, on folders made in it and on files made in
+    it, generic rights spelled out; an entry of another kind as it is. Two DACLs that read the same give everyone but
+    $ExceptSid the same access, whatever the order or shape of their entries. Sorted text, one line each.
+#>
+function Get-AccessMap($Acl, [string]$ExceptSid) {
+    if ($null -eq $Acl) { return @('everyone may do anything (it has no permissions)') }
+    $generic = @{ 0x10000000L = 0x1F01FFL; 0x80000000L = 0x120089L; 0x40000000L = 0x120116L; 0x20000000L = 0x1200A0L }
+    $map = @{}
+    foreach ($ace in $Acl) {
+        if ($ace -isnot [Security.AccessControl.CommonAce]) {
+            $bytes = New-Object byte[] $ace.BinaryLength
+            $ace.GetBinaryForm($bytes, 0)
+            $map["entry of another kind: $([Convert]::ToBase64String($bytes))"] = 0L
+            continue
+        }
+        $sid = $ace.SecurityIdentifier.Value
+        if ($sid -eq $ExceptSid) { continue }
+        $rights = [long]$ace.AccessMask -band 0xFFFFFFFFL
+        foreach ($bit in $generic.Keys) {
+            if ($rights -band $bit) { $rights = ($rights -band -bnot $bit) -bor $generic[$bit] }
+        }
+        $type = "$($ace.AceQualifier)" + $(if ($ace.IsCallback) { ' (with a condition)' } else { '' })
+        $aceFlags = [int]$ace.AceFlags
+        $once = if ($aceFlags -band $script:OneLevel) { ' (one level)' } else { '' }
+        $where = @()
+        if (-not ($aceFlags -band $script:NotItself)) { $where += 'itself' }
+        if ($aceFlags -band $script:ForFolders) { $where += "folders made in it$once" }
+        if ($aceFlags -band $script:ForFiles) { $where += "files made in it$once" }
+        foreach ($place in $where) {
+            $key = "$sid $type on $place"
+            $map[$key] = [long]$map[$key] -bor $rights
+        }
+    }
+    return @($map.Keys | Sort-Object | ForEach-Object { '{0}: 0x{1:X}' -f $_, $map[$_] })
 }
 
-# icacls' arguments that take the access away again.
-function Get-RemoveArguments([string]$Folder, [string]$Sid) {
-    return @($Folder, '/remove:g', "*$Sid", '/L')
+# True when the DACL ($Acl, a RawAcl) lets $Sid change the folder (and what is made in it) or the file.
+function Test-ServiceAllowed($Acl, [string]$Sid, [bool]$Folder) {
+    if ($null -eq $Acl) { return $false }
+    foreach ($ace in $Acl) {
+        if ($ace -is [Security.AccessControl.CommonAce] -and $ace.SecurityIdentifier.Value -eq $Sid -and
+                $ace.AceQualifier -eq 'AccessAllowed' -and -not $ace.IsCallback -and
+                (([long]$ace.AccessMask -band $script:ModifyMask) -eq $script:ModifyMask) -and
+                -not ([int]$ace.AceFlags -band $script:NotItself) -and
+                (-not $Folder -or (([int]$ace.AceFlags -band $script:ForFolders) -and ([int]$ace.AceFlags -band $script:ForFiles)))) {
+            return $true
+        }
+    }
+    return $false
+}
+
+<#
+    The permissions ($Sd, a self-relative security descriptor) with one entry more: the service's SID may change the
+    folder ($Folder: and what is made in it, (OI)(CI)) or the file in it (an entry as the folder passes it on:
+    inherited). It goes where Windows puts it: in the folder after its own entries; in a file after the entries the
+    folder's own entries passed on ($FromFolder of them). Nothing else changes. $null when the entry is there already.
+#>
+function Add-ServiceEntry([byte[]]$Sd, [string]$Sid, [bool]$Folder, [int]$FromFolder = 0) {
+    $descriptor = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList $Sd, 0
+    $acl = $descriptor.DiscretionaryAcl
+    if (Test-ServiceAllowed $acl $Sid $Folder) { return $null }
+    $own = 0
+    while ($own -lt $acl.Count -and -not ([int]$acl[$own].AceFlags -band $script:PassedOn)) { $own++ }
+    $at = if ($Folder) { $own } else { $own + [Math]::Min($FromFolder, $acl.Count - $own) }
+    $aceFlags = [Security.AccessControl.AceFlags]$(if ($Folder) { $script:ForFiles -bor $script:ForFolders } else { $script:PassedOn })
+    $acl.InsertAce($at, (New-Object Security.AccessControl.CommonAce($aceFlags, 'AccessAllowed', $script:ModifyMask,
+        (New-Object Security.Principal.SecurityIdentifier $Sid), $false, $null)))
+    $bytes = New-Object byte[] $descriptor.BinaryLength
+    $descriptor.GetBinaryForm($bytes, 0)
+    return ,$bytes
+}
+
+# How many of the folder's own entries a file in it takes on (those for files made in it).
+function Get-PassedOnCount([byte[]]$Sd) {
+    $count = 0
+    foreach ($ace in (New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList $Sd, 0).DiscretionaryAcl) {
+        if ([int]$ace.AceFlags -band $script:PassedOn) { break }
+        if ([int]$ace.AceFlags -band $script:ForFiles) { $count++ }
+    }
+    return $count
+}
+
+# The DACL of a self-relative security descriptor (a RawAcl; $null when there is none).
+function Get-Dacl([byte[]]$Sd) {
+    return (New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList $Sd, 0).DiscretionaryAcl
+}
+
+<#
+    Writes the permissions ($Sd) to the handle exactly as given, also their "inherited automatically" mark
+    (SE_DACL_AUTO_INHERITED, Windows' sign that the entries marked inherited follow the folder above): Windows keeps
+    that mark only on a write that asks for it, and such a write keeps the inherited entries already there. So the
+    entries are written first, then the mark, with the same entries.
+#>
+function Write-PermissionsExactly($Handle, [byte[]]$Sd) {
+    [PromptBackupAllow.Native]::WritePermissions($Handle, $Sd)
+    $descriptor = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList $Sd, 0
+    if ([int]$descriptor.ControlFlags -band 0x400) { # DiscretionaryAclAutoInherited
+        $descriptor.SetFlags([Security.AccessControl.ControlFlags]([int]$descriptor.ControlFlags -bor 0x100)) # ...InheritRequired
+        $bytes = New-Object byte[] $descriptor.BinaryLength
+        $descriptor.GetBinaryForm($bytes, 0)
+        [PromptBackupAllow.Native]::WritePermissions($Handle, $bytes)
+    }
+}
+
+# How the permissions are written (the installer checks put a failing one in).
+$script:WritePermissions = { param($Handle, [byte[]]$Sd) Write-PermissionsExactly $Handle $Sd }
+
+<#
+    Puts the permissions of what Grant-CopyFolder changed back exactly as they were, and checks they are; what came
+    into the folder meanwhile (files, folders and what is in them; links are not followed) loses the entry it took on
+    from the folder. @{ Ok; Text }.
+#>
+function Restore-Permissions($Targets, [string]$Folder, [string]$Sid) {
+    $left = @()
+    foreach ($t in $Targets) {
+        if (-not $t.Written) { continue }
+        try {
+            & $script:WritePermissions $t.Handle $t.Saved
+            $now = [PromptBackupAllow.Native]::ReadPermissions($t.Handle)
+            if ([Convert]::ToBase64String($now) -ne [Convert]::ToBase64String($t.Saved)) { $left += $t.Name }
+        } catch { $left += "$($t.Name) ($($_.Exception.Message))" }
+    }
+    $known = @($Targets | ForEach-Object { $_.Name })
+    $todo = New-Object 'Collections.Generic.Queue[string]'
+    $todo.Enqueue($Folder)
+    while ($todo.Count) {
+      $dir = $todo.Dequeue()
+      try { $entries = @((New-Object IO.DirectoryInfo $dir).GetFileSystemInfos()) } catch { $entries = @() }
+      foreach ($file in $entries) {
+        if ($dir -eq $Folder -and $known -contains $file.Name) { continue }
+        try {
+            $handle = [PromptBackupAllow.Native]::OpenPermissions($file.FullName)
+            try {
+                if ([PromptBackupAllow.Native]::IsFolder($handle) -and -not [PromptBackupAllow.Native]::IsLink($handle)) {
+                    $todo.Enqueue($file.FullName)
+                }
+                $descriptor = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList ([PromptBackupAllow.Native]::ReadPermissions($handle)), 0
+                $acl = $descriptor.DiscretionaryAcl
+                $removed = $false
+                for ($i = $acl.Count - 1; $acl -and $i -ge 0; $i--) {
+                    $ace = $acl[$i]
+                    if ($ace -is [Security.AccessControl.CommonAce] -and $ace.SecurityIdentifier.Value -eq $Sid -and
+                            ([int]$ace.AceFlags -band $script:PassedOn)) {
+                        $acl.RemoveAce($i)
+                        $removed = $true
+                    }
+                }
+                if ($removed) {
+                    $bytes = New-Object byte[] $descriptor.BinaryLength
+                    $descriptor.GetBinaryForm($bytes, 0)
+                    & $script:WritePermissions $handle $bytes
+                }
+            } finally { $handle.Dispose() }
+        } catch { $left += "$($file.FullName.Substring($Folder.Length + 1)) ($($_.Exception.Message))" }
+      }
+    }
+    if ($left.Count) {
+        return @{ Ok = $false; Text = "the access couldn't be taken away again from $($left -join ', '): open the " +
+            'folder''s Properties, then Security, and remove NT SERVICE\PromptBackup there' }
+    }
+    return @{ Ok = $true; Text = 'the access was taken away again' }
 }
 
 # True when the folder itself gives the SID "Modify" for itself and everything in it.
@@ -459,20 +686,12 @@ function Test-ServiceMayWrite([string]$Folder, [string]$Sid) {
     return $false
 }
 
-# icacls from Windows' own folder, never one found on the PATH: @{ Code; Output }.
-function Invoke-Icacls([string[]]$Arguments) {
-    $icacls = Join-Path ([Environment]::SystemDirectory) 'icacls.exe'
-    $previous = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
+# Whether the folder's drive keeps permissions (NTFS, ReFS); FAT32 and exFAT don't. True when it can't be told.
+function Test-KeepsPermissions([string]$Folder) {
     try {
-        $output = @(& $icacls @Arguments 2>&1 | ForEach-Object { "$_" })
-        return @{ Code = $LASTEXITCODE; Output = ($output -join ' ') }
-    } finally { $ErrorActionPreference = $previous }
-}
-
-# True when icacls did all it was asked: exit 0 and no "Failed processing 1 files" (it can say that and exit 0).
-function Test-IcaclsWorked([hashtable]$Result) {
-    return $Result.Code -eq 0 -and $Result.Output -notmatch 'Failed processing [1-9]'
+        $handle = [PromptBackupAllow.Native]::Look($Folder)
+        try { return [PromptBackupAllow.Native]::KeepsPermissions($handle) } finally { $handle.Dispose() }
+    } catch { return $true }
 }
 
 # The Win32 error of an exception from the native helper (32: the folder is in use), 0 for any other exception.
@@ -494,10 +713,16 @@ function Get-HeldPath($Handle) {
 <#
     The run with administrator rights: checks the folder again, holds every folder on its way open from the drive root
     down (none can be renamed or swapped for a link until the end), checks that the folder it holds is the folder that
-    was checked and what is in it, gives the service's SID "Modify" on it, nothing else, and checks it all again;
-    anything that changed meanwhile, or anything that goes wrong after icacls ran, takes the access away again.
+    was checked and what is in it, and opens the folder and each file in it to change their permissions. It adds one
+    entry to each, the service's SID with "Modify" (to the folder for itself and what is made in it, to each file as
+    passed on from the folder), and writes each one's permissions itself: unlike icacls, Windows then doesn't work out
+    again what they inherit, so nothing else changes, also in a folder moved there from elsewhere. Then it checks it
+    all again: the folder and what is in it, that the service has the entry on each, and that nobody else may do more
+    or less than before (Get-AccessMap). Anything that changed meanwhile, or goes wrong once a permission was written,
+    puts every permission back as it was, and checks it is.
     $BeforeGrant and $AfterGrant: the installer checks try to change the folder, or break the run, there.
-    @{ Code (0: given, 1: icacls failed, 2: refused, 3: a program is using the folder, 4: no service); Text }.
+    @{ Code (0: given, 1: not given, 2: refused, 3: a program is using the folder, 4: no service, 5: given and couldn't
+    be taken away again); Text }.
 #>
 function Grant-CopyFolder([string]$Folder, [string]$ServiceSid, [string[]]$Protected = (Get-ProtectedFolders),
         [string]$ProfilesDir = (Get-ProfilesFolder), [string[]]$PathFolders = (Get-PathFolders),
@@ -507,6 +732,7 @@ function Grant-CopyFolder([string]$Folder, [string]$ServiceSid, [string[]]$Prote
     if (-not $check.Ok) { return @{ Code = $script:Refused; Text = $check.Reason } }
     if (-not $ServiceSid) { return @{ Code = $script:NoService; Text = 'PromptBackup''s service isn''t set up on this PC' } }
     $held = New-Object 'Collections.Generic.List[Microsoft.Win32.SafeHandles.SafeFileHandle]'
+    $targets = New-Object 'Collections.Generic.List[hashtable]'
     try {
         $path = $check.Folder.Substring(0, 3)
         try {
@@ -533,16 +759,54 @@ function Grant-CopyFolder([string]$Folder, [string]$ServiceSid, [string[]]$Prote
         if ($contents) { return @{ Code = $script:Refused; Text = $contents } }
 
         if ($BeforeGrant) { & $BeforeGrant $check.Folder }
-        # from here on, whatever goes wrong (a refusal, an error) takes away what icacls may have given
-        $undo = {
-            $removed = Invoke-Icacls (Get-RemoveArguments $check.Folder $ServiceSid)
-            if (Test-IcaclsWorked $removed) { 'the access was taken away again' } else {
-                "the access couldn't be taken away again (icacls exit $($removed.Code)): $($removed.Output)" }
+        # the folder and each file in it, opened to change their permissions; each checked again on its own handle
+        try {
+            $handle = [PromptBackupAllow.Native]::OpenPermissions($check.Folder)
+            $targets.Add(@{ Name = $check.Folder; Handle = $handle; Folder = $true })
+            if ([PromptBackupAllow.Native]::FileId($handle) -ne [PromptBackupAllow.Native]::FileId($held[$held.Count - 1])) {
+                return @{ Code = $script:Refused; Text = 'the folder changed while it was checked' }
+            }
+            if (-not [PromptBackupAllow.Native]::KeepsPermissions($handle)) {
+                return @{ Code = $script:Refused; Text = $script:NoPermissions }
+            }
+            foreach ($entry in (New-Object IO.DirectoryInfo $check.Folder).GetFileSystemInfos()) {
+                $handle = [PromptBackupAllow.Native]::OpenPermissions($entry.FullName)
+                $targets.Add(@{ Name = $entry.Name; Handle = $handle; Folder = $false })
+                if ([PromptBackupAllow.Native]::IsFolder($handle) -or
+                        -not (Test-FileTag ([PromptBackupAllow.Native]::ReparseTag($handle))) -or
+                        [PromptBackupAllow.Native]::Links($handle) -ne 1) {
+                    return @{ Code = $script:Refused; Text = "something was put in it meanwhile ($($entry.Name)): make a new, empty folder for the copies" }
+                }
+            }
+            foreach ($t in $targets) {
+                $t.Saved = [PromptBackupAllow.Native]::ReadPermissions($t.Handle)
+                $acl = Get-Dacl $t.Saved
+                if ($null -eq $acl) {
+                    return @{ Code = $script:Refused; Text = "it has no permissions set ($($t.Name)), so everyone may use it already" }
+                }
+                $t.Others = (Get-AccessMap $acl $ServiceSid) -join "`n"
+            }
+        } catch {
+            if ((Get-NativeError $_.Exception) -eq 32) {
+                return @{ Code = $script:Busy; Text = 'a program is using the folder right now' }
+            }
+            return @{ Code = $script:Refused; Text = "it can't be opened to allow it ($($_.Exception.Message))" }
+        }
+        # from here on, whatever goes wrong (a refusal, an error) puts every permission back as it was
+        $fail = {
+            param([int]$Code, [string]$Why)
+            $undone = Restore-Permissions $targets $check.Folder $ServiceSid
+            @{ Code = $(if ($undone.Ok) { $Code } else { $script:NotUndone }); Text = "$Why; $($undone.Text)" }
         }
         try {
-            $granted = Invoke-Icacls (Get-GrantArguments $check.Folder $ServiceSid)
-            if (-not (Test-IcaclsWorked $granted)) {
-                return @{ Code = $script:IcaclsFailed; Text = "icacls failed (exit $($granted.Code)): $($granted.Output); $(& $undo)" }
+            $fromFolder = Get-PassedOnCount $targets[0].Saved
+            foreach ($t in $targets) {
+                $new = Add-ServiceEntry $t.Saved $ServiceSid $t.Folder $fromFolder
+                $t.Expected = [Convert]::ToBase64String($(if ($null -ne $new) { $new } else { $t.Saved }))
+                if ($null -ne $new) {
+                    $t.Written = $true
+                    & $script:WritePermissions $t.Handle $new
+                }
             }
             if ($AfterGrant) { & $AfterGrant $check.Folder }
             # the same checks with the access in place: what changed meanwhile (a hard link put in) gets no access
@@ -552,15 +816,26 @@ function Grant-CopyFolder([string]$Folder, [string]$ServiceSid, [string[]]$Prote
             } else {
                 $after = Get-ContentsReason $check.Folder
             }
-            if ($after) { return @{ Code = $script:Refused; Text = "$after; $(& $undo)" } }
-            if (-not (Test-ServiceMayWrite $check.Folder $ServiceSid)) {
-                return @{ Code = $script:IcaclsFailed; Text = "the access is not there after icacls; $(& $undo)" }
+            if ($after) { return & $fail $script:Refused $after }
+            foreach ($t in $targets) {
+                $now = [PromptBackupAllow.Native]::ReadPermissions($t.Handle)
+                if ([Convert]::ToBase64String($now) -ne $t.Expected) {
+                    return & $fail $script:NotGiven "the permissions of $($t.Name) aren't as they were written"
+                }
+                $acl = Get-Dacl $now
+                if (((Get-AccessMap $acl $ServiceSid) -join "`n") -ne $t.Others) {
+                    return & $fail $script:NotGiven "Windows would have changed what others may do with $($t.Name)"
+                }
+                if (-not (Test-ServiceAllowed $acl $ServiceSid $t.Folder)) {
+                    return & $fail $script:NotGiven "the access isn't there after it was given ($($t.Name))"
+                }
             }
         } catch {
-            return @{ Code = $script:Refused; Text = "something went wrong while it was allowed ($($_.Exception.Message)); $(& $undo)" }
+            return & $fail $script:Refused "something went wrong while it was allowed ($($_.Exception.Message))"
         }
         return @{ Code = $script:Given; Text = "PromptBackup's service may now change $($check.Folder) and what is in it" }
     } finally {
+        foreach ($t in $targets) { $t.Handle.Dispose() }
         foreach ($h in $held) { $h.Dispose() }
     }
 }
@@ -573,10 +848,28 @@ function ConvertFrom-FolderArgument([string]$Value) {
     return [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Value))
 }
 
-# The arguments of the run with administrator rights (Start-Process joins them with spaces).
-function Get-ElevatedArguments([string]$Script, [string]$Folder, [string]$ReasonPipe = '') {
+# A list of folders as one argument ('none' for none: an empty argument would be dropped on the way).
+function ConvertTo-FolderListArgument([string[]]$Folders) {
+    $list = @($Folders | Where-Object { $_ })
+    if (-not $list.Count) { return 'none' }
+    return ConvertTo-FolderArgument ($list -join "`n")
+}
+
+# The folders of such an argument: only full paths with a drive letter; none when it is damaged.
+function ConvertFrom-FolderListArgument([string]$Value) {
+    if (-not $Value -or $Value -eq 'none') { return @() }
+    try { $text = ConvertFrom-FolderArgument $Value } catch { return @() }
+    return @($text.Split("`n") | Where-Object { $_ -match '^[A-Za-z]:\\' } | ForEach-Object { $_.TrimEnd('\') })
+}
+
+# The arguments of the run with administrator rights (Start-Process joins them with spaces). $KnownFolders and
+# $PathFolders: the person's own, which that run (maybe another user, an administrator) adds to its own.
+function Get-ElevatedArguments([string]$Script, [string]$Folder, [string]$ReasonPipe = '',
+        [string[]]$KnownFolders = @(), [string[]]$PathFolders = @()) {
     $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File',
-        ('"' + $Script + '"'), '-Grant', '-FolderBase64', (ConvertTo-FolderArgument $Folder))
+        ('"' + $Script + '"'), '-Grant', '-FolderBase64', (ConvertTo-FolderArgument $Folder),
+        '-KnownFoldersBase64', (ConvertTo-FolderListArgument $KnownFolders),
+        '-PathFoldersBase64', (ConvertTo-FolderListArgument $PathFolders))
     if ($ReasonPipe) { $arguments += '-ReasonPipe', $ReasonPipe }
     return $arguments
 }
@@ -646,9 +939,13 @@ function Format-CopyAfterAllow([hashtable]$Answer) {
 
 # Why the run with administrator rights gave nothing: in its own words when it sent them ($Reason), else by its exit code.
 function Format-GrantRefusal([string]$Folder, [int]$Code, [string]$Reason = '') {
-    if ($Reason -and ($Code -eq $script:Refused -or $Code -eq $script:IcaclsFailed)) {
+    if ($Reason -and ($Code -eq $script:Refused -or $Code -eq $script:NotGiven -or $Code -eq $script:NotUndone)) {
         return "PromptBackup can't be allowed to write to $Folder`: $Reason. Check the folder, then open PromptBackup - " +
             'Allow backup copies again.'
+    }
+    if ($Code -eq $script:NotUndone) {
+        return "Something went wrong while PromptBackup was being allowed to write to $Folder, and the access couldn't " +
+            'be taken away again: open the folder''s Properties, then Security, and remove NT SERVICE\PromptBackup there.'
     }
     if ($Code -eq $script:Busy) {
         return "A program is using $Folder right now (such as OneDrive syncing it). Nothing was changed: try again in " +
@@ -690,6 +987,10 @@ function Invoke-AllowCopies([string]$Server, [scriptblock]$Confirm, [scriptblock
         return @{ Text = "$folder isn't there yet. Make the folder (in File Explorer, for example), then open " +
             'PromptBackup - Allow backup copies again.'; Icon = 'Information' }
     }
+    if ($check.Ok -and -not (Test-KeepsPermissions $check.Folder)) {
+        return @{ Text = "$($check.Folder) is on a drive that keeps no permissions (FAT32 or exFAT, as on many USB " +
+            'drives), so PromptBackup may already write there: nothing needs to be allowed.'; Icon = 'Information' }
+    }
     if ($check.Ok) {
         $contents = Get-ContentsReason $check.Folder
         if ($contents) { $check = @{ Ok = $false; Reason = $contents } }
@@ -715,8 +1016,9 @@ function Invoke-AllowCopies([string]$Server, [scriptblock]$Confirm, [scriptblock
 function Start-ElevatedGrant([string]$Script, [string]$Folder) {
     $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
     $open = Open-ReasonPipe
+    $arguments = Get-ElevatedArguments $Script $Folder $open.Name (Get-KnownFolderPaths) (Get-PathFolders)
     try {
-        $process = Start-Process -FilePath $powershell -ArgumentList (Get-ElevatedArguments $Script $Folder $open.Name) `
+        $process = Start-Process -FilePath $powershell -ArgumentList $arguments `
             -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
     } catch {
         $open.Pipe.Dispose()
@@ -742,7 +1044,10 @@ if ($Grant) {
         Send-GrantReason $ReasonPipe 'the folder didn''t reach the run with administrator rights intact'
         exit $script:Refused
     }
-    $granted = Grant-CopyFolder -Folder $folder -ServiceSid (Get-ServiceSid)
+    # this run's own folders, and the person's: the run with administrator rights may be another user
+    $known = @(@(Get-KnownFolderPaths) + @(ConvertFrom-FolderListArgument $KnownFoldersBase64) | Select-Object -Unique)
+    $path = @(@(Get-PathFolders) + @(ConvertFrom-FolderListArgument $PathFoldersBase64) | Select-Object -Unique)
+    $granted = Grant-CopyFolder -Folder $folder -ServiceSid (Get-ServiceSid) -KnownFolders $known -PathFolders $path
     if ($granted.Code -ne $script:Given) { Send-GrantReason $ReasonPipe $granted.Text }
     exit $granted.Code
 }
