@@ -89,6 +89,27 @@ class ChatGptImportLimitsApiTest extends ApiTestSupport {
                 .contains("[image not imported]");
     }
 
+    /**
+     * The packed sizes the download's files claim are added up once a file: a file two pointers find (an older
+     * download's file-<id>-<name>, by its id and by its whole name) is no reason to doubt the download.
+     */
+    @Test
+    void aFileFoundByTwoPointersCountsItsPackedSizeOnce() throws IOException {
+        String id = "file-K1aB2C3dE4fG5hI6jK7lM8";
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        entries.put("conversations.json", ChatGptPicturesApiTest.utf8(conversation("Twice", id, id + "-kite.png")));
+        entries.put(id + "-kite.png", picture(7, 64 * 1024)); // more than half of the whole download, packed
+        byte[] download = ChatGptPicturesApiTest.zip(entries);
+        assertThat(download.length).isLessThan(2 * 64 * 1024);
+
+        MvcTestResult result = importChats(download);
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.pictures.tooPacked")).isZero();
+        assertThat(readLong(result, "$.pictures.kept")).isEqualTo(2);
+        assertThat(jdbc.sql("select count(*) from attachment").query(Long.class).single()).isEqualTo(1);
+    }
+
     @Test
     void theLimitOfAnImportIsAboutTwiceTheSizeOfTheFileChosen() {
         assertThat(ChatGptMedia.Limits.forUpload(10L * MIB, 1L << 34, 7))

@@ -4,8 +4,10 @@ import com.kvn.promptstore.attachment.AttachmentService;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -83,6 +85,8 @@ final class ChatGptMedia {
     private long bytesRead;
     /** The packed sizes the files read claim, together: past {@link Limits#packed} they can't all be true. */
     private long packedClaimed;
+    /** The files whose packed size is in {@link #packedClaimed}: each once, however many pointers find it. */
+    private final Set<ZipEntry> claimed = Collections.newSetFromMap(new IdentityHashMap<>());
     private int filesRead;
     private boolean saidBytes;
     private boolean saidFiles;
@@ -168,8 +172,10 @@ final class ChatGptMedia {
         }
         // the 20 times rests on the packed size the .zip's list claims: those of the files read can't add up to more
         // than the whole download, and once they do, no claim from here on is believed
-        long claimed = Math.max(0, entry.getCompressedSize());
-        packedClaimed = claimed > Long.MAX_VALUE - packedClaimed ? Long.MAX_VALUE : packedClaimed + claimed;
+        if (claimed.add(entry)) {
+            long size = Math.max(0, entry.getCompressedSize());
+            packedClaimed = size > Long.MAX_VALUE - packedClaimed ? Long.MAX_VALUE : packedClaimed + size;
+        }
         long packed = packedClaimed > limits.packed() ? 0 : packedLimit(entry);
         long left = limits.bytes() - bytesRead;
         if (entry.getSize() > packed) {
