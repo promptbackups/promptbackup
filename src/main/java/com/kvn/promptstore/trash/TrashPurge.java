@@ -11,6 +11,7 @@ import com.kvn.promptstore.database.DatabaseStatus;
  * Deletes for good the chats that have been in Recently deleted for more than {@value TrashService#KEEP_DAYS} days: a
  * minute after the start, then every hour. When none is that old, each run is one indexed query that finds nothing.
  */
+@org.springframework.context.annotation.Profile("!cloud")
 @Component
 class TrashPurge {
 
