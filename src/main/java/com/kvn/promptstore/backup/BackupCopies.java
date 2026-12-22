@@ -170,6 +170,8 @@ public class BackupCopies implements DisposableBean {
     /** The copy of each backup still being made, by the backup's name: Back up now waits for its own. */
     private final Map<String, Future<Status>> copyOf = new ConcurrentHashMap<>();
     private volatile BackupCopier copier = new BackupCopier();
+    /** Tests: something happens to an older copy right before "Keep only the newest" deletes it. */
+    private volatile java.util.function.Consumer<Path> beforeDeleting = p -> { };
     private volatile long restoreLimit = Math.max(64L << 20, Runtime.getRuntime().maxMemory() / 4);
     /** PromptBackup's own data (%ProgramData%\PromptBackup on Windows: the database, logs, backups, settings). */
     private volatile Path dataFolder;
@@ -211,6 +213,11 @@ public class BackupCopies implements DisposableBean {
     /** Tests break the copy on the way. */
     void useCopier(BackupCopier copier) {
         this.copier = copier;
+    }
+
+    /** Tests: something happens to an older copy right before "Keep only the newest" deletes it. */
+    void beforeDeleting(java.util.function.Consumer<Path> hook) {
+        this.beforeDeleting = hook;
     }
 
     /** Tests: the time between background checks that the waits after failed copies are counted in. */
@@ -876,17 +883,28 @@ public class BackupCopies implements DisposableBean {
 
     // ------------------------------------------------------------------ the files this PC wrote there
 
-    /** Temporary files of copies this PC didn't finish (the service stopped half way): deleted, never anything else. */
+    /**
+     * Temporary files this PC left when the service stopped half way: a copy not finished is deleted; an older copy
+     * renamed to be deleted (written down with its size and SHA-256) is put back under its own name, so "Keep only
+     * the newest" decides again. Nothing else is ever touched.
+     */
     private void removeTemporaryFiles(Path folder, String key) {
-        List<String> names = jdbc.sql("select name from backup_copy_file where folder = :folder and temporary")
-                .param("folder", key).query(String.class).list();
-        for (String name : names) {
+        List<Made> temps = jdbc.sql("""
+                select name, size, sha256 from backup_copy_file where folder = :folder and temporary""")
+                .param("folder", key).query((rs, n) -> new Made(rs.getString(1), rs.getLong(2), rs.getString(3)))
+                .list();
+        for (Made temp : temps) {
+            String name = temp.name();
             try {
                 if (BackupCopier.TEMP.matcher(name).matches()) {
                     Path p = folder.resolve(name);
                     if (Files.readAttributes(p, BasicFileAttributes.class, NOFOLLOW).isRegularFile()) {
-                        Files.delete(p);
-                        log.info("Deleted {}, left by a copy that stopped half way", p);
+                        if (temp.sha256() == null) {
+                            Files.delete(p);
+                            log.info("Deleted {}, left by a copy that stopped half way", p);
+                        } else {
+                            putBack(folder, key, temp);
+                        }
                     }
                 }
                 forget(key, name);
@@ -896,6 +914,23 @@ public class BackupCopies implements DisposableBean {
                 log.warn("{} in {} could not be deleted yet: {}", name, folder, e.getMessage());
             }
         }
+    }
+
+    /** An older copy renamed to be deleted when the service stopped: back under its own name, if that is free. */
+    private void putBack(Path folder, String key, Made temp) throws IOException {
+        Optional<String> own = jdbc.sql("""
+                select name from backup_copy_file
+                where folder = :folder and not temporary and size = :size and sha256 = :sha
+                order by made_at desc limit 1""")
+                .param("folder", key).param("size", temp.size()).param("sha", temp.sha256()).query(String.class)
+                .optional();
+        Path p = folder.resolve(temp.name());
+        if (own.isEmpty() || Files.exists(folder.resolve(own.get()), NOFOLLOW)) {
+            log.warn("{} was left by a deletion that stopped half way: it is left as it is", p);
+            return;
+        }
+        Files.move(p, folder.resolve(own.get())); // never replaces a file
+        log.info("Put {} back as {}: its deletion stopped half way", p, own.get());
     }
 
     /**
@@ -942,23 +977,83 @@ public class BackupCopies implements DisposableBean {
                     kept++;
                     continue;
                 }
-                if (!BackupCopier.digest(p).equals(new BackupCopier.Digest(m.size(), m.sha256()))) {
-                    forget(key, m.name());
-                    log.info("{} changed since this PC copied it there: it is left alone", p);
-                    continue;
-                }
+                beforeDeleting.accept(p);
                 if (!stillKeeps(key, keep, version)) {
                     log.info("The older copies in {} are left: the copies' settings changed while this copy was made",
                             folder);
                     return;
                 }
-                Files.delete(p);
-                forget(key, m.name());
-                log.info("Deleted the older copy {} (only the newest {} this PC made are kept there)", p,
-                        copies(keep));
+                String why = overlap(realPath(folder));
+                if (why != null) {
+                    log.warn("The older copies in {} are left: {}", folder, why);
+                    return;
+                }
+                if (isABackup(p, m.name())) {
+                    forget(key, m.name());
+                    log.warn("{} is one of the backups themselves: it is left alone", p);
+                    continue;
+                }
+                String left = deleteIfStillOurs(folder, key, m, () -> stillKeeps(key, keep, version)
+                        && overlap(realPath(folder)) == null);
+                if (left == null) {
+                    log.info("Deleted the older copy {} (only the newest {} this PC made are kept there)", p,
+                            copies(keep));
+                } else {
+                    log.info("{} is left alone: {}", p, left);
+                }
             } catch (IOException | RuntimeException e) {
                 log.warn("The older copy {} in {} could not be deleted: {}", m.name(), folder, e.getMessage());
             }
+        }
+    }
+
+    /**
+     * Deletes an older copy this PC made, only if it still is that copy: it is renamed to a temporary name written
+     * down first (with the copy's size and SHA-256, so a stop half way puts it back), checked there, where nobody can
+     * swap it any more, and deleted when its size and SHA-256 are what this PC wrote down and {@code stillWanted};
+     * otherwise it is renamed back and left alone. {@code null} once deleted, else why it was left.
+     */
+    private String deleteIfStillOurs(Path folder, String key, Made m, java.util.function.BooleanSupplier stillWanted)
+            throws IOException {
+        Path p = folder.resolve(m.name());
+        String temp = BackupCopier.tempName();
+        jdbc.sql("""
+                insert into backup_copy_file (folder, name, size, sha256, temporary)
+                values (:folder, :name, :size, :sha, true)""")
+                .param("folder", key).param("name", temp).param("size", m.size()).param("sha", m.sha256()).update();
+        Path t = folder.resolve(temp);
+        try {
+            Files.move(p, t); // a rename in the same folder, never over a file
+        } catch (IOException | RuntimeException e) {
+            forget(key, temp);
+            throw e;
+        }
+        boolean ours;
+        try {
+            ours = BackupCopier.digest(t).equals(new BackupCopier.Digest(m.size(), m.sha256()));
+        } catch (IOException e) {
+            ours = false;
+        }
+        if (ours && stillWanted.getAsBoolean()) {
+            Files.delete(t);
+            forget(key, temp);
+            forget(key, m.name());
+            return null;
+        }
+        Files.move(t, p); // back under its own name
+        forget(key, temp);
+        if (!ours) {
+            forget(key, m.name());
+        }
+        return ours ? "the copies' settings changed meanwhile" : "it changed since this PC copied it there";
+    }
+
+    /** Whether a file in the folder of the copies is one of the backups themselves (a hard link, or through a link). */
+    private boolean isABackup(Path p, String name) {
+        try {
+            return Files.isSameFile(p, files.directory().resolve(name));
+        } catch (IOException | RuntimeException e) {
+            return false; // no backup of that name: not the same file
         }
     }
 

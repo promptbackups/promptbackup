@@ -338,6 +338,89 @@ class BackupCopiesApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aCopySwappedRightBeforeItsDeletionIsPutBackUnderItsOwnName() throws IOException {
+        Path copiesDir = Files.createDirectories(tmp.resolve("synced"));
+        assertThat(choose(copiesDir.toString(), 1)).hasStatusOk();
+        String first = backUpNow();
+        byte[] theirs = Files.readAllBytes(copiesDir.resolve(first));
+        theirs[theirs.length / 3] ^= 0x01; // another PC's file of the same name and size, synced in at that moment
+        BackupCopies copies = copies();
+        undo.add(() -> copies.beforeDeleting(p -> { }));
+        copies.beforeDeleting(p -> {
+            try {
+                Files.write(p, theirs);
+            } catch (IOException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+
+        String second = backUpNow();
+
+        assertThat(names(copiesDir)).containsExactlyInAnyOrder(first, second);
+        assertThat(Files.readAllBytes(copiesDir.resolve(first))).isEqualTo(theirs);
+        assertThat(temporaryRows()).isZero();
+        assertThat(jdbc.sql("select name from backup_copy_file").query(String.class).list())
+                .as("not this PC's copy any more").containsExactly(second);
+    }
+
+    @Test
+    void aFolderTurnedIntoALinkToTheBackupsRightBeforeADeletionLosesNothing() throws Exception {
+        Path copiesDir = Files.createDirectories(tmp.resolve("synced"));
+        assertThat(choose(copiesDir.toString(), 1)).hasStatusOk();
+        String first = backUpNow();
+        BackupCopies copies = copies();
+        undo.add(() -> copies.beforeDeleting(p -> { }));
+        copies.beforeDeleting(p -> {
+            try {
+                Files.move(copiesDir, tmp.resolve("synced-away"));
+                link(copiesDir, DIR.toAbsolutePath());
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        });
+
+        String second = backUpNow();
+
+        assertThat(names(DIR)).as("the backups themselves").containsExactlyInAnyOrder(first, second);
+        assertThat(names(tmp.resolve("synced-away"))).containsExactlyInAnyOrder(first, second);
+    }
+
+    @Test
+    void anOlderCopyThatIsTheBackupItselfIsLeftAlone() throws IOException {
+        Path copiesDir = Files.createDirectories(tmp.resolve("synced"));
+        assertThat(choose(copiesDir.toString(), 1)).hasStatusOk();
+        String first = backUpNow();
+        // the copy there replaced by a hard link to the backup itself: deleting it there would be no copy of ours
+        Files.delete(copiesDir.resolve(first));
+        Files.createLink(copiesDir.resolve(first), DIR.resolve(first).toAbsolutePath());
+
+        String second = backUpNow();
+
+        assertThat(names(copiesDir)).containsExactlyInAnyOrder(first, second);
+        assertThat(names(DIR)).containsExactlyInAnyOrder(first, second);
+    }
+
+    @Test
+    void anOlderCopyWhoseDeletionStoppedHalfWayIsPutBack() throws IOException {
+        Path copiesDir = Files.createDirectories(tmp.resolve("synced"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        String first = backUpNow();
+        // the service stopped right after renaming it to be deleted
+        String temp = "promptbackup-copy-" + UUID.randomUUID() + ".tmp";
+        Files.move(copiesDir.resolve(first), copiesDir.resolve(temp));
+        jdbc.sql("""
+                insert into backup_copy_file (folder, name, size, sha256, temporary)
+                select folder, :temp, size, sha256, true from backup_copy_file where name = :name""")
+                .param("temp", temp).param("name", first).update();
+
+        String second = backUpNow();
+
+        assertThat(names(copiesDir)).containsExactlyInAnyOrder(first, second);
+        assertThat(Files.readAllBytes(copiesDir.resolve(first))).isEqualTo(Files.readAllBytes(DIR.resolve(first)));
+        assertThat(temporaryRows()).isZero();
+    }
+
+    @Test
     void anInterruptedCopyLeavesTheEarlierCopiesAndIsMadeAgainLater() throws IOException {
         Path copiesDir = Files.createDirectories(tmp.resolve("usb"));
         assertThat(choose(copiesDir.toString(), 1)).hasStatusOk();
