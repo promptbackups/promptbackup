@@ -168,6 +168,13 @@ test('md: a ChatGPT import\'s pictures and voice clips show in their place with 
     assert.equal(renderMarkdown(question), `<p><a href="${picture}" ${LINK_ATTRS}><img src="${picture}" `
         + `alt="A red kite over (green) hills at dusk" loading="lazy"></a></p>\n<p>What is this?\n`
         + '[file not imported: report.pdf]</p>');
+    // its words as ChatGptMedia.alt writes them: a backslash and a dollar sign full-width, so nothing reads as an
+    // escape or a formula and drops them
+    for (const alt of ['a \uFF04E=mc^2\uFF04 poster', '\uFF04x^2\uFF04 and \uFF045', 'C:\uFF3CUsers\uFF3C(me\uFF3C)',
+        '\uFF04\uFF04 a \uFF04\uFF04', 'x *y* _z_ ~~w~~ \'code\'']) {
+        const html = renderMarkdown(`![${alt}](${picture})`);
+        assert.ok(html.includes(`alt="${alt.replaceAll("'", '&#39;')}"`), html);
+    }
     assert.equal(renderMarkdown(`Draw one\n\n![Your voice message](/api/attachments/${SHA}/voice.wav)`),
         `<p>Draw one</p>\n<p><audio controls preload="metadata" src="/api/attachments/${SHA}/voice.wav" `
         + 'aria-label="Your voice message"></audio></p>');

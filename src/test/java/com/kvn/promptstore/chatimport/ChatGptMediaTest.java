@@ -16,10 +16,11 @@ class ChatGptMediaTest {
 
     @Test
     void whatMarkdownWouldReadAsAnEscapeOrAFormulaIsWrittenSoItStays() {
-        // markdown.js drops "\]" (it ends nothing), "\*" and "$$…$$" from a picture's words
+        // markdown.js drops "\]" (it ends nothing), "\*", "$$…$$" and "$…$" from a picture's words
         assertThat(ChatGptMedia.alt("C:\\Users\\me\\")).isEqualTo("C:\uFF3CUsers\uFF3Cme\uFF3C");
-        assertThat(ChatGptMedia.alt("costs $$5 or $$$")).isEqualTo("costs $ $5 or $ $ $");
-        assertThat(ChatGptMedia.alt("$x^2$ and $5")).isEqualTo("$x^2$ and $5");
+        assertThat(ChatGptMedia.alt("costs $$5 or $$$")).isEqualTo("costs \uFF04\uFF045 or \uFF04\uFF04\uFF04");
+        assertThat(ChatGptMedia.alt("a $E=mc^2$ poster")).isEqualTo("a \uFF04E=mc^2\uFF04 poster");
+        assertThat(ChatGptMedia.alt("$x^2$ and $5")).isEqualTo("\uFF04x^2\uFF04 and \uFF045");
     }
 
     @Test

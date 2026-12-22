@@ -279,15 +279,13 @@ final class ChatGptMedia {
 
     /**
      * A text alternative as an image's Markdown can hold it: on one line, square brackets as round ones, backticks as
-     * apostrophes (both would end it or turn it into code), a backslash as a full-width one and "$$" as "$ $"
-     * (markdown.js would read an escape or a formula there and drop it), at most {@value #ALT_MOST} characters.
+     * apostrophes (both would end it or turn it into code), a backslash and a dollar sign as full-width ones (＼, ＄:
+     * markdown.js would read an escape or a formula, "$E=mc^2$", there and drop it), at most {@value #ALT_MOST}
+     * characters.
      */
     static String alt(String text) {
         String flat = NOT_ONE_LINE.matcher(text == null ? "" : text).replaceAll(" ").strip().replace('[', '(')
-                .replace(']', ')').replace('`', '\'').replace('\\', '\uFF3C');
-        while (flat.contains("$$")) {
-            flat = flat.replace("$$", "$ $");
-        }
+                .replace(']', ')').replace('`', '\'').replace('\\', '\uFF3C').replace('$', '\uFF04');
         if (flat.codePointCount(0, flat.length()) > ALT_MOST) {
             flat = flat.substring(0, flat.offsetByCodePoints(0, ALT_MOST - 1)).stripTrailing() + "\u2026";
         }

@@ -41,8 +41,9 @@ Option 2.
 - Text alternative: the prompt (`metadata.dalle.prompt`, `metadata.generation.prompt`, the prompt sent to the
   picture tool), else the attachment's name, the library's `file_name`, or the list's name when it isn't a bare UUID
   or id; else "Picture you added" or "Picture made by ChatGPT". Voice clips: "Your voice message", "ChatGPT's spoken
-  answer". On one line, `[` `]` as `(` `)`, a backslash as a full-width one and `$$` as `$ $` (markdown.js would
-  read an escape or a formula there and drop it), at most 500 characters.
+  answer". On one line, `[` `]` as `(` `)`, a backtick as an apostrophe (it would start code), a backslash and a
+  dollar sign as full-width ones, `＼` and `＄` (markdown.js would read an escape or a formula, `$E=mc^2$`, there and
+  drop it), at most 500 characters.
 - Three versions of each exchange (`ChatGptExport.Version`): EARLIER, exactly what imports wrote before; FILLED_IN,
   EARLIER with each marker line of a kept picture replaced by it (and a blank line around it), plus the kept voice
   clips and library pictures; FULL, also a marker for every picture not kept and the file names. An import saves
