@@ -1,10 +1,12 @@
 package com.kvn.promptstore.chatimport;
 
 import com.kvn.promptstore.attachment.AttachmentService;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -20,8 +22,31 @@ import org.springframework.web.server.ResponseStatusException;
  * SHA-256 of their bytes, so a picture in two chats is kept once), each read from the .zip once, and counts how that
  * went. One kept is shown the way the Chrome extension's images are: {@code ![text alternative](/api/attachments/…)}
  * in the chat's text. A file is read only up to the size limit, one at a time, never the whole download.
+ *
+ * <p>Pictures and sound hardly compress, so a small .zip that unpacks to far more is not a download: a file that
+ * unpacks to more than {@value #RATIO} times its packed size (past {@value #RATIO_FLOOR} bytes) isn't kept, and one
+ * import reads at most {@link Limits#bytes} of them (about twice the size of the file chosen) and
+ * {@link Limits#files} files.
  */
 final class ChatGptMedia {
+
+    /** How much one import keeps: at most {@code bytes} read from the download, from at most {@code files} files. */
+    record Limits(long bytes, int files) {
+
+        /** Room for a small .zip whose voice clips hold some silence (which packs well). */
+        static final long SLACK = 16L << 20;
+
+        /** Twice the size of the file chosen and {@link #SLACK} bytes more, at most {@code most}. */
+        static Limits forUpload(long uploadBytes, long most, int files) {
+            long twice = uploadBytes > (Long.MAX_VALUE - SLACK) / 2 ? Long.MAX_VALUE : 2 * uploadBytes + SLACK;
+            return new Limits(Math.min(twice, most), files);
+        }
+    }
+
+    /** A file that unpacks to more than this many times its packed size is no picture or sound... */
+    static final int RATIO = 20;
+    /** ...once it is larger than this (a small one may well hold silence or a plain colour). */
+    static final long RATIO_FLOOR = 1L << 20;
 
     /** The most characters of a text alternative: a long prompt is cut there. */
     static final int ALT_MOST = 500;
@@ -29,23 +54,35 @@ final class ChatGptMedia {
     /** What would break the Markdown of an image or isn't text: line breaks, tabs, controls, private-use marks. */
     private static final Pattern NOT_ONE_LINE = Pattern.compile("[\\s\\p{Cntrl}\\p{Co}]+");
 
-    private enum Outcome { KEPT, MISSING, TOO_LARGE, UNREADABLE }
+    private enum Outcome { KEPT, MISSING, TOO_LARGE, UNREADABLE, TOO_PACKED, OVER_LIMIT }
 
     private record Result(Outcome outcome, String url) {
     }
 
     private final ChatGptFiles files;
     private final AttachmentService attachments;
+    private final Limits limits;
     private final Map<String, Result> results = new HashMap<>();
+    private long bytesRead;
+    private int filesRead;
+    private boolean saidBytes;
+    private boolean saidFiles;
     int kept;
     int missing;
     int voiceClips;
     int tooLarge;
     int unreadable;
+    int tooPacked;
+    int overLimit;
 
-    ChatGptMedia(ChatGptFiles files, AttachmentService attachments) {
+    ChatGptMedia(ChatGptFiles files, AttachmentService attachments, Limits limits) {
         this.files = files;
         this.attachments = attachments;
+        this.limits = limits;
+    }
+
+    Limits limits() {
+        return limits;
     }
 
     /** Whether these are the files of this download. */
@@ -80,6 +117,8 @@ final class ChatGptMedia {
                 case MISSING -> missing += picture ? 1 : 0; // a voice clip often isn't in the download: no news
                 case TOO_LARGE -> tooLarge++;
                 case UNREADABLE -> unreadable++;
+                case TOO_PACKED -> tooPacked++;
+                case OVER_LIMIT -> overLimit++;
             }
         }
     }
@@ -95,8 +134,28 @@ final class ChatGptMedia {
             note.accept(tooLarge(chat, what, entry.getSize()));
             return new Result(Outcome.TOO_LARGE, null);
         }
+        if (filesRead >= limits.files()) {
+            if (!saidFiles) {
+                saidFiles = true;
+                note.accept(String.format(Locale.ROOT, "Pictures and voice clips stopped at %,d files, the most one "
+                        + "import keeps, so the rest weren't kept", limits.files()));
+            }
+            return new Result(Outcome.OVER_LIMIT, null);
+        }
+        long packed = packedLimit(entry);
+        long left = limits.bytes() - bytesRead;
+        if (entry.getSize() > packed) {
+            note.accept(tooPacked(chat, what));
+            return new Result(Outcome.TOO_PACKED, null);
+        }
+        if (left <= 0 || entry.getSize() > left) {
+            return overBytes(note);
+        }
+        filesRead++;
         String filename = m.name() != null ? m.name() : m.kind() == ChatGptExport.Kind.PICTURE ? "picture" : "voice";
-        try (InputStream in = files.open(entry)) {
+        Limited read = null;
+        try (Limited in = new Limited(files.open(entry), Math.min(packed, left))) {
+            read = in;
             Optional<AttachmentService.Stored> stored = attachments.keepFound(in, filename, m.type(),
                     files.indexName(m.id()), m.name(), entry.getName());
             return stored.map(s -> new Result(Outcome.KEPT, s.attachment().url()))
@@ -107,9 +166,94 @@ final class ChatGptMedia {
             }
             note.accept(tooLarge(chat, what, -1));
             return new Result(Outcome.TOO_LARGE, null);
+        } catch (Limited.Exceeded e) {
+            if (packed <= left) {
+                note.accept(tooPacked(chat, what));
+                return new Result(Outcome.TOO_PACKED, null);
+            }
+            return overBytes(note);
         } catch (IOException e) {
             log.warn("Could not read {} of the ChatGPT download: {}", entry.getName(), e.getMessage());
             return new Result(Outcome.UNREADABLE, null);
+        } finally {
+            bytesRead += read == null ? 0 : read.count;
+        }
+    }
+
+    /** The most a file may unpack to: {@value #RATIO} times its packed size, or {@value #RATIO_FLOOR} bytes. */
+    private static long packedLimit(ZipEntry entry) {
+        long packed = entry.getCompressedSize();
+        return packed < 0 || packed > Long.MAX_VALUE / RATIO ? Long.MAX_VALUE : Math.max(RATIO_FLOOR, packed * RATIO);
+    }
+
+    private Result overBytes(Consumer<String> note) {
+        if (!saidBytes) {
+            saidBytes = true;
+            note.accept("Pictures and voice clips stopped at " + size(limits.bytes()) + ", the most one import of "
+                    + "this file keeps, so the rest weren't kept");
+        }
+        return new Result(Outcome.OVER_LIMIT, null);
+    }
+
+    private static String tooPacked(String chat, String what) {
+        return chat + ": " + what + " unpacks to more than " + RATIO + " times its packed size, which no real picture "
+                + "or sound does, so it wasn't kept";
+    }
+
+    /** A file's bytes up to {@code most}; reading past that throws {@link Exceeded}. Counts what was read. */
+    private static final class Limited extends FilterInputStream {
+
+        /** The file goes on past the limit. */
+        static final class Exceeded extends IOException {
+            private static final long serialVersionUID = 1L;
+
+            Exceeded() {
+                super("past the limit");
+            }
+        }
+
+        private final long most;
+        long count;
+
+        Limited(InputStream in, long most) {
+            super(in);
+            this.most = most;
+        }
+
+        @Override
+        public int read() throws IOException {
+            if (count >= most) {
+                return past();
+            }
+            int b = super.read();
+            count += b >= 0 ? 1 : 0;
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (len == 0) {
+                return 0;
+            }
+            if (count >= most) {
+                return past();
+            }
+            int n = super.read(b, off, (int) Math.min(len, most - count));
+            count += Math.max(n, 0);
+            return n;
+        }
+
+        @Override
+        public long skip(long n) throws IOException {
+            return 0;
+        }
+
+        /** At the limit: the end of the file, or one byte more, which is too many. */
+        private int past() throws IOException {
+            if (super.read() < 0) {
+                return -1;
+            }
+            throw new Exceeded();
         }
     }
 

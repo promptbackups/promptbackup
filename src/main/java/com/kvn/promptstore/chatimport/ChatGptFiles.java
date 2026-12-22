@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -38,7 +39,8 @@ import tools.jackson.databind.json.JsonMapper;
 final class ChatGptFiles {
 
     /** No download at hand (a conversations.json chosen on its own): nothing can be found. */
-    static final ChatGptFiles NONE = new ChatGptFiles(null, Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+    static final ChatGptFiles NONE = new ChatGptFiles(null, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
+            Map.of());
 
     /**
      * A picture ChatGPT made, as {@code library_files.json} lists it: the conversation it was made in, the message
@@ -47,14 +49,24 @@ final class ChatGptFiles {
     record Generated(String conversationId, String fileId, String type, String messageId, Instant createdAt) {
     }
 
+    /**
+     * How much of a .zip is read: at most {@code entries} entries (more and it's refused), names and pictures made, and
+     * at most {@code madePerChat} pictures ChatGPT made in one chat.
+     */
+    record Limits(int entries, int madePerChat) {
+    }
+
+    /** The limits of a real import. */
+    static final Limits LIMITS = new Limits(100_000, 2_000);
+
     private static final Logger log = LoggerFactory.getLogger(ChatGptFiles.class);
     private static final Pattern EXPORT_ROOT = Pattern.compile("(?:.*/)?(?:conversations(?:-\\d+)?|export_manifest)"
             + "\\.json", Pattern.CASE_INSENSITIVE);
     private static final String DAT = ".dat";
-    /** More files than any ChatGPT or Claude download holds: such a .zip isn't read. */
-    static final int MAX_ENTRIES = 100_000;
     /** The longest name looked at; ChatGPT's are far shorter (an id, a dash, the original name). */
     static final int MAX_NAME = 255;
+    /** The longest name or path a list may give a file; a longer one is left out. */
+    private static final int MAX_LISTED = 1_000;
     /** An id is looked for before the first few separators and within this many characters, never further. */
     private static final int MAX_ID = 100;
     private static final int MAX_SEPARATORS = 8;
@@ -68,15 +80,18 @@ final class ChatGptFiles {
     private final Map<String, String> indexNames;
     private final Map<String, String> libraryNames;
     private final Map<String, List<Generated>> generated;
+    private final Map<String, Integer> leftOut;
 
     private ChatGptFiles(ZipFile zip, Map<String, ZipEntry> exact, Map<String, ZipEntry> loose,
-            Map<String, String> indexNames, Map<String, String> libraryNames, Map<String, List<Generated>> generated) {
+            Map<String, String> indexNames, Map<String, String> libraryNames, Map<String, List<Generated>> generated,
+            Map<String, Integer> leftOut) {
         this.zip = zip;
         this.exact = exact;
         this.loose = loose;
         this.indexNames = indexNames;
         this.libraryNames = libraryNames;
         this.generated = generated;
+        this.leftOut = leftOut;
     }
 
     /** No .zip, only lists: for tests of where pictures go. */
@@ -84,23 +99,24 @@ final class ChatGptFiles {
         Map<String, List<Generated>> byConversation = new HashMap<>();
         made.forEach(g -> byConversation.computeIfAbsent(g.conversationId(), c -> new ArrayList<>()).add(g));
         return new ChatGptFiles(null, Map.of(), Map.of(), Map.copyOf(indexNames), Map.copyOf(libraryNames),
-                byConversation);
+                byConversation, Map.of());
     }
 
     /** Reads the .zip's directory and its two lists (never its other files). */
     static ChatGptFiles of(ZipFile zip, JsonMapper json) {
-        return of(zip, json, MAX_ENTRIES);
+        return of(zip, json, LIMITS);
     }
 
     /**
-     * As {@link #of(ZipFile, JsonMapper)}, refusing a .zip of more than {@code maxEntries} entries. A name longer than
-     * {@value #MAX_NAME} characters is left out, and an id is looked for only in the first {@value #MAX_SEPARATORS}
-     * places a name could end one, within {@value #MAX_ID} characters: the index stays small whatever the names.
+     * As {@link #of(ZipFile, JsonMapper)}, within {@code limits}: a .zip of more entries is refused, and the lists give
+     * at most that many names and pictures made. A name longer than {@value #MAX_NAME} characters is left out, and an
+     * id is looked for only in the first {@value #MAX_SEPARATORS} places a name could end one, within {@value #MAX_ID}
+     * characters: the index stays small whatever the names. The lists are read an entry at a time.
      */
-    static ChatGptFiles of(ZipFile zip, JsonMapper json, int maxEntries) {
-        if (zip.size() > maxEntries) {
+    static ChatGptFiles of(ZipFile zip, JsonMapper json, Limits limits) {
+        if (zip.size() > limits.entries()) {
             throw new BadRequestException(String.format(Locale.ROOT, "This .zip holds more than %,d files, more than a "
-                    + "ChatGPT or Claude download has, so it wasn't read.", maxEntries));
+                    + "ChatGPT or Claude download has, so it wasn't read.", limits.entries()));
         }
         List<? extends ZipEntry> entries = zip.stream()
                 .filter(e -> !e.isDirectory() && e.getName().length() <= MAX_NAME).toList();
@@ -139,21 +155,18 @@ final class ChatGptFiles {
         }
         Map<String, String> indexNames = new HashMap<>();
         if (index != null) {
-            readList(zip, index, json, node -> {
-                for (Map.Entry<String, JsonNode> e : node.properties()) {
-                    String value = ChatGptExport.text(e.getValue());
-                    if (e.getKey().endsWith(DAT) && value != null) {
-                        indexNames.put(e.getKey().substring(0, e.getKey().length() - DAT.length()), value);
-                    }
+            readNames(zip, index, json, (key, value) -> {
+                if (key.endsWith(DAT) && key.length() <= MAX_NAME && value.length() <= MAX_LISTED
+                        && indexNames.size() < limits.entries()) {
+                    indexNames.put(key.substring(0, key.length() - DAT.length()), value);
                 }
-            }, false);
+            });
         }
-        Map<String, String> libraryNames = new HashMap<>();
-        Map<String, List<Generated>> made = new HashMap<>();
+        Library lists = new Library(limits);
         if (library != null) {
-            readList(zip, library, json, entry -> library(entry, libraryNames, made), true);
+            readList(zip, library, json, lists::add);
         }
-        return new ChatGptFiles(zip, exact, loose, indexNames, libraryNames, made);
+        return new ChatGptFiles(zip, exact, loose, indexNames, lists.names, lists.made, lists.leftOut);
     }
 
     /** The file with this id: {@code <id>.dat}, else a name that is the id or starts with it and - _ or . */
@@ -202,48 +215,92 @@ final class ChatGptFiles {
         return conversationId == null ? List.of() : generated.getOrDefault(conversationId, List.of());
     }
 
+    /** How many pictures ChatGPT made in this conversation were left out, past the limits. */
+    int leftOut(String conversationId) {
+        return conversationId == null ? 0 : leftOut.getOrDefault(conversationId, 0);
+    }
+
     /** True for a name that means something to people (not a UUID or a file id). */
     static boolean named(String name) {
         return name != null && !name.isBlank() && !NO_NAME.matcher(name).matches();
     }
 
-    private static void library(JsonNode entry, Map<String, String> names, Map<String, List<Generated>> made) {
-        String fileId = ChatGptExport.text(entry.get("file_id"));
-        if (!entry.isObject() || fileId == null || fileId.isEmpty() || present(entry.get("deleted_at"))
-                || present(entry.get("trashed_at"))) {
-            return;
+    /** What {@code library_files.json} says, within the limits: names, and the pictures ChatGPT made by chat. */
+    private static final class Library {
+
+        final Limits limits;
+        final Map<String, String> names = new HashMap<>();
+        final Map<String, List<Generated>> made = new HashMap<>();
+        final Map<String, Integer> leftOut = new HashMap<>();
+        int madeCount;
+
+        Library(Limits limits) {
+            this.limits = limits;
         }
-        String name = ChatGptExport.text(entry.get("file_name"));
-        if (named(name)) {
-            names.putIfAbsent(fileId, baseName(name));
-        }
-        String conversation = ChatGptExport.text(entry.get("origination_thread_id"));
-        if (present(entry.get("image_gen_generation_id")) && conversation != null && !conversation.isEmpty()) {
-            String message = ChatGptExport.text(entry.get("origination_message_id"));
+
+        void add(JsonNode entry) {
+            String fileId = text(entry.get("file_id"));
+            if (!entry.isObject() || fileId == null || fileId.isEmpty() || present(entry.get("deleted_at"))
+                    || present(entry.get("trashed_at"))) {
+                return;
+            }
+            String name = text(entry.get("file_name"));
+            if (named(name) && names.size() < limits.entries()) {
+                names.putIfAbsent(fileId, baseName(name));
+            }
+            String conversation = text(entry.get("origination_thread_id"));
+            if (!present(entry.get("image_gen_generation_id")) || conversation == null || conversation.isEmpty()) {
+                return;
+            }
+            List<Generated> chat = made.get(conversation);
+            if (madeCount >= limits.entries() || chat != null && chat.size() >= limits.madePerChat()) {
+                leftOut.merge(conversation, 1, Integer::sum);
+                return;
+            }
+            String message = text(entry.get("origination_message_id"));
             Instant at = instant(entry.get("created_at"));
             at = at != null ? at : instant(entry.get("record_creation_time"));
             at = at != null ? at : instant(entry.get("version_created_at"));
             made.computeIfAbsent(conversation, c -> new ArrayList<>()).add(new Generated(conversation, fileId,
-                    ChatGptExport.text(entry.get("mime_type")), message == null || message.isEmpty() ? null : message,
-                    at));
+                    text(entry.get("mime_type")), message == null || message.isEmpty() ? null : message, at));
+            madeCount++;
+        }
+
+        /** A list's text, if it is one of a sane length. */
+        private static String text(JsonNode value) {
+            String text = ChatGptExport.text(value);
+            return text == null || text.length() > MAX_LISTED ? null : text;
+        }
+    }
+
+    /** Reads {@code "<name>": "<value>"} pairs of a list that is one object, a pair at a time. */
+    private static void readNames(ZipFile zip, ZipEntry entry, JsonMapper json, BiConsumer<String, String> each) {
+        try (InputStream in = new SurrogatePairsInput(zip.getInputStream(entry));
+                JsonParser parser = json.createParser(in)) {
+            if (parser.nextToken() != JsonToken.START_OBJECT) {
+                return;
+            }
+            while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
+                String key = parser.currentName();
+                if (parser.nextToken() == JsonToken.VALUE_STRING) {
+                    each.accept(key, parser.getString());
+                } else {
+                    parser.skipChildren();
+                }
+            }
+        } catch (IOException | JacksonException e) {
+            log.warn("Left out {} of the ChatGPT download, which can't be read: {}", entry.getName(), e.getMessage());
         }
     }
 
     /**
-     * Reads a list from the .zip: an object handed over whole ({@code entries} false), or an array, or an object
-     * holding one under "files" or "library_files", whose elements are handed over one at a time.
+     * Reads a list from the .zip: an array, or an object holding one under "files" or "library_files", whose elements
+     * are handed over one at a time.
      */
-    private static void readList(ZipFile zip, ZipEntry entry, JsonMapper json, Consumer<JsonNode> each,
-            boolean entries) {
+    private static void readList(ZipFile zip, ZipEntry entry, JsonMapper json, Consumer<JsonNode> each) {
         try (InputStream in = new SurrogatePairsInput(zip.getInputStream(entry));
                 JsonParser parser = json.createParser(in)) {
             JsonToken token = parser.nextToken();
-            if (!entries) {
-                if (token == JsonToken.START_OBJECT) {
-                    each.accept(parser.readValueAsTree());
-                }
-                return;
-            }
             if (token == JsonToken.START_OBJECT) {
                 while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
                     String field = parser.currentName();

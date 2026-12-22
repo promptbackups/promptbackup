@@ -184,10 +184,51 @@ class ChatGptFilesTest {
         entries.put("a.png", "a");
         entries.put("b.png", "b");
         try (ZipFile zip = zip(entries)) {
-            assertThatThrownBy(() -> ChatGptFiles.of(zip, JSON, 2)).isInstanceOf(BadRequestException.class)
+            assertThatThrownBy(() -> ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(2, 2_000))).isInstanceOf(BadRequestException.class)
                     .hasMessage("This .zip holds more than 2 files, more than a ChatGPT or Claude download has, so it "
                             + "wasn't read.");
-            assertThat(ChatGptFiles.of(zip, JSON, 3).find("a")).isPresent();
+            assertThat(ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(3, 2_000)).find("a")).isPresent();
+        }
+    }
+
+    @Test
+    void theListsGiveNoMoreThanTheLimitsAndNoEndlessNames() throws IOException {
+        StringBuilder made = new StringBuilder("[");
+        for (int i = 1; i <= 5; i++) {
+            made.append(i > 1 ? "," : "").append("""
+                    {"file_id": "file_m%d", "origination_thread_id": "conv-1", "image_gen_generation_id": "g%d"}"""
+                    .formatted(i, i));
+        }
+        made.append(", {\"file_id\": \"file_o\", \"origination_thread_id\": \"conv-2\", "
+                + "\"image_gen_generation_id\": \"g\", \"file_name\": \"" + "n".repeat(2_000) + ".png\"}]");
+        Map<String, String> entries = new LinkedHashMap<>();
+        entries.put("conversations.json", "[]");
+        entries.put("library_files.json", made.toString());
+        entries.put("conversation_asset_file_names.json", """
+                {"file-a.dat": "a.png", "file-b.dat": {"not": "a name"}, "file-c.dat": "%s.png",
+                 "file-d.dat": "d.png", "file-e.dat": "e.png", "file-f.dat": "f.png"}""".formatted("c".repeat(2_000)));
+        try (ZipFile zip = zip(entries)) {
+            ChatGptFiles files = ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(10, 2));
+
+            assertThat(files.generated("conv-1")).extracting(ChatGptFiles.Generated::fileId)
+                    .containsExactly("file_m1", "file_m2");
+            assertThat(files.leftOut("conv-1")).isEqualTo(3);
+            assertThat(files.generated("conv-2")).extracting(ChatGptFiles.Generated::fileId).containsExactly("file_o");
+            assertThat(files.leftOut("conv-2")).isZero();
+            assertThat(files.name("file_o")).isNull(); // a 2,000-character name is left out
+            assertThat(files.indexName("file-a")).isEqualTo("a.png");
+            assertThat(files.indexName("file-b")).isNull();
+            assertThat(files.indexName("file-c")).isNull();
+            assertThat(files.indexName("file-f")).isEqualTo("f.png");
+        }
+        try (ZipFile zip = zip(entries)) { // at most as many names and pictures made as entries
+            ChatGptFiles files = ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(3, 5));
+            assertThat(files.generated("conv-1")).hasSize(3);
+            assertThat(files.leftOut("conv-1")).isEqualTo(2);
+            assertThat(files.leftOut("conv-2")).isEqualTo(1);
+            assertThat(files.indexName("file-a")).isEqualTo("a.png");
+            assertThat(files.indexName("file-e")).isEqualTo("e.png");
+            assertThat(files.indexName("file-f")).isNull(); // the fourth name (a, d, e, f): past the limit of 3
         }
     }
 

@@ -3,6 +3,7 @@ package com.kvn.promptstore.chatimport;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -10,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -73,7 +75,7 @@ final class ChatGptExport {
         if (!mapping.isObject()) {
             return List.of();
         }
-        String id = first(text(conversation.get("conversation_id")), text(conversation.get("id")));
+        String id = id(conversation);
         String title = text(conversation.get("title"));
         String defaultModel = text(conversation.get("default_model_slug"));
         Instant lastTime = time(conversation.get("create_time"));
@@ -167,8 +169,10 @@ final class ChatGptExport {
             exchanges.add(turn);
         }
         if (!exchanges.isEmpty()) {
-            for (ChatGptFiles.Generated g : byDate) {
-                exchangeOf(exchanges, g.createdAt()).answer.add(new Message(List.of(new Shown(generated(g, null,
+            int[] places = placeByDate(exchanges.stream().map(e -> e.at).toList(),
+                    byDate.stream().map(ChatGptFiles.Generated::createdAt).toList());
+            for (int i = 0; i < byDate.size(); i++) {
+                exchanges.get(places[i]).answer.add(new Message(List.of(new Shown(generated(byDate.get(i), null,
                         files), false)), false));
             }
         }
@@ -393,17 +397,26 @@ final class ChatGptExport {
         return ids;
     }
 
-    /** The exchange asked last at or before {@code at}; the first when there is none (or no date). */
-    private static Exchange exchangeOf(List<Exchange> exchanges, Instant at) {
-        Exchange found = exchanges.getFirst();
-        if (at != null) {
-            for (Exchange e : exchanges) {
-                if (e.at != null && !e.at.isAfter(at)) {
-                    found = e;
-                }
+    /**
+     * For each time in {@code made}: the index of the exchange asked last, in the chat's order, at or before it; 0
+     * when there is none (or no time). Both are sorted once and swept together, so thousands of pictures in a chat of
+     * thousands of exchanges cost no more than sorting them.
+     */
+    static int[] placeByDate(List<Instant> asked, List<Instant> made) {
+        Integer[] exchanges = IntStream.range(0, asked.size()).filter(i -> asked.get(i) != null)
+                .boxed().sorted(Comparator.comparing(asked::get)).toArray(Integer[]::new);
+        Integer[] pictures = IntStream.range(0, made.size()).filter(i -> made.get(i) != null)
+                .boxed().sorted(Comparator.comparing(made::get)).toArray(Integer[]::new);
+        int[] places = new int[made.size()];
+        int next = 0;
+        int last = -1; // the latest in the chat's order of the exchanges asked so far
+        for (int picture : pictures) {
+            while (next < exchanges.length && !asked.get(exchanges[next]).isAfter(made.get(picture))) {
+                last = Math.max(last, exchanges[next++]);
             }
+            places[picture] = Math.max(last, 0);
         }
-        return found;
+        return places;
     }
 
     /** The id in a {@code sediment://} or {@code file-service://} pointer, exactly as written; null for others. */
@@ -526,6 +539,11 @@ final class ChatGptExport {
 
     private static boolean blank(String s) {
         return s == null || s.isBlank();
+    }
+
+    /** The conversation's id; null when it has none. */
+    static String id(JsonNode conversation) {
+        return first(text(conversation.get("conversation_id")), text(conversation.get("id")));
     }
 
     private static String first(String a, String b) {

@@ -20,12 +20,14 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.TransientDataAccessException;
 import org.springframework.stereotype.Service;
@@ -54,11 +56,21 @@ public class ChatImportService {
     private final ChatExportReader reader;
     private final PromptService prompts;
     private final AttachmentService attachments;
+    private final long mostMediaBytes;
+    private final int mostMediaFiles;
 
-    ChatImportService(ChatExportReader reader, PromptService prompts, AttachmentService attachments) {
+    /**
+     * {@code mostMediaBytes} and {@code mostMediaFiles}: the most bytes of pictures and voice clips one import reads
+     * from a download (besides at most about twice the download's size) and the most of those files it keeps.
+     */
+    ChatImportService(ChatExportReader reader, PromptService prompts, AttachmentService attachments,
+            @Value("${promptstore.import.max-media-bytes:17179869184}") long mostMediaBytes,
+            @Value("${promptstore.import.max-media-files:50000}") int mostMediaFiles) {
         this.reader = reader;
         this.prompts = prompts;
         this.attachments = attachments;
+        this.mostMediaBytes = mostMediaBytes;
+        this.mostMediaFiles = mostMediaFiles;
     }
 
     /**
@@ -89,7 +101,8 @@ public class ChatImportService {
             try (OutputStream out = Files.newOutputStream(file)) {
                 body.transferTo(out);
             }
-            Tally tally = new Tally(attachments);
+            Tally tally = new Tally(attachments,
+                    ChatGptMedia.Limits.forUpload(Files.size(file), mostMediaBytes, mostMediaFiles));
             if (ClaudeCodeSession.looksLike(firstLine(file))) {
                 importSession(file, chosen, tally);
             } else if (sessionOnly) {
@@ -118,8 +131,18 @@ public class ChatImportService {
         tally.workspaces.add(workspace);
         if (service == ChatService.CHATGPT) {
             ChatGptMedia media = tally.media(files);
-            for (ChatGptExport.Exchange exchange : ChatGptExport.read(conversation, files)) {
+            List<ChatGptExport.Exchange> exchanges = ChatGptExport.read(conversation, files);
+            for (ChatGptExport.Exchange exchange : exchanges) {
                 saveChatGpt(exchange, media, workspace, tally);
+            }
+            int leftOut = files.leftOut(ChatGptExport.id(conversation));
+            if (leftOut > 0) {
+                media.overLimit += leftOut;
+                String chat = exchanges.isEmpty() ? "A chat"
+                        : chatName(exchanges.getFirst().render(ChatGptExport.Version.EARLIER, null));
+                tally.note(String.format(Locale.ROOT, "%s: %,d %s ChatGPT made weren't kept, past the most one import "
+                        + "keeps (%,d in a chat)", chat, leftOut, leftOut == 1 ? "picture" : "pictures",
+                        ChatGptFiles.LIMITS.madePerChat()));
             }
             return;
         }
@@ -280,6 +303,7 @@ public class ChatImportService {
     private static final class Tally {
 
         final AttachmentService attachments;
+        final ChatGptMedia.Limits limits;
         ChatGptMedia media;
         int filledIn;
         int chats;
@@ -293,14 +317,15 @@ public class ChatImportService {
         final Set<String> workspaces = new LinkedHashSet<>();
         final List<String> problems = new ArrayList<>();
 
-        Tally(AttachmentService attachments) {
+        Tally(AttachmentService attachments, ChatGptMedia.Limits limits) {
             this.attachments = attachments;
+            this.limits = limits;
         }
 
         /** What keeps this download's pictures (one download per import). */
         ChatGptMedia media(ChatGptFiles files) {
             if (media == null || !media.of(files)) {
-                media = new ChatGptMedia(files, attachments);
+                media = new ChatGptMedia(files, attachments, limits);
             }
             return media;
         }
@@ -322,7 +347,8 @@ public class ChatImportService {
             ChatGptMedia m = media;
             ChatImportResult.Pictures pictures = new ChatImportResult.Pictures(m == null ? 0 : m.kept,
                     m == null ? 0 : m.missing, m == null ? 0 : m.voiceClips, m == null ? 0 : m.tooLarge,
-                    m == null ? 0 : m.unreadable, filledIn, attachments.maxBytes());
+                    m == null ? 0 : m.unreadable, filledIn, attachments.maxBytes(), m == null ? 0 : m.tooPacked,
+                    m == null ? 0 : m.overLimit);
             return new ChatImportResult(service, workspace, chats, exchanges, added, alreadyThere, skipped,
                     List.copyOf(problems), savedByTool, inProgress, pictures);
         }

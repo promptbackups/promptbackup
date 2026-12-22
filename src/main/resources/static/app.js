@@ -12955,6 +12955,14 @@ function pictureSummary(p) {
         lines.push(`${plural(p.unreadable, 'file')} couldn\u2019t be read as a picture or a sound and `
             + `${p.unreadable === 1 ? 'wasn\u2019t' : 'weren\u2019t'} kept.`);
     }
+    if (p.tooPacked) {
+        lines.push(`${plural(p.tooPacked, 'file')} ${p.tooPacked === 1 ? 'unpacks' : 'unpack'} to far more than a `
+            + `picture or a sound does and ${p.tooPacked === 1 ? 'wasn\u2019t' : 'weren\u2019t'} kept.`);
+    }
+    if (p.overLimit) {
+        lines.push(p.overLimit === 1 ? '1 file wasn\u2019t kept: it was past the most one import keeps.'
+            : `${plural(p.overLimit, 'file')} weren\u2019t kept: they were past the most one import keeps.`);
+    }
     return lines.join(' ');
 }
 

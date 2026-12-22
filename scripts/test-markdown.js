@@ -2040,7 +2040,8 @@ test('Claude Code: one session chosen as a file says what Claude Code saved itse
 
 test('Import from ChatGPT: what became of the download\'s pictures, and where the missing ones are', () => {
     const { pictureSummary, missingPicturesSearch, savedSearchState } = render;
-    const none = { kept: 0, missing: 0, voiceClips: 0, tooLarge: 0, unreadable: 0, filledIn: 0, limitBytes: 104857600 };
+    const none = { kept: 0, missing: 0, voiceClips: 0, tooLarge: 0, unreadable: 0, filledIn: 0, limitBytes: 104857600,
+        tooPacked: 0, overLimit: 0 };
     assert.equal(pictureSummary({ ...none, kept: 1556, missing: 132 }),
         '1,556 pictures kept; 132 are named in the chats but missing from this download.');
     assert.equal(pictureSummary({ ...none, kept: 1, missing: 1 }),
@@ -2052,6 +2053,11 @@ test('Import from ChatGPT: what became of the download\'s pictures, and where th
     assert.equal(pictureSummary({ ...none, kept: 4, tooLarge: 2, unreadable: 1 }), '4 pictures kept. 2 files are over '
         + 'the 100 MB limit for stored files and weren\u2019t kept. 1 file couldn\u2019t be read as a picture or a sound '
         + 'and wasn\u2019t kept.');
+    assert.equal(pictureSummary({ ...none, kept: 3, tooPacked: 1, overLimit: 2 }), '3 pictures kept. 1 file unpacks to '
+        + 'far more than a picture or a sound does and wasn\u2019t kept. 2 files weren\u2019t kept: they were past the '
+        + 'most one import keeps.');
+    assert.equal(pictureSummary({ ...none, tooPacked: 2, overLimit: 1 }), '2 files unpack to far more than a picture or '
+        + 'a sound does and weren\u2019t kept. 1 file wasn\u2019t kept: it was past the most one import keeps.');
     assert.equal(pictureSummary(none), '');
     assert.equal(pictureSummary(undefined), '', 'a Claude download says nothing of pictures');
     // the list it opens: the chats ChatGPT imports left a marker in, as a saved search would show them

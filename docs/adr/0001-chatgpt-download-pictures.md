@@ -59,6 +59,14 @@ Option 2.
   each picture is read alone, up to the size limit (`promptstore.attachments.max-bytes`, 100 MB), hashed and stored,
   once per download. A file over the limit is counted and named in the problems, never stored partly. A known file
   isn't sent to the database again.
+- Limits, so a crafted .zip costs little: a .zip of more than 100,000 entries is refused; names over 255 characters
+  are left out and an id is looked for only within a name's first 100 characters; the two lists are read an entry at a
+  time and give at most 100,000 names and pictures made, 2,000 of them per chat. One import reads at most about twice
+  the uploaded file's size of pictures and voice clips (plus 16 MiB), at most 16 GiB and 50,000 files
+  (`promptstore.import.max-media-bytes`, `-files`), and no file that unpacks to more than 20 times its packed size
+  (past 1 MiB): real pictures and sound hardly pack. The size the .zip gives a file is not trusted: reading stops at
+  the limit. Each limit is counted in the result and said once in the problems. Library pictures are placed by date
+  with one sort of the chat's exchanges, not a pass per picture.
 - Text: a character written as its two UTF-16 halves (CESU-8, seen in ChatGPT downloads) is read as the one character
   it is (`SurrogatePairsInput`); before, the whole download was refused as invalid JSON.
 

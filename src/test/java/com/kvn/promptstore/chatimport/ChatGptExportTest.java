@@ -3,6 +3,8 @@ package com.kvn.promptstore.chatimport;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -462,5 +464,54 @@ class ChatGptExportTest {
         ObjectNode q = node("q", "root", "user", "multimodal_text", part("image_asset_pointer", "https://x/y.png"),
                 "?");
         assertThat(only(conversation("q", q)).media()).singleElement().extracting(ChatGptExport.Media::id).isNull();
+    }
+
+    @Test
+    void aPictureByDateGoesToTheExchangeAskedLastBeforeItInTheChatsOrder() {
+        Instant t10 = Instant.ofEpochSecond(10);
+        Instant t20 = Instant.ofEpochSecond(20);
+        Instant t30 = Instant.ofEpochSecond(30);
+        List<Instant> asked = Arrays.asList(t10, t30, t20, null, Instant.ofEpochSecond(40));
+        assertThat(ChatGptExport.placeByDate(asked, Arrays.asList(Instant.ofEpochSecond(5), Instant.ofEpochSecond(25),
+                Instant.ofEpochSecond(35), null, Instant.ofEpochSecond(45), t20))).containsExactly(0, 2, 2, 0, 4, 2);
+        assertThat(ChatGptExport.placeByDate(List.of(), List.of(t10))).containsExactly(0);
+
+        // the same as asking every exchange for every picture, on chats of any shape
+        java.util.Random random = new java.util.Random(15);
+        for (int run = 0; run < 300; run++) {
+            List<Instant> times = new ArrayList<>();
+            for (int i = random.nextInt(1, 30); i > 0; i--) {
+                times.add(random.nextInt(8) == 0 ? null : Instant.ofEpochSecond(random.nextInt(50)));
+            }
+            List<Instant> pictures = new ArrayList<>();
+            for (int i = random.nextInt(30); i > 0; i--) {
+                pictures.add(random.nextInt(8) == 0 ? null : Instant.ofEpochSecond(random.nextInt(50)));
+            }
+            int[] expected = new int[pictures.size()];
+            for (int p = 0; p < pictures.size(); p++) {
+                for (int e = 0; e < times.size(); e++) {
+                    if (pictures.get(p) != null && times.get(e) != null && !times.get(e).isAfter(pictures.get(p))) {
+                        expected[p] = e;
+                    }
+                }
+            }
+            assertThat(ChatGptExport.placeByDate(times, pictures)).as("run %d", run).containsExactly(expected);
+        }
+    }
+
+    @Test
+    void thousandsOfPicturesByDateInAChatOfThousandsOfExchangesArePlacedAtOnce() {
+        List<Instant> asked = new ArrayList<>();
+        for (int i = 0; i < 100_000; i++) {
+            asked.add(Instant.ofEpochSecond(i * 10L));
+        }
+        List<Instant> made = new ArrayList<>();
+        for (int i = 0; i < 100_000; i++) {
+            made.add(Instant.ofEpochSecond(i * 10L + 5));
+        }
+        long start = System.nanoTime();
+        int[] places = ChatGptExport.placeByDate(asked, made);
+        assertThat(places[99_999]).isEqualTo(99_999);
+        assertThat(java.time.Duration.ofNanos(System.nanoTime() - start)).isLessThan(java.time.Duration.ofSeconds(5));
     }
 }
