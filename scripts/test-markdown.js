@@ -4458,7 +4458,8 @@ test('Listen: wired up: the button by the answer, K, Listen from here, the playe
         'by the keyboard (Enter: no clicks counted), the bar it was on goes away: the keyboard goes to Pause');
     assert.match(app, /async function startListening\(chat, \{ from = null, focus = false \} = \{\}\)[\s\S]*?if \(focus\) el\.listenBar\.querySelector\('\[data-listen-play\]'\)\?\.focus\(\);[\s\S]*?speakFrom\(at, true\);\s+\}/);
     assert.match(app, /function openModal\([^)]*\{[^}]*\}\) \{\s+stopListening\(\);/, 'anything else in the popup stops the reading');
-    assert.match(app, /el\.modal\.addEventListener\('close', \(\) => \{\s+stopListening\(\);/);
+    // closing stops the reading (unless the browser closed it with words not saved: it is shown again at once)
+    assert.match(app, /el\.modal\.addEventListener\('close', \(\) => \{\s+if \(modal\.keep\) return keepOpen\(\);[^\n]*\s+const after = modal\.after;[^\n]*\s+modal\.after = null;\s+stopListening\(\);/);
     assert.match(app, /listen\.utter = utter; \/\/ held/, 'Chrome forgets an utterance nobody holds, and its end never comes');
     assert.match(app, /if \(field === 'response' && listen\.chat === chat\) relisten\(\);/,
         'the answer drawn again (a highlight added): the reading carries on in the new text');
@@ -8724,8 +8725,52 @@ test('Prompt library: Escape in Use or Edit goes back to the library, as Back an
     assert.match(form, /form: true,\s+escape: cancel,/);
     // the popup: Escape does what its escape says, asking first when a form was edited
     assert.match(functionSource(app, 'function openModal('), /travel = false, escape = null \}\) \{\s+stopListening\(\);\s+modal\.escape = escape;/);
-    assert.match(app, /\} else if \(modal\.escape\) \{ \/\/ back where it came from[^\n]*\n\s+e\.preventDefault\(\);\s+leaveModal\(modal\.escape\);/);
+    assert.match(app, /\} else if \(step === 'back'\) \{ \/\/ back where it came from[^\n]*\n\s+leaveModal\(modal\.escape\);/);
     assert.match(functionSource(app, 'function closeModal('), /modal\.escape = null;/);
+});
+
+test('Popup: an Escape the browser won\'t let be stopped never loses what was typed, and leaves no question behind', () => {
+    const { escapeStep, showAgain } = render;
+    // the browser lets it be stopped: as before
+    assert.equal(escapeStep({ cancelable: true, unsaved: true }), 'ask');
+    assert.equal(escapeStep({ cancelable: true }), 'close');
+    assert.equal(escapeStep({ cancelable: true, back: true, unsaved: true }), 'back', 'going back asks first itself');
+    assert.equal(escapeStep({ cancelable: true, note: true, unsaved: true }), 'note');
+    assert.equal(escapeStep({ cancelable: true, bar: true }), 'bar');
+    // it won't (Chrome, after Escapes with no click or key in between): the popup closes, whatever the page does
+    assert.equal(escapeStep({ cancelable: false, unsaved: true }), 'keep', 'shown again as it was, and no question');
+    assert.equal(escapeStep({ cancelable: false, unsaved: true, back: true }), 'keep');
+    assert.equal(escapeStep({ cancelable: false, unsaved: true, note: true }), 'keep', 'the words of a note too');
+    assert.equal(escapeStep({ cancelable: false, back: true }), 'close, then back');
+    assert.equal(escapeStep({ cancelable: false, note: true }), 'close');
+    assert.equal(escapeStep({ cancelable: false }), 'close');
+
+    // shown again: the same content (never drawn anew), scrolled where it was, the keys in the same field
+    const calls = [];
+    const field = { focus: () => calls.push('focus the field') };
+    const dialog = { showModal: () => calls.push('showModal'), contains: node => node === field };
+    const body = { scrollTop: 0 };
+    showAgain(dialog, body, { focus: field, scroll: 240 });
+    assert.deepEqual(calls, ['showModal', 'focus the field']);
+    assert.equal(body.scrollTop, 240);
+    calls.length = 0;
+    showAgain(dialog, body, { focus: { focus: () => calls.push('focus outside') }, scroll: 0 });
+    assert.deepEqual(calls, ['showModal'], 'the focus only goes to something in the popup');
+
+    // the wiring: the cancel event asks escapeStep, and 'keep' and 'close, then back' open no question
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const cancel = app.slice(app.indexOf("el.modal.addEventListener('cancel'"), app.indexOf("el.modal.addEventListener('close'"));
+    assert.match(cancel, /const step = escapeStep\(\{ cancelable: e\.cancelable, note: Boolean\(hlUi\.pop\?\.node\.isConnected\),/);
+    assert.match(cancel, /if \(step === 'keep'\) \{\s+modal\.keep = \{ focus: document\.activeElement, scroll: el\.modalBody\.scrollTop \};\s+return;\s+\}/);
+    assert.match(cancel, /if \(step === 'close, then back'\) \{\s+modal\.after = modal\.escape;\s+return;\s+\}/);
+    assert.equal((cancel.match(/confirmDialog\(|leaveModal\(/g) ?? []).length, 3, 'only the note, back and ask ask');
+    // the close event: kept, it is shown again before anything is cleared; else what comes after runs last
+    const from = app.indexOf("el.modal.addEventListener('close', () => {");
+    const close = app.slice(from, app.indexOf('\n    });', from));
+    assert.match(close, /^el\.modal\.addEventListener\('close', \(\) => \{\s+if \(modal\.keep\) return keepOpen\(\);/);
+    assert.match(close, /after\?\.\(\);\s*$/);
+    assert.match(functionSource(app, 'function keepOpen('), /showAgain\(el\.modal, el\.modalBody, kept\);\s+toast\(/);
+    assert.match(functionSource(app, 'function closeModal('), /modal\.keep = null;\s+modal\.after = null;/);
 });
 
 await Promise.all(running);

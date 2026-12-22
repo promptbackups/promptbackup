@@ -10711,8 +10711,12 @@ async function openReader(id, { last = false, travel = false, resume = null } = 
 
 // ---------------------------------------------------------------- modal + confirm
 
-/** {@code escape}: what Escape does instead of closing (a page opened from another goes back to it, like its Back). */
-const modal = { snapshot: null, focusBack: null, place: null, escape: null };
+/**
+ * {@code escape}: what Escape does instead of closing (a page opened from another goes back to it, like its Back).
+ * {@code keep}: the popup closed by an Escape the browser didn't let be stopped, with words not saved: where it was
+ * ({ focus, scroll }), to show it again as it was. {@code after}: what runs once it closed (going back, all the same).
+ */
+const modal = { snapshot: null, focusBack: null, place: null, escape: null, keep: null, after: null };
 
 /** Values of every form control in the modal: a form is "dirty" when they differ from the snapshot taken at open. */
 function formValues() {
@@ -10800,6 +10804,8 @@ function closeModal() {
     modal.snapshot = null;
     modal.place = null;
     modal.escape = null;
+    modal.keep = null;
+    modal.after = null;
     if (el.modal.open) el.modal.close();
     trailClosed(); // back to the list under it: Forward opens it again
 }
@@ -10821,6 +10827,35 @@ async function leaveModal(next = closeModal) {
     }
     modal.snapshot = null;
     next();
+}
+
+/**
+ * What Escape on the popup does (its cancel event): close what is over it (a highlight's note, the Highlight bar), go
+ * back where it came from, ask before edits are lost, or close. When the browser won't let it be stopped (Chrome, after
+ * Escapes with no click or key in between) the popup closes whatever is done: then nothing typed is lost ('keep': it is
+ * shown again as it was, and no question is left behind), or it goes back where it came from once closed.
+ */
+function escapeStep({ cancelable, note = false, bar = false, back = false, unsaved = false }) {
+    if (!cancelable) return unsaved ? 'keep' : back ? 'close, then back' : 'close';
+    if (note) return 'note';
+    if (bar) return 'bar';
+    if (back) return 'back';
+    return unsaved ? 'ask' : 'close';
+}
+
+/** Shows a closed popup again with what it had: the same content, scrolled where it was, the keys in the same field. */
+function showAgain(dialog, body, { focus, scroll }) {
+    dialog.showModal();
+    body.scrollTop = scroll;
+    if (focus && dialog.contains(focus)) focus.focus();
+}
+
+/** The popup the browser closed with words not saved: shown again as it was, saying how to leave without them. */
+function keepOpen() {
+    const kept = modal.keep;
+    modal.keep = null;
+    showAgain(el.modal, el.modalBody, kept);
+    toast('Your unsaved changes are kept. To leave without them, use Cancel or Close.');
 }
 
 function fragment(html) {
@@ -15036,28 +15071,38 @@ function bind() {
         if (!e.target.closest('button')) toggleFullScreen();
     });
     // Escape keeps the native dialog behaviour; only a form with unsaved edits asks first, and an open highlight note
-    // or the "Highlight" bar over a selection closes before the popup does
+    // or the "Highlight" bar over a selection closes before the popup does (escapeStep: also when it can't be stopped)
     el.modal.addEventListener('cancel', async e => {
-        if (hlUi.pop?.node.isConnected) {
-            e.preventDefault();
+        const step = escapeStep({ cancelable: e.cancelable, note: Boolean(hlUi.pop?.node.isConnected),
+            bar: Boolean(hlUi.bar?.isConnected), back: Boolean(modal.escape), unsaved: isDirty() });
+        if (step === 'keep') {
+            modal.keep = { focus: document.activeElement, scroll: el.modalBody.scrollTop };
+            return;
+        }
+        if (step === 'close, then back') {
+            modal.after = modal.escape;
+            return;
+        }
+        if (step !== 'close') e.preventDefault();
+        if (step === 'note') {
             if (!noteUnsaved() || await confirmDialog('Discard the words you wrote in this note?', 'Discard note')) {
                 closeHighlightNote({ focusMark: true });
             } else {
                 hlUi.pop?.area.focus();
             }
-        } else if (hlUi.bar?.isConnected) {
-            e.preventDefault();
+        } else if (step === 'bar') {
             closeHighlightBar();
             window.getSelection()?.removeAllRanges();
-        } else if (modal.escape) { // back where it came from, as its Back or Cancel does (asking first if edited)
-            e.preventDefault();
+        } else if (step === 'back') { // back where it came from, as its Back or Cancel does (asking first if edited)
             leaveModal(modal.escape);
-        } else if (isDirty()) {
-            e.preventDefault();
+        } else if (step === 'ask') {
             leaveModal();
         }
     });
     el.modal.addEventListener('close', () => {
+        if (modal.keep) return keepOpen(); // closed all the same with words not saved: shown again, nothing cleared
+        const after = modal.after; // going back where it came from, once closed
+        modal.after = null;
         stopListening();
         modal.snapshot = null;
         modal.escape = null;
@@ -15079,6 +15124,7 @@ function bind() {
             hlUi.changed = false;
             if (state.view === 'highlights') runSearch();
         }
+        after?.();
     });
     // the floating "Highlight" bar goes when its text scrolls; an open note follows its highlight
     el.modalBody.addEventListener('scroll', () => {
@@ -16974,7 +17020,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     barShare, daysSoFar, hourText, recapChange, recapPeak, recapSearch, recapSummary, recapYear,
     fitText, recapPicture, recapPictureAlt, recapPictureName, recapPictureText, yearCells,
     datePick, finderEntries, finderLabelHtml, finderMatch, finderOptionHtml, finderResults, keyCaps, shortcutsHtml,
-    SHORTCUTS, windowOrder,
+    SHORTCUTS, windowOrder, escapeStep, showAgain,
     findListHtml, findMoreLine, findSteps, findSummary, findTermsPattern, markTermsHtml, threadFindHtml,
     conversationLineHtml, renamedMessage, threadPlaceHtml,
     conversationCardHtml, conversationSpan, conversationStats, conversationsEmptyHtml, cardButtonSelector,
