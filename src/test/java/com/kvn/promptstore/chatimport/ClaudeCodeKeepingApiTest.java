@@ -76,6 +76,27 @@ class ClaudeCodeKeepingApiTest extends ApiTestSupport {
     }
 
     @Test
+    void anAnswerHoldingANullCharacterNeverFailsTheHandOver() {
+        Instant start = Instant.parse("2026-03-05T09:00:00Z");
+        // U+0000 as the session file holds it: the JSON escape
+        byte[] session = String.join("\n", prompt(start, "Why does checkout fail on Mondays?"),
+                answer(start.plusSeconds(5), "Because@NUL cold.").replace("@NUL", "\\u0000"),
+                turnEnd(start.plusSeconds(6)), prompt(start.plusSeconds(60), "And on Tuesdays?"),
+                answer(start.plusSeconds(65), "It works."), turnEnd(start.plusSeconds(66))).getBytes(StandardCharsets.UTF_8);
+
+        MvcTestResult kept = handOver("r-nul", session);
+
+        // the hook hands the session over again at every run: it must not fail each time
+        assertThat(kept).hasStatusOk();
+        assertThat(readLong(kept, "$.skipped")).isEqualTo(1);
+        assertThat(readLong(kept, "$.added")).isEqualTo(1);
+        MvcTestResult status = keeping();
+        assertThat(readLong(status, "$.sessionsKept")).isEqualTo(1);
+        assertThat(readLong(status, "$.lastAdded")).isEqualTo(1);
+        assertThat((String) read(status, "$.lastKeptAt")).isNotNull();
+    }
+
+    @Test
     void nothingIsKeptBeforeTheFirstHandOver() {
         MvcTestResult status = keeping();
 

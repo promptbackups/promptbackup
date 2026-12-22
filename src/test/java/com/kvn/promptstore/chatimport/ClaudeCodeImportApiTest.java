@@ -162,6 +162,41 @@ class ClaudeCodeImportApiTest extends ApiTestSupport {
     }
 
     @Test
+    void anAnswerHoldingANullCharacterIsLeftOutAndTheNextExchangeSaved() {
+        Instant start = Instant.parse("2026-03-05T09:00:00Z");
+        // U+0000 as the session file holds it: the JSON escape
+        byte[] session = String.join("\n", prompt(start, "Why does checkout fail on Mondays?"),
+                text(start.plusSeconds(5), "Because@NUL of a cold cache.").replace("@NUL", "\\u0000"),
+                turnEnd(start.plusSeconds(6)),
+                prompt(start.plusSeconds(60), "And on Tuesdays?"), text(start.plusSeconds(65), "It works."),
+                turnEnd(start.plusSeconds(66))).getBytes(StandardCharsets.UTF_8);
+
+        MvcTestResult result = upload(null, session);
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.skipped")).isEqualTo(1);
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(jdbc.sql("select prompt from prompt_entry").query(String.class).list())
+                .containsExactly("And on Tuesdays?");
+    }
+
+    @Test
+    void aSessionIdHoldingANullCharacterNeverFailsTheMatch() {
+        Instant start = Instant.parse("2026-03-06T09:00:00Z");
+        String question = "Why does checkout fail on Mondays?";
+        saved(question, "Saved by Claude Code", "claude-code-mcp", null, start.plusSeconds(3));
+        byte[] session = String.join("\n", prompt(start, question), text(start.plusSeconds(5), "A cold cache."),
+                turnEnd(start.plusSeconds(6))).replace("\"sessionId\":\"s-1\"", "\"sessionId\":\"s-\\u00001\"")
+                .getBytes(StandardCharsets.UTF_8);
+
+        MvcTestResult result = upload(null, session);
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(result, "$.added")).isZero();
+    }
+
+    @Test
     void aChosenWorkspaceWins() {
         MvcTestResult result = upload(" Archive ", session(Instant.parse("2026-03-02T10:00:00Z")));
 

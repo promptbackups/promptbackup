@@ -149,13 +149,18 @@ public class ChatImportService {
      * earlier import of this session. Another import's chat ("yes" in Copilot) is never this one.
      */
     private boolean savedMeanwhile(String workspace, ChatExchange chat, Instant until) {
-        if (chat.prompt().indexOf('\0') >= 0) {
+        if (hasNul(chat.prompt()) || hasNul(chat.response())) {
             return false; // never sent to the database: saveExchange skips it, saying why
         }
+        String conversation = Text.meta(chat.conversationId(), PromptService.MAX_CONVERSATION);
         return !prompts.savedDuring(workspace, chat.prompt(), chat.response(), chat.at().minus(BEFORE),
                 until.plus(AFTER), until, ChatService.SOURCES, ChatService.CLAUDE_CODE.source(),
-                Text.meta(chat.conversationId(), PromptService.MAX_CONVERSATION), PromptService.tellsApart(chat.prompt()))
-                .isEmpty();
+                hasNul(conversation) ? null : conversation, PromptService.tellsApart(chat.prompt())).isEmpty();
+    }
+
+    /** PostgreSQL text can't hold U+0000: such text is never sent to the database. */
+    private static boolean hasNul(String text) {
+        return text != null && text.indexOf('\0') >= 0;
     }
 
     /** {@code path}: the project folder, for a workspace that has none yet; null to leave it. */
@@ -163,8 +168,7 @@ public class ChatImportService {
         tally.exchanges++;
         String chat = exchange.title() == null || exchange.title().isBlank() ? "An untitled chat"
                 : "Chat \"" + exchange.title() + "\"";
-        if (exchange.prompt().indexOf('\0') >= 0
-                || exchange.response() != null && exchange.response().indexOf('\0') >= 0) {
+        if (hasNul(exchange.prompt()) || hasNul(exchange.response())) {
             tally.skip(chat + ": a message contains a NUL character (U+0000), which can't be stored, so that "
                     + "exchange was left out");
             return;
