@@ -91,9 +91,34 @@ public class Tagging {
         if (room <= 0) {
             return new Tags(chosen, List.of());
         }
+        return withAuto(chosen, room, extract(primary, secondary, room + chosen.size()));
+    }
+
+    /**
+     * Redoes the automatic part of an item's tags, keeping every tag that wasn't added automatically. If the extractor
+     * fails, the item keeps the tags it had, automatic ones included: a failure says nothing about them.
+     */
+    public Tags redo(List<String> tags, List<String> previousAuto, String primary, String secondary) {
+        List<String> chosen = Text.normalizeTags(new State(tags, previousAuto, VERSION).chosen());
+        int room = Math.min(MAX_AUTO, MAX_TOTAL - chosen.size());
+        if (room <= 0) {
+            return new Tags(chosen, List.of());
+        }
+        List<String> extracted;
+        try {
+            extracted = extractor.extract(primary, secondary, room + chosen.size());
+        } catch (RuntimeException | StackOverflowError e) {
+            log.warn("Automatic tagging failed; keeping the tags as they were", e);
+            return new Tags(tags, previousAuto);
+        }
+        return withAuto(chosen, room, extracted);
+    }
+
+    /** The chosen tags and up to {@code room} of the extracted ones that aren't among them. */
+    private static Tags withAuto(List<String> chosen, int room, List<String> extracted) {
         List<String> auto = new ArrayList<>();
         // ask for a few extra: some may already be among the chosen tags
-        for (String tag : extract(primary, secondary, room + chosen.size())) {
+        for (String tag : extracted) {
             if (auto.size() == room) {
                 break;
             }
@@ -104,11 +129,6 @@ public class Tagging {
         List<String> all = new ArrayList<>(chosen);
         all.addAll(auto);
         return new Tags(List.copyOf(all), List.copyOf(auto));
-    }
-
-    /** Redoes the automatic part of an item's tags, keeping every tag that wasn't added automatically. */
-    public Tags redo(List<String> tags, List<String> previousAuto, String primary, String secondary) {
-        return forNew(new State(tags, previousAuto, VERSION).chosen(), primary, secondary);
     }
 
     private List<String> extract(String primary, String secondary, int max) {
