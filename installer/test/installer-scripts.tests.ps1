@@ -483,7 +483,34 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         $acl = Get-Acl -LiteralPath $Path
         return @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
                 Where-Object { $_.IdentityReference.Value -ne $serviceSid } |
-                ForEach-Object { "$($_.IdentityReference.Value) $($_.AccessControlType) $($_.FileSystemRights) $($_.InheritanceFlags) $($_.IsInherited)" })
+                ForEach-Object { "$($_.IdentityReference.Value) $($_.AccessControlType) $($_.FileSystemRights) $($_.InheritanceFlags) $($_.PropagationFlags) $($_.IsInherited)" })
+    }
+    <#
+        What everyone but the service may do, as Windows reads the entries: per person or group, allowed or denied, the
+        rights on the folder itself, on folders made in it and on files in it (generic rights spelled out). Unlike the
+        entries themselves, this doesn't change when Windows writes the same access in another order or shape (one
+        entry split in two, two merged), as it may when icacls writes the folder's entries back.
+    #>
+    function Get-OtherAccess([string]$Path) {
+        $generic = @{ 0x10000000L = 0x1F01FFL; 0x80000000L = 0x120089L; 0x40000000L = 0x120116L; 0x20000000L = 0x1200A0L }
+        $access = @{}
+        foreach ($rule in (Get-Acl -LiteralPath $Path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            $sid = $rule.IdentityReference.Value
+            if ($sid -eq $serviceSid) { continue }
+            $rights = [long]$rule.FileSystemRights -band 0xFFFFFFFFL
+            foreach ($bit in $generic.Keys) {
+                if ($rights -band $bit) { $rights = ($rights -band -bnot $bit) -bor $generic[$bit] }
+            }
+            $applies = @()
+            if (-not ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) { $applies += 'folder' }
+            if ($rule.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ContainerInherit) { $applies += 'folders in it' }
+            if ($rule.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ObjectInherit) { $applies += 'files in it' }
+            foreach ($where in $applies) {
+                $key = "$sid $($rule.AccessControlType) on $where"
+                $access[$key] = [long]$access[$key] -bor $rights
+            }
+        }
+        return @($access.Keys | Sort-Object | ForEach-Object { '{0}: 0x{1:X}' -f $_, $access[$_] })
     }
     function New-AllowFolder([string]$Name) {
         $folder = Join-Path $allow $Name
@@ -779,7 +806,8 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         $sibling = Join-Path $parent 'Other'
         New-Item -ItemType Directory -Force -Path $folder, $sibling | Out-Null
         [IO.File]::WriteAllText((Join-Path $folder 'promptbackup-20261219-023000.json.gz'), 'an earlier copy')
-        $others = Get-OtherRules $folder
+        $others = Get-OtherAccess $folder
+        $entries = Get-OtherRules $folder
         Assert (-not (Test-ServiceMayWrite $folder $serviceSid)) 'the service could write there before'
 
         $r = Grant-CopyFolder -Folder $folder -ServiceSid $serviceSid @noRules
@@ -788,12 +816,20 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         Assert (Test-ServiceMayWrite $folder $serviceSid) 'no Modify for the service on the folder'
         $rules = Get-SidRules $folder $serviceSid $false
         Assert ($rules.Count -eq 1 -and $rules[0].FileSystemRights -eq 'Modify, Synchronize') "rules: $($rules | Out-String)"
-        Assert (((Get-OtherRules $folder) -join '|') -eq ($others -join '|')) 'other entries of the folder changed'
+        # nobody else may do more or less than before (the entries themselves are shown when that fails)
+        Assert (((Get-OtherAccess $folder) -join '|') -eq ($others -join '|')) ("what others may do there changed:`n  before: " +
+            ($others -join '; ') + "`n  after: " + ((Get-OtherAccess $folder) -join '; ') + "`n  entries before: " +
+            ($entries -join '; ') + "`n  entries after: " + ((Get-OtherRules $folder) -join '; '))
         Assert ((Get-AnySidRules $folder 'S-1-5-19').Count -eq 0) 'LocalService (every service that runs as it) got access'
         Assert (-not (Test-ServiceMayWrite $folder 'S-1-5-19')) 'LocalService may write there'
         foreach ($place in $parent, $sibling) {
             Assert ((Get-AnySidRules $place $serviceSid).Count -eq 0) "the service got access to $place too"
         }
+        # the comparison sees a real change: Everyone may read files made in the folder next to it
+        $siblingAccess = Get-OtherAccess $sibling
+        & icacls.exe $sibling /grant '*S-1-1-0:(OI)(IO)R' /Q | Out-Null
+        $changed = @(Get-OtherAccess $sibling | Where-Object { $siblingAccess -notcontains $_ })
+        Assert ($changed.Count -eq 1 -and $changed[0] -like 'S-1-1-0 Allow on files in it: 0x*') "seen as: $($changed -join '; ')"
         $file = Join-Path $folder 'promptbackup-20261219-023000.json.gz'
         Assert ((Get-SidRules $file $serviceSid $true).Count -eq 1) 'the copy already there does not take it on'
         $later = New-Item -ItemType Directory -Path (Join-Path $folder 'later')
