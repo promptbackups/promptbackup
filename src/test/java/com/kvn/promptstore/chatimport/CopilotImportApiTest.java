@@ -258,6 +258,47 @@ class CopilotImportApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aClaudeCodeChatHoldingCopilotsTextWordForWordStaysClaudeCodesToImport() {
+        // Claude Code saved it over MCP; Copilot asked and was answered the same, word for word
+        String question = "Why does checkout fail on Mondays?";
+        assertThat(postJson("/api/prompts", Map.of("workspace", "shop-api", "prompt", question, "response",
+                "A cold cache.", "source", "claude-code-mcp", "capturedAt", T0.plusSeconds(4)))).hasStatus(201);
+
+        MvcTestResult copilot = upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-1.json", snapshot("s-1",
+                null, request("r1", question, text("A cold cache."), T0, T0.plusSeconds(3), "")), OLD))));
+        assertThat(readLong(copilot, "$.alreadyThere")).isEqualTo(1);
+        assertThat(jdbc.sql("select count(*) from import_match").query(Long.class).single()).isZero();
+
+        // Claude Code's own transcript reads a little otherwise than what it passed over MCP
+        MvcTestResult claude = claudeCode("cc-1", question, "A cold cache.\n\n(checked)", T0);
+        assertThat(readLong(claude, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(claude, "$.added")).isZero();
+        assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isEqualTo(1);
+    }
+
+    @Test
+    void aCopilotRequestTakesAChatOfItsTextWordForWordUnlessAnotherAiToolSavedIt() {
+        // saved an hour before, so only their exact text finds them
+        String[] sources = {"manual", "mcp", "copilot-mcp", "claude-code-mcp", "Claude-Code-Hook"};
+        String[] requests = new String[sources.length];
+        for (int i = 0; i < sources.length; i++) {
+            String question = "Why does checkout fail on day " + i + "?";
+            assertThat(postJson("/api/prompts", Map.of("workspace", "shop-api", "prompt", question, "response",
+                    "Because of " + sources[i] + ".", "source", sources[i], "capturedAt", T0.minusSeconds(3600))))
+                    .hasStatus(201);
+            requests[i] = request("r" + i, question, text("Because of " + sources[i] + "."), T0.plusSeconds(60L * i),
+                    T0.plusSeconds(60L * i + 5), "");
+        }
+
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-1.json",
+                snapshot("s-1", null, requests), OLD))));
+
+        assertThat(readLong(result, "$.alreadyThere")).isEqualTo(sources.length);
+        assertThat(jdbc.sql("select p.source from import_match m join prompt_entry p on p.id = m.prompt_id")
+                .query(String.class).list()).containsExactlyInAnyOrder("manual", "mcp", "copilot-mcp");
+    }
+
+    @Test
     void aChatAnExportSavedIsNeverTakenForACopilotRequest() {
         String question = "Explain why the checkout test is flaky";
         for (String source : List.of("chatgpt-export", "claude-export")) {

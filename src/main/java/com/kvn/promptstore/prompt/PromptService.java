@@ -233,12 +233,15 @@ public class PromptService {
     }
 
     /**
-     * Makes an AI tool's chat (any source but the {@code imports}) stand for a request of this import's {@code
-     * conversation}, so no request of another session takes it too, in a later part or import: whether it does now
-     * (false when another request's already, or not an AI tool's chat). The chat itself doesn't change.
+     * Makes a chat stand for a request of this import's {@code conversation}, so no request of another session takes it
+     * too, in a later part or import: whether it does now (false when another request's already, or the chat is one
+     * an import saved, one of the {@code imports}, or another AI tool's own, its source matching {@code others} in
+     * lower case (see {@link com.kvn.promptstore.chatimport.ChatService#otherTools}), which that tool's import must
+     * still find). The chat itself doesn't change.
      */
-    public boolean claim(long id, java.util.Collection<String> imports, String source, String conversation) {
-        return conversation != null && repository.claim(id, imports, source, conversation);
+    public boolean claim(long id, java.util.Collection<String> imports, String others, String source,
+            String conversation) {
+        return conversation != null && repository.claim(id, imports, others, source, conversation);
     }
 
     /** The workspace an import ({@code source}) put this conversation's chats in, if it did. */

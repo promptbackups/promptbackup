@@ -284,20 +284,22 @@ class PromptRepository {
     }
 
     /**
-     * Records that an AI tool's chat (any source but the {@code imports}) stands for a request of this import's
-     * {@code conversation}; whether it does now (false: another request's already, or not an AI tool's chat).
+     * Records that a chat (any source but the {@code imports}, and none matching {@code others} in lower case)
+     * stands for a request of this import's {@code conversation}; whether it does now (false: another request's
+     * already, an import's chat or another AI tool's).
      */
-    boolean claim(long id, Collection<String> imports, String source, String conversation) {
+    boolean claim(long id, Collection<String> imports, String others, String source, String conversation) {
         return jdbc.sql("""
                 insert into import_match (prompt_id, source, conversation_id)
                 select p.id, :source, :conversation from prompt_entry p
-                where p.id = :id and (p.source is null or p.source not in (:imports))
+                where p.id = :id and (p.source is null or (p.source not in (:imports)
+                      and not coalesce(lower(p.source) ~ cast(:others as text), false)))
                 on conflict (prompt_id) do update set matched_at = import_match.matched_at
                     where import_match.source = excluded.source
                       and import_match.conversation_id = excluded.conversation_id
                 returning prompt_id""")
-                .param("id", id).param("imports", imports).param("source", source).param("conversation", conversation)
-                .query(Long.class).optional().isPresent();
+                .param("id", id).param("imports", imports).param("others", others).param("source", source)
+                .param("conversation", conversation).query(Long.class).optional().isPresent();
     }
 
     /**

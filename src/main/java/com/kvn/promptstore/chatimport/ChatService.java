@@ -2,6 +2,8 @@ package com.kvn.promptstore.chatimport;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Where imported chats came from: its name for people, the saved prompts' source and default workspace (a Claude Code
@@ -65,5 +67,24 @@ public enum ChatService {
      */
     public String unnamed() {
         return unnamed;
+    }
+
+    /**
+     * A regular expression, the same for PostgreSQL's {@code ~} and java.util.regex, matching the lower-case source of
+     * every other AI tool's own chats ({@link #tools}, {@link #unnamed}); null when no other AI tool has any. This
+     * import never makes such a chat stand for one of its requests, even one holding its text word for word: that
+     * tool's own import must still find it there.
+     */
+    public String otherTools() {
+        String others = Arrays.stream(values()).filter(service -> service != this && service.tools != null)
+                .flatMap(service -> Stream.concat(Stream.of("^" + literal(service.tools)),
+                        Stream.ofNullable(service.unnamed).map(unnamed -> "^" + literal(unnamed) + "$")))
+                .collect(Collectors.joining("|"));
+        return others.isEmpty() ? null : others;
+    }
+
+    /** The text as a regular expression matching just it: a backslash before every character but a letter or digit. */
+    private static String literal(String text) {
+        return text.replaceAll("[^A-Za-z0-9]", "\\\\$0");
     }
 }

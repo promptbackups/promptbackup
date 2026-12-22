@@ -481,8 +481,8 @@ public class CopilotImportService {
             if (first && !chat.ours() && !chat.sameAnswer()) {
                 return Pairing.WAIT; // best first: the chats left are only saved in its time
             }
-            if (chat.ours() || prompts.claim(chat.id(), ChatService.SOURCES, ChatService.COPILOT.source(),
-                    request.conversation())) {
+            if (chat.ours() || prompts.claim(chat.id(), ChatService.SOURCES, ChatService.COPILOT.otherTools(),
+                    ChatService.COPILOT.source(), request.conversation())) {
                 tally.taken.add(chat.id());
                 return Pairing.TAKEN;
             }
@@ -510,8 +510,10 @@ public class CopilotImportService {
                     PromptService.cutConversationTitle(request.title())), ChatService.COPILOT.source());
             tally.taken.add(result.id());
             if (result.duplicate()) {
-                // the same text already there: if an AI tool saved it, it stands for this request from now on
-                prompts.claim(result.id(), ChatService.SOURCES, ChatService.COPILOT.source(), request.conversation());
+                // the same text already there: unless another AI tool or an import saved it, it stands for this
+                // request from now on (Claude Code's own chat stays for Claude Code's import to find)
+                prompts.claim(result.id(), ChatService.SOURCES, ChatService.COPILOT.otherTools(),
+                        ChatService.COPILOT.source(), request.conversation());
                 tally.alreadyThere++;
             } else {
                 tally.added++;

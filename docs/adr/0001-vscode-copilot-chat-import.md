@@ -59,7 +59,8 @@ files by their relative path, reads the session files and `workspace.json` files
   end. One chat stands for one request at most: within a part by the run's taken set, and for an AI tool's chat across
   parts and imports by a row in `import_match` (V44: the chat's id, this import's source and the session id; the chat
   itself never changes, and the row goes with the chat). A chat with a request's exact text that `backup` finds is
-  claimed the same way.
+  claimed the same way, unless another AI tool saved it (`ChatService.otherTools()`, any case: Claude Code's own chat
+  stays for Claude Code's import to find) or an import did.
 - Workspace: the storage folder's project; a session imported before keeps the workspace it went to, wherever its
   file is now (a moved chat, a folder saved as a workspace).
 - Not finished: a request waiting for input is always left for the next import; one still being answered, or
