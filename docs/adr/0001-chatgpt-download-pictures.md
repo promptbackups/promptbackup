@@ -79,10 +79,10 @@ Option 2.
   import, in one array of the size the .zip gives it (a false size is read whole all the same) and streamed to the
   database, so a 100 MB voice clip needs about 116 MB at most, not 200 or 300: a size is only a claim, so 256 KiB is set
   aside first and twice as much each time it fills, until the size is at most 8 times what came, so a sender that stops
-  holds at most 8 times what it sent (an upload's Content-Length is treated the same way). A file over the limit is
-  counted and named in the problems, never stored partly. A known file isn't sent to the database again, but an import
-  of the same download again reads and hashes every picture again to find that out (the result says "All 4 pictures were
-  already kept").
+  holds at most 8 times what it sent. An upload is read as it comes: its Content-Length only refuses a claim over the
+  limit, so memory follows what was sent. A file over the limit is counted and named in the problems, never stored
+  partly. A known file isn't sent to the database again, but an import of the same download again reads and hashes every
+  picture again to find that out (the result says "All 4 pictures were already kept").
 - Limits, so a crafted .zip costs little: a .zip of more than 100,000 entries is refused; names over 4,096 characters
   (folders included) are left out, and files past the first 8 million characters of names can't be found; each file
   costs one key, its name, in a sorted map, and an id is found as a name, as a name plus `.dat`, or as the start of a

@@ -177,6 +177,30 @@ class AttachmentApiTest extends ApiTestSupport {
     }
 
     /**
+     * An upload is read as it comes, whatever its Content-Length says: memory follows what was sent. Five senders of
+     * 16 MiB under a 100 MB claim ran a 512 MB app out of heap when the claim set the rest aside.
+     */
+    @Test
+    void anUploadHoldsWhatWasSentNotWhatWasClaimed() throws Exception {
+        AttachmentService attachments = getBean(AttachmentService.class);
+        var threads = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        long thread = Thread.currentThread().threadId();
+        byte[] sent = new byte[16 << 20]; // no picture: read, then refused
+        new java.util.Random(4).nextBytes(sent);
+        sent[0] = 0;
+
+        long before = threads.getThreadAllocatedBytes(thread);
+        // a request body is a plain stream (no ByteArrayInputStream shortcuts)
+        assertThatThrownBy(() -> attachments.store(new java.io.FilterInputStream(new ByteArrayInputStream(sent)) {
+        }, attachments.maxBytes(), "application/octet-stream", "h.bin", null)).isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Only images, video and audio");
+        long allocated = threads.getThreadAllocatedBytes(thread) - before;
+
+        assertThat(allocated).as("bytes allocated for %,d sent of %,d said", sent.length, attachments.maxBytes())
+                .isLessThan(3L * sent.length);
+    }
+
+    /**
      * What is set aside follows what has come, never more than 8 times that: a sender that claims the limit, sends a
      * little and then stops holds little, however much it sent first.
      */

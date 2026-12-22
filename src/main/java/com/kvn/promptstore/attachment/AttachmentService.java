@@ -33,7 +33,7 @@ public class AttachmentService {
     static final int MAX_SOURCE_URL = 2000;
     private static final Logger log = LoggerFactory.getLogger(AttachmentService.class);
 
-    /** The most bytes set aside for a file before any have come; then never more than 8 times what came. */
+    /** The most bytes set aside for a file of a download before any have come; then at most 8 times what came. */
     static final int FIRST_BYTES = 256 << 10;
     /** The highest {@code promptstore.attachments.max-bytes} may be: 1 GiB. */
     static final long MOST_BYTES = 1L << 30;
@@ -64,14 +64,16 @@ public class AttachmentService {
 
     /**
      * Reads at most {@code maxBytes} from {@code body} and stores them; the type is the declared one when it is a
-     * supported image/video/audio type, otherwise what the bytes look like (415 if they are none of those).
+     * supported image/video/audio type, otherwise what the bytes look like (415 if they are none of those). The body
+     * is read as it comes: {@code declaredLength} (an upload's Content-Length) only refuses a claim over the limit at
+     * once, and sets nothing aside, so a sender holds no more memory than it sent.
      */
     public Stored store(InputStream body, long declaredLength, String declaredType, String filename, String sourceUrl)
             throws IOException {
         if (declaredLength > maxBytes) {
             throw tooLarge(declaredLength);
         }
-        byte[] data = readFound(body, declaredLength);
+        byte[] data = readAtMost(body, maxBytes);
         if (data.length == 0) {
             throw new BadRequestException("The file is empty");
         }
@@ -117,12 +119,12 @@ public class AttachmentService {
     }
 
     /**
-     * A file's bytes, at most {@link #maxBytes} (more is a 413), in one array of {@code size} when that is what it
-     * holds; read whole whatever size it was said to have. A size is only a claim (an upload's Content-Length, a .zip's
-     * directory): {@value #FIRST_BYTES} bytes are set aside first, and twice as many each time they are filled, until
-     * the size is at most 8 times what came, then the size: what a sender holds is never more than 8 times what it
-     * sent, so connections that claim the limit and send a little, then stop, hold little. A true size costs the file
-     * and at most a quarter of it again.
+     * A file found in a download: its bytes, at most {@link #maxBytes} (more is a 413), in one array of {@code size}
+     * when that is what it holds; read whole whatever size it was said to have. The size is only the .zip's claim (the
+     * packed sizes and the import's limits bound how much is read): {@value #FIRST_BYTES} bytes are set aside first,
+     * and twice as many each time they fill, until the size is at most 8 times what came, then the size. So a false
+     * size never sets aside more than 8 times what came, and a true one costs the file and at most a quarter of it
+     * again.
      */
     private byte[] readFound(InputStream body, long size) throws IOException {
         if (size < 0 || size > maxBytes) {
