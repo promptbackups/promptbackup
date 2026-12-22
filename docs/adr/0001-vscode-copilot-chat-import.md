@@ -90,4 +90,7 @@ above. Across parts the first session imported takes an AI tool's chat that requ
 (the same question in overlapping times), and the other saves its own answer: every request keeps a chat, but when the
 chat was in fact the other one's, the first one's own wording is the one not kept. `import_match` doesn't travel with
 backups or come back with a chat restored from Recently deleted: an import after that pairs again, and a session's own
-chats come first, so a request that saved its own answer keeps it.
+chats come first, so a request that saved its own answer keeps it. `V44__import_match.sql` is numbered after
+PBACKUP-14's `V43__backup_copies.sql`, which this branch doesn't hold: PBACKUP-14 merges and ships first or in the
+same release, because Flyway (no out-of-order migrations) would refuse to start once V43 reached a database already at
+V44.
