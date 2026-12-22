@@ -406,7 +406,7 @@ public class BackupService {
             if (!data) {
                 throw new BadRequestException("Attachment " + id + " in the export has no data");
             }
-            if (known || (file == null && attachments.has(id))) {
+            if (known) {
                 return false;
             }
             return attachments.restore(id, contentType, filename, sourceUrl, createdAt, file, size, sha256);
