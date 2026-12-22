@@ -255,7 +255,9 @@ class PromptRepository {
         return jdbc.sql("""
                 select p.id, coalesce(p.source = cast(:source as text)
                                       and p.conversation_id = cast(:conversation as text), false)
-                             or exists (select 1 from import_match m where m.prompt_id = p.id) as ours
+                             or exists (select 1 from import_match m where m.prompt_id = p.id
+                                 and m.source = cast(:source as text)
+                                 and m.conversation_id = cast(:conversation as text)) as ours
                 from prompt_entry p join workspace w on w.id = p.workspace_id
                 where lower(w.name) = lower(:workspace)
                   and md5(lower(regexp_replace(p.prompt, '\\s+', '', 'g')))
