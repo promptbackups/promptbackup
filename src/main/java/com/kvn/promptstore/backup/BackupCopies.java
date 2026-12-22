@@ -403,12 +403,14 @@ public class BackupCopies implements DisposableBean {
         }
     }
 
-    private Status chooseNow(Path folder, Integer keepNewest) throws IOException {
-        String why = overlap(realPath(folder));
+    private Status chooseNow(Path typed, Integer keepNewest) throws IOException {
+        String why = overlap(realPath(typed));
         if (why != null) {
             throw new BadRequestException(why);
         }
-        Problem problem = prepare(folder);
+        Problem problem = prepare(typed);
+        Path folder = Objects.requireNonNullElse(realPath(typed), typed); // made now, if it wasn't there
+        rememberAs(folder.toString());
         jdbc.sql("""
                 insert into backup_copies (id, folder, keep_newest, problem, problem_detail, tried_at)
                 values (1, :folder, cast(:keep as integer), cast(:problem as text), cast(:detail as text), now())
@@ -495,6 +497,25 @@ public class BackupCopies implements DisposableBean {
     }
 
     // ------------------------------------------------------------------ the folder
+
+    /**
+     * The folder is remembered by its real path (as it is spelled on the disk: its case, long names, links resolved),
+     * so typing it again in another case finds the copies this PC made there. On Windows, where names differ in case
+     * only, the folder and the copies written down under another spelling of it take this one.
+     */
+    private void rememberAs(String key) {
+        if (!windows) {
+            return;
+        }
+        jdbc.sql("""
+                delete from backup_copy_file old where lower(old.folder) = lower(:key) and old.folder <> :key
+                    and exists (select 1 from backup_copy_file f where f.folder = :key and f.name = old.name)""")
+                .param("key", key).update();
+        jdbc.sql("update backup_copy_file set folder = :key where lower(folder) = lower(:key) and folder <> :key")
+                .param("key", key).update();
+        jdbc.sql("update backup_copies set folder = :key where lower(folder) = lower(:key) and folder <> :key")
+                .param("key", key).update();
+    }
 
     /** The folder as typed (spaces around it and the quotes of Explorer's "Copy as path" dropped), or a 400. */
     Path folder(String typed) {

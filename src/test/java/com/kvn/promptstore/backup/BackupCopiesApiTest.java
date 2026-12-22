@@ -60,6 +60,7 @@ class BackupCopiesApiTest extends ApiTestSupport {
 
     @BeforeEach
     void emptyTheBackupsFolder() throws IOException {
+        tmp = tmp.toRealPath(); // the folder is remembered by its real path (a short name such as RUNNER~1 isn't)
         Files.createDirectories(DIR);
         try (Stream<Path> files = Files.list(DIR)) {
             for (Path f : files.toList()) {
@@ -565,6 +566,28 @@ class BackupCopiesApiTest extends ApiTestSupport {
 
         assertThat(value(get("/api/backup/copies"), "$.folder")).isNull();
         assertThat(names(copiesDir)).containsExactly(copied);
+    }
+
+    @Test
+    void theFolderIsRememberedByItsRealPathSoTypingItInAnotherCaseFindsThisPcsCopies() throws IOException {
+        assumeThat(WINDOWS).as("names that differ in case only").isTrue();
+        Path copiesDir = Files.createDirectories(tmp.resolve("Synced"));
+        MvcTestResult typed = choose(tmp.resolve("SYNCED").toString(), null);
+        assertThat((String) read(typed, "$.folder")).as("as it is spelled on the disk").isEqualTo(copiesDir.toString());
+        String first = backUpNow();
+        // remembered under another spelling by an earlier build: it takes the real one when the folder is chosen
+        jdbc.sql("update backup_copy_file set folder = lower(folder)").update();
+        jdbc.sql("update backup_copies set folder = lower(folder)").update();
+
+        assertThat(choose(tmp.resolve("synced").toString(), 1)).hasStatusOk();
+        assertThat(list(get("/api/backup/copies/files"), "$.files[*].madeHere")).containsExactly(true);
+        String second = backUpNow();
+
+        assertThat(names(copiesDir)).as("the older copy is still known as this PC's, so it goes")
+                .containsExactly(second);
+        assertThat(jdbc.sql("select distinct folder from backup_copy_file").query(String.class).list())
+                .containsExactly(copiesDir.toString());
+        assertThat(first).isNotEqualTo(second);
     }
 
     @Test
