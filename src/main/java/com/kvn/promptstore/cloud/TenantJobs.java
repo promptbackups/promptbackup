@@ -13,7 +13,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /** The desktop's background jobs, run once for every account: the housekeeping and catching up after an update. */
@@ -47,8 +46,6 @@ class TenantJobs {
         this.attachments = attachments;
     }
 
-    @Scheduled(initialDelayString = "${promptstore.cloud.jobs-initial-delay-ms:120000}",
-            fixedDelayString = "${promptstore.cloud.jobs-delay-ms:3600000}")
     void run() {
         forEach(jdbc.sql("select id from cloud.account order by id").query(Long.class).list(), () -> {
             trash.purge();

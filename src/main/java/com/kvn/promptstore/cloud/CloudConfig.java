@@ -14,7 +14,6 @@ import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
-import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.Ordered;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -22,8 +21,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 /** Everything the {@code cloud} profile adds; the desktop edition has none of it. */
 @Configuration(proxyBeanMethods = false)
 @Profile("cloud")
-@Import(AccountController.class)
-@EnableScheduling
+@Import({AccountController.class, JobsController.class})
 class CloudConfig {
 
     /** Every connection the app borrows is scoped to the bound account. */

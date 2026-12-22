@@ -47,7 +47,8 @@ class BodyGuardFilter extends OncePerRequestFilter {
             return;
         }
         String path = request.getServletPath() + (request.getPathInfo() == null ? "" : request.getPathInfo());
-        boolean signIn = path.equals("/api/session") || path.startsWith("/api/account");
+        boolean signIn = path.equals("/api/session") || path.startsWith("/api/account")
+                || path.equals("/internal/jobs");
         int max = signIn ? SIGN_IN_MAX : BODY_MAX;
         byte[] body = request.getContentLengthLong() > max ? null : request.getInputStream().readNBytes(max + 1);
         if (body == null || body.length > max) {

@@ -108,6 +108,11 @@ class CloudHardeningTest {
     }
 
     @Test
+    void aStrangerCannotStartTheJobs() throws Exception {
+        assertThat(send(null, "POST", "/internal/jobs", null).statusCode()).isEqualTo(401);
+    }
+
+    @Test
     void anAddressTakenOffTheInviteListIsLockedOut() throws Exception {
         String removed = token("removed");
 
