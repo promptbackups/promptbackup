@@ -1,0 +1,68 @@
+# 1. Keeping the pictures of a ChatGPT download with their chats
+
+Date: 2026-12-22. Story: PBACKUP-15. Status: accepted.
+
+## Context
+
+Importing a ChatGPT download wrote `[image not imported]` where a message showed a picture and dropped voice clips and
+other files. The download holds most of them: since 2026 each file sits at the top of the .zip as `<id>.dat`
+(`conversation_asset_file_names.json` gives its original name), older downloads name it `<id>-<name>`, `<id>_<name>` or
+`<id>.<ext>`. A message points at a picture or voice clip by that id (`asset_pointer`: `sediment://<id>` or
+`file-service://<id>`); since 2026 the pictures ChatGPT made are listed only in `library_files.json` (conversation,
+message, date). About one file in ten that the chats name is missing from a download. Downloads reach several GB; the
+service runs with `-Xmx512m`. Pictures the Chrome extension saves are stored files (`attachment`, content-addressed by
+SHA-256) that a chat shows by its text: `![alt](/api/attachments/<sha256>/<name>)`. Every chat's text is stored
+byte for byte, and an import finds a chat it saved before by the hash of its question and answer.
+
+## Options
+
+1. **Link pictures to chats in a new table**, leaving the text alone. Re-imports would change no text, but every place
+   that shows, searches, counts, backs up or cleans up stored files reads the text (markdown.js, the Images filter,
+   Space used, the conversations list, the nightly clean-up), so all of them would need a second source.
+2. **Put the pictures in the text, as the Chrome extension does** (chosen). Everything that knows stored files works
+   unchanged. The cost: a chat imported before has a marker line where a picture belongs, so filling it in changes
+   its text at those lines.
+
+## Decision
+
+Option 2.
+
+- Matching: a file is found only by the id: the entry whose name is exactly `<id>.dat`, else whose name is the id or
+  starts with the id and `-`, `_` or `.` (the export's own folder first, then the shallowest copy). Ids keep their
+  case. Never by size, dimensions or name; 2025's `dalle-generations/<uuid>.webp` carry no id and count as missing.
+  The type comes from the bytes, else the export's media type, else the extension of a name (`MediaTypes`).
+- Placement: a picture or voice clip where its message showed it; a picture from a tool message (DALL-E, image
+  generation, a chart from code) in the answer; a picture only `library_files.json` lists (`image_gen_generation_id`
+  set, not deleted or trashed) after the message that made it when that message is on the path shown, else with the
+  exchange asked last at or before its date, else the first. A file id any message of the conversation points at is
+  never added twice. Other attachments are listed by name: `[file not imported: report.pdf]`.
+- Text alternative: the prompt (`metadata.dalle.prompt`, `metadata.generation.prompt`, the prompt sent to the
+  picture tool), else the attachment's name, the library's `file_name`, or the list's name when it isn't a bare UUID
+  or id; else "Picture you added" or "Picture made by ChatGPT". Voice clips: "Your voice message", "ChatGPT's spoken
+  answer". On one line, `[` `]` as `(` `)`, at most 500 characters.
+- Three versions of each exchange (`ChatGptExport.Version`): EARLIER, exactly what imports wrote before; FILLED_IN,
+  EARLIER with each marker line of a kept picture replaced by it, plus the kept voice clips and library pictures;
+  FULL, also a marker for every picture not kept and the file names. An import saves FULL, unless the workspace holds
+  FILLED_IN already (nothing to do) or EARLIER: then that chat's question and answer become FILLED_IN through
+  `PromptService.fillInImported`, which leaves tags, dates (`updated_at` too), the star and everything else alone
+  (highlights are found by their words, so they stay) and reads code, keys and checklists again. **This rewrites the text of chats imported before, only where their marker lines
+  were and at the end of an answer for a picture ChatGPT made; file names are not added to them.** A second import of
+  the same download finds FULL or FILLED_IN and changes nothing. Turn boundaries follow EARLIER, so a message that
+  holds only a file or a voice clip without words starts no exchange, as before.
+- Missing pictures stay `[image not imported]`, so "Show the chats with missing pictures" is the search a saved search
+  would run: the text `[image not imported]` (exact) in the ChatGPT chats of the import's workspace.
+- Memory: the upload is copied to a temporary file as before; the .zip's directory and its two lists are read, then
+  each picture is read alone, up to the size limit (`promptstore.attachments.max-bytes`, 100 MB), hashed and stored,
+  once per download. A file over the limit is counted and named in the problems, never stored partly. A known file
+  isn't sent to the database again.
+- Text: a character written as its two UTF-16 halves (CESU-8, seen in ChatGPT downloads) is read as the one character
+  it is (`SurrogatePairsInput`); before, the whole download was refused as invalid JSON.
+
+## Consequences
+
+- No migration. Pictures travel with backups and count in Space used as stored files already do.
+- A newer download that holds a picture an earlier one lacked doesn't fill in the chat the earlier import saved in
+  full (its text has file names); it saves the exchange again. Rare, and left for now.
+- Backups load every stored file in memory (`BackupRepository.attachments`); a picture library of several hundred MB
+  can exceed the installed service's 512 MB heap. Not changed here (PBACKUP-14 works in `backup`); needs a story.
+- Downloads in several parts and .zip files over 4 GiB with wrapped offsets: PBACKUP-18 and PBACKUP-19.
