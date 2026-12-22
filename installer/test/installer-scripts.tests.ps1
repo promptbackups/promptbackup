@@ -914,10 +914,18 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         foreach ($marked in $true, $false) {
             foreach ($when in 'BeforeGrant', 'AfterGrant') {
                 $folder = New-AllowFolder "late-folder-$when-$marked"
-                if (-not $marked) { # the same entries written back without the mark
-                    $handle = [PromptBackupAllow.Native]::OpenPermissions($folder)
-                    try { [PromptBackupAllow.Native]::WritePermissions($handle, [PromptBackupAllow.Native]::ReadPermissions($handle)) } finally { $handle.Dispose() }
-                }
+                # the same entries, with or without the mark (whatever this PC's temporary folder has)
+                $mark = [Security.AccessControl.ControlFlags]::DiscretionaryAclAutoInherited
+                $handle = [PromptBackupAllow.Native]::OpenPermissions($folder)
+                try {
+                    $d = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList ([PromptBackupAllow.Native]::ReadPermissions($handle)), 0
+                    $d.SetFlags($(if ($marked) { $d.ControlFlags -bor $mark } else { $d.ControlFlags -band -bnot $mark }))
+                    $bytes = New-Object byte[] $d.BinaryLength
+                    $d.GetBinaryForm($bytes, 0)
+                    Write-PermissionsExactly $handle $bytes
+                    $now = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList ([PromptBackupAllow.Native]::ReadPermissions($handle)), 0
+                } finally { $handle.Dispose() }
+                Assert ((($now.ControlFlags -band $mark) -eq $mark) -eq $marked) "the folder's mark couldn't be set to ${marked}: $($now.ControlFlags)"
                 $script:events = @("folder: $(& $sddl $folder)")
                 $hook = @{ $when = {
                         param($checked)
