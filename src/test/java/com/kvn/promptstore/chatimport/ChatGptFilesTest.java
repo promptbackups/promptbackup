@@ -180,16 +180,18 @@ class ChatGptFilesTest {
         for (char c = 'b'; c <= 'k'; c++) {
             entries.put(c + "-".repeat(20_000), "long too");
         }
-        entries.put("l" + "-".repeat(4_095), "4,096 characters");
+        entries.put("l" + "-".repeat(1_023), "1,024 characters");
+        entries.put("m" + "-".repeat(1_024), "1,025 characters");
         entries.put("file-K1aB2-" + "x-".repeat(60) + "kite.png", "many dashes after the id");
         try (ZipFile zip = zip(entries)) {
             ChatGptFiles[] files = new ChatGptFiles[1];
             long allocated = allocated(() -> files[0] = ChatGptFiles.of(zip, JSON));
             assertThat(allocated).isLessThan(16L << 20); // the names themselves are 0.5 MB
-            assertThat(files[0].find("a")).isEmpty(); // over 4,096 characters: no file of a download is named so
+            assertThat(files[0].find("a")).isEmpty(); // over 1,024 characters: no file of a download is named so
             assertThat(files[0].find("b")).isEmpty();
             ChatGptFiles found = files[0];
-            assertThat(read(found, "l")).isEqualTo("4,096 characters");
+            assertThat(read(found, "l")).isEqualTo("1,024 characters");
+            assertThat(found.find("m")).isEmpty();
             assertThat(read(found, "file-K1aB2")).isEqualTo("many dashes after the id");
             assertThat(found.find("file-K1aB2-x-x-x-x-x-x-x-x-x-x")).isEmpty(); // only the first few separators
         }
@@ -215,19 +217,54 @@ class ChatGptFilesTest {
         }
     }
 
+    /**
+     * Every name the index looks at counts against the budget, and a .zip past it is refused: what the index holds stays
+     * within the budget, and the walk keeps no list of the rest. Names too long to be looked at don't count.
+     */
     @Test
-    void theNamesIndexedHaveABudgetTheFirstFilesComeFirst() throws IOException {
+    void aZipWhoseNamesRunPastTheBudgetIsRefused() throws IOException {
         Map<String, String> entries = new LinkedHashMap<>();
         entries.put("conversations.json", "[]");
         for (int k = 10; k < 60; k++) {
             entries.put("file-K" + k + "-" + "n".repeat(390) + ".png", "file " + k); // 400 characters each
         }
+        entries.put("x" + "-".repeat(20_000), "left out, not counted");
         try (ZipFile zip = zip(entries)) {
-            ChatGptFiles files = ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(100, 2_000, 10_000));
+            assertThatThrownBy(() -> ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(100, 2_000, 10_000)))
+                    .isInstanceOf(BadRequestException.class)
+                    .hasMessage("The names of the files in this .zip come to more than 10,000 characters, more than "
+                            + "a ChatGPT or Claude download has, so it wasn't read.");
+
+            ChatGptFiles files = ChatGptFiles.of(zip, JSON, new ChatGptFiles.Limits(100, 2_000, 30_000));
             assertThat(read(files, "file-K10")).isEqualTo("file 10");
-            assertThat(read(files, "file-K33")).isEqualTo("file 33"); // 18 + 24 x 400 characters: within 10,000
-            assertThat(files.find("file-K34")).isEmpty();
-            assertThat(files.find("file-K59")).isEmpty();
+            assertThat(read(files, "file-K59")).isEqualTo("file 59");
+        }
+    }
+
+    /** The copy of a file that is found: in the export's own folder, else the shallowest, else the first by name. */
+    @Test
+    void theExportsOwnCopyOfAFileIsFoundThenTheShallowest() throws IOException {
+        Map<String, String> entries = new LinkedHashMap<>();
+        entries.put("other/deep/x/file-A.png", "deep");
+        entries.put("file-A.png", "top");
+        entries.put("export/file-A.png", "export's");
+        entries.put("export/conversations.json", "[]");
+        entries.put("b/c/file-B.png", "bc");
+        entries.put("b/file-B.png", "b");
+        entries.put("z/file-C.png", "z");
+        entries.put("a/file-C.png", "a");
+        entries.put("file-D.png", "top D");
+        entries.put("export/file-D-kite.png", "export's kite");
+        entries.put("export/library_files.json", "[]");
+        entries.put("library_files.json", "[{\"file_id\": \"file-E\", \"file_name\": \"elsewhere.png\"}]");
+        try (ZipFile zip = zip(entries)) {
+            ChatGptFiles files = ChatGptFiles.of(zip, JSON);
+            assertThat(read(files, "file-A")).isEqualTo("export's");
+            assertThat(read(files, "file-A.png")).isEqualTo("export's");
+            assertThat(read(files, "file-B")).isEqualTo("b");
+            assertThat(read(files, "file-C")).isEqualTo("a");
+            assertThat(read(files, "file-D")).isEqualTo("export's kite");
+            assertThat(files.name("file-E")).isNull(); // the library list read is the export's own (empty)
         }
     }
 
@@ -256,12 +293,12 @@ class ChatGptFilesTest {
         }
         try (ZipFile zip = new ZipFile(file.toFile(), StandardCharsets.UTF_8)) {
             long names = zip.stream().mapToLong(e -> 24 + 2L * e.getName().length()).sum(); // as Strings, about
-            // what any reader of the .zip pays: its entries, their names decoded
-            long listing = allocated(() -> zip.stream().filter(e -> !e.isDirectory()).toList());
+            // what any reader of the .zip pays to walk it: its entries, their names decoded (the index walks it twice)
+            long listing = allocated(() -> zip.stream().forEach(e -> e.isDirectory()));
             ChatGptFiles[] files = new ChatGptFiles[1];
-            long allocated = allocated(() -> files[0] = ChatGptFiles.of(zip, JSON)) - listing;
-            assertThat(allocated).as("bytes allocated to index %,d names of %,d bytes, past listing them (%,d)", count,
-                    names, listing).isLessThan(2 * names); // 111.7 MB for 10.7 MB of names before
+            long allocated = allocated(() -> files[0] = ChatGptFiles.of(zip, JSON)) - 2 * listing;
+            assertThat(allocated).as("bytes allocated to index %,d names of %,d bytes, past walking them twice (%,d)",
+                    count, names, 2 * listing).isLessThan(names / 2); // 111.7 MB, then 12.9 MB before
             String first = zip.stream().map(ZipEntry::getName).filter(n -> n.endsWith("\u4E01")).findFirst()
                     .orElseThrow();
             assertThat(files[0].find(first.substring(0, first.indexOf('-')))).isPresent();

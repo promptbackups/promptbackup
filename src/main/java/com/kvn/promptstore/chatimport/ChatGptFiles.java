@@ -8,6 +8,7 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -50,14 +51,14 @@ final class ChatGptFiles {
 
     /**
      * How much of a .zip is read: at most {@code entries} entries (more and it's refused), names and pictures made, at
-     * most {@code madePerChat} pictures ChatGPT made in one chat, and files whose names (folders included) come to at
-     * most {@code nameChars} characters together: past that, the rest can't be found.
+     * most {@code madePerChat} pictures ChatGPT made in one chat, and the names of the files looked at (folders
+     * included) may come to at most {@code nameChars} characters together (more and it's refused).
      */
     record Limits(int entries, int madePerChat, long nameChars) {
     }
 
-    /** The limits of a real import: 8 million characters of names is 80 for each of 100,000 files. */
-    static final Limits LIMITS = new Limits(100_000, 2_000, 8_000_000);
+    /** The limits of a real import: 16 million characters of names is 160 for each of 100,000 files. */
+    static final Limits LIMITS = new Limits(100_000, 2_000, 16_000_000);
 
     /** No download at hand (a conversations.json chosen on its own): nothing can be found. */
     static final ChatGptFiles NONE = new ChatGptFiles(null, Collections.emptyNavigableMap(), Map.of(), Map.of(),
@@ -86,9 +87,9 @@ final class ChatGptFiles {
     private static final String DAT = ".dat";
     /**
      * The longest name looked at, folders included: an older download's {@code file-<id>-<original name>} or a deep
-     * {@code user-<id>/…/mnt/data/…} path may be long, but none is longer than a path may be.
+     * {@code user-<id>/…/mnt/data/…} path may be long, but not this long.
      */
-    static final int MAX_NAME = 4_096;
+    static final int MAX_NAME = 1_024;
     private static final int MAX_LOGGED = 300;
     private static final Pattern NOT_PRINTABLE = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]");
     /** The longest name or path a list may give a file; a longer one is left out. */
@@ -106,8 +107,17 @@ final class ChatGptFiles {
     private static final Pattern NO_NAME = Pattern.compile("(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
             + "[0-9a-f]{12}|file-[A-Za-z0-9]{20,}|file_[0-9a-f]{32})(?:\\.\\w+)?");
 
-    /** A file and its place in the order files are preferred in: the export's folder first, then the shallowest. */
-    private record Placed(ZipEntry entry, int order) {
+    /** A file and its place among copies of the same name: outside the export's own folder or not, and how deep. */
+    private record Placed(ZipEntry entry, boolean elsewhere, int depth) {
+    }
+
+    /** The copy found: in the export's own folder first, then the shallowest, then the first by name. */
+    private static final Comparator<Placed> PREFERRED = Comparator.comparing(Placed::elsewhere)
+            .thenComparingInt(Placed::depth).thenComparing(placed -> placed.entry().getName());
+
+    /** {@code a} or {@code b}, whichever is found first; {@code a} when they are as good (null is never). */
+    private static Placed preferred(Placed a, Placed b) {
+        return a == null || b != null && PREFERRED.compare(b, a) < 0 ? b : a;
     }
 
     private final ZipFile zip;
@@ -147,54 +157,67 @@ final class ChatGptFiles {
     }
 
     /**
-     * As {@link #of(ZipFile, JsonMapper)}, within {@code limits}: a .zip of more entries is refused, and the lists give
-     * at most that many names and pictures made. A name longer than {@value #MAX_NAME} characters is left out, and an
-     * id is looked for only in the first {@value #MAX_SEPARATORS} places a name could end one, within {@value #MAX_ID}
-     * characters: the index stays small whatever the names. The lists are read an entry at a time.
+     * As {@link #of(ZipFile, JsonMapper)}, within {@code limits}: a .zip of more entries, or whose names come to more
+     * characters, is refused, and the lists give at most that many names and pictures made. A name longer than
+     * {@value #MAX_NAME} characters is left out (and not counted), and an id is looked for only in the first
+     * {@value #MAX_SEPARATORS} places a name could end one, within {@value #MAX_ID} characters. The directory is walked
+     * twice, an entry at a time, and only the copy found of each name is kept: the index stays within the budget of
+     * names, and the walk holds no list of entries. The lists are read an entry at a time.
      */
     static ChatGptFiles of(ZipFile zip, JsonMapper json, Limits limits) {
         if (zip.size() > limits.entries()) {
             throw new BadRequestException(String.format(Locale.ROOT, "This .zip holds more than %,d files, more than a "
                     + "ChatGPT or Claude download has, so it wasn't read.", limits.entries()));
         }
-        List<? extends ZipEntry> entries = zip.stream()
-                .filter(e -> !e.isDirectory() && e.getName().length() <= MAX_NAME).toList();
-        String root = entries.stream().map(ZipEntry::getName)
-                .filter(n -> n.regionMatches(true, n.length() - 5, ".json", 0, 5) && EXPORT_ROOT.matcher(n).matches())
-                .map(ChatGptFiles::folder).min(Comparator.comparingInt(ChatGptFiles::depth)).orElse("");
-        // the export's own folder first, then the shallowest copy, then by name: the same file wins every time (each
-        // file's place worked out once, not at every comparison)
-        record Sorting(ZipEntry entry, boolean elsewhere, int depth) {
-        }
-        List<Sorting> ordered = entries.stream()
-                .map(e -> new Sorting(e, !folder(e.getName()).equals(root), depth(e.getName())))
-                .sorted(Comparator.comparing(Sorting::elsewhere).thenComparingInt(Sorting::depth)
-                        .thenComparing(sorting -> sorting.entry().getName()))
-                .toList();
-        NavigableMap<String, Placed> byName = new TreeMap<>();
+        // a first look: the export's own folder (where its conversations are, the shallowest such), and how long the
+        // names are together; nothing is kept but those
+        String root = "";
+        int rootDepth = Integer.MAX_VALUE;
         long nameChars = 0;
-        int order = 0;
-        ZipEntry index = null;
-        ZipEntry library = null;
-        for (Sorting sorting : ordered) {
-            ZipEntry entry = sorting.entry();
-            String base = baseName(entry.getName());
-            nameChars += entry.getName().length();
-            if (nameChars <= limits.nameChars()) {
-                byName.putIfAbsent(base, new Placed(entry, order++));
+        for (Enumeration<? extends ZipEntry> all = zip.entries(); all.hasMoreElements();) {
+            ZipEntry entry = all.nextElement();
+            String name = entry.getName();
+            if (entry.isDirectory() || name.length() > MAX_NAME) {
+                continue;
             }
-            if (index == null && base.equalsIgnoreCase("conversation_asset_file_names.json")) {
-                index = entry;
+            nameChars += name.length();
+            if (name.regionMatches(true, name.length() - 5, ".json", 0, 5) && EXPORT_ROOT.matcher(name).matches()
+                    && depth(name) < rootDepth) {
+                rootDepth = depth(name);
+                root = folder(name);
             }
-            if (library == null && (base.equalsIgnoreCase("library_files.json")
-                    || base.equalsIgnoreCase("library-files.json"))) {
-                library = entry;
+        }
+        if (nameChars > limits.nameChars()) {
+            throw new BadRequestException(String.format(Locale.ROOT, "The names of the files in this .zip come to more "
+                    + "than %,d characters, more than a ChatGPT or Claude download has, so it wasn't read.",
+                    limits.nameChars()));
+        }
+        // then each name once, with the copy found: compared as they come, so only those found are kept
+        NavigableMap<String, Placed> byName = new TreeMap<>();
+        Placed index = null;
+        Placed library = null;
+        for (Enumeration<? extends ZipEntry> all = zip.entries(); all.hasMoreElements();) {
+            ZipEntry entry = all.nextElement();
+            String name = entry.getName();
+            if (entry.isDirectory() || name.length() > MAX_NAME) {
+                continue;
+            }
+            int slash = name.lastIndexOf('/');
+            boolean home = slash + 1 == root.length() && name.startsWith(root);
+            Placed placed = new Placed(entry, !home, depth(name));
+            String base = name.substring(slash + 1);
+            byName.merge(base, placed, ChatGptFiles::preferred);
+            if (base.equalsIgnoreCase("conversation_asset_file_names.json")) {
+                index = preferred(index, placed);
+            }
+            if (base.equalsIgnoreCase("library_files.json") || base.equalsIgnoreCase("library-files.json")) {
+                library = preferred(library, placed);
             }
         }
         Map<String, String> indexNames = new HashMap<>();
         boolean unreadable = false;
         if (index != null) {
-            unreadable = !readNames(zip, index, json, (key, value) -> {
+            unreadable = !readNames(zip, index.entry(), json, (key, value) -> {
                 if (key.endsWith(DAT) && key.length() <= MAX_NAME && value.length() <= MAX_LISTED
                         && indexNames.size() < limits.entries()) {
                     indexNames.put(key.substring(0, key.length() - DAT.length()), value);
@@ -203,11 +226,7 @@ final class ChatGptFiles {
         }
         Library lists = new Library(limits);
         if (library != null) {
-            unreadable |= !readList(zip, library, json, lists::add);
-        }
-        if (nameChars > limits.nameChars()) {
-            log.warn("Left out the files of the ChatGPT download past the first {} characters of their names",
-                    limits.nameChars());
+            unreadable |= !readList(zip, library.entry(), json, lists::add);
         }
         return new ChatGptFiles(zip, byName, indexNames, lists.names, lists.made, lists.leftOut, unreadable, limits);
     }
@@ -240,9 +259,7 @@ final class ChatGptFiles {
         for (char separator : SEPARATORS) {
             String from = id + separator;
             for (Placed placed : byName.subMap(from, true, from + Character.MAX_VALUE, true).values()) {
-                if (best == null || placed.order() < best.order()) {
-                    best = placed;
-                }
+                best = preferred(best, placed);
                 if (++looked >= MOST_LOOKED_AT) {
                     return best;
                 }
