@@ -82,7 +82,8 @@ A new endpoint pair, `POST /api/import/copilot/folders` (JSON) and `POST /api/im
 same local-origin guard as every other endpoint; nothing reaches the internet. Sessions over 100 MB, and chats VS Code
 1.98 and older kept only in `state.vscdb`, are not imported yet. A request left waiting for input is not imported
 while it waits. Every copy of a session is in the same part. Across parts the first session imported takes an AI
-tool's chat that two sessions' requests could both be (the same question in overlapping times); the other saves
-its own answer, so nothing is lost, though which of the two the chat stands for depends on the order. `import_match`
-doesn't travel with backups or come back with a chat restored from Recently deleted: an import after that pairs
-again, and a session's own chats come first, so a request that saved its own answer keeps it.
+tool's chat that requests of two sessions could both be (the same question in overlapping times), and the other saves
+its own answer: every request keeps a chat, but when the chat was in fact the other one's, the first one's own wording
+is the one not kept (within a part the ranking above decides). `import_match` doesn't travel with backups or come back
+with a chat restored from Recently deleted: an import after that pairs again, and a session's own chats come first, so
+a request that saved its own answer keeps it.
