@@ -387,6 +387,36 @@ class ChatGptPicturesApiTest extends ApiTestSupport {
                 "\u202E");
     }
 
+    @Test
+    void theSearchForMissingPicturesFindsExactlyTheChatsAnImportLeftAMarkerIn() throws IOException {
+        PromptService prompts = getBean(PromptService.class);
+        java.time.Instant at = java.time.Instant.parse("2026-01-01T00:00:00Z");
+        String[][] others = { // workspace, prompt, source
+                {"ChatGPT", "I pasted [image not imported] from somewhere", "claude-code-mcp"}, // another tool
+                {"ChatGPT", "The image not imported here has no brackets", "chatgpt-export"},
+                {"Other", "[image not imported]\nIn another workspace", "chatgpt-export"}};
+        for (String[] o : others) {
+            prompts.backup(new com.kvn.promptstore.prompt.PromptInput(o[0], null, o[1], "Ok.", "gpt-4o", o[2],
+                    List.of(), "other-" + o[1].length(), at, null, null), o[2]);
+        }
+        upload(download2026()); // c1's third question and c2's answer keep a marker: their pictures aren't in it
+        long workspace = jdbc.sql("select id from workspace where name = 'ChatGPT'").query(Long.class).single();
+
+        // what "Show the chats with missing pictures" runs (app.js missingPicturesSearch)
+        MvcTestResult found = mvc.get().uri("/api/prompts/search?q={q}&mode=exact&source=chatgpt-export"
+                + "&workspaceId={ws}&size=50", "[image not imported]", workspace).exchange();
+
+        assertThat(found).hasStatusOk();
+        List<Integer> ids = list(found, "$.items[*].id");
+        List<Long> expected = jdbc.sql("""
+                select id from prompt_entry where workspace_id = ? and source = 'chatgpt-export'
+                  and conversation_id in ('c1', 'c2')
+                  and (prompt like '%[image not imported]%' or response like '%[image not imported]%')
+                order by id""").param(workspace).query(Long.class).list();
+        assertThat(expected).hasSize(2);
+        assertThat(ids).extracting(Integer::longValue).containsExactlyInAnyOrderElementsOf(expected);
+    }
+
     /** The .zip with the packed bytes of {@code name} spoilt, so reading it fails. */
     private static byte[] broken(byte[] zip, String name) {
         byte[] wanted = name.getBytes(StandardCharsets.UTF_8);

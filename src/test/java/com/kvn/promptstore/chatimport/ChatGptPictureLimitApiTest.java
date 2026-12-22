@@ -48,4 +48,24 @@ class ChatGptPictureLimitApiTest extends ApiTestSupport {
         assertThat(jdbc.sql("select prompt from prompt_entry").query(String.class).single())
                 .startsWith("[image not imported]\n\n![").endsWith(")\n\nHuge picture");
     }
+
+    @Test
+    void aPictureLargerThanTheDownloadSaysIsStillCountedAndNeverStoredPartly() throws IOException {
+        byte[] big = Arrays.copyOf(ChatGptPicturesApiTest.PNG, 64);
+        byte[] download = ChatGptImportLimitsApiTest.sayingSize(ChatGptPicturesApiTest.zip(Map.of("conversations.json",
+                ChatGptPicturesApiTest.utf8(CONVERSATION), "file_big.dat", big, "file_small.dat",
+                ChatGptPicturesApiTest.PNG)), "file_big.dat", 16); // within the limit, it says
+
+        MvcTestResult result = mvc.post().uri("/api/import/chats").contentType(MediaType.parseMediaType("application/zip"))
+                .content(download).exchange();
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.pictures.tooLarge")).isEqualTo(1);
+        assertThat(readLong(result, "$.pictures.kept")).isEqualTo(1);
+        List<String> problems = list(result, "$.problems");
+        assertThat(problems).containsExactly("Chat \"Big\": a picture is larger than the 32 bytes limit for stored "
+                + "files, so it wasn't kept");
+        assertThat(jdbc.sql("select sha256 from attachment").query(String.class).list())
+                .containsExactly(com.kvn.promptstore.attachment.AttachmentService.sha256(ChatGptPicturesApiTest.PNG));
+    }
 }
