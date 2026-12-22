@@ -1296,9 +1296,45 @@ class BackupCopiesApiTest extends ApiTestSupport {
         link(later, disguised);
         backUpNow();
         MvcTestResult status = get("/api/backup/copies");
-        assertThat((String) read(status, "$.problem")).isEqualTo("failed");
+        assertThat((String) read(status, "$.problem")).isEqualTo("unusable");
         assertThat((String) read(status, "$.problemDetail")).startsWith("That folder's real name has characters");
         assertThat(names(disguised)).isEmpty();
+    }
+
+    /** A drive letter that isn't there on this PC (as Google Drive's own drive isn't, for the service). */
+    private static String driveNotThere() {
+        for (char letter = 'Z'; letter >= 'H'; letter--) {
+            if (!Files.exists(Path.of(letter + ":\\"))) {
+                return letter + ":";
+            }
+        }
+        throw new IllegalStateException("every drive letter is taken");
+    }
+
+    @Test
+    void googleDrivesOwnDriveIsRefusedInPlainWordsAndNeverTakenForAnUnpluggedDrive() throws IOException {
+        assumeThat(WINDOWS).as("drive letters").isTrue();
+        String drive = driveNotThere();
+        String plainly = "Google Drive's " + drive + " drive can't be used for copies. In Google Drive's settings, "
+                + "choose Mirror files, then pick a folder inside My Drive (C:\\Users\\<you>\\My Drive)";
+
+        for (String top : List.of("My Drive", "my drive", "Shared drives", "Other computers")) {
+            MvcTestResult chosen = choose(drive + "\\" + top + "\\PromptBackup", null);
+            assertThat(chosen).as(top).hasStatus(400);
+            assertThat((String) read(chosen, "$.detail")).isEqualTo(plainly);
+        }
+        assertThat((String) read(choose(drive + "\\Backups\\PromptBackup", null), "$.problem"))
+                .as("any other folder on a drive that isn't there: unplugged").isEqualTo("unplugged");
+        Path mirrored = Files.createDirectories(tmp.resolve("My Drive").resolve("PromptBackup"));
+        assertThat(choose(mirrored.toString(), null)).as("Mirror files: a folder on a disk").hasStatusOk();
+
+        // a folder saved before this was refused
+        jdbc.sql("update backup_copies set folder = :folder").param("folder", drive + "\\My Drive\\PromptBackup")
+                .update();
+        backUpNow();
+        MvcTestResult status = get("/api/backup/copies");
+        assertThat((String) read(status, "$.problem")).isEqualTo("unusable");
+        assertThat((String) read(status, "$.problemDetail")).isEqualTo(plainly);
     }
 
     @Test
@@ -1310,7 +1346,7 @@ class BackupCopiesApiTest extends ApiTestSupport {
         backUpNow();
 
         MvcTestResult status = get("/api/backup/copies");
-        assertThat((String) read(status, "$.problem")).isEqualTo("failed");
+        assertThat((String) read(status, "$.problem")).isEqualTo("unusable");
         assertThat((String) read(status, "$.problemDetail")).contains("can't use network drives or folders");
         MvcTestResult now = mvc.post().uri("/api/backup/copies/sync").exchange();
         assertThat((String) read(now, "$.problemDetail")).contains("can't use network drives or folders");
@@ -1341,7 +1377,7 @@ class BackupCopiesApiTest extends ApiTestSupport {
         link(later, DIR.toAbsolutePath());
         String name = backUpNow();
         MvcTestResult status = get("/api/backup/copies");
-        assertThat((String) read(status, "$.problem")).isEqualTo("failed");
+        assertThat((String) read(status, "$.problem")).isEqualTo("unusable");
         assertThat((String) read(status, "$.problemDetail")).contains("The backups are written to that folder already");
         assertThat(names(DIR)).containsExactly(name);
     }

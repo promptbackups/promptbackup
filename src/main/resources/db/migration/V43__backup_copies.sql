@@ -13,9 +13,10 @@ create table backup_copies (
     copied_as text,
     copied_at timestamptz,
     -- why the last try failed: 'unplugged' (the folder's drive isn't there), 'missing' (the drive is, the folder
-    -- isn't), 'denied' (PromptBackup may not see or write to the folder) or 'failed' (anything else, said in
+    -- isn't), 'denied' (PromptBackup may not see or write to the folder), 'unusable' (it never can be: a network
+    -- folder, Google Drive's own drive, the backups folder; why in problem_detail) or 'failed' (anything else, said in
     -- problem_detail); null once a copy or a check worked
-    problem text check (problem in ('unplugged', 'missing', 'denied', 'failed')),
+    problem text check (problem in ('unplugged', 'missing', 'denied', 'unusable', 'failed')),
     problem_detail text,
     tried_at timestamptz,
     -- 'failed' tries in a row: each makes the next background try wait longer (a whole backup isn't copied again every

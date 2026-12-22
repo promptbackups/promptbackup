@@ -103,6 +103,8 @@ public class BackupCopies implements DisposableBean {
     private static final String ANOTHER_FOLDER = "choose a folder on another drive, a USB drive, or a folder that "
             + "OneDrive or Google Drive syncs";
     private static final String NETWORK = "PromptBackup can't use network drives or folders: " + ANOTHER_FOLDER;
+    /** The first folders of the drive Google Drive makes for each person (its "Stream files" way), never a disk's. */
+    private static final Set<String> GOOGLE_DRIVE_TOP = Set.of("my drive", "shared drives", "other computers");
     private static final String BACKUPS_IN_IT = "The backups folder is inside that folder: " + ANOTHER_FOLDER;
     private static final String BACKUPS_ALREADY = "The backups are written to that folder already: " + ANOTHER_FOLDER;
     private static final String HIDDEN_IN_REAL_NAME = "That folder's real name has characters in it that can't be "
@@ -146,6 +148,11 @@ public class BackupCopies implements DisposableBean {
         static final Problem MISSING = new Problem("missing", null);
         static final Problem DENIED = new Problem("denied", null);
         static final Problem NOT_A_FOLDER = new Problem("failed", "it is a file, not a folder");
+
+        /** A folder that can never be used (a network folder, Google Drive's own drive, the backups folder): why. */
+        static Problem unusable(String why) {
+            return new Problem("unusable", why);
+        }
     }
 
     private record Settings(String folder, Instant chosenAt, Integer keepNewest, String copiedName, String copiedAs,
@@ -697,7 +704,7 @@ public class BackupCopies implements DisposableBean {
         Problem seen = look(folder);
         if (seen == null) {
             String why = overlap(realPath(folder));
-            seen = why == null ? null : new Problem("failed", why);
+            seen = why == null ? null : Problem.unusable(why);
         }
         if (seen != null) {
             note(seen, settings, byHand);
@@ -811,6 +818,9 @@ public class BackupCopies implements DisposableBean {
             throw new BadRequestException(
                     "Choose a folder on the drive, for example E:\\PromptBackup, not the whole drive");
         }
+        if (windows && onGoogleDrivesOwnDrive(path)) {
+            throw new BadRequestException(googleDrive(path));
+        }
         if (path.startsWith(files.directory())) {
             throw new BadRequestException(BACKUPS_ALREADY);
         }
@@ -899,23 +909,47 @@ public class BackupCopies implements DisposableBean {
      */
     static Problem look(Path folder) {
         if (onNetwork(folder)) {
-            return new Problem("failed", NETWORK); // never asked: that would connect to another computer
+            return Problem.unusable(NETWORK); // never asked: that would connect to another computer
         }
         try {
             return Files.readAttributes(folder, BasicFileAttributes.class).isDirectory() ? null : Problem.NOT_A_FOLDER;
         } catch (AccessDeniedException e) {
             return Problem.DENIED;
         } catch (NoSuchFileException e) {
-            return driveThere(folder) ? Problem.MISSING : Problem.UNPLUGGED;
+            return driveThere(folder) ? Problem.MISSING : notThere(folder);
         } catch (IOException | RuntimeException e) {
             if (!driveThere(folder)) {
-                return Problem.UNPLUGGED; // "The device is not ready."
+                return notThere(folder); // "The device is not ready."
             }
             if (!Files.exists(folder) && !Files.notExists(folder)) {
                 return Problem.DENIED;
             }
             return failed(e);
         }
+    }
+
+    /** A folder whose drive the service can't see: unplugged, or Google Drive's own drive, which only its person sees. */
+    private static Problem notThere(Path folder) {
+        return onGoogleDrivesOwnDrive(folder) ? Problem.unusable(googleDrive(folder)) : Problem.UNPLUGGED;
+    }
+
+    /**
+     * Whether a folder is on the drive Google Drive makes for the person signed in to Windows ("Stream files", G: by
+     * default): the drive is there only for that person, never for the service, and its folders start with My Drive,
+     * Shared drives or Other computers. A disk's own My Drive folder (Google Drive's "Mirror files" may put it
+     * anywhere) is on a drive the service sees, so it isn't taken for it.
+     */
+    static boolean onGoogleDrivesOwnDrive(Path folder) {
+        Path root = folder.getRoot();
+        return root != null && root.toString().matches("[A-Za-z]:\\\\") && folder.getNameCount() > 0
+                && GOOGLE_DRIVE_TOP.contains(folder.getName(0).toString().toLowerCase(java.util.Locale.ROOT))
+                && !driveThere(folder);
+    }
+
+    static String googleDrive(Path folder) {
+        return "Google Drive's " + folder.getRoot().toString().substring(0, 2).toUpperCase(java.util.Locale.ROOT)
+                + " drive can't be used for copies. In Google Drive's settings, choose Mirror files, then pick a folder "
+                + "inside My Drive (C:\\Users\\<you>\\My Drive)";
     }
 
     /**

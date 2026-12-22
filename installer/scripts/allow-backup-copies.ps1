@@ -314,6 +314,39 @@ function Get-ContentsReason([string]$Folder) {
     return ''
 }
 
+# The first folders of the drive Google Drive makes for the person signed in ("Stream files", G: by default).
+$script:GoogleDriveTop = @('My Drive', 'Shared drives', 'Other computers')
+
+<#
+    Why a drive can't hold the copies, '' when it can: it must be there, be a drive of this PC or a USB drive, and its
+    letter must stand for a disk volume (QueryDosDevice: \Device\HarddiskVolume<n>). Google Drive's own drive (a
+    volume of its own labelled Google Drive, or one whose folders start with My Drive, Shared drives or Other computers)
+    is said by its name: the service never sees it, as it is there only for the person signed in.
+#>
+function Get-DriveReason([string]$Root, [string]$DriveType, [string]$Label, [string]$Device, [string[]]$Segments,
+        [string]$MyDrive = (Join-Path ([Environment]::GetFolderPath('UserProfile')) 'My Drive')) {
+    $letter = $Root.Substring(0, 2).ToUpperInvariant()
+    if ($DriveType -eq 'NoRootDirectory') { return "there is no drive $letter on this PC right now" }
+    $volume = $Device -match '^\\Device\\HarddiskVolume\d+$'
+    if (-not $volume -and ($Label -eq 'Google Drive' -or ($Segments.Count -and $script:GoogleDriveTop -contains $Segments[0]))) {
+        return "it is on Google Drive's $letter drive, which can't be used for copies. In Google Drive's settings, " +
+            "choose Mirror files, then pick a folder inside My Drive ($MyDrive)"
+    }
+    if ($DriveType -eq 'Network') {
+        return 'it is on a network drive, and network drives can''t be used: choose a folder on this PC''s own drives or on a USB drive'
+    }
+    if ($DriveType -ne 'Fixed' -and $DriveType -ne 'Removable') {
+        return 'only folders on this PC''s own drives or on a USB drive can be allowed'
+    }
+    if (-not $volume) {
+        if ($Device.StartsWith('\??\')) {
+            return "the drive letter $letter stands for another folder or place (subst): type the folder's own path"
+        }
+        return "the drive letter $letter isn't one of this PC's own drives: choose a folder on this PC's own drives or on a USB drive"
+    }
+    return ''
+}
+
 <#
     Checks the folder the service would be allowed to write to: @{ Ok; Folder (its real, full path); Reason; Missing }.
     It must be a folder of its own on a drive of this PC (written with its drive letter, which stands for a drive: no
@@ -345,16 +378,9 @@ function Test-CopyFolder([string]$Folder, [string[]]$Protected = (Get-ProtectedF
     if ($reason) { return & $refuse $reason }
 
     $drive = New-Object IO.DriveInfo $root
-    if ($drive.DriveType -eq 'NoRootDirectory') { return & $refuse "there is no drive $($root.Substring(0, 2)) on this PC right now" }
-    if ($drive.DriveType -eq 'Network') {
-        return & $refuse 'it is on a network drive, and network drives can''t be used: choose a folder on this PC''s own drives or on a USB drive'
-    }
-    if ($drive.DriveType -ne 'Fixed' -and $drive.DriveType -ne 'Removable') {
-        return & $refuse 'only folders on this PC''s own drives or on a USB drive can be allowed'
-    }
-    if ([PromptBackupAllow.Native]::DosDevice($root.Substring(0, 2)) -notmatch '^\\Device\\HarddiskVolume\d+$') {
-        return & $refuse "the drive letter $($root.Substring(0, 2)) stands for another folder or place (subst): type the folder's own path"
-    }
+    $label = try { $drive.VolumeLabel } catch { '' } # a drive that isn't ready has none
+    $reason = Get-DriveReason $root ([string]$drive.DriveType) $label ([PromptBackupAllow.Native]::DosDevice($root.Substring(0, 2))) $segments
+    if ($reason) { return & $refuse $reason }
     # the real path, part by part: a short name becomes its full name, and no part may lead somewhere else
     $dir = New-Object IO.DirectoryInfo $root
     foreach ($segment in $segments) {

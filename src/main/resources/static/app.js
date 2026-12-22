@@ -13286,6 +13286,9 @@ function copiesLineNow(c, now) {
     } else if (c.problem === 'missing') {
         text = `Copies: ${c.folder} isn\u2019t there, though its drive is. Make the folder, or choose another one`
             + (c.waiting ? '; the newest backup waits until then.' : '.');
+    } else if (c.problem === 'unusable') {
+        // a network folder, Google Drive's own drive, the backups folder: the reason says what to choose instead
+        text = `Copies: ${c.folder} can\u2019t be used. ${(c.problemDetail || 'Choose another folder').replace(/\.$/, '')}.`;
     } else if (c.problem === 'denied') {
         text = `Copies: PromptBackup may not see or write to ${c.folder} yet. ` + (c.windows
             ? `If the folder isn\u2019t there, make it first. Then, to allow it once, ${ALLOW_COPIES}: Windows asks `
@@ -13566,7 +13569,8 @@ async function openBackupDialog() {
                 <p>After each backup, PromptBackup copies it to this folder, reads the copy back and checks that it
                     matches. Choose a folder on another drive, a USB drive, or a folder that OneDrive or Google Drive
                     syncs, so a failed or stolen disk, or a fresh install of Windows, can\u2019t take your chats and
-                    every backup at once. If the drive isn\u2019t plugged in, the copy waits and is made when it\u2019s
+                    every backup at once. For Google Drive, use a folder inside My Drive with Google Drive set to
+                    Mirror files. If the drive isn\u2019t plugged in, the copy waits and is made when it\u2019s
                     back. Nothing there is deleted unless you keep only the newest copies: then, after each new copy,
                     only older copies this PC made are deleted. Other PCs\u2019 backups and every other file there are
                     never touched.</p>

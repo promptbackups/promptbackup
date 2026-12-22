@@ -577,6 +577,32 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
             Assert (-not $r.Ok -and $r.Reason -like "the drive letter $($letter): stands for another folder*") "subst: ok=$($r.Ok) reason=$($r.Reason)"
         } finally { & subst.exe "$($letter):" /D | Out-Null }
     }
+    Check 'allow: Google Drive''s own drive is said by its name, not taken for subst; disk volumes pass' {
+        $my = 'C:\Users\ana\My Drive'
+        $google = "it is on Google Drive's G: drive, which can't be used for copies. In Google Drive's settings, choose " +
+            "Mirror files, then pick a folder inside My Drive ($my)"
+        $volume = '\Device\HarddiskVolume3'
+        $stream = '\Device\Volume{2a0e4b6c-1d3f-4e5a-9b7c-8d6e5f4a3b2c}'
+        $cases = @(
+            @(@('G:\', 'Fixed', 'Google Drive', $stream, @('My Drive', 'PromptBackup')), $google),
+            @(@('g:\', 'Fixed', 'Google Drive', $stream, @('Backups')), $google),
+            @(@('G:\', 'Fixed', '', $stream, @('Shared drives', 'Team')), $google),
+            @(@('G:\', 'Fixed', 'Google Drive', $volume, @('Backups')), ''),
+            @(@('D:\', 'Fixed', 'Data', $volume, @('My Drive', 'PromptBackup')), ''),
+            @(@('E:\', 'Removable', 'USB', $volume, @('PromptBackup')), ''),
+            @(@('S:\', 'Fixed', '', '\??\C:\Users\ana', @('PromptBackup')),
+                "the drive letter S: stands for another folder or place (subst): type the folder's own path"),
+            @(@('V:\', 'Fixed', 'Vault', $stream, @('PromptBackup')),
+                "the drive letter V: isn't one of this PC's own drives: choose a folder on this PC's own drives or on a USB drive"),
+            @(@('N:\', 'Network', '', '\Device\LanmanRedirector\;N:0\nas\share', @('PromptBackup')),
+                'it is on a network drive, and network drives can''t be used: choose a folder on this PC''s own drives or on a USB drive'),
+            @(@('Q:\', 'NoRootDirectory', '', '', @('PromptBackup')), 'there is no drive Q: on this PC right now'))
+        foreach ($case in $cases) {
+            $a = $case[0]
+            $reason = Get-DriveReason $a[0] $a[1] $a[2] $a[3] $a[4] -MyDrive $my
+            Assert ($reason -ceq $case[1]) "$($a -join ' | '): $reason"
+        }
+    }
     Check 'allow: refused: where Windows and programs keep their files, whole user folders, AppData (this PC''s rules)' {
         $me = [Environment]::GetFolderPath('UserProfile')
         $cases = [ordered]@{

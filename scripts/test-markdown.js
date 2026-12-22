@@ -8361,6 +8361,22 @@ test('Copies: a drive that isn\'t plugged in, a folder not there or not allowed 
         + 'It\u2019s tried again at 12/19/2026, 10:20:00 AM.', 'after copies that failed in a row it says when the next try is');
 });
 
+test('Copies: a folder that can never be used says why and what to choose instead', () => {
+    const now = new Date(2026, 11, 19, 10, 0).getTime();
+    const google = { ...COPIES, folder: 'G:\\My Drive\\PromptBackup', problem: 'unusable', waiting: true,
+        problemDetail: 'Google Drive\'s G: drive can\'t be used for copies. In Google Drive\'s settings, choose Mirror '
+            + 'files, then pick a folder inside My Drive (C:\\Users\\<you>\\My Drive)' };
+    assert.deepEqual(render.copiesLine(google, now), { state: 'waiting', text: 'Copies: G:\\My Drive\\PromptBackup '
+        + 'can\u2019t be used. Google Drive\'s G: drive can\'t be used for copies. In Google Drive\'s settings, choose '
+        + 'Mirror files, then pick a folder inside My Drive (C:\\Users\\<you>\\My Drive).' },
+        'not "isn\'t there. Is the drive plugged in?": the service never sees that drive');
+    assert.equal(render.copiesLine({ ...COPIES, folder: '\\\\nas\\share', problem: 'unusable',
+        problemDetail: 'PromptBackup can\'t use network drives or folders: choose a folder on another drive, a USB drive, '
+            + 'or a folder that OneDrive or Google Drive syncs' }, now).text, 'Copies: \\\\nas\\share can\u2019t be '
+        + 'used. PromptBackup can\'t use network drives or folders: choose a folder on another drive, a USB drive, or a '
+        + 'folder that OneDrive or Google Drive syncs.');
+});
+
 test('Copies: a folder chosen while a copy is made comes next, and one refused then says why', () => {
     const now = new Date(2026, 11, 19, 10, 0).getTime();
     const copying = { ...COPIES, waiting: true, copying: true };
@@ -8477,8 +8493,8 @@ test('Copies: the section in Backup & restore, labelled for screen readers, with
     const text = words.slice(0, words.indexOf('</div>')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
     assert.equal(text, 'After each backup, PromptBackup copies it to this folder, reads the copy back and checks that it '
         + 'matches. Choose a folder on another drive, a USB drive, or a folder that OneDrive or Google Drive syncs, so a '
-        + 'failed or stolen disk, or a fresh install of Windows, can\\u2019t take your chats and every backup at once. If '
-        + 'the drive isn\\u2019t plugged in, the copy waits and is made when it\\u2019s back. Nothing there is deleted '
+        + 'failed or stolen disk, or a fresh install of Windows, can\\u2019t take your chats and every backup at once. For '
+        + 'Google Drive, use a folder inside My Drive with Google Drive set to Mirror files. If the drive isn\\u2019t plugged in, the copy waits and is made when it\\u2019s back. Nothing there is deleted '
         + 'unless you keep only the newest copies: then, after each new copy, only older copies this PC made are deleted. '
         + 'Other PCs\\u2019 backups and every other file there are never touched. About synced folders: if OneDrive, Google Drive or a similar app syncs the folder, '
         + 'that app uploads each copy to its cloud. A backup holds every chat and note word for word, so choose a '
