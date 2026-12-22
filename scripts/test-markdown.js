@@ -8431,6 +8431,30 @@ test('Copies: Back up now says whether its copy was made and checked', () => {
         'Backup written (2.0 MB). Its copy to E:\\PromptBackup is still being made: see Also keep a copy in\u2026');
 });
 
+await testAsync('Copies: Back up now can\'t be pressed twice while it waits for the backup and its copy', async () => {
+    const btn = { textContent: 'Back up now', disabled: false, focused: 0, focus() { this.focused++; } };
+    const run = laterAnswers();
+    const said = [];
+    let drawn = 0;
+    const done = render.backUpNow(btn, { run: run.call, say: (...a) => said.push(a), then: () => { drawn++; } });
+    assert.equal(btn.disabled, true);
+    assert.equal(btn.textContent, 'Backing up\u2026');
+    run.next().resolve({ name: 'promptbackup-20261219-100000.json.gz', size: 2 * 1024 * 1024, copies: null });
+    await done;
+    assert.deepEqual(said, [['Backup written (2.0 MB)']]);
+    assert.equal(drawn, 1);
+    assert.equal(btn.disabled, false);
+    assert.equal(btn.textContent, 'Back up now');
+
+    const fails = render.backUpNow(btn, { run: async () => { throw new Error('The disk is full'); },
+        say: (...a) => said.push(a), then: () => { drawn++; } });
+    await fails;
+    assert.deepEqual(said.at(-1), ['The disk is full', 'error']);
+    assert.equal(drawn, 1, 'not drawn again');
+    assert.equal(btn.disabled, false);
+    assert.equal(btn.focused, 1, 'the keyboard is back on the button');
+});
+
 test('Copies: the section in Backup & restore, labelled for screen readers, with the words about synced folders', () => {
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
     assert.match(app, /backupCopies: \(\) => request\('GET', '\/api\/backup\/copies'\),/);
@@ -8461,7 +8485,7 @@ test('Copies: the section in Backup & restore, labelled for screen readers, with
         + 'synced folder only if you\\u2019re happy for your chats to be kept there. PromptBackup itself never connects '
         + 'to the internet: it only writes the file to the folder.');
     assert.match(dialog, /wireBackupCopies\(body\);\s*wireClaudeCodeKeeping\(body\);/);
-    assert.match(dialog, /toast\(backupWrittenText\(await api\.runBackup\(\)\)\);\s*openBackupDialog\(\);/);
+    assert.match(dialog, /button\('Back up now', 'btn btn-primary', event => backUpNow\(event\.currentTarget\)\)/);
 });
 
 test('Copies: the switches work from the keyboard and nothing is deleted from the page', () => {

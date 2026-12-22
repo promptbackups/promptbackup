@@ -13749,16 +13749,32 @@ async function openBackupDialog() {
             exportLink,
             spacer,
             button('Close', 'btn btn-outline', closeModal),
-            button('Back up now', 'btn btn-primary', async () => {
-                try {
-                    toast(backupWrittenText(await api.runBackup()));
-                    openBackupDialog();
-                } catch (e) {
-                    toast(e.message, 'error');
-                }
-            }),
+            button('Back up now', 'btn btn-primary', event => backUpNow(event.currentTarget)),
         ],
     });
+}
+
+/**
+ * Back up now: the button is disabled, and says so, while the backup is written and its copy made (which waits a
+ * little while for a slow drive), so it isn't pressed twice. Then the dialog is drawn again; when it failed, the
+ * keyboard is back on the button. `use` (tests): the call to the server, the toast and what follows.
+ */
+async function backUpNow(btn, use = {}) {
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Backing up\u2026';
+    let written = false;
+    try {
+        (use.say ?? toast)(backupWrittenText(await (use.run ?? api.runBackup)()));
+        written = true;
+        (use.then ?? openBackupDialog)();
+    } catch (e) {
+        (use.say ?? toast)(e.message, 'error');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = label;
+        if (!written) btn.focus(); // a disabled button lets go of the focus
+    }
 }
 
 // ---------------------------------------------------------------- continue in a new chat
@@ -16630,7 +16646,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     conversationNoteText, KEEP_MOST, keepChoice, keepCountText, keepListHtml, keepProblem, keepSummary, keepToolsHtml,
     readerAsideLine, asideTitle, asideMessage,
     keptMessage,
-    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, copiesLine, copyFilesList, COPYING_RECHECK_MS, wireBackupCopies,
+    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, backUpNow, copiesLine, copyFilesList, COPYING_RECHECK_MS, wireBackupCopies,
     calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate, savedFileText, webPageDocument,
