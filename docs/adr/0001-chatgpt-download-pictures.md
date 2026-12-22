@@ -71,7 +71,8 @@ Option 2.
   the limit. Each limit is counted in the result and said once in the problems. Library pictures are placed by date
   with one sort of the chat's exchanges, not a pass per picture.
 - Text: a character written as its two UTF-16 halves (CESU-8, seen in ChatGPT downloads) is read as the one character
-  it is (`SurrogatePairsInput`); before, the whole download was refused as invalid JSON.
+  it is (`SurrogatePairsInput`); before, the whole download was refused as invalid JSON. It works on 64 KiB at a time
+  and passes a piece without an `ED` byte on as it is, so it costs next to nothing (50 MB in well under a second).
 
 ## Consequences
 
