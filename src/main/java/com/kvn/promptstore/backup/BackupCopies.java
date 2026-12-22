@@ -98,8 +98,11 @@ public class BackupCopies implements DisposableBean {
     private static final LinkOption NOFOLLOW = LinkOption.NOFOLLOW_LINKS;
     /** The last try found the folder not there or not allowed: the next one starts with a small test file. */
     private static final Set<String> NOT_REACHED = Set.of("unplugged", "missing", "denied");
-    /** Tried less often after tries in a row that failed: a copy that failed, or a folder PromptBackup may not use. */
-    private static final Set<String> BACKS_OFF = Set.of("failed", "denied");
+    /**
+     * Tried less often after tries in a row that failed: a copy that failed, or a folder PromptBackup may not use or
+     * not have (keep the update in {@link #note} in step).
+     */
+    private static final Set<String> BACKS_OFF = Set.of("failed", "denied", "unusable");
     private static final String ANOTHER_FOLDER = "choose a folder on another drive, a USB drive, or a folder that "
             + "OneDrive or Google Drive syncs";
     private static final String NETWORK = "PromptBackup can't use network drives or folders: " + ANOTHER_FOLDER;
@@ -196,6 +199,8 @@ public class BackupCopies implements DisposableBean {
     private final Object settingsLock = new Object();
     private final AtomicReference<Next> next = new AtomicReference<>();
     private volatile Refused refused;
+    /** Whether a symbolic link on the way to the folder is refused, never followed (Windows; tests: anywhere). */
+    private volatile boolean linksRefused;
 
     BackupCopies(JdbcClient jdbc, BackupFiles files, DatabaseStatus database,
             @Value("${promptstore.backup.copies.retry-ms:300000}") long retryMs,
@@ -204,6 +209,7 @@ public class BackupCopies implements DisposableBean {
         this.files = files;
         this.database = database;
         this.windows = System.getProperty("os.name", "").startsWith("Windows");
+        this.linksRefused = windows;
         this.retry = Duration.ofMillis(retryMs);
         this.wait = Duration.ofMillis(waitMs);
         String programData = System.getenv("ProgramData");
@@ -227,6 +233,11 @@ public class BackupCopies implements DisposableBean {
         if (!worker.awaitTermination(SHUTDOWN_WAIT.toMillis(), TimeUnit.MILLISECONDS)) {
             log.warn("Backup copies: the copy under way didn't stop within {} s", SHUTDOWN_WAIT.toSeconds());
         }
+    }
+
+    /** Tests: symbolic links refused as on Windows, on any system. */
+    void refuseLinks(boolean refused) {
+        this.linksRefused = refused;
     }
 
     /** Tests break the copy on the way. */
@@ -504,7 +515,9 @@ public class BackupCopies implements DisposableBean {
         if (!sameSize && a.size() > limit) {
             throw new BadRequestException(tooLarge(limit, false));
         }
-        Path own = files.directory().resolve("promptbackup-restore-" + UUID.randomUUID() + ".tmp");
+        // the copy is read into the backups folder first, which a fresh install hasn't made yet
+        Path own = Files.createDirectories(files.directory())
+                .resolve("promptbackup-restore-" + UUID.randomUUID() + ".tmp");
         try (FileChannel copy = FileChannel.open(own, StandardOpenOption.CREATE_NEW, StandardOpenOption.READ,
                 StandardOpenOption.WRITE, StandardOpenOption.DELETE_ON_CLOSE)) {
             MessageDigest sha = sha256();
@@ -652,7 +665,10 @@ public class BackupCopies implements DisposableBean {
         if (changes.get() != version) {
             return status(); // another folder was chosen, or Stop pressed, after this one: that one counts
         }
-        String why = overlap(realPath(typed));
+        String why = throughALink(typed);
+        if (why == null) {
+            why = overlap(realPath(typed));
+        }
         if (why != null) {
             throw new BadRequestException(why);
         }
@@ -711,6 +727,9 @@ public class BackupCopies implements DisposableBean {
             return status();
         }
         Optional<Path> waiting = waiting(settings);
+        if (waiting.isEmpty()) {
+            lastCopyThere(settings);
+        }
         if (waiting.isEmpty() || in(NOT_REACHED, settings.problem())) {
             // nothing to copy, or the folder wasn't there or allowed last time: a small test file says whether it is
             // now, before the backup is read
@@ -836,9 +855,13 @@ public class BackupCopies implements DisposableBean {
 
     /**
      * The folder's real path (links, short names and subst drives resolved): through its nearest part that is there,
-     * so a folder not made yet is checked too; {@code null} when not even that can be read.
+     * so a folder not made yet is checked too; {@code null} when not even that can be read, or a symbolic link is on
+     * the way (see {@link #linkOnTheWay}).
      */
-    private static Path realPath(Path folder) {
+    private Path realPath(Path folder) {
+        if (throughALink(folder) != null) {
+            return null;
+        }
         Path tail = null;
         for (Path p = folder; p != null; p = p.getParent()) {
             try {
@@ -886,8 +909,46 @@ public class BackupCopies implements DisposableBean {
         return data != null && real.startsWith(data) ? DATA_FOLDER : null;
     }
 
+    /**
+     * Why the folder can't be used when a symbolic link is on the way to it (Windows): {@code null} when none is.
+     * On Windows a symbolic link may lead to another computer (\\host\share), and anything that follows it
+     * connects there.
+     */
+    private String throughALink(Path folder) {
+        Path link = linksRefused ? linkOnTheWay(folder) : null;
+        return link == null ? null : "PromptBackup doesn't follow symbolic links, and the way to that folder goes "
+                + "through one (" + link + "): choose the folder it leads to, on a drive of this PC";
+    }
+
+    /**
+     * The first symbolic link on the way to the folder, the folder itself included, found without following any:
+     * each part is read as itself, from the drive down, and a part is read only once those above it turned out to be
+     * no symbolic links. Parts that can't be read (a person's own folders, which the service may not even look at)
+     * are passed over; the walk stops where the path isn't there any more. Junctions aren't symbolic links: they can
+     * only lead to a disk of this PC.
+     */
+    static Path linkOnTheWay(Path folder) {
+        Path part = folder.getRoot();
+        if (part == null) {
+            return null;
+        }
+        for (Path name : folder) {
+            part = part.resolve(name);
+            try {
+                if (Files.readAttributes(part, BasicFileAttributes.class, NOFOLLOW).isSymbolicLink()) {
+                    return part;
+                }
+            } catch (NoSuchFileException | java.nio.file.NotDirectoryException e) {
+                return null;
+            } catch (IOException | RuntimeException e) {
+                // can't be read: can't tell, go on
+            }
+        }
+        return null;
+    }
+
     /** A folder chosen just now is made when the folder it goes in is there; then the test file. */
-    private static Problem prepare(Path folder) {
+    private Problem prepare(Path folder) {
         Path parent = folder.getParent();
         if (look(folder) == Problem.MISSING && parent != null && look(parent) == null) {
             try {
@@ -905,11 +966,16 @@ public class BackupCopies implements DisposableBean {
      * {@code null} when the folder is there and is a folder; otherwise why not: its drive isn't there
      * ({@code unplugged}), the drive is but the folder isn't ({@code missing}), PromptBackup may not see it
      * ({@code denied}: the service gets "access denied" for a folder in a person's own folders, so it can't even tell
-     * whether it is there), or it is a file.
+     * whether it is there), or it is a file; {@code unusable} for a folder on another computer or reached through a
+     * symbolic link, which nothing asks for.
      */
-    static Problem look(Path folder) {
+    Problem look(Path folder) {
         if (onNetwork(folder)) {
             return Problem.unusable(NETWORK); // never asked: that would connect to another computer
+        }
+        String link = throughALink(folder);
+        if (link != null) {
+            return Problem.unusable(link);
         }
         try {
             return Files.readAttributes(folder, BasicFileAttributes.class).isDirectory() ? null : Problem.NOT_A_FOLDER;
@@ -975,7 +1041,7 @@ public class BackupCopies implements DisposableBean {
     }
 
     /** {@code null} when PromptBackup may write there: a small test file is written there and deleted at once. */
-    static Problem probe(Path folder) {
+    Problem probe(Path folder) {
         Problem seen = look(folder);
         if (seen != null) {
             return seen;
@@ -1001,7 +1067,7 @@ public class BackupCopies implements DisposableBean {
     }
 
     /** Why a copy or the test file couldn't be written, in the page's words. */
-    static Problem problem(Path folder, Throwable e) {
+    Problem problem(Path folder, Throwable e) {
         if (e instanceof AccessDeniedException) {
             return Problem.DENIED;
         }
@@ -1299,6 +1365,27 @@ public class BackupCopies implements DisposableBean {
         return copied ? Optional.empty() : newest;
     }
 
+    /**
+     * The newest backup has a checked copy in the folder (one this PC made, its size and SHA-256 written down) that
+     * the line doesn't name as the last copy: a folder chosen again (A, then B, then A) has it from before. That copy
+     * becomes the last one, with the time it was made.
+     */
+    private void lastCopyThere(Settings settings) throws IOException {
+        Optional<Path> newest = latest();
+        if (newest.isEmpty() || newest.get().getFileName().toString().equals(settings.copiedName())) {
+            return;
+        }
+        BackupCopier.Digest digest = digestOf(newest.get());
+        jdbc.sql("""
+                update backup_copies c set copied_name = :name, copied_as = f.name, copied_at = f.made_at
+                from (select name, made_at from backup_copy_file
+                      where folder = :folder and not temporary and size = :size and sha256 = :sha
+                      order by made_at desc limit 1) f
+                where c.id = 1 and c.folder = :folder""")
+                .param("name", newest.get().getFileName().toString()).param("folder", settings.folder())
+                .param("size", digest.size()).param("sha", digest.sha256()).update();
+    }
+
     /** The backup written last, while it is there; else the one changed last. */
     private Optional<Path> latest() throws IOException {
         String name = lastWritten;
@@ -1339,7 +1426,7 @@ public class BackupCopies implements DisposableBean {
                 update backup_copies set problem = cast(:kind as text), problem_detail = cast(:detail as text),
                     tried_at = now(),
                     failures = case when cast(:kind as text) is null
-                            or cast(:kind as text) not in ('failed', 'denied') then 0
+                            or cast(:kind as text) not in ('failed', 'denied', 'unusable') then 0
                         when :byHand then failures else failures + 1 end""")
                 .param("kind", kind).param("detail", detail).param("byHand", byHand).update();
     }
