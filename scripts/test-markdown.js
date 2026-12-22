@@ -2248,7 +2248,8 @@ test('VS Code: the import in Backup & restore, after Import from Claude Code, wi
     assert.match(dialog, /data-choose-copilot>Keep the Copilot chats still on this PC\\u2026<\/button>/);
     assert.match(dialog, /<span class="code-found copilot-found" role="status"><\/span>/);
     assert.match(dialog, /<progress max="1" value="0" aria-label="Copilot chat sessions imported"><\/progress>/);
-    assert.match(dialog, /<p class="chats-result copilot-result" role="status" tabindex="-1" hidden><\/p>/);
+    // the result is said through its live region; it never takes the focus (heard twice, and a ring on plain text)
+    assert.match(dialog, /<p class="chats-result copilot-result" role="status" hidden><\/p>/);
     assert.match(dialog, /data-copy-copilot-folder>Copy<\/button>/);
     assert.match(dialog, /If your browser won't open that folder, copy its <code>workspaceStorage<\/code> folder/);
     // the steps as Chrome and Edge take them: the address box, Upload with nothing selected, a wait, Upload again
@@ -2269,10 +2270,17 @@ test('VS Code: the import in Backup & restore, after Import from Claude Code, wi
     assert.match(wire, /addCopilotImport\(totals, await api\.importCopilot\(await copilotPart\(part, metas, plan\.mostBytes\)\)\);/);
     // a part turned down (4xx) is counted and the next goes; PromptBackup unreachable or failing stops it
     assert.match(wire, /if \(copilotTurnedDown\(e\.status\)\) \{\s*addCopilotRefusal\(totals, part, e\.message\);[^\n]*\n\s*continue;/);
-    // the keyboard: on Stop while it runs, then on the result (unless it went on elsewhere)
+    // the keyboard: on Stop while it runs, then back on Import (unless it went on elsewhere); the result is written
+    // into a live region already on the page, so it is heard without taking the focus
     assert.ok(wire.indexOf('stop.focus();') > wire.indexOf('progress.hidden = false;'));
-    assert.match(wire, /if \(focusHere\) result\.focus\(\{ preventScroll: true \}\);/);
+    assert.ok(!wire.includes('result.focus('), 'a status is never focused');
+    assert.match(wire, /const focusHere = progress\.contains\(document\.activeElement\) \|\| document\.activeElement === document\.body;/);
     assert.ok(wire.indexOf('const focusHere') < wire.indexOf('progress.hidden = true;'), 'before Stop is hidden');
+    assert.match(wire, /start\.disabled = choose\.disabled = false;\s*if \(focusHere\) start\.focus\(\{ preventScroll: true \}\);/);
+    const run = wire.slice(wire.indexOf("start.addEventListener('click'"));
+    assert.ok(run.indexOf('result.replaceChildren();') < run.indexOf('for (const part of copilotBatches('),
+        'an empty live region before the parts go');
+    assert.ok(run.indexOf('result.hidden = false;') < run.indexOf('for (const part of copilotBatches('));
     assert.match(wire, /for \(const problem of problems\)/);
     assert.equal(render.toolName('copilot-import'), 'GitHub Copilot (imported)');
 });

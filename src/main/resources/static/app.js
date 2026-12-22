@@ -13471,7 +13471,8 @@ function wireCopilotImport(body) {
         stop.disabled = false;
         stop.textContent = 'Stop';
         progress.hidden = false;
-        result.hidden = true;
+        result.replaceChildren(); // an empty live region on the page now, so what is written into it at the end is heard
+        result.hidden = false;
         progress.scrollIntoView({ block: 'nearest' });
         stop.focus(); // the Import button is out of reach while it runs: the keyboard goes on from Stop
         for (const part of copilotBatches(picked.sessions, plan.mostBytes)) {
@@ -13489,7 +13490,7 @@ function wireCopilotImport(body) {
             }
         }
         totals.stopped = stopping && totals.sessions < totals.planned;
-        const focusHere = box.contains(document.activeElement) || document.activeElement === document.body;
+        const focusHere = progress.contains(document.activeElement) || document.activeElement === document.body;
         progress.hidden = true;
         result.hidden = false;
         result.textContent = copilotSummary(totals, { count: plan.count, notShown: plan.notShown,
@@ -13503,8 +13504,8 @@ function wireCopilotImport(body) {
             result.append(list);
         }
         result.scrollIntoView({ block: 'nearest' });
-        if (focusHere) result.focus({ preventScroll: true }); // unless someone went on elsewhere meanwhile
         start.disabled = choose.disabled = false;
+        if (focusHere) start.focus({ preventScroll: true }); // Stop goes away: back on Import, unless it went elsewhere
         toast(failure ?? (totals.added ? `Added ${plural(totals.added, 'chat')} from VS Code`
             : 'Nothing new from VS Code'), failure ? 'error' : 'info');
         if (totals.added) await refreshAll();
@@ -13661,7 +13662,7 @@ async function openBackupDialog() {
                 <span class="code-count copilot-count" aria-hidden="true"></span>
                 <button type="button" class="text-btn" data-stop-copilot>Stop</button>
             </div>
-            <p class="chats-result copilot-result" role="status" tabindex="-1" hidden></p>
+            <p class="chats-result copilot-result" role="status" hidden></p>
             <div class="note-box code-note">
                 <p>VS Code lists only your latest Copilot chats, and none from a folder you renamed, moved or cloned
                     again, yet it keeps their files. Import them to keep them here: each request and Copilot's answer
