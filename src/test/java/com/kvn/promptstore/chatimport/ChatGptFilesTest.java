@@ -1,0 +1,153 @@
+package com.kvn.promptstore.chatimport;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.json.JsonMapper;
+
+/** Finding a download's files by the id ChatGPT gives them, and what its lists say about them. */
+class ChatGptFilesTest {
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    @TempDir
+    Path dir;
+
+    private ZipFile zip(Map<String, String> entries) throws IOException {
+        Path file = dir.resolve("export-" + entries.hashCode() + ".zip");
+        try (OutputStream out = Files.newOutputStream(file); ZipOutputStream zip = new ZipOutputStream(out)) {
+            for (var e : entries.entrySet()) {
+                zip.putNextEntry(new ZipEntry(e.getKey()));
+                zip.write(e.getValue().getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+        return new ZipFile(file.toFile(), StandardCharsets.UTF_8);
+    }
+
+    private static String read(ChatGptFiles files, String id) throws IOException {
+        ZipEntry entry = files.find(id).orElseThrow();
+        try (InputStream in = files.open(entry)) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    @Test
+    void findsTheFilesOfA2026DownloadByTheirIdOnly() throws IOException {
+        Map<String, String> entries = new LinkedHashMap<>();
+        entries.put("conversations-000.json", "[]");
+        entries.put("conversation_asset_file_names.json", """
+                {"file_00000000aad871f49969859f2bccd6cb.dat": "IMG_7897.JPG",
+                 "file-111aDjU1njXUJLNmUUSD4F.dat": "9f8a1380-40e1-457a-8d88-742adc20908b",
+                 "file-0HDUFW2JaMMvCvhqOQsPCGxF.dat": "dalle-generations/bdd53f7d-8240-47c6-9a5d-091f78dbaf75.webp",
+                 "file_0000000005987246b06f11c12c4e779f.dat":
+                     "6a1c1a89-9b9c-83eb-81b2-46226805d7b3/audio/c8a38444-9b69-44f0-8c15-2be00dcd875e.wav"}""");
+        entries.put("file_00000000aad871f49969859f2bccd6cb.dat", "upload");
+        entries.put("file-111aDjU1njXUJLNmUUSD4F.dat", "unnamed");
+        entries.put("file_0000000005987246b06f11c12c4e779f.dat", "voice");
+        entries.put("not-listed/file-Extra1.dat", "in a folder");
+        entries.put("file-Extra1.dat", "at the root");
+        try (ZipFile zip = zip(entries)) {
+            ChatGptFiles files = ChatGptFiles.of(zip, JSON);
+
+            assertThat(read(files, "file_00000000aad871f49969859f2bccd6cb")).isEqualTo("upload");
+            assertThat(files.name("file_00000000aad871f49969859f2bccd6cb")).isEqualTo("IMG_7897.JPG");
+            assertThat(files.name("file-111aDjU1njXUJLNmUUSD4F")).isNull(); // a bare UUID is no name
+            assertThat(files.name("file-0HDUFW2JaMMvCvhqOQsPCGxF")).isNull();
+            assertThat(files.indexName("file_0000000005987246b06f11c12c4e779f")).endsWith(".wav");
+            assertThat(read(files, "file-Extra1")).isEqualTo("at the root"); // not in the list: the .dat is the link
+            assertThat(files.find("file-0HDUFW2JaMMvCvhqOQsPCGxF")).isEmpty(); // listed, but not in the download
+            assertThat(files.find("FILE_00000000AAD871F49969859F2BCCD6CB")).isEmpty(); // ids keep their case
+            assertThat(files.find("file_00000000aad871f4")).isEmpty(); // nor is a start of one enough
+            assertThat(files.find(null)).isEmpty();
+        }
+    }
+
+    @Test
+    void findsTheFilesOfAnOlderDownloadByTheIdTheirNameStartsWith() throws IOException {
+        Map<String, String> entries = new LinkedHashMap<>();
+        entries.put("export/conversations.json", "[]");
+        entries.put("export/file-K1-kite.webp", "kite");
+        entries.put("export/copies/file-K1-kite.webp", "copy");
+        entries.put("export/file-K12-other.png", "other");
+        entries.put("export/file_0123abcd_notes.txt", "notes");
+        entries.put("export/file-Bare", "bare");
+        entries.put("export/file-Dot.png", "dot");
+        entries.put("export/dalle-generations/bdd53f7d-8240-47c6-9a5d-091f78dbaf75.webp", "no id");
+        entries.put("export/file-Both.dat", "exact");
+        entries.put("export/file-Both-old.png", "older");
+        try (ZipFile zip = zip(entries)) {
+            ChatGptFiles files = ChatGptFiles.of(zip, JSON);
+
+            assertThat(read(files, "file-K1")).isEqualTo("kite"); // the export's own folder before a copy in another
+            assertThat(read(files, "file-K12")).isEqualTo("other");
+            assertThat(read(files, "file_0123abcd")).isEqualTo("notes");
+            assertThat(read(files, "file-Bare")).isEqualTo("bare");
+            assertThat(read(files, "file-Dot")).isEqualTo("dot");
+            assertThat(read(files, "file-Both")).isEqualTo("exact"); // <id>.dat first
+            assertThat(files.find("file-K")).isEmpty();
+        }
+    }
+
+    @Test
+    void readsThePicturesChatGptMadeFromTheLibraryList() throws IOException {
+        String library = """
+                [{"id": {"id": "libfile_1"}, "file_id": "file_gen1", "file_name": "Sample generated artwork.png",
+                  "mime_type": "image/png", "library_artifact_type": "image", "origination_message_id": "m1",
+                  "origination_thread_id": "conv-1", "image_gen_generation_id": "gen_1",
+                  "created_at": "2026-08-01T10:15:30.000000+00:00"},
+                 {"file_id": "file_gen2", "file_name": "9f8a1380-40e1-457a-8d88-742adc20908b.png",
+                  "origination_thread_id": "conv-1", "image_gen_generation_id": "gen_2",
+                  "record_creation_time": "2026-08-02T10:00:00Z"},
+                 {"file_id": "file_deleted", "origination_thread_id": "conv-1", "image_gen_generation_id": "gen_3",
+                  "deleted_at": "2026-08-03T00:00:00Z"},
+                 {"file_id": "file_trashed", "origination_thread_id": "conv-1", "image_gen_generation_id": "gen_4",
+                  "trashed_at": "2026-08-03T00:00:00Z"},
+                 {"file_id": "file_upload", "file_name": "Holiday.jpg", "origination_thread_id": "conv-1"},
+                 {"file_id": "file_elsewhere", "origination_thread_id": "conv-2", "image_gen_generation_id": "gen_5"},
+                 42, {"no": "file id"}]""";
+        try (ZipFile zip = zip(Map.of("conversations.json", "[]", "library_files.json", library))) {
+            ChatGptFiles files = ChatGptFiles.of(zip, JSON);
+
+            assertThat(files.generated("conv-1")).containsExactly(
+                    new ChatGptFiles.Generated("conv-1", "file_gen1", "image/png", "m1",
+                            Instant.parse("2026-08-01T10:15:30Z")),
+                    new ChatGptFiles.Generated("conv-1", "file_gen2", null, null, Instant.parse("2026-08-02T10:00:00Z")));
+            assertThat(files.generated("conv-3")).isEmpty();
+            assertThat(files.name("file_gen1")).isEqualTo("Sample generated artwork.png");
+            assertThat(files.name("file_gen2")).isNull();
+            assertThat(files.name("file_upload")).isEqualTo("Holiday.jpg");
+        }
+        // spelt with a dash, and wrapped in an object
+        try (ZipFile zip = zip(Map.of("conversations.json", "[]", "library-files.json",
+                "{\"files\": [{\"file_id\": \"file_g\", \"origination_thread_id\": \"c\", "
+                        + "\"image_gen_generation_id\": \"gen\"}]}"))) {
+            assertThat(ChatGptFiles.of(zip, JSON).generated("c")).extracting(ChatGptFiles.Generated::fileId)
+                    .containsExactly("file_g");
+        }
+    }
+
+    @Test
+    void listsItCannotReadAreLeftOutNotFatal() throws IOException {
+        try (ZipFile zip = zip(Map.of("conversations.json", "[]", "library_files.json", "[{\"file_id\": ",
+                "conversation_asset_file_names.json", "not json", "file-A1.dat", "a"))) {
+            ChatGptFiles files = ChatGptFiles.of(zip, JSON);
+            assertThat(files.generated("c")).isEmpty();
+            assertThat(files.name("file-A1")).isNull();
+            assertThat(read(files, "file-A1")).isEqualTo("a");
+        }
+    }
+}

@@ -3,11 +3,16 @@ package com.kvn.promptstore.chatimport;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Turns one conversation of a ChatGPT download ({@code conversations.json} or {@code conversations-NNN.json}) into
@@ -15,8 +20,40 @@ import tools.jackson.databind.JsonNode;
  * the path from {@code current_node} back to the root. Hidden, system and tool messages, custom instructions,
  * reasoning and tool calls are left out. The format is not documented by OpenAI, so anything unexpected is skipped,
  * never fatal.
+ *
+ * <p>Messages point at pictures, voice clips and other files by the id ChatGPT gives them (see {@link ChatGptFiles}):
+ * a picture shows where the message showed it, a voice clip beside the words it holds, other files are listed by
+ * name; pictures ChatGPT made that only {@code library_files.json} lists go with the message that made them, else
+ * with the exchange of their date. An exchange is written in three {@link Version}s: as imports wrote it before
+ * pictures were kept, that text with the pictures found put in (what a chat imported before becomes), and in full.
  */
 final class ChatGptExport {
+
+    /** How an exchange is written. */
+    enum Version {
+        /** As imports wrote it before pictures were kept: a marker line where a message showed a picture, no more. */
+        EARLIER,
+        /** EARLIER with the pictures and voice clips kept put in: what a chat imported before becomes. */
+        FILLED_IN,
+        /** Everything: the pictures and voice clips kept, a marker line for a picture that wasn't, files by name. */
+        FULL
+    }
+
+    enum Kind { PICTURE, VOICE }
+
+    /**
+     * A picture or voice clip a message points at: {@code id} the one ChatGPT gave it (null when the pointer is of
+     * another kind, so it can't be found), {@code alt} its text alternative, {@code name} the file name people know it
+     * by (null when there is none) and {@code type} the media type the export gives it (null when none).
+     */
+    record Media(Kind kind, String id, String alt, String name, String type) {
+    }
+
+    static final String MADE = "Picture made by ChatGPT";
+    static final String ADDED = "Picture you added";
+    static final String SAID = "Your voice message";
+    static final String SPOKEN = "ChatGPT's spoken answer";
+    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     private ChatGptExport() {
     }
@@ -25,7 +62,13 @@ final class ChatGptExport {
         return conversation != null && conversation.path("mapping").isObject();
     }
 
+    /** The exchanges as text when none of the download's files is at hand (each picture a marker line). */
     static List<ChatExchange> exchanges(JsonNode conversation) {
+        return read(conversation, ChatGptFiles.NONE).stream().map(e -> e.render(Version.FULL, media -> null)).toList();
+    }
+
+    /** The exchanges of one conversation with the pictures, voice clips and files their messages point at. */
+    static List<Exchange> read(JsonNode conversation, ChatGptFiles files) {
         JsonNode mapping = conversation.path("mapping");
         if (!mapping.isObject()) {
             return List.of();
@@ -35,70 +78,351 @@ final class ChatGptExport {
         String defaultModel = text(conversation.get("default_model_slug"));
         Instant lastTime = time(conversation.get("create_time"));
 
-        List<ChatExchange> exchanges = new ArrayList<>();
-        Turn turn = null;
-        for (JsonNode node : visiblePath(mapping, text(conversation.get("current_node")))) {
-            JsonNode message = node.get("message");
-            if (message == null || !message.isObject() || hidden(message)) {
-                continue;
+        // pictures ChatGPT made that no message points at, by the message that made them
+        Set<String> pointedAt = pointedAt(mapping);
+        Map<String, List<ChatGptFiles.Generated>> byMessage = new LinkedHashMap<>();
+        List<ChatGptFiles.Generated> byDate = new ArrayList<>();
+        Set<String> onPath = new HashSet<>();
+        List<JsonNode> path = visiblePath(mapping, text(conversation.get("current_node")));
+        for (JsonNode node : path) {
+            onPath.add(text(node.get("id")));
+            onPath.add(text(node.path("message").get("id")));
+        }
+        for (ChatGptFiles.Generated made : files.generated(id)) {
+            if (pointedAt.add(made.fileId())) { // once, even when listed twice
+                if (made.messageId() != null && onPath.contains(made.messageId())) {
+                    byMessage.computeIfAbsent(made.messageId(), m -> new ArrayList<>()).add(made);
+                } else {
+                    byDate.add(made);
+                }
             }
-            Instant at = time(message.get("create_time"));
-            lastTime = at != null ? at : lastTime;
-            String role = text(message.path("author").get("role"));
-            String type = text(message.path("content").get("content_type"));
-            boolean readable = "text".equals(type) || "multimodal_text".equals(type);
-            if ("user".equals(role) && readable) {
-                String prompt = parts(message);
-                if (prompt != null) {
-                    if (turn != null) {
-                        exchanges.add(turn.exchange(id, title, defaultModel));
+        }
+
+        List<Exchange> exchanges = new ArrayList<>();
+        Exchange turn = null;
+        String toolPrompt = null; // what the picture tool was asked to draw, for its pictures' text alternative
+        for (JsonNode node : path) {
+            JsonNode message = node.get("message");
+            String callPrompt = null;
+            if (message != null && message.isObject() && !hidden(message)) {
+                Instant at = time(message.get("create_time"));
+                lastTime = at != null ? at : lastTime;
+                String role = text(message.path("author").get("role"));
+                String type = text(message.path("content").get("content_type"));
+                boolean readable = "text".equals(type) || "multimodal_text".equals(type);
+                if ("user".equals(role) && readable) {
+                    Message prompt = message(message, false, true, files, null);
+                    if (prompt.render(Version.EARLIER, null) != null) {
+                        if (turn != null) {
+                            exchanges.add(turn);
+                        }
+                        turn = new Exchange(id, title, defaultModel, prompt, lastTime);
+                        toolPrompt = null;
                     }
-                    turn = new Turn(prompt, lastTime);
-                }
-            } else if (turn != null && "assistant".equals(role) && readable && toEveryone(message)) {
-                String answer = parts(message);
-                if (answer != null) {
+                } else if (turn != null && "assistant".equals(role) && readable && toEveryone(message)) {
                     String channel = text(message.get("channel"));
-                    turn.add(answer, "commentary".equals(channel) || "analysis".equals(channel));
-                    String model = text(message.path("metadata").get("model_slug"));
-                    turn.model = model != null ? model : turn.model;
-                }
-            } else if (turn != null && "tool".equals(role)) {
-                for (JsonNode part : message.path("content").path("parts").values()) {
-                    if (isImage(part)) {
-                        turn.add(ChatExchange.IMAGE, false); // e.g. a picture the assistant drew
+                    Message answer = message(message, "commentary".equals(channel) || "analysis".equals(channel),
+                            false, files, null);
+                    if (answer.render(Version.FULL, media -> "shown") != null) {
+                        turn.answer.add(answer);
+                        String model = text(message.path("metadata").get("model_slug"));
+                        turn.model = model != null ? model : turn.model;
                     }
+                } else if (turn != null && "tool".equals(role)) {
+                    for (JsonNode part : message.path("content").path("parts").values()) {
+                        if (isImage(part)) { // e.g. a picture the assistant drew
+                            turn.answer.add(new Message(List.of(new Shown(picture(part, Map.of(), toolPrompt,
+                                    files, false), true)), false));
+                        }
+                    }
+                    for (JsonNode result : message.path("metadata").path("aggregate_result").path("messages")
+                            .values()) {
+                        if ("image".equals(text(result.get("message_type")))) { // a chart the code drew
+                            String fileId = id(text(result.get("image_url")));
+                            turn.answer.add(new Message(List.of(new Shown(new Media(Kind.PICTURE, fileId, MADE,
+                                    files.name(fileId), null), false)), false));
+                        }
+                    }
+                } else if ("assistant".equals(role) && !toEveryone(message)) {
+                    callPrompt = callPrompt(message);
+                    toolPrompt = callPrompt != null ? callPrompt : toolPrompt;
+                }
+            }
+            List<ChatGptFiles.Generated> made = new ArrayList<>();
+            for (String key : new String[] {text(node.get("id")), text(node.path("message").get("id"))}) {
+                List<ChatGptFiles.Generated> found = key == null ? null : byMessage.remove(key);
+                if (found != null) {
+                    made.addAll(found);
+                }
+            }
+            for (ChatGptFiles.Generated g : made) {
+                if (turn == null) {
+                    byDate.add(g);
+                } else {
+                    turn.answer.add(new Message(List.of(new Shown(generated(g, callPrompt, files), false)), false));
                 }
             }
         }
         if (turn != null) {
-            exchanges.add(turn.exchange(id, title, defaultModel));
+            exchanges.add(turn);
+        }
+        if (!exchanges.isEmpty()) {
+            for (ChatGptFiles.Generated g : byDate) {
+                exchangeOf(exchanges, g.createdAt()).answer.add(new Message(List.of(new Shown(generated(g, null,
+                        files), false)), false));
+            }
         }
         return exchanges;
     }
 
-    /** One question and everything the assistant showed in reply. */
-    private static final class Turn {
+    /** One question and everything the assistant showed in reply, its pictures and voice clips with it. */
+    static final class Exchange {
 
-        final String prompt;
-        final Instant at;
-        final List<String> answer = new ArrayList<>();
-        final List<String> commentary = new ArrayList<>();
-        String model;
+        private final String conversationId;
+        private final String title;
+        private final String defaultModel;
+        private final Message prompt;
+        private final Instant at;
+        private final List<Message> answer = new ArrayList<>();
+        private String model;
 
-        Turn(String prompt, Instant at) {
+        private Exchange(String conversationId, String title, String defaultModel, Message prompt, Instant at) {
+            this.conversationId = conversationId;
+            this.title = title;
+            this.defaultModel = defaultModel;
             this.prompt = prompt;
             this.at = at;
         }
 
-        void add(String text, boolean side) {
-            (side ? commentary : answer).add(text);
+        /**
+         * The exchange as text: {@code shown} gives the Markdown that shows a picture or voice clip that was kept,
+         * null for one that wasn't. Commentary is the answer only when the earlier version has nothing else, in every
+         * version, so a picture put into a chat never hides its words.
+         */
+        ChatExchange render(Version version, Function<Media, String> shown) {
+            boolean commentaryOnly = answer.stream().noneMatch(m -> !m.side() && m.render(Version.EARLIER, shown) != null);
+            List<String> texts = new ArrayList<>();
+            for (Message m : answer) {
+                String text = m.side() && !commentaryOnly ? null : m.render(version, shown);
+                if (text != null) {
+                    texts.add(text);
+                }
+            }
+            String question = prompt.render(version, shown);
+            return new ChatExchange(conversationId, title, question != null ? question
+                    : prompt.render(Version.EARLIER, shown), texts.isEmpty() ? null : String.join("\n\n", texts),
+                    model != null ? model : defaultModel, at);
         }
 
-        ChatExchange exchange(String id, String title, String defaultModel) {
-            List<String> shown = answer.isEmpty() ? commentary : answer; // commentary only when it's all there is
-            String response = shown.isEmpty() ? null : String.join("\n\n", shown);
-            return new ChatExchange(id, title, prompt, response, model != null ? model : defaultModel, at);
+        /** True when a message points at a picture, a voice clip or another file. */
+        boolean pointsAtFiles() {
+            return pieces().anyMatch(p -> !(p instanceof Words));
+        }
+
+        /** Every picture and voice clip, in the order shown. */
+        List<Media> media() {
+            return pieces().filter(Shown.class::isInstance).map(p -> ((Shown) p).media()).toList();
+        }
+
+        private java.util.stream.Stream<Piece> pieces() {
+            return java.util.stream.Stream.concat(java.util.stream.Stream.of(prompt), answer.stream())
+                    .flatMap(m -> m.pieces().stream());
+        }
+    }
+
+    /** A piece of a message: its words, a picture or voice clip, or the name of another file. */
+    private sealed interface Piece permits Words, Shown, Listed {
+    }
+
+    private record Words(String text) implements Piece {
+    }
+
+    /** {@code marked}: a picture the message itself shows, for which imports have always written a marker line. */
+    private record Shown(Media media, boolean marked) implements Piece {
+    }
+
+    private record Listed(String name) implements Piece {
+    }
+
+    /** A message's pieces, joined by line breaks; {@code side}: commentary, shown only when there's nothing else. */
+    private record Message(List<Piece> pieces, boolean side) {
+
+        /** The text, or null when there's nothing to show. */
+        String render(Version version, Function<Media, String> shown) {
+            List<String> texts = new ArrayList<>();
+            for (Piece piece : pieces) {
+                String text = switch (piece) {
+                    case Words w -> w.text();
+                    case Listed l -> version == Version.FULL ? ChatExchange.file(l.name()) : null;
+                    case Shown s -> shown(s, version, shown);
+                };
+                if (text != null) {
+                    texts.add(text);
+                }
+            }
+            String joined = String.join("\n", texts);
+            return joined.isBlank() ? null : joined;
+        }
+
+        private static String shown(Shown s, Version version, Function<Media, String> shown) {
+            if (version == Version.EARLIER) {
+                return s.marked() ? ChatExchange.IMAGE : null;
+            }
+            String markdown = shown == null ? null : shown.apply(s.media());
+            if (markdown != null) {
+                return markdown;
+            }
+            return s.media().kind() == Kind.PICTURE && (s.marked() || version == Version.FULL) ? ChatExchange.IMAGE
+                    : null;
+        }
+    }
+
+    /**
+     * A user's or the assistant's message: strings as they are, pictures and voice clips where they are, what was
+     * said in a voice chat; for the person's message ({@code listFiles}) the other files it carried, by name.
+     */
+    private static Message message(JsonNode message, boolean side, boolean listFiles, ChatGptFiles files,
+            String toolPrompt) {
+        boolean user = "user".equals(text(message.path("author").get("role")));
+        JsonNode content = message.path("content");
+        Map<String, JsonNode> attached = attachments(message);
+        List<Piece> pieces = new ArrayList<>();
+        Set<String> shown = new HashSet<>();
+        JsonNode parts = content.get("parts");
+        if (parts != null && parts.isArray()) {
+            for (JsonNode part : parts.values()) {
+                String type = text(part.get("content_type"));
+                if (part.isString()) {
+                    pieces.add(new Words(part.stringValue()));
+                } else if (isImage(part)) {
+                    Media picture = picture(part, attached, toolPrompt, files, user);
+                    shown.add(picture.id());
+                    pieces.add(new Shown(picture, true));
+                } else if ("audio_transcription".equals(type) && text(part.get("text")) != null) {
+                    pieces.add(new Words(text(part.get("text")))); // what was said in a voice chat
+                } else if ("audio_asset_pointer".equals(type) || part.path("audio_asset_pointer").isObject()) {
+                    JsonNode audio = "audio_asset_pointer".equals(type) ? part : part.get("audio_asset_pointer");
+                    String fileId = id(text(audio.get("asset_pointer")));
+                    shown.add(fileId);
+                    pieces.add(new Shown(new Media(Kind.VOICE, fileId, user ? SAID : SPOKEN, name(fileId, attached,
+                            files), type(fileId, attached)), false));
+                }
+            }
+        } else if (text(content.get("text")) != null) {
+            pieces.add(new Words(text(content.get("text"))));
+        }
+        if (listFiles) {
+            for (Map.Entry<String, JsonNode> file : attached.entrySet()) {
+                if (!shown.contains(file.getKey())) {
+                    pieces.add(new Listed(first(text(file.getValue().get("name")), files.name(file.getKey()))));
+                }
+            }
+        }
+        return new Message(pieces, side);
+    }
+
+    /** {@code byPerson}: in the person's message, so a picture without prompt or name is one they added. */
+    private static Media picture(JsonNode part, Map<String, JsonNode> attached, String toolPrompt, ChatGptFiles files,
+            boolean byPerson) {
+        String fileId = id(text(part.get("asset_pointer")));
+        String name = name(fileId, attached, files);
+        String prompt = first(text(part.path("metadata").path("dalle").get("prompt")),
+                text(part.path("metadata").path("generation").get("prompt")));
+        prompt = blank(prompt) ? toolPrompt : prompt;
+        String alt = !blank(prompt) ? prompt : name != null ? name : byPerson ? ADDED : MADE;
+        return new Media(Kind.PICTURE, fileId, alt, name, type(fileId, attached));
+    }
+
+    private static Media generated(ChatGptFiles.Generated g, String callPrompt, ChatGptFiles files) {
+        String name = files.name(g.fileId());
+        String alt = !blank(callPrompt) ? callPrompt : name != null ? name : MADE;
+        return new Media(Kind.PICTURE, g.fileId(), alt, name, g.type());
+    }
+
+    /** The name a message's attachments, else the download's lists, give the file; null if none. */
+    private static String name(String fileId, Map<String, JsonNode> attached, ChatGptFiles files) {
+        JsonNode attachment = fileId == null ? null : attached.get(fileId);
+        String name = attachment == null ? null : text(attachment.get("name"));
+        return !blank(name) ? name : files.name(fileId);
+    }
+
+    private static String type(String fileId, Map<String, JsonNode> attached) {
+        JsonNode attachment = fileId == null ? null : attached.get(fileId);
+        return attachment == null ? null : text(attachment.get("mime_type"));
+    }
+
+    /** The message's {@code metadata.attachments} by id, in their order. */
+    private static Map<String, JsonNode> attachments(JsonNode message) {
+        Map<String, JsonNode> attached = new LinkedHashMap<>();
+        for (JsonNode a : message.path("metadata").path("attachments").values()) {
+            String fileId = text(a.get("id"));
+            if (fileId != null && !fileId.isEmpty()) {
+                attached.putIfAbsent(fileId, a);
+            }
+        }
+        return attached;
+    }
+
+    /** Every file id a message of the conversation points at, on any branch. */
+    private static Set<String> pointedAt(JsonNode mapping) {
+        Set<String> ids = new HashSet<>();
+        for (JsonNode node : mapping.values()) {
+            JsonNode message = node.path("message");
+            for (JsonNode part : message.path("content").path("parts").values()) {
+                ids.add(id(text(part.get("asset_pointer"))));
+                ids.add(id(text(part.path("audio_asset_pointer").get("asset_pointer"))));
+            }
+            ids.addAll(attachments(message).keySet());
+            for (JsonNode result : message.path("metadata").path("aggregate_result").path("messages").values()) {
+                ids.add(id(text(result.get("image_url"))));
+            }
+        }
+        ids.remove(null);
+        return ids;
+    }
+
+    /** The exchange asked last at or before {@code at}; the first when there is none (or no date). */
+    private static Exchange exchangeOf(List<Exchange> exchanges, Instant at) {
+        Exchange found = exchanges.getFirst();
+        if (at != null) {
+            for (Exchange e : exchanges) {
+                if (e.at != null && !e.at.isAfter(at)) {
+                    found = e;
+                }
+            }
+        }
+        return found;
+    }
+
+    /** The id in a {@code sediment://} or {@code file-service://} pointer, exactly as written; null for others. */
+    static String id(String pointer) {
+        if (pointer == null) {
+            return null;
+        }
+        for (String scheme : new String[] {"sediment://", "file-service://"}) {
+            if (pointer.startsWith(scheme) && pointer.length() > scheme.length()) {
+                return pointer.substring(scheme.length());
+            }
+        }
+        return null;
+    }
+
+    /** The prompt in a call to a tool ({@code {"prompt": "…", "size": …}}), or null. */
+    private static String callPrompt(JsonNode message) {
+        JsonNode content = message.path("content");
+        String payload = text(content.get("text"));
+        JsonNode parts = content.get("parts");
+        if (payload == null && parts != null && parts.isArray() && !parts.isEmpty()) {
+            payload = text(parts.get(0));
+        }
+        if (payload == null || !payload.stripLeading().startsWith("{")) {
+            return null;
+        }
+        try {
+            String prompt = text(JSON.readTree(payload).get("prompt"));
+            return blank(prompt) ? null : prompt;
+        } catch (JacksonException e) {
+            return null;
         }
     }
 
@@ -116,24 +440,33 @@ final class ChatGptExport {
         return path;
     }
 
+    /** The node reached from the root by the last child at every step; 2026 downloads list no children: by parent. */
     private static String lastLeaf(JsonNode mapping) {
         String root = null;
+        Map<String, List<String>> byParent = new HashMap<>();
         for (Map.Entry<String, JsonNode> entry : mapping.properties()) {
             String parent = text(entry.getValue().get("parent"));
             if (parent == null) {
-                root = entry.getKey();
-                break;
-            }
-            if (root == null && !mapping.path(parent).isObject()) {
-                root = entry.getKey();
+                root = root != null && text(mapping.path(root).get("parent")) == null ? root : entry.getKey();
+            } else {
+                byParent.computeIfAbsent(parent, p -> new ArrayList<>()).add(entry.getKey());
+                if (root == null && !mapping.path(parent).isObject()) {
+                    root = entry.getKey();
+                }
             }
         }
         String id = root;
         Set<String> seen = new HashSet<>();
         while (id != null && seen.add(id)) {
             String next = null;
-            for (JsonNode child : mapping.path(id).path("children").values()) {
-                String childId = text(child);
+            JsonNode children = mapping.path(id).get("children");
+            List<String> ids = new ArrayList<>();
+            if (children != null && children.isArray() && !children.isEmpty()) {
+                children.values().forEach(child -> ids.add(text(child)));
+            } else {
+                ids.addAll(byParent.getOrDefault(id, List.of()));
+            }
+            for (String childId : ids) {
                 if (childId != null && mapping.path(childId).isObject()) {
                     next = childId;
                 }
@@ -159,29 +492,6 @@ final class ChatGptExport {
         return recipient == null || "all".equals(recipient);
     }
 
-    /** The message's parts as one text: strings as they are, images as a marker line; null when there's nothing. */
-    private static String parts(JsonNode message) {
-        JsonNode content = message.path("content");
-        List<String> pieces = new ArrayList<>();
-        JsonNode parts = content.get("parts");
-        if (parts != null && parts.isArray()) {
-            for (JsonNode part : parts.values()) {
-                if (part.isString()) {
-                    pieces.add(part.stringValue());
-                } else if (isImage(part)) {
-                    pieces.add(ChatExchange.IMAGE);
-                } else if ("audio_transcription".equals(text(part.get("content_type")))
-                        && text(part.get("text")) != null) {
-                    pieces.add(text(part.get("text"))); // what was said in a voice chat
-                }
-            }
-        } else if (text(content.get("text")) != null) {
-            pieces.add(text(content.get("text")));
-        }
-        String joined = String.join("\n", pieces);
-        return joined.isBlank() ? null : joined;
-    }
-
     private static boolean isImage(JsonNode part) {
         String type = text(part.get("content_type"));
         return part.isObject() && type != null && type.contains("image");
@@ -200,6 +510,10 @@ final class ChatGptExport {
 
     static String text(JsonNode node) {
         return node != null && node.isString() ? node.stringValue() : null;
+    }
+
+    private static boolean blank(String s) {
+        return s == null || s.isBlank();
     }
 
     private static String first(String a, String b) {
