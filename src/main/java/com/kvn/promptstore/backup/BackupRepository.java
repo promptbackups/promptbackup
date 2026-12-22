@@ -12,7 +12,6 @@ import java.util.List;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
-import com.kvn.promptstore.backup.BackupDocument.AttachmentRow;
 import com.kvn.promptstore.backup.BackupDocument.NoteRow;
 import com.kvn.promptstore.backup.BackupDocument.NotebookRow;
 import com.kvn.promptstore.backup.BackupDocument.PromptRow;
@@ -123,13 +122,19 @@ class BackupRepository {
                 .list();
     }
 
-    List<AttachmentRow> attachments() {
+    /** A stored file as a backup lists it: its bytes ({@code size} of them) are read a piece at a time. */
+    record AttachmentFile(String id, String contentType, String filename, String sourceUrl, Instant createdAt,
+            long size) {
+    }
+
+    /** Every stored file, oldest first, without its bytes. */
+    List<AttachmentFile> attachmentFiles() {
         return jdbc.sql("""
-                select sha256, content_type, filename, source_url, created_at, data
+                select sha256, content_type, filename, source_url, created_at, octet_length(data) as size
                 from attachment order by created_at, sha256""")
-                .query((rs, n) -> new AttachmentRow(rs.getString("sha256"), rs.getString("content_type"),
+                .query((rs, n) -> new AttachmentFile(rs.getString("sha256"), rs.getString("content_type"),
                         rs.getString("filename"), rs.getString("source_url"), instant(rs, "created_at"),
-                        rs.getBytes("data")))
+                        rs.getLong("size")))
                 .list();
     }
 

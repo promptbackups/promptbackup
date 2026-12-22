@@ -53,6 +53,29 @@ class BackupCopierTest {
     }
 
     @Test
+    void theSizeAndSha256WorkedOutWhileTheBackupWasWrittenSaveAReadAndAreWhatTheCopyIsCheckedAgainst() throws IOException {
+        Path source = backup("promptbackup-20261219-023000.json.gz", 200_000, 7);
+        BackupCopier.Digest known = BackupCopier.digest(source);
+        int[] opened = {0};
+        BackupCopier counting = new BackupCopier(p -> {
+            opened[0]++;
+            return Files.newInputStream(p);
+        });
+
+        BackupCopier.Copied copied = counting.copy(source, folder(), BackupCopier.tempName(), known);
+
+        assertThat(copied.sha256()).isEqualTo(known.sha256());
+        assertThat(opened[0]).as("read once, to be copied").isEqualTo(1);
+        // the backup changed after it was written: the copy doesn't match what was written, so it isn't kept
+        Path other = folder().resolve("other");
+        Files.createDirectories(other);
+        BackupCopier.Digest stale = new BackupCopier.Digest(known.size(), "0".repeat(64));
+        assertThatThrownBy(() -> new BackupCopier().copy(source, other, BackupCopier.tempName(), stale))
+                .isInstanceOf(BackupCopier.CheckFailed.class);
+        assertThat(names(other)).isEmpty();
+    }
+
+    @Test
     void aCopyHasTheBackupsNameBytesAndTimeAndNothingTemporaryIsLeft() throws IOException {
         Path source = backup("promptbackup-20261219-023000.json.gz", 300_000, 1);
         FileTime written = FileTime.from(Instant.parse("2026-12-19T02:30:00Z"));

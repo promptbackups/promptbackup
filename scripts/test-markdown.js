@@ -8561,6 +8561,20 @@ await testAsync('Copies: Back up now draws the dialog again with the keyboard wh
     assert.match(app, /openModal\(\{\s+title: 'Backup & restore',[\s\S]*?\}\);\s+\/\/ [^\n]*\n\s+if \(keyboard\?\.caret\) putCaret\(folderBox, keyboard\.caret\);\s+else if \(keyboard\) backUp\.focus\(\);/);
 });
 
+test('Backup & restore says why the last backup failed, in plain words, until one is written again (PBACKUP-30)', () => {
+    const failure = { at: '2026-12-22T02:30:05Z', reason: 'stopped', detail: 'PromptBackup stopped while writing it: '
+        + 'it may have run out of memory, or the computer was turned off. Choose Back up now to try again.' };
+    assert.equal(render.backupFailedText(failure),
+        `The backup on ${new Date(failure.at).toLocaleString('en-US')} failed. ${failure.detail}`);
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const dialog = functionSource(app, 'async function openBackupDialog(');
+    assert.match(dialog, /automatically\.<br>Folder: <code class="backup-dir"><\/code><\/p>\s*<p class="backup-failed" role="alert" hidden><\/p>\s*<div class="section-label">Backups<\/div>/,
+        'under the folder, above the backups; read out when the dialog opens');
+    assert.match(dialog, /const failed = body\.querySelector\('\.backup-failed'\);\s*if \(info\.failure\) \{\s*failed\.textContent = backupFailedText\(info\.failure\);\s*failed\.hidden = false;\s*\}/);
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.match(css, /\.backup-failed \{[^}]*color: var\(--danger\);[^}]*background: var\(--danger-soft\);[^}]*\}/);
+});
+
 test('Copies: the section in Backup & restore, labelled for screen readers, with the words about synced folders', () => {
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
     assert.match(app, /backupCopies: \(\) => request\('GET', '\/api\/backup\/copies'\),/);
@@ -8623,8 +8637,8 @@ test('Copies: the switches work from the keyboard and nothing is deleted from th
     assert.match(files, /await \(f\.madeHere \? confirmDialog\(question, 'Restore'\)\s*: confirmDialog\(`\$\{COPY_NOT_MADE_HERE\} \$\{question\}`, 'Restore', 'btn btn-danger', true\)\)/,
         'a backup this PC didn\'t make is restored only once the person confirms it, and Enter alone doesn\'t');
     assert.match(files, /await restoreCopy\(f\.name, !f\.madeHere, question\)/);
-    assert.match(files, /if \(f\.tooLarge\) \{[^\n]*\n\s*actions\.append\(Object\.assign\(document\.createElement\('span'\), \{ className: 'muted small',\s*textContent: 'Too large to restore from here: use Import\.' \}\)\);\s*continue;/,
-        'another PC\'s copy larger than the service reads from a shared folder offers Import, not a Restore that fails');
+    assert.doesNotMatch(files, /tooLarge|Too large to restore from here/,
+        'every copy has its Restore: a backup of any size is restored from the folder of the copies (PBACKUP-30)');
     const again = functionSource(app, 'async function restoreCopy(');
     assert.match(again, /if \(fromElsewhere \|\| e\.status !== 409\) throw e;\s*if \(!await confirmDialog\(`\$\{COPY_NOT_MADE_HERE\} \$\{question\}`, 'Restore', 'btn btn-danger', true\)\) return null;\s*return api\.restoreBackupCopy\(name, true\);/,
         'one changed since this PC made it is asked about too');

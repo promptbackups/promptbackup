@@ -172,6 +172,159 @@ class BackupApiTest extends ApiTestSupport {
         assertThat(count(again, "attachmentsSkipped")).isEqualTo(1);
     }
 
+    /** A picture of {@code size} bytes: a PNG signature, then random bytes. */
+    static byte[] picture(int size, long seed) {
+        byte[] data = new byte[size];
+        new java.util.Random(seed).nextBytes(data);
+        System.arraycopy(new byte[] {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10}, 0, data, 0, 8);
+        return data;
+    }
+
+    private String upload(byte[] data, String name) {
+        var stored = mvc.post().uri("/api/attachments?filename=" + name).contentType("image/png").content(data).exchange();
+        assertThat(stored).hasStatus(201);
+        return read(stored, "$.id");
+    }
+
+    private static String unzip(byte[] gz) throws IOException {
+        try (var in = new GZIPInputStream(new ByteArrayInputStream(gz))) {
+            return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
+    @Test
+    void theExportReadsPicturesAPieceAtATimeAndIsTheFormatEarlierVersionsWriteAndRead() throws Exception {
+        byte[] large = picture(3 * (1 << 20) + 7, 1); // more than three of the pieces a stored file is read in
+        byte[] small = picture(40, 2);
+        String largeId = upload(large, "large");
+        String smallId = upload(small, "small");
+        postJson("/api/notes", Map.of("workspace", "alpha", "title", "Pictures", "content",
+                "![a](/api/attachments/" + largeId + "/large.png) ![b](/api/attachments/" + smallId + "/small.png)"));
+
+        String text = unzip(export());
+        // read the way 1.25.0 reads a backup: the whole document at once, pictures and all
+        BackupDocument doc = json.readValue(text, BackupDocument.class);
+        assertThat(doc.format()).isEqualTo(BackupDocument.FORMAT);
+        assertThat(doc.version()).isEqualTo(2);
+        Map<String, byte[]> bytes = new HashMap<>();
+        doc.attachments().forEach(a -> bytes.put(a.id(), a.data()));
+        assertThat(bytes).containsOnlyKeys(largeId, smallId);
+        assertThat(bytes.get(largeId)).isEqualTo(large);
+        assertThat(bytes.get(smallId)).isEqualTo(small);
+        assertThat(doc.attachments()).extracting(BackupDocument.AttachmentRow::filename)
+                .containsExactlyInAnyOrder("large.png", "small.png");
+        // and written exactly as the whole document would be: same fields, order, nulls, dates and base64
+        assertThat(text).isEqualTo(json.writeValueAsString(doc));
+    }
+
+    private static byte[] gzip(String text) throws IOException {
+        var packed = new java.io.ByteArrayOutputStream();
+        try (var gz = new java.util.zip.GZIPOutputStream(packed)) {
+            gz.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        return packed.toByteArray();
+    }
+
+    /** What a backup written by 1.25.0 holds, as that version wrote it: the whole document at once. */
+    private String asWrittenBy1250() throws Exception {
+        return json.writeValueAsString(json.readValue(unzip(export()), BackupDocument.class));
+    }
+
+    private List<String> leftInTheBackupsFolder() throws IOException {
+        try (Stream<Path> files = Files.list(DIR)) {
+            return files.map(p -> p.getFileName().toString()).filter(n -> n.endsWith(".tmp")).toList();
+        }
+    }
+
+    @Test
+    void aBackupMadeBy1250IsRestoredWithEverythingInItWhateverOrderItsPartsComeIn() throws Exception {
+        byte[] large = picture(2 * (1 << 20) + 3, 3);
+        byte[] small = picture(64, 4);
+        String largeId = upload(large, "large");
+        String smallId = upload(small, "small");
+        postJson("/api/notes", Map.of("workspace", "alpha", "title", "Pictures", "content",
+                "![a](/api/attachments/" + largeId + "/large.png) ![b](/api/attachments/" + smallId + "/small.png)"));
+        String text = asWrittenBy1250();
+        // the same document with the pictures first, and each picture's data before its other fields
+        var doc = (tools.jackson.databind.node.ObjectNode) json.readTree(text);
+        var reordered = json.createObjectNode();
+        var pictures = json.createArrayNode();
+        for (var a : doc.get("attachments")) {
+            var turned = json.createObjectNode();
+            turned.set("data", a.get("data"));
+            a.properties().forEach(e -> { if (!e.getKey().equals("data")) turned.set(e.getKey(), e.getValue()); });
+            pictures.add(turned);
+        }
+        reordered.set("attachments", pictures);
+        doc.properties().forEach(e -> { if (!e.getKey().equals("attachments")) reordered.set(e.getKey(), e.getValue()); });
+        List<String> before = jdbc.sql("select prompt || '|' || response from prompt_entry order by prompt")
+                .query(String.class).list();
+        String pictureRows = "select sha256 || '|' || content_type || '|' || filename || '|' || size_bytes || '|' || "
+                + "coalesce(source_url, '-') || '|' || extract(epoch from created_at) from attachment order by sha256";
+        List<String> picturesBefore = jdbc.sql(pictureRows).query(String.class).list();
+
+        for (String file : List.of(text, json.writeValueAsString(reordered))) {
+            jdbc.sql("TRUNCATE workspace, attachment CASCADE").update();
+            var restored = importBytes(gzip(file), MediaType.parseMediaType("application/gzip"));
+            assertThat(restored).hasStatusOk();
+            assertThat(count(restored, "attachmentsImported")).isEqualTo(2);
+            assertThat(count(restored, "promptsImported")).isEqualTo(2);
+            assertThat(count(restored, "notesImported")).isEqualTo(3);
+            assertThat(jdbc.sql("select prompt || '|' || response from prompt_entry order by prompt").query(String.class)
+                    .list()).isEqualTo(before);
+            assertThat(jdbc.sql("select data from attachment where sha256 = :id").param("id", largeId)
+                    .query(byte[].class).single()).isEqualTo(large);
+            assertThat(jdbc.sql("select data from attachment where sha256 = :id").param("id", smallId)
+                    .query(byte[].class).single()).isEqualTo(small);
+            assertThat(jdbc.sql("select filename from attachment order by filename").query(String.class).list())
+                    .containsExactly("large.png", "small.png");
+            assertThat(jdbc.sql(pictureRows).query(String.class).list()).as("type, name, size, source and time too")
+                    .isEqualTo(picturesBefore);
+        }
+        // pictures already here are skipped, not read again
+        var again = importBytes(gzip(text), MediaType.parseMediaType("application/gzip"));
+        assertThat(count(again, "attachmentsSkipped")).isEqualTo(2);
+        assertThat(leftInTheBackupsFolder()).as("nothing read through the disk is left behind").isEmpty();
+    }
+
+    @Test
+    void aDamagedPictureRestoresNothingAtAllAndAnEmptyFileSaysSo() throws Exception {
+        String damaged = """
+                {"format":"promptbackup-export","version":2,"workspaces":[{"id":7,"name":"restored-ws"}],
+                 "prompts":[{"id":1,"workspaceId":7,"prompt":"restored prompt","response":"r"}],
+                 "attachments":[{"id":"%s","contentType":"image/png","filename":"x.png","data":"iVBORw0KGgo="}]}"""
+                .formatted("0".repeat(64));
+        var bad = importBytes(gzip(damaged), MediaType.parseMediaType("application/gzip"));
+        assertThat(bad).hasStatus(400);
+        assertThat((String) read(bad, "$.detail")).contains("is damaged (its bytes hash to");
+        assertThat(jdbc.sql("select count(*) from prompt_entry where prompt = 'restored prompt'").query(Long.class)
+                .single()).as("all or nothing").isZero();
+        assertThat(jdbc.sql("select count(*) from workspace where name = 'restored-ws'").query(Long.class).single())
+                .isZero();
+        String noData = damaged.replace("\"data\":\"iVBORw0KGgo=\"", "\"data\":null");
+        var none = importBytes(noData.getBytes(), MediaType.APPLICATION_JSON);
+        assertThat(none).hasStatus(400);
+        assertThat((String) read(none, "$.detail")).isEqualTo("Attachment " + "0".repeat(64) + " in the export has no data");
+
+        String notAList = damaged.replace("\"attachments\":[", "\"attachments\":").replace("}]}", "}}");
+        var odd = importBytes(notAList.getBytes(), MediaType.APPLICATION_JSON);
+        assertThat(odd).hasStatus(400);
+        assertThat((String) read(odd, "$.detail")).isEqualTo("This file is not a PromptBackup export: its attachments "
+                + "aren't in the form PromptBackup writes them");
+
+        // a picture with its data twice: the last one counts, as when the whole file was read at once (1.25.0)
+        String twice = damaged.replace("\"data\":\"iVBORw0KGgo=\"", "\"data\":\"AAAA\",\"data\":\"iVBORw0KGgo=\"");
+        var doubled = importBytes(gzip(twice), MediaType.parseMediaType("application/gzip"));
+        assertThat(doubled).hasStatus(400);
+        assertThat((String) read(doubled, "$.detail")).as("the bytes of the last data")
+                .contains("is damaged (its bytes hash to %s)".formatted("4c4b6a3be1314ab86138bef4314dde022e600960d8689a2c8f8631802d20dab6"));
+
+        var empty = importBytes(new byte[0], MediaType.APPLICATION_OCTET_STREAM);
+        assertThat(empty).hasStatus(400);
+        assertThat((String) read(empty, "$.detail")).isEqualTo("The file is empty");
+        assertThat(leftInTheBackupsFolder()).as("nothing read through the disk is left behind").isEmpty();
+    }
+
     @Test
     void damagedAttachmentsAndUnknownVersionsAreRejectedButVersion1IsRead() {
         String v1 = """
@@ -250,6 +403,10 @@ class BackupApiTest extends ApiTestSupport {
         var download = get("/api/backup/files/{name}", name);
         assertThat(download).hasStatusOk();
         assertThat(download.getResponse().getContentAsByteArray()).isEqualTo(Files.readAllBytes(DIR.resolve(name)));
+        assertThat(download.getResponse().getContentType()).isEqualTo("application/gzip");
+        assertThat(download.getResponse().getHeader("Content-Disposition"))
+                .isEqualTo("attachment; filename=\"" + name + "\"");
+        assertThat(download.getResponse().getContentLengthLong()).isEqualTo(Files.size(DIR.resolve(name)));
 
         jdbc.sql("TRUNCATE workspace CASCADE").update();
         var restored = mvc.post().uri("/api/backup/files/{name}/restore", name).exchange();

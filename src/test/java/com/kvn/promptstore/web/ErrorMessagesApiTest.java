@@ -114,6 +114,30 @@ class ErrorMessagesApiTest extends ApiTestSupport {
     }
 
     @Test
+    void runningOutOfMemoryIsSaidAsSuchNeverAsTheDatabase() {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/backup/run");
+        // as the PostgreSQL driver reports it while reading results (SQLState 53200), which Spring translates as a
+        // resource failure; and as Spring passes on an error thrown by a controller
+        var driver = new java.sql.SQLException("Ran out of memory retrieving query results.", "53200",
+                new OutOfMemoryError("Java heap space"));
+        var translated = new org.springframework.dao.DataAccessResourceFailureException("PreparedStatementCallback",
+                driver);
+        ApiExceptionHandler handler = new ApiExceptionHandler();
+        for (ProblemDetail problem : java.util.List.of(handler.database(translated),
+                handler.unexpected(new IllegalStateException("wrapped", translated), request),
+                handler.unexpected(new jakarta.servlet.ServletException("Handler dispatch failed",
+                        new OutOfMemoryError("Java heap space")), request))) {
+            assertThat(problem.getStatus()).isEqualTo(503);
+            assertThat(problem.getTitle()).isEqualTo("Out of memory");
+            assertThat(problem.getDetail()).isEqualTo(ErrorText.OUT_OF_MEMORY);
+        }
+        assertThat(ErrorText.databaseUnreachable(translated)).isFalse();
+        assertThat(ErrorText.OUT_OF_MEMORY).isEqualTo("PromptBackup ran out of memory, so this could not be finished. "
+                + "Try again in a minute: an installed PromptBackup restarts by itself. If it keeps happening, the "
+                + "app's log has the details.");
+    }
+
+    @Test
     void aClosedConnectionIsNotAnError() {
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/backup/export");
         assertThat(new ApiExceptionHandler().unexpected(new AsyncRequestNotUsableException("gone"), request)).isNull();

@@ -83,6 +83,14 @@ final class BackupCopier {
 
     /** Copies {@code backup} into {@code folder} through the temporary file {@code tempName} ({@link #TEMP}). */
     Copied copy(Path backup, Path folder, String tempName) throws IOException {
+        return copy(backup, folder, tempName, null);
+    }
+
+    /**
+     * Like {@link #copy(Path, Path, String)}, with the backup's size and SHA-256 when they are known ({@code known},
+     * worked out while it was written): the backup isn't read for them, and the copy is checked against them.
+     */
+    Copied copy(Path backup, Path folder, String tempName, Digest known) throws IOException {
         if (!TEMP.matcher(tempName).matches()) {
             throw new IllegalArgumentException("not a temporary name of a copy: " + tempName);
         }
@@ -103,7 +111,7 @@ final class BackupCopier {
             try (FileChannel out = FileChannel.open(tmp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
                     NOFOLLOW)) {
                 made = true;
-                expected = digest(backup);
+                expected = known != null ? known : digest(backup);
                 modified = Files.getLastModifiedTime(backup);
                 while (Files.exists(target, NOFOLLOW)) {
                     if (same(target, expected)) {

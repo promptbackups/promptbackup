@@ -767,6 +767,7 @@ dialog.modal.full .template-preview { max-height: none; }
 /* ---------- backup & restore ---------- */
 .backup-meta { margin: 0; line-height: 1.55; }
 .backup-meta code { font-family: var(--mono); font-size: 12px; background: var(--teal-50); padding: 1px 5px; border-radius: 4px; }
+.backup-failed { margin: 10px 0 0; padding: 8px 12px; border-radius: 6px; color: var(--danger); background: var(--danger-soft); font-weight: 500; line-height: 1.5; }
 .backup-files { max-height: 260px; overflow-y: auto; }
 .backup-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .backup-table th { text-align: left; font-size: 12px; font-weight: 700; color: var(--teal-800); padding: 6px 8px; border-bottom: 1px solid var(--teal-200); }

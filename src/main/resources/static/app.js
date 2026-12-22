@@ -13518,11 +13518,6 @@ function drawCopyFiles(box, listing, error) {
         row.insertCell().textContent = f.madeHere ? 'This PC' : 'Another PC or an earlier install';
         const actions = row.insertCell();
         actions.className = 'actions';
-        if (f.tooLarge) { // another PC's, larger than the service reads from a shared folder: Import reads it
-            actions.append(Object.assign(document.createElement('span'), { className: 'muted small',
-                textContent: 'Too large to restore from here: use Import.' }));
-            continue;
-        }
         const restore = button('Restore', 'text-btn', async () => {
             const question = `Restore the backup from ${formatDate(f.createdAt)} in ${listing.folder}? It merges `
                 + 'into the current data; nothing is deleted.';
@@ -13565,6 +13560,11 @@ async function restoreCopy(name, fromElsewhere, question) {
  * Backup & restore. `typed`: what was typed in "Also keep a copy in…" and not saved yet; `keyboard`: where the keyboard
  * was when Back up now drew the dialog again ({ caret } in the folder box, else on Back up now), so it stays there.
  */
+/** Why the last backup failed, as Backup & restore says it until a backup is written again. */
+function backupFailedText(failure) {
+    return `The backup on ${formatDate(failure.at)} failed. ${failure.detail}`;
+}
+
 async function openBackupDialog(typed = null, keyboard = null) {
     let info;
     try {
@@ -13575,6 +13575,7 @@ async function openBackupDialog(typed = null, keyboard = null) {
     const body = fragment(`
         <p class="backup-meta">Automatic backups run <b></b>. They are kept until you delete them; nothing is deleted
             automatically.<br>Folder: <code class="backup-dir"></code></p>
+        <p class="backup-failed" role="alert" hidden></p>
         <div class="section-label">Backups</div>
         <div class="backup-files"></div>
         <p class="muted small backup-total" hidden></p>
@@ -13668,6 +13669,11 @@ async function openBackupDialog(typed = null, keyboard = null) {
         </div>`);
     body.querySelector('.backup-meta b').textContent = describeSchedule(info.schedule);
     body.querySelector('.backup-dir').textContent = info.directory;
+    const failed = body.querySelector('.backup-failed');
+    if (info.failure) {
+        failed.textContent = backupFailedText(info.failure);
+        failed.hidden = false;
+    }
     const space = body.querySelector('.space-used');
     space.addEventListener('click', event => {
         const open = event.target.closest('[data-act="space-open"]');
@@ -16707,7 +16713,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     conversationNoteText, KEEP_MOST, keepChoice, keepCountText, keepListHtml, keepProblem, keepSummary, keepToolsHtml,
     readerAsideLine, asideTitle, asideMessage,
     keptMessage,
-    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, backUpNow, keyboardIn, copiesLine, copiesTyped, copyFilesList, COPYING_RECHECK_MS, wireBackupCopies,
+    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, backupFailedText, backUpNow, keyboardIn, copiesLine, copiesTyped, copyFilesList, COPYING_RECHECK_MS, wireBackupCopies,
     calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate, savedFileText, webPageDocument,

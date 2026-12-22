@@ -1315,6 +1315,7 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         Assert ($text -match 'start= auto depend= %PB_DEP%') 'an update does not set the start mode and the dependency again'
         Assert ($text -match 'sc\.exe failure \$AppService reset= 3600 actions= restart/10000/restart/30000/restart/60000') 'no restarts after a failure'
         Assert ($text -match 'sc\.exe failureflag \$AppService 1') 'a stop with an error would not count as a failure'
+        Assert ($text -match '<arguments>-Xms64m -Xmx512m -XX:\+ExitOnOutOfMemoryError -jar ') 'an app that ran out of memory would keep running half broken instead of being started again'
         $sid = $text.IndexOf('sc.exe sidtype $AppService unrestricted')
         Assert ($sid -ge 0) 'the app''s service gets no SID of its own (Allow backup copies grants NT SERVICE\PromptBackup)'
         Assert ($sid -lt $text.IndexOf('Start-Service -Name $AppService')) 'the SID type is set after the service started'

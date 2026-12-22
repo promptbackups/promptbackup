@@ -1,5 +1,6 @@
 package com.kvn.promptstore.attachment;
 
+import java.io.InputStream;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -7,6 +8,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.core.support.SqlBinaryValue;
 import org.springframework.stereotype.Repository;
 
 @Repository
@@ -41,9 +43,37 @@ class AttachmentRepository {
                 .update() == 1;
     }
 
+    /**
+     * Like {@link #restore(String, String, String, String, Instant, byte[])}, the {@code size} bytes read from
+     * {@code data} as they are sent to the database, never whole in memory.
+     */
+    boolean restore(String sha256, String contentType, String filename, String sourceUrl, Instant createdAt,
+            InputStream data, long size) {
+        return jdbc.sql("""
+                insert into attachment(sha256, content_type, filename, size_bytes, source_url, data, created_at)
+                values (?, ?, ?, ?, ?, ?, coalesce(cast(? as timestamptz), now()))
+                on conflict (sha256) do nothing""")
+                .params(sha256, contentType, filename, size, sourceUrl, new SqlBinaryValue(data, size),
+                        createdAt == null ? null : createdAt.atOffset(ZoneOffset.UTC))
+                .update() == 1;
+    }
+
+    /** Whether a file with these bytes (this SHA-256) is stored. */
+    boolean exists(String sha256) {
+        return jdbc.sql("select exists (select 1 from attachment where sha256 = ?)").param(sha256)
+                .query(Boolean.class).single();
+    }
+
     Optional<Attachment> find(String sha256) {
         return jdbc.sql("select " + META + " from attachment where sha256 = ?").param(sha256)
                 .query(AttachmentRepository::map).optional();
+    }
+
+    /** {@code length} bytes of the file from {@code offset} (0-based); null when it is no longer stored. */
+    byte[] chunk(String sha256, long offset, int length) {
+        // a bytea holds at most 1 GB: its offsets are integers
+        return jdbc.sql("select substring(data from ? for ?) from attachment where sha256 = ?")
+                .params(Math.toIntExact(offset + 1), length, sha256).query(byte[].class).optional().orElse(null);
     }
 
     Optional<Attachment.Content> load(String sha256) {

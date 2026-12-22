@@ -2,6 +2,8 @@ package com.kvn.promptstore.attachment;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -97,6 +99,54 @@ public class AttachmentService {
         return repository.restore(id, type, MediaTypes.filename(filename, source, type), source, createdAt, data);
     }
 
+    /**
+     * Like {@link #restore(String, String, String, String, Instant, byte[])}, for a file read from an export into
+     * {@code file} ({@code size} bytes, their SHA-256 worked out as they were written): checked the same way, then
+     * sent to the database as it is read from the disk.
+     */
+    public boolean restore(String id, String contentType, String filename, String sourceUrl, Instant createdAt,
+            Path file, long size, String sha256) throws IOException {
+        if (size == 0) {
+            throw new BadRequestException("Attachment " + id + " in the export has no data");
+        }
+        if (!sha256.equals(id)) {
+            throw new BadRequestException("Attachment " + id + " in the export is damaged (its bytes hash to " + sha256
+                    + ")");
+        }
+        byte[] head;
+        try (InputStream in = Files.newInputStream(file)) {
+            head = in.readNBytes(MediaTypes.SNIFFED);
+        }
+        String type = MediaTypes.resolve(contentType, head).orElseThrow(() -> new BadRequestException(
+                "Attachment " + id + " in the export is not an image, video or audio file"));
+        String source = Text.meta(sourceUrl, MAX_SOURCE_URL);
+        try (InputStream in = new java.io.BufferedInputStream(Files.newInputStream(file), 1 << 16)) {
+            return repository.restore(id, type, MediaTypes.filename(filename, source, type), source, createdAt, in,
+                    size);
+        }
+    }
+
+    /** Whether a file with these bytes (this SHA-256, the id) is stored already. */
+    public boolean has(String id) {
+        return repository.exists(id);
+    }
+
+    /** The stored file to send, read a chunk at a time as it is sent ({@link StoredFile}). */
+    Optional<StoredFile> open(String id) {
+        String key = id == null ? "" : id.toLowerCase(Locale.ROOT);
+        return ID.matcher(key).matches() ? repository.find(key).map(a -> new StoredFile(a,
+                (offset, length) -> repository.chunk(key, offset, length))) : Optional.empty();
+    }
+
+    /**
+     * The {@code size} bytes of stored file {@code id} as they are read, {@value StoredFile#CHUNK} bytes at a time,
+     * never whole in memory; read in the caller's transaction (a backup reads every file from one snapshot).
+     */
+    public InputStream read(String id, long size) {
+        return StoredFile.stream(id, size, (offset, length) -> repository.chunk(id, offset, length));
+    }
+
+    /** The file whole, in memory: for small files only (a page serves files with {@link #open}). */
     public Optional<Attachment.Content> load(String id) {
         String key = id == null ? "" : id.toLowerCase(Locale.ROOT);
         return ID.matcher(key).matches() ? repository.load(key) : Optional.empty();

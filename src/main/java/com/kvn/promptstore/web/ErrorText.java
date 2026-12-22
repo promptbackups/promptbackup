@@ -18,11 +18,34 @@ public final class ErrorText {
     public static final String DATABASE_DOWN = "PromptBackup's database is not reachable or is busy right now, so "
             + "this could not be done. Try again in a moment.";
 
+    public static final String OUT_OF_MEMORY = "PromptBackup ran out of memory, so this could not be finished. Try "
+            + "again in a minute: an installed PromptBackup restarts by itself. If it keeps happening, the app's log "
+            + "has the details.";
+
     private ErrorText() {
     }
 
-    /** The database is down, restarting, refusing connections, timing out or contended: worth trying again later. */
+    /**
+     * The app ran out of memory on the way: also when the database driver noticed it while reading results (and said
+     * so as a lost connection or a resource failure).
+     */
+    public static boolean outOfMemory(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof OutOfMemoryError) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The database is down, restarting, refusing connections, timing out or contended: worth trying again later.
+     * Never when the app ran out of memory ({@link #outOfMemory}), whatever the driver made of it.
+     */
     public static boolean databaseUnreachable(Throwable e) {
+        if (outOfMemory(e)) {
+            return false;
+        }
         for (Throwable t = e; t != null; t = t.getCause()) {
             if (t instanceof DataAccessResourceFailureException || t instanceof TransientDataAccessException
                     || t instanceof RecoverableDataAccessException || t instanceof CannotCreateTransactionException

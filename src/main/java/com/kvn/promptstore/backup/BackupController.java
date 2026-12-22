@@ -6,6 +6,8 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -15,13 +17,14 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import com.kvn.promptstore.backup.BackupDocument.ImportResult;
 import com.kvn.promptstore.backup.BackupFiles.BackupFile;
 import com.kvn.promptstore.web.NotFoundException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
 /** Export / import (merge restore) and the backup files on disk. */
 @RestController
@@ -40,22 +43,35 @@ class BackupController {
         this.copies = copies;
     }
 
-    record FilesView(String directory, String schedule, List<BackupFile> files) {
+    /** {@code failure}: why the last backup failed, until one is written again; {@code null} when it didn't. */
+    record FilesView(String directory, String schedule, List<BackupFile> files, BackupFiles.Failure failure) {
     }
 
     /** A backup written by Back up now, and how its copy went ({@code copies}: null when no folder was chosen). */
     record Written(String name, long size, Instant createdAt, BackupCopies.Status copies) {
     }
 
+    /** A backup made now, written to the browser as it is made (never whole in memory). */
     @GetMapping("/export")
-    ResponseEntity<byte[]> export() {
+    void export(HttpServletResponse response) throws IOException {
         String name = "promptbackup-" + LocalDateTime.now().format(BackupFiles.STAMP) + ".json.gz";
-        return download(name, service.exportGzip());
+        response.setContentType(GZIP.toString());
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, disposition(name));
+        service.writeGzip(response.getOutputStream());
     }
 
+    /**
+     * An export chosen under Restore from a file: written to the backups folder as it comes in (never whole in
+     * memory, whatever its size), restored from there and deleted. An empty file gets its own message.
+     */
     @PostMapping("/import")
-    ImportResult importFile(@RequestBody(required = false) byte[] body) { // an empty file gets its own message
-        return service.importDocument(service.parse(body));
+    ImportResult importFile(HttpServletRequest request) throws IOException {
+        Path spooled = files.spool(request.getInputStream());
+        try {
+            return service.restore(() -> Files.newInputStream(spooled), Long.MAX_VALUE, files.directory());
+        } finally {
+            Files.deleteIfExists(spooled);
+        }
     }
 
     @PostMapping("/run")
@@ -68,7 +84,7 @@ class BackupController {
 
     @GetMapping("/files")
     FilesView list() throws IOException {
-        return new FilesView(files.directory().toString(), files.schedule(), files.list());
+        return new FilesView(files.directory().toString(), files.schedule(), files.list(), files.failure());
     }
 
     /** Only the user deletes backups (nothing is deleted automatically); only backup files can be deleted. */
@@ -80,26 +96,28 @@ class BackupController {
         }
     }
 
+    /** A backup file as it is on disk, read as it is sent. */
     @GetMapping("/files/{name}")
-    ResponseEntity<byte[]> file(@PathVariable String name) throws IOException {
+    ResponseEntity<Resource> file(@PathVariable String name) {
         Path path = files.find(name).orElseThrow(() -> notFound(name));
-        return download(name, Files.readAllBytes(path));
+        return ResponseEntity.ok()
+                .contentType(GZIP)
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition(name))
+                .body(new FileSystemResource(path));
     }
 
+    /** A backup file of the backups folder, read as it is restored (twice: see {@link BackupService#restore}). */
     @PostMapping("/files/{name}/restore")
-    ImportResult restore(@PathVariable String name) throws IOException {
+    ImportResult restore(@PathVariable String name) {
         Path path = files.find(name).orElseThrow(() -> notFound(name));
-        return service.importDocument(service.parse(Files.readAllBytes(path)));
+        return service.restore(() -> Files.newInputStream(path), Long.MAX_VALUE, files.directory());
     }
 
     private static NotFoundException notFound(String name) {
         return new NotFoundException("No backup file named \"" + name + "\"");
     }
 
-    private static ResponseEntity<byte[]> download(String name, byte[] bytes) {
-        return ResponseEntity.ok()
-                .contentType(GZIP)
-                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(name).build().toString())
-                .body(bytes);
+    private static String disposition(String name) {
+        return ContentDisposition.attachment().filename(name).build().toString();
     }
 }

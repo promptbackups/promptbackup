@@ -57,6 +57,9 @@ final class MediaTypes {
         return EXTENSIONS.containsKey(type) ? Optional.of(type) : sniff(data);
     }
 
+    /** How many of a file's first bytes {@link #sniff} looks at, at most. */
+    static final int SNIFFED = 1024;
+
     /** Recognises the common image, video and audio containers by their first bytes. */
     static Optional<String> sniff(byte[] d) {
         if (starts(d, 0, 0x89, 'P', 'N', 'G')) {
@@ -102,7 +105,7 @@ final class MediaTypes {
         if (starts(d, 0, 0, 0, 1, 0)) {
             return Optional.of("image/x-icon");
         }
-        String head = new String(d, 0, Math.min(d.length, 1024), StandardCharsets.UTF_8).stripLeading()
+        String head = new String(d, 0, Math.min(d.length, SNIFFED), StandardCharsets.UTF_8).stripLeading()
                 .toLowerCase(Locale.ROOT);
         if (head.startsWith("<svg") || (head.startsWith("<?xml") && head.contains("<svg"))) {
             return Optional.of("image/svg+xml");
