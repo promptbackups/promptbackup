@@ -124,9 +124,28 @@ public class BackupFiles {
         return files;
     }
 
-    /** The newest backup here, if there is one. */
+    /**
+     * The backup changed last, if there is one (the latest name among those of the same time): by time, not by name,
+     * as a backup written after the clock went back has an earlier name.
+     */
     Optional<Path> newest() throws IOException {
-        return Files.isDirectory(dir) ? backupsIn(dir).stream().findFirst() : Optional.empty();
+        if (!Files.isDirectory(dir)) {
+            return Optional.empty();
+        }
+        Path newest = null;
+        long newestAt = Long.MIN_VALUE;
+        for (Path p : backupsIn(dir)) { // latest name first: it wins a tie
+            try {
+                long at = Files.getLastModifiedTime(p).toMillis();
+                if (at > newestAt) {
+                    newest = p;
+                    newestAt = at;
+                }
+            } catch (IOException e) {
+                // gone meanwhile
+            }
+        }
+        return Optional.ofNullable(newest);
     }
 
     /** The backup with this exact name; anything that is not a backup file name is "not found". */

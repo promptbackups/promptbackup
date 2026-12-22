@@ -134,6 +134,9 @@ public class BackupCopies implements DisposableBean {
     private record Made(String name, long size, String sha256) {
     }
 
+    private record Digested(String key, BackupCopier.Digest digest) {
+    }
+
     private final JdbcClient jdbc;
     private final BackupFiles files;
     private final DatabaseStatus database;
@@ -143,6 +146,9 @@ public class BackupCopies implements DisposableBean {
     private final ExecutorService worker;
     private final AtomicInteger pending = new AtomicInteger();
     private volatile Thread workerThread;
+    /** The backup written last (its name), the one to copy: see {@link #waiting}. */
+    private volatile String lastWritten;
+    private volatile Digested digested;
     /** The copy of each backup still being made, by the backup's name: Back up now waits for its own. */
     private final Map<String, Future<Status>> copyOf = new ConcurrentHashMap<>();
     private volatile BackupCopier copier = new BackupCopier();
@@ -282,6 +288,7 @@ public class BackupCopies implements DisposableBean {
     /** After each backup: its copy, on the copies' own thread. Nothing here may stop or hold up a backup. */
     @EventListener
     void backupWritten(BackupWritten event) {
+        lastWritten = event.name();
         try {
             if (load().isPresent()) {
                 copyOf.values().removeIf(Future::isDone);
@@ -936,15 +943,48 @@ public class BackupCopies implements DisposableBean {
         return tried.plus(backoff.compareTo(MAX_BACKOFF) > 0 ? MAX_BACKOFF : backoff);
     }
 
-    /** The newest backup here, when it is newer than the last one copied (or none was copied to this folder yet). */
+    /**
+     * The newest backup, when this PC has no copy of it in the folder (none written down with its size and SHA-256).
+     * The newest is the one written last (Back up now or the nightly backup), else the one changed last: never the
+     * last by name, as a backup written after the clock went back (summer time ending, travel) has an earlier name.
+     */
     private Optional<Path> waiting(Settings settings) throws IOException {
-        Optional<Path> newest = files.newest();
-        String copied = settings.copiedName();
-        if (newest.isEmpty() || copied == null || !BackupFiles.NAME.matcher(copied).matches()) {
+        Optional<Path> newest = latest();
+        if (newest.isEmpty()) {
             return newest;
         }
-        String name = newest.get().getFileName().toString();
-        return BackupFiles.sortKey(name).compareTo(BackupFiles.sortKey(copied)) > 0 ? newest : Optional.empty();
+        BackupCopier.Digest digest = digestOf(newest.get());
+        boolean copied = jdbc.sql("""
+                select count(*) from backup_copy_file
+                where folder = :folder and not temporary and size = :size and sha256 = :sha""")
+                .param("folder", settings.folder()).param("size", digest.size()).param("sha", digest.sha256())
+                .query(Long.class).single() > 0;
+        return copied ? Optional.empty() : newest;
+    }
+
+    /** The backup written last, while it is there; else the one changed last. */
+    private Optional<Path> latest() throws IOException {
+        String name = lastWritten;
+        if (name != null) {
+            Path written = files.directory().resolve(name);
+            if (Files.isRegularFile(written, NOFOLLOW)) {
+                return Optional.of(written);
+            }
+        }
+        return files.newest();
+    }
+
+    /** The size and SHA-256 of a backup, read once while it stays the same (the page asks every few seconds). */
+    private BackupCopier.Digest digestOf(Path backup) throws IOException {
+        BasicFileAttributes a = Files.readAttributes(backup, BasicFileAttributes.class, NOFOLLOW);
+        String key = backup + "|" + a.size() + "|" + a.lastModifiedTime().toMillis();
+        Digested known = digested;
+        if (known != null && known.key().equals(key)) {
+            return known.digest();
+        }
+        BackupCopier.Digest digest = BackupCopier.digest(backup);
+        digested = new Digested(key, digest);
+        return digest;
     }
 
     /**

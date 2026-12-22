@@ -713,6 +713,45 @@ class BackupCopiesApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aBackupWrittenAfterTheClockWentBackIsCopiedAndNothingClaimsACopyThatWasNotMade() throws Exception {
+        Path copiesDir = Files.createDirectories(tmp.resolve("usb"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        String before = backUpNow();
+        // the clock went back (summer time ended, or travel): the next backup's name and time sort before it
+        postJson("/api/prompts", Map.of("workspace", "alpha", "prompt", "after the clock went back", "response", "Ok."));
+        String after = "promptbackup-20000101-000000.json.gz";
+        try (var out = Files.newOutputStream(DIR.resolve(after))) {
+            getBean(BackupService.class).writeGzip(out);
+        }
+        Files.setLastModifiedTime(DIR.resolve(after), java.nio.file.attribute.FileTime.from(Instant.parse(
+                "2000-01-01T00:00:00Z")));
+        BackupCopies copies = copies();
+        CountDownLatch release = new CountDownLatch(1);
+        copies.useCopier(new BackupCopier(path -> {
+            try {
+                release.await(60, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return Files.newInputStream(path);
+        }));
+        copies.waitFor(Duration.ofMillis(300));
+        try {
+            copies.backupWritten(new BackupWritten(after));
+            BackupCopies.Status meanwhile = copies.afterBackup(after);
+            assertThat(meanwhile.waiting()).as("its copy isn't made yet, whatever the names say").isTrue();
+        } finally {
+            release.countDown();
+        }
+        copies.drain();
+
+        MvcTestResult status = get("/api/backup/copies");
+        assertThat((Boolean) read(status, "$.waiting")).isFalse();
+        assertThat(names(copiesDir)).containsExactlyInAnyOrder(before, after);
+        assertThat(Files.readAllBytes(copiesDir.resolve(after))).isEqualTo(Files.readAllBytes(DIR.resolve(after)));
+    }
+
+    @Test
     void anotherFolderStartsAgainWithTheNewestBackup() throws IOException {
         Path first = Files.createDirectories(tmp.resolve("first"));
         Path second = Files.createDirectories(tmp.resolve("second"));
