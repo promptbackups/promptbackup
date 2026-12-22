@@ -38,7 +38,10 @@ import java.util.zip.GZIPOutputStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import com.kvn.promptstore.ApiTestSupport;
 
@@ -361,6 +364,68 @@ class BackupCopiesApiTest extends ApiTestSupport {
 
         assertThat(names(copiesDir)).containsExactly(second);
         assertThat(value(get("/api/backup/copies"), "$.problem")).isNull();
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void somethingUnexpectedOnTheCopiesThreadIsLoggedAndShownButBackUpNowStillSaysTheBackupWasWritten(
+            CapturedOutput output) throws IOException {
+        Path copiesDir = Files.createDirectories(tmp.resolve("usb"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        copies().useCopier(new BackupCopier(path -> {
+            throw new IllegalStateException("a bug on the copies' thread");
+        }));
+
+        MvcTestResult run = mvc.post().uri("/api/backup/run").exchange();
+
+        assertThat(run).as("the backup was written").hasStatus(201);
+        assertThat(names(DIR)).hasSize(1);
+        assertThat((String) read(run, "$.copies.problem")).isEqualTo("failed");
+        assertThat((String) read(run, "$.copies.problemDetail")).isEqualTo("a bug on the copies' thread");
+        assertThat((Boolean) read(run, "$.copies.waiting")).isTrue();
+        assertThat(output).contains("Backup copies: something unexpected went wrong")
+                .contains("java.lang.IllegalStateException: a bug on the copies' thread");
+        assertThat(temporaryRows()).isZero();
+    }
+
+    @Test
+    void backUpNowSaysHowItsOwnCopyWentNotAnotherTasks() throws Exception {
+        Path copiesDir = Files.createDirectories(tmp.resolve("usb"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        BackupCopies copies = copies();
+        CountDownLatch release = new CountDownLatch(1);
+        copies.useCopier(new BackupCopier(path -> {
+            try {
+                release.await(60, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return Files.newInputStream(path);
+        }));
+        getBean(BackupFiles.class).nightly(); // its copy hangs on the drive
+        BackupFiles.BackupFile mine = getBean(BackupFiles.class).run(); // Back up now: its copy waits behind it
+        // then another tab chooses a folder that is refused when its turn comes
+        Path link = tmp.resolve("looks-like-another-drive");
+        link(link, DIR.toAbsolutePath());
+        ExecutorService tab = Executors.newSingleThreadExecutor();
+        try {
+            Future<MvcTestResult> chosen = tab.submit(() -> choose(link.toString(), null));
+            for (int i = 0; i < 100 && copies.queued() < 3; i++) {
+                Thread.sleep(50);
+            }
+            assertThat(copies.queued()).isEqualTo(3);
+            release.countDown();
+
+            BackupCopies.Status after = copies.afterBackup(mine.name());
+
+            assertThat(after.problem()).isNull();
+            assertThat(after.lastCopyName()).isEqualTo(mine.name());
+            assertThat(names(copiesDir)).contains(mine.name());
+            chosen.get(60, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            tab.shutdownNow();
+        }
     }
 
     @Test

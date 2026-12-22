@@ -33,7 +33,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -143,7 +143,8 @@ public class BackupCopies implements DisposableBean {
     private final ExecutorService worker;
     private final AtomicInteger pending = new AtomicInteger();
     private volatile Thread workerThread;
-    private volatile Future<Status> last = CompletableFuture.completedFuture(null);
+    /** The copy of each backup still being made, by the backup's name: Back up now waits for its own. */
+    private final Map<String, Future<Status>> copyOf = new ConcurrentHashMap<>();
     private volatile BackupCopier copier = new BackupCopier();
     private volatile long restoreLimit = Math.max(64L << 20, Runtime.getRuntime().maxMemory() / 4);
     /** PromptBackup's own data (%ProgramData%\PromptBackup on Windows: the database, logs, backups, settings). */
@@ -207,6 +208,11 @@ public class BackupCopies implements DisposableBean {
         return restoreLimit;
     }
 
+    /** Tests: the tasks handed to the copies' thread and not done yet. */
+    int queued() {
+        return pending.get();
+    }
+
     /** Tests: everything handed to the copies' thread so far is done. */
     void drain() {
         try {
@@ -248,9 +254,29 @@ public class BackupCopies implements DisposableBean {
         return await(submit(() -> syncNow(true)));
     }
 
-    /** After Back up now: how its copy went, waiting a little while at most; {@code null} with no folder chosen. */
-    public Status afterBackup() throws IOException {
-        return load().isEmpty() ? null : await(last);
+    /**
+     * After Back up now: how the copy of that backup went, waiting a little while at most; {@code null} with no folder
+     * chosen, or when it can't be told. Never an error: the backup was written, and what went wrong with its copy (or
+     * with anything else on the copies' thread) is in the line.
+     */
+    public Status afterBackup(String name) {
+        try {
+            if (load().isEmpty()) {
+                return null;
+            }
+            Future<Status> mine = copyOf.get(name);
+            if (mine != null) {
+                try {
+                    return await(mine);
+                } catch (IOException | RuntimeException e) {
+                    // noted for the line by the copies' thread
+                }
+            }
+            return status();
+        } catch (IOException | RuntimeException e) {
+            log.warn("How the copy of the backup {} went can't be told: {}", name, e.getMessage());
+            return null;
+        }
     }
 
     /** After each backup: its copy, on the copies' own thread. Nothing here may stop or hold up a backup. */
@@ -258,7 +284,8 @@ public class BackupCopies implements DisposableBean {
     void backupWritten(BackupWritten event) {
         try {
             if (load().isPresent()) {
-                submit(() -> syncNow(false));
+                copyOf.values().removeIf(Future::isDone);
+                copyOf.put(event.name(), submit(() -> syncNow(false)));
             }
         } catch (RuntimeException e) {
             log.warn("The backup {} could not be copied yet, will retry: {}", event.name(), e.getMessage());
@@ -367,18 +394,26 @@ public class BackupCopies implements DisposableBean {
 
     // ------------------------------------------------------------------ the copies' thread
 
+    /**
+     * Hands a task to the copies' thread. Anything unexpected that goes wrong there is logged with its stack trace and
+     * noted for the line as a failed try; a folder refused when it is chosen is the person's to read, not an error.
+     */
     private Future<Status> submit(Callable<Status> task) {
         pending.incrementAndGet();
         try {
-            Future<Status> future = worker.submit(() -> {
+            return worker.submit(() -> {
                 try {
                     return task.call();
+                } catch (BadRequestException e) {
+                    throw e;
+                } catch (Exception | Error e) {
+                    log.error("Backup copies: something unexpected went wrong; it is tried again later", e);
+                    noteUnexpected(e);
+                    throw e;
                 } finally {
                     pending.decrementAndGet();
                 }
             });
-            last = future;
-            return future;
         } catch (RuntimeException e) {
             pending.decrementAndGet();
             throw e;
@@ -934,6 +969,18 @@ public class BackupCopies implements DisposableBean {
 
     private static boolean in(Set<String> kinds, String problem) {
         return problem != null && kinds.contains(problem);
+    }
+
+    /** Something unexpected on the copies' thread: a failed try for the line (when a folder is chosen). */
+    private void noteUnexpected(Throwable e) {
+        try {
+            jdbc.sql("""
+                    update backup_copies set problem = 'failed', problem_detail = :detail, tried_at = now(),
+                        failures = failures + 1""")
+                    .param("detail", failed(e).detail()).update();
+        } catch (RuntimeException again) {
+            log.warn("That could not be noted for the page either: {}", again.getMessage());
+        }
     }
 
     /** "1 copy", "10 copies": for the log. */

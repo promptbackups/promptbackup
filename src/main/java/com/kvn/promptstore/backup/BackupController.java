@@ -63,7 +63,7 @@ class BackupController {
     Written run() throws IOException {
         BackupFile file = files.run();
         // its copy is made on the copies' own thread: waited for a little while at most (copying: still under way)
-        return new Written(file.name(), file.size(), file.createdAt(), copies.afterBackup());
+        return new Written(file.name(), file.size(), file.createdAt(), copies.afterBackup(file.name()));
     }
 
     @GetMapping("/files")
