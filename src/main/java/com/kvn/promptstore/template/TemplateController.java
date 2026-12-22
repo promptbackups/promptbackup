@@ -12,7 +12,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Prompt templates: listed by name, saved, edited and deleted. Filling one in happens where it is used. */
+/**
+ * Prompt templates, the prompts of the prompt library: listed by name, saved, edited, starred and deleted, and their
+ * uses counted on this PC. Filling one in, searching and sorting happen in the page.
+ */
 @RestController
 @RequestMapping("/api/templates")
 class TemplateController {
@@ -48,5 +51,23 @@ class TemplateController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void delete(@PathVariable long id) {
         service.delete(id);
+    }
+
+    /** Stars it in the library; starring again keeps the first time. */
+    @PutMapping("/{id}/star")
+    PromptTemplate star(@PathVariable long id) {
+        return service.star(id);
+    }
+
+    @DeleteMapping("/{id}/star")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void unstar(@PathVariable long id) {
+        service.unstar(id);
+    }
+
+    /** It was used (copied, or filled in and copied) in the page: one more use, counted on this PC only. */
+    @PostMapping("/{id}/used")
+    PromptTemplate used(@PathVariable long id) {
+        return service.used(id);
     }
 }

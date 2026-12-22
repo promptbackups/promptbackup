@@ -30,6 +30,8 @@ import com.kvn.promptstore.template.TemplatesChanged;
  * change after it is saved. It is loaded at startup before the port opens (the database is migrated by then), so an AI
  * tool that connects right away sees every template; when the database comes up later, within seconds of that. Getting
  * a prompt reads the template's current text and fills in the arguments given; a field left out keeps its placeholder.
+ * Getting one is running the slash command: it counts as a use in the prompt library (on this PC), listing them does
+ * not. A template's own description, when it has one, is what the slash-command menu shows.
  */
 @Component
 class TemplatePrompts implements SmartInitializingSingleton {
@@ -114,8 +116,13 @@ class TemplatePrompts implements SmartInitializingSingleton {
         List<McpSchema.PromptArgument> arguments = t.fields().stream()
                 .map(f -> new McpSchema.PromptArgument(f.id(), f.label(), "Replaces {{" + f.label() + "}}", false))
                 .toList();
-        return McpSchema.Prompt.builder(t.command()).title(t.name()).description(description(t.body()))
+        return McpSchema.Prompt.builder(t.command()).title(t.name()).description(description(t))
                 .arguments(arguments).build();
+    }
+
+    /** The description given in the prompt library, else the first line of the text. */
+    static String description(PromptTemplate t) {
+        return t.description() == null || t.description().isBlank() ? description(t.body()) : t.description();
     }
 
     /** The first line of the text, shortened: what the slash-command menu shows next to the name. */
@@ -136,7 +143,17 @@ class TemplatePrompts implements SmartInitializingSingleton {
             });
         }
         McpSchema.TextContent text = McpSchema.TextContent.builder(Placeholders.fill(t.body(), values)).build();
+        countUse(t);
         return McpSchema.GetPromptResult.builder(List.of(new McpSchema.PromptMessage(McpSchema.Role.USER, text)))
-                .description(description(t.body())).build();
+                .description(description(t)).build();
+    }
+
+    /** The slash command was run: one more use in the prompt library. A count that fails never fails the command. */
+    private void countUse(PromptTemplate t) {
+        try {
+            templates.used(t.id());
+        } catch (RuntimeException e) {
+            log.debug("The use of the template {} was not counted: {}", t.command(), e.getMessage());
+        }
     }
 }

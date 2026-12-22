@@ -364,7 +364,8 @@ public class BackupService {
         int templatesImported = 0;
         int templatesSkipped = 0;
         for (TemplateRow t : nullSafe(doc.templates())) {
-            if (templates.restore(new TemplateRequest(t.name(), t.body()), t.createdAt(), t.updatedAt())) {
+            if (templates.restore(new TemplateRequest(t.name(), t.body(), t.description(), t.tags()), t.createdAt(),
+                    t.updatedAt(), t.starredAt(), t.useCount(), t.lastUsedAt())) {
                 templatesImported++;
             } else {
                 templatesSkipped++;

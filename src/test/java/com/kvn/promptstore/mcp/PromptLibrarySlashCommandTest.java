@@ -1,0 +1,96 @@
+package com.kvn.promptstore.mcp;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.modelcontextprotocol.client.McpClient;
+import io.modelcontextprotocol.client.McpSyncClient;
+import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
+import io.modelcontextprotocol.spec.McpSchema;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import com.kvn.promptstore.ApiTestSupport;
+
+/**
+ * The prompt library's prompts as slash commands (PBACKUP-27): running one counts as a use on this PC, listing them
+ * does not, and a prompt's description is what the slash-command menu shows.
+ */
+class PromptLibrarySlashCommandTest extends ApiTestSupport {
+
+    @LocalServerPort
+    int port;
+
+    McpSyncClient client;
+
+    @BeforeEach
+    void connect() {
+        var transport = HttpClientStreamableHttpTransport.builder("http://localhost:" + port).endpoint("/mcp").build();
+        client = McpClient.sync(transport).requestTimeout(Duration.ofSeconds(30)).build();
+        client.initialize();
+    }
+
+    @AfterEach
+    void disconnect() {
+        client.close();
+    }
+
+    private long create(Map<String, Object> body) {
+        return readLong(postJson("/api/templates", body), "$.id");
+    }
+
+    private McpSchema.Prompt listed(String command) {
+        return client.listPrompts().prompts().stream().filter(p -> p.name().equals(command)).findFirst().orElseThrow();
+    }
+
+    private McpSchema.GetPromptResult run(String command, Map<String, Object> arguments) {
+        return client.getPrompt(McpSchema.GetPromptRequest.builder(command).arguments(arguments).build());
+    }
+
+    @Test
+    void runningASlashCommandCountsAUseAndListingThemDoesNot() {
+        long id = create(Map.of("name", "Security review", "body", "Review {{file}}."));
+        client.listPrompts();
+        assertThat(readLong(get("/api/templates/{id}", id), "$.useCount")).isZero();
+
+        McpSchema.GetPromptResult filled = run("security-review", Map.of("file", "Auth.java"));
+        run("security-review", Map.of());
+
+        assertThat(((McpSchema.TextContent) filled.messages().getFirst().content()).text())
+                .isEqualTo("Review Auth.java.");
+        var now = get("/api/templates/{id}", id);
+        assertThat(readLong(now, "$.useCount")).isEqualTo(2);
+        assertThat((String) read(now, "$.lastUsedAt")).isNotBlank();
+    }
+
+    @Test
+    void theDescriptionIsWhatTheSlashCommandMenuShows() {
+        create(Map.of("name", "Security review", "body", "Review {{file}}.\nBe brief.",
+                "description", "Finds risky code before it ships", "tags", List.of("security")));
+        create(Map.of("name", "Explain", "body", "Explain {{topic}} simply.\nUse examples."));
+
+        assertThat(listed("security-review").description()).isEqualTo("Finds risky code before it ships");
+        assertThat(run("security-review", Map.of()).description()).isEqualTo("Finds risky code before it ships");
+        // none given: the first line of the text, as before
+        assertThat(listed("explain").description()).isEqualTo("Explain {{topic}} simply.");
+        assertThat(run("explain", Map.of()).description()).isEqualTo("Explain {{topic}} simply.");
+    }
+
+    @Test
+    void aNewDescriptionReachesTheSlashCommandAndAStarOrAUseChangesNothingThere() {
+        long id = create(Map.of("name", "Explain", "body", "Explain {{topic}}"));
+        McpSchema.Prompt before = listed("explain");
+
+        mvc.put().uri("/api/templates/{id}/star", id).exchange();
+        mvc.post().uri("/api/templates/{id}/used", id).exchange();
+        assertThat(listed("explain")).isEqualTo(before);
+
+        putJson("/api/templates/" + id, Map.of("name", "Explain", "body", "Explain {{topic}}",
+                "description", "For newcomers"));
+        assertThat(listed("explain").description()).isEqualTo("For newcomers");
+        assertThat(listed("explain").arguments()).extracting(McpSchema.PromptArgument::name).containsExactly("topic");
+    }
+}

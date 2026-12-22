@@ -16,7 +16,9 @@ welcome ([CONTRIBUTING.md](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.m
 privately ([SECURITY.md](SECURITY.md)).
 
 - **UI** — http://localhost:18080 (search, filters, saved searches, a code library of every code block in the answers,
-  prompt templates (a prompt you reuse, with `{{fields}}` to fill in and copy; also a slash command in AI tools),
+  the **Prompt library** (the prompts you reuse, with `{{fields}}` to fill in and copy, each also a slash command in
+  AI tools: search them, pick by tag or **Starred**, sort by name, most used, recently used or recently added; a copy, a
+  **Use** and each run of its slash command count as a use, on this PC only; tags, stars and uses go with backups),
   **Continue in new chat** (an answer's whole conversation, or the selected answers or notes, as one message to paste
   into a new chat in any AI tool: pick the questions, shorten long answers, add your next message; the decisions, open
   questions and dead ends you marked in the conversation go along word for word, also from the questions left out, so a
@@ -100,7 +102,7 @@ privately ([SECURITY.md](SECURITY.md)).
   note, and Your year) list them in that order, a new workspace goes to the end, and **Back to A–Z** over the list puts them back by name (with Undo); backups keep the
   order, and a restore never changes one made here,
   **Fold away a section of the sidebar** (click its heading, or `Enter` on it: Pinned, Workspaces, Saved searches,
-  Templates and My Notes): a folded section shows only its heading and how many it holds, and this PC remembers it,
+  Prompt library and My Notes): a folded section shows only its heading and how many it holds, and this PC remembers it,
   **Hide from AI tools** (for a workspace of private chats, such as health questions or a client's work: tick it in
   the workspace's **Edit** (✎ beside its name), or choose it in Quick actions; then Claude Code, GitHub Copilot and
   any other AI tool connected to PromptBackup can't find or read its chats and notes, so none of it goes into what
@@ -174,9 +176,10 @@ privately ([SECURITY.md](SECURITY.md)).
   this PC: every day of the year as a square, brighter on busier days, with the year's highs, AI tools and, unless you
   leave them out, topics); all through January it shows the year that just ended),
   **Quick actions** (`Ctrl+K`, `Cmd+K` on a Mac, or the button in the top bar): type a few letters of where to go or
-  what to do, then `Enter`: a workspace, a saved search, a template, **Recently deleted**, a filter such as
-  **Last month** or one AI tool, an import, or a button of the open chat such as **Star** or **Move** (its own buttons
-  come first, the ones that delete last); when nothing matches, `Enter` searches the list for the words,
+  what to do, then `Enter`: a workspace, a saved search, the **Prompt library** or one of its prompts,
+  **Recently deleted**, a filter such as **Last month** or one AI tool, an import, or a button of the open chat such as
+  **Star** or **Move** (its own buttons come first, the ones that delete last); when nothing matches, `Enter` searches
+  the list for the words,
   **Keyboard shortcuts** (`?` or `Ctrl+/`: every key the app answers to, and where),
   **Find in this conversation** (the box under an open chat's conversation bar, or `/`): words or "phrases" looked for
   in every question and answer of that conversation (or session), however long, ignoring case; the questions that
@@ -419,9 +422,10 @@ the order of its text (a search result carries up to five, its decisions, open q
 highlights; a chat read whole up to 50; `marksMore` says how many more), so an agent goes by them over the chat's own words;
 a mark that no longer holds (a decision replaced or reversed, a question answered) has `outdatedAt`, so the agent
 doesn't build on it. Every
-prompt template is also an MCP prompt, which AI tools offer as a slash command
+prompt of the prompt library is also an MCP prompt, which AI tools offer as a slash command
 (Claude Code: `/mcp__prompt-backup__<name>`, e.g. `/mcp__prompt-backup__security-review src/App.java`); its
-`{{fields}}` are the prompt's arguments, and a field left out keeps its placeholder. `/sse` clients hear when the list
+`{{fields}}` are the prompt's arguments, and a field left out keeps its placeholder; its description (else its first
+line) describes it, and each `prompts/get` counts as a use. `/sse` clients hear when the list
 changes; `/mcp` clients see changes when they next connect.
 Every client is set up with streamable HTTP (`"type": "http"`, `http://localhost:18080/mcp`; stateless, so connections
 survive app restarts); the setup also switches older SSE entries over. SSE (`/sse`) stays available only for clients
@@ -522,8 +526,10 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | GET | `/api/ai-reads` | `q` (words that must all be in what the AI tool asked or its name, ignoring case), `page`, `size` (default 20, max 100) → `{items, total, page, size, keepDays}`: what AI tools read over MCP, newest first, each `{id, readAt, tool (the MCP tool), client (the AI tool's name, null when it didn't say), userAgent (how it called itself), asked (the tool's arguments, texts cut at 300 characters), found (matches, the conversation's questions, the workspaces), given (chats and notes it was given), gone (of those, deleted since), chats [{id, workspace, title, question, source}], notes [{id, workspace, notebook, title}]}`; kept 30 days, never in backups |
 | GET / DELETE | `/api/ai-reads/summary` / `/api/ai-reads` | → `{count, keepDays}` / clear the list → `{cleared}`; the chats and notes stay as they are |
 | GET / POST | `/api/saved-searches` | sorted by name / `{name, view (prompts or notes), workspaceId, notebookId, q, mode, scope, sort, model, tags, from, to, starred, contains, source}` → 201; values as in a search, dates `yyyy-MM-dd`, `source` ≤64; name ≤255, unique ignoring case (`409`); at most 200; a notes search keeps its notebook and drops scope, model, starred, contains and source |
-| GET / POST | `/api/templates` | sorted by name / `{name, body}` → 201 `{id, name, command, body, fields: [{id, label}], createdAt, updatedAt}`: a prompt to reuse, kept verbatim; `{{field}}` = 1-40 letters, digits, spaces, `-` or `_` (spellings like `{{Target language}}` and `{{target-language}}` are one field, id `target_language`; `${{ x }}`, `{{{x}}}` and `{{a.b}}` stay text); `command` = the name in lowercase words joined by `-` (the slash command; unique, `409`); name ≤80, text ≤50,000 characters, ≤20 fields, at most 200 templates |
-| GET / PUT / DELETE | `/api/templates/{id}` | one template / `{name, body}` edits / delete → 204 |
+| GET / POST | `/api/templates` | the prompt library, sorted by name / `{name, body, description?, tags?}` → 201 `{id, name, command, body, fields: [{id, label}], createdAt, updatedAt, description, tags, starredAt, useCount, lastUsedAt}`: a prompt to reuse, kept verbatim; description ≤500 characters, at most 10 tags of ≤40 characters (no commas; spaces trimmed and runs of them made one; one of each whatever its case, as first typed); `{{field}}` = 1-40 letters, digits, spaces, `-` or `_` (spellings like `{{Target language}}` and `{{target-language}}` are one field, id `target_language`; `${{ x }}`, `{{{x}}}` and `{{a.b}}` stay text); `command` = the name in lowercase words joined by `-` (the slash command; unique, `409`); name ≤80, text ≤50,000 characters, ≤20 fields, at most 200 prompts |
+| GET / PUT / DELETE | `/api/templates/{id}` | one prompt / `{name, body, description?, tags?}` edits (a description or tags left out stay as they are) / delete → 204 |
+| PUT / DELETE | `/api/templates/{id}/star` | star it → the prompt (starring again keeps the first time) / take the star off → 204 |
+| POST | `/api/templates/{id}/used` | one more use, counted on this PC (Copy and Use in the page; MCP `prompts/get` counts by itself) → the prompt |
 | GET | `/api/secrets` | `workspaceId` → `{items, total, answers, pending}`: keys, tokens and passwords found in the saved chats, newest chat first (at most 500): `{id, promptId, field (prompt or response), kind, label, replacement, hint, length, before, after, question, workspaceId, workspace, createdAt, model, source}`. Never the value itself: `hint` shows a few of its characters (first 4 and last 4 of a long one), `before`/`after` the text around it on its line and `question` the question's first line, every secret in them masked as `•••`. Found when a chat is saved or edited; `pending` = chats not checked yet (saved before 1.8.0 or restored; checked in the background). Values marked "not a secret" are left out |
 | GET | `/api/secrets/summary` | → `{count, answers, pending}` (the sidebar count) |
 | POST | `/api/secrets/redact` | `{ids}` (1-500) → `{removed, answers, skipped}`: each value becomes a note like `[OpenAI API key removed]`, the rest of the text stays byte for byte; each chat is changed as an edit. A finding whose text changed since it was checked is skipped and the chat checked again. Backup files made before keep the old text |

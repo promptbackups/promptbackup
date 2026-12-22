@@ -537,7 +537,7 @@ test('import summary names saved searches only when some were added', () => {
         notesSkipped: 0, savedSearchesSkipped: 0 }), '1 prompt and 0 notes added');
     assert.equal(render.importSummary({ promptsImported: 0, notesImported: 0, savedSearchesImported: 0, promptsSkipped: 0,
         notesSkipped: 0, savedSearchesSkipped: 0, templatesImported: 3, templatesSkipped: 2 }),
-        '0 prompts, 0 notes and 3 templates added, 2 already present');
+        '0 prompts, 0 notes and 3 library prompts added, 2 already present');
 });
 
 test('sidebar: "Code" shows the code of every workspace', () => {
@@ -2119,7 +2119,7 @@ test('Quick actions: the places, filters and actions offered for what is on scre
     const labels = (group, list = all) => list.filter(e => e.group === group).map(e => e.label);
     const entry = (label, list = all) => list.find(e => e.label === label);
     assert.deepEqual(labels('Go to'), ['All workspaces', 'Conversations', 'Starred', 'Reminders', 'Read by AI tools',
-        'Code', 'Highlights', 'Your 2026', 'Recently deleted', 'All notes']);
+        'Code', 'Highlights', 'Prompt library', 'Your 2026', 'Recently deleted', 'All notes']);
     assert.deepEqual(entry('Read by AI tools').action, { go: { view: 'ai-reads', ws: '' } });
     assert.equal(entry('Read by AI tools').hint, '', 'offered before any read too: its empty list says what comes there');
     assert.equal(entry('Read by AI tools', finderEntries({ ...screen, aiReads: 12 })).hint, '12 reads');
@@ -2154,9 +2154,10 @@ test('Quick actions: the places, filters and actions offered for what is on scre
     assert.deepEqual(entry('Tag: kafka').action, { tag: 'kafka' });
     assert.deepEqual(labels('Saved searches'), ['Kafka retries']);
     assert.deepEqual(entry('Kafka retries').action, { saved: 7 });
-    assert.deepEqual(labels('Templates'), ['Code review']);
+    assert.deepEqual(labels('Prompt library'), ['Code review']);
     assert.deepEqual(entry('Code review').action, { template: 3 });
-    assert.deepEqual(labels('Create'), ['Add a prompt and response', 'New note', 'New workspace', 'New template']);
+    assert.deepEqual(labels('Create'), ['Add a prompt and response', 'New note', 'New workspace',
+        'New prompt in the library']);
     assert.deepEqual(labels('Backup and import'), ['Backup & restore', 'Import a ChatGPT or Claude export',
         'Import from Claude Code']);
     assert.deepEqual(labels('Help'), ['Keyboard shortcuts']);
@@ -2173,7 +2174,7 @@ test('Quick actions: the places, filters and actions offered for what is on scre
     assert.deepEqual(entry('Not only starred', open).action, { starred: false });
     assert.deepEqual(entry('Clear filters', open).action, { clear: true });
     assert.equal(entry('Keys and passwords', open).hint, '2 findings');
-    assert.deepEqual(labels('Go to', open).slice(7, 10), ['Your 2026', 'Keys and passwords', 'Recently deleted']);
+    assert.deepEqual(labels('Go to', open).slice(8, 11), ['Your 2026', 'Keys and passwords', 'Recently deleted']);
 
     // nothing saved yet: no year to look back on; an empty bin has no count
     assert.ok(!labels('Go to', finderEntries({ ...screen, chats: 0, trash: 0 })).includes('Your 2026'));
@@ -2242,8 +2243,8 @@ test('Quick actions: the places carry the sidebar\u2019s icons', () => {
         models: [], tags: [], windowTitle: '', windowActions: [] });
     const icons = Object.fromEntries(all.filter(e => e.icon).map(e => [e.label, e.icon]));
     assert.deepEqual(icons, { Conversations: 'conversation', Starred: 'star', Reminders: 'bell',
-        'Read by AI tools': 'aiShown', Code: 'code', Highlights: 'highlight', 'Your 2026': 'year',
-        'Keys and passwords': 'key', 'Recently deleted': 'trash', 'Notes in shop-api': 'folder',
+        'Read by AI tools': 'aiShown', Code: 'code', Highlights: 'highlight', 'Prompt library': 'template',
+        'Your 2026': 'year', 'Keys and passwords': 'key', 'Recently deleted': 'trash', 'Notes in shop-api': 'folder',
         'Kafka retries': 'search', 'Code review': 'template', 'Dark theme': 'moon', 'Show the sidebar': 'sidebar' });
     assert.ok(all.every(e => typeof e.icon === 'string'));
 });
@@ -7845,7 +7846,7 @@ test('Sidebar folds: the five headings are buttons that fold their own list away
     const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
     for (const [fold, name, controls] of [['pinned', 'Pinned', 'pinned-list'],
         ['workspaces', 'Workspaces', 'workspace-list'], ['saved', 'Saved searches', 'saved-list'],
-        ['templates', 'Templates', 'templates-list templates-hint'], ['notes', 'My Notes', 'notes-list']]) {
+        ['templates', 'Prompt library', 'templates-list templates-hint'], ['notes', 'My Notes', 'notes-list']]) {
         assert.ok(page.includes(`<button type="button" class="side-fold" data-fold="${fold}" aria-expanded="true" `
             + `aria-controls="${controls}"><span class="chevron" aria-hidden="true">›</span><span `
             + `class="side-fold-name">${name}</span><span class="count" hidden></span></button>`), fold);
@@ -8278,6 +8279,286 @@ test('Claude Code sessions: the line and its switch in Backup & restore, above K
             assert.match(value, /^var\(--[\w-]+\)$/, `${selector.trim()} sets a colour of its own: ${property}: ${value}`);
         }
     }
+});
+
+// ---------------------------------------------------------------- the prompt library (PBACKUP-27)
+
+/** Prompts as GET /api/templates sends them, sorted by name, with what the library tests need. */
+const LIBRARY = [
+    { id: 4, name: 'Bug report', command: 'bug-report', body: 'Write a bug report for {{issue}}.', fields: [{ id: 'issue', label: 'issue' }],
+        description: '', tags: ['Writing', 'GitHub'], starredAt: null, useCount: 0, lastUsedAt: null,
+        createdAt: '2026-12-04T10:00:00Z' },
+    { id: 1, name: 'Code review', command: 'code-review', body: 'Review {{file}} for bugs.\nList each one.',
+        fields: [{ id: 'file', label: 'file' }], description: 'Finds bugs before a merge', tags: ['Java', 'review'],
+        starredAt: '2026-12-10T08:00:00Z', useCount: 7, lastUsedAt: '2026-12-20T09:00:00Z',
+        createdAt: '2026-12-01T10:00:00Z' },
+    { id: 3, name: 'Explain simply', command: 'explain-simply', body: 'Explain {{topic}} to a newcomer.', fields: [],
+        description: '', tags: ['writing'], starredAt: null, useCount: 2, lastUsedAt: '2026-12-21T09:00:00Z',
+        createdAt: '2026-12-03T10:00:00Z' },
+    { id: 2, name: 'Résumé tips', command: 'resume-tips', body: 'Improve my résumé.', fields: [],
+        description: 'For job hunts', tags: ['JAVA', 'career'], starredAt: '2026-12-11T08:00:00Z', useCount: 7,
+        lastUsedAt: '2026-12-19T09:00:00Z', createdAt: '2026-12-02T10:00:00Z' },
+];
+
+test('Prompt library: every tag once whatever its case, as first typed, the most used first', () => {
+    const { libraryTags, libraryTagOffer, tagKey } = render;
+    // writing, not Writing: Explain simply (#3) has had it longer than Bug report (#4)
+    assert.deepEqual(libraryTags(LIBRARY).map(t => [t.key, t.label, t.count]), [
+        ['java', 'Java', 2], ['writing', 'writing', 2], ['career', 'career', 1], ['github', 'GitHub', 1],
+        ['review', 'review', 1]]);
+    // one prompt with the same tag twice (saved behind the app's back) counts once
+    assert.deepEqual(libraryTags([{ id: 9, tags: ['a', 'A', ' a '] }]).map(t => [t.label, t.count]), [['a', 1]]);
+    assert.deepEqual(libraryTags([]), []);
+    assert.deepEqual(libraryTagOffer(LIBRARY, 3), ['Java', 'writing', 'career']);
+    assert.equal(tagKey('  Code   Review '), 'code review');
+});
+
+test('Prompt library: the search finds every word in the name, command, description, text or tags', () => {
+    const { libraryShown, libraryWords } = render;
+    const names = ui => libraryShown(LIBRARY, ui).map(t => t.name);
+    assert.deepEqual(names({ q: 'review' }), ['Code review']);
+    assert.deepEqual(names({ q: 'MERGE' }), ['Code review'], 'the description, without case');
+    assert.deepEqual(names({ q: 'newcomer' }), ['Explain simply'], 'the text');
+    assert.deepEqual(names({ q: 'github' }), ['Bug report'], 'a tag');
+    assert.deepEqual(names({ q: 'resume-tips' }), ['Résumé tips'], 'the slash command');
+    assert.deepEqual(names({ q: 'resume' }), ['Résumé tips'], 'without accents');
+    assert.deepEqual(names({ q: 'bugs list' }), ['Code review'], 'every word, anywhere');
+    assert.deepEqual(names({ q: 'bugs newcomer' }), []);
+    assert.deepEqual(names({ q: '   ' }), ['Code review', 'Résumé tips', 'Bug report', 'Explain simply']);
+    assert.deepEqual(libraryWords(' Résumé  TIPS '), ['resume', 'tips']);
+});
+
+test('Prompt library: a tag or Starred keeps only the prompts that have it; several tags must all match', () => {
+    const { libraryShown, libraryFiltered } = render;
+    const names = ui => libraryShown(LIBRARY, ui).map(t => t.name);
+    assert.deepEqual(names({ tags: ['java'] }), ['Code review', 'Résumé tips'], 'Java and JAVA are one tag');
+    assert.deepEqual(names({ tags: ['JAVA'] }), ['Code review', 'Résumé tips']);
+    assert.deepEqual(names({ tags: ['java', 'career'] }), ['Résumé tips']);
+    assert.deepEqual(names({ tags: ['writing'], q: 'bug' }), ['Bug report']);
+    assert.deepEqual(names({ starred: true }), ['Code review', 'Résumé tips']);
+    assert.deepEqual(names({ starred: true, tags: ['career'] }), ['Résumé tips']);
+    assert.deepEqual(names({ tags: ['nothing-has-it'] }), []);
+    assert.equal(libraryFiltered({ q: ' ', tags: [], starred: false }), false);
+    assert.equal(libraryFiltered({ q: 'x', tags: [], starred: false }), true);
+    assert.equal(libraryFiltered({ q: '', tags: ['java'], starred: false }), true);
+    assert.equal(libraryFiltered({ q: '', tags: [], starred: true }), true);
+});
+
+test('Prompt library: sorted by name with the starred first, most used, recently used or recently added', () => {
+    const { libraryShown, LIBRARY_SORTS } = render;
+    const names = sort => libraryShown(LIBRARY, { sort }).map(t => t.name);
+    assert.deepEqual(LIBRARY_SORTS, [['name', 'Name'], ['used', 'Most used'], ['recent', 'Recently used'],
+        ['added', 'Recently added']]);
+    assert.deepEqual(names('name'), ['Code review', 'Résumé tips', 'Bug report', 'Explain simply']);
+    assert.deepEqual(names(undefined), names('name'), 'by name unless another sort is picked');
+    // 7 uses each: the one used last first; never used last
+    assert.deepEqual(names('used'), ['Code review', 'Résumé tips', 'Explain simply', 'Bug report']);
+    assert.deepEqual(names('recent'), ['Explain simply', 'Code review', 'Résumé tips', 'Bug report']);
+    assert.deepEqual(names('added'), ['Bug report', 'Explain simply', 'Résumé tips', 'Code review']);
+    // a copy or a slash command run: the prompt moves up
+    const used = LIBRARY.map(t => (t.id === 4 ? { ...t, useCount: 1, lastUsedAt: '2026-12-22T09:00:00Z' } : t));
+    assert.deepEqual(libraryShown(used, { sort: 'recent' })[0].name, 'Bug report');
+    const more = LIBRARY.map(t => (t.id === 3 ? { ...t, useCount: 8, lastUsedAt: '2026-12-22T09:00:00Z' } : t));
+    assert.deepEqual(libraryShown(more, { sort: 'used' })[0].name, 'Explain simply');
+    assert.notEqual(libraryShown(LIBRARY, { sort: 'used' }), LIBRARY, 'the list given stays in its order');
+    assert.deepEqual(LIBRARY.map(t => t.id), [4, 1, 3, 2]);
+});
+
+test('Prompt library: the sort picked last is kept on this PC', () => {
+    const { storedLibrarySort, storeLibrarySort, LIBRARY_SORT_KEY } = render;
+    assert.equal(LIBRARY_SORT_KEY, 'promptbackup.librarySort');
+    const kept = new Map();
+    const storage = { getItem: k => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: k => kept.delete(k) };
+    assert.equal(storedLibrarySort(storage), 'name');
+    storeLibrarySort('used', storage);
+    assert.equal(kept.get(LIBRARY_SORT_KEY), 'used');
+    assert.equal(storedLibrarySort(storage), 'used');
+    storeLibrarySort('name', storage);
+    assert.ok(!kept.has(LIBRARY_SORT_KEY), 'the usual sort keeps nothing');
+    kept.set(LIBRARY_SORT_KEY, 'sideways');
+    assert.equal(storedLibrarySort(storage), 'name', 'anything else: by name');
+    const off = { getItem() { throw new Error('off'); }, setItem() { throw new Error('off'); },
+        removeItem() { throw new Error('off'); } };
+    assert.equal(storedLibrarySort(off), 'name');
+    storeLibrarySort('used', off); // and nothing thrown
+    assert.equal(storedLibrarySort(undefined), 'name');
+});
+
+test('Prompt library: the line over the list and each prompt\'s uses, in plain words', () => {
+    const { libraryCountText, libraryUsesText } = render;
+    assert.equal(libraryCountText(0, 0, false), 'No prompts yet');
+    assert.equal(libraryCountText(0, 0, true), 'No prompts yet');
+    assert.equal(libraryCountText(30, 30, false), '30 prompts');
+    assert.equal(libraryCountText(1, 1, false), '1 prompt');
+    assert.equal(libraryCountText(3, 30, true), '3 of 30 prompts');
+    assert.equal(libraryCountText(0, 30, true), 'No prompts match');
+    assert.equal(libraryCountText(1200, 1200, false), '1,200 prompts');
+    const now = Date.parse('2026-12-22T10:00:00Z');
+    assert.equal(libraryUsesText({ useCount: 0, lastUsedAt: null }, now), 'Not used yet');
+    assert.equal(libraryUsesText({}, now), 'Not used yet', 'a prompt from before the library');
+    assert.equal(libraryUsesText({ useCount: 1, lastUsedAt: '2026-12-22T09:59:30Z' }, now), 'Used once · last used just now');
+    assert.equal(libraryUsesText({ useCount: 7, lastUsedAt: '2026-12-21T09:00:00Z' }, now), 'Used 7 times · last used yesterday');
+    assert.equal(libraryUsesText({ useCount: 1234, lastUsedAt: '2026-12-12T10:00:00Z' }, now),
+        'Used 1,234 times · last used 10 days ago');
+    assert.equal(libraryUsesText({ useCount: 2, lastUsedAt: '2026-12-22T10:05:00Z' }, now),
+        'Used 2 times · last used just now', 'a clock a little ahead');
+    assert.equal(libraryUsesText({ useCount: 3, lastUsedAt: null }, now), 'Used 3 times');
+});
+
+test('Prompt library: each prompt shows its description, tags, star and uses, every button named with it', () => {
+    const { libraryItemHtml } = render;
+    const now = Date.parse('2026-12-22T10:00:00Z');
+    const review = libraryItemHtml(LIBRARY[1], now);
+    assert.match(review, /<li class="lib-item starred" data-id="1">/);
+    assert.match(review, /<button type="button" class="lib-star star-btn" data-act="star" aria-pressed="true"\s+aria-label="Star Code review"/);
+    assert.match(review, /<h3 class="lib-name">Code review<\/h3> <code class="lib-command">\/mcp__prompt-backup__code-review<\/code>/);
+    assert.match(review, /<p class="lib-about">Finds bugs before a merge<\/p>/);
+    assert.match(review, /<ul class="lib-tags" aria-label="Tags"><li class="chip">Java<\/li><li class="chip">review<\/li><\/ul>/);
+    assert.match(review, /<p class="lib-uses">Used 7 times · last used 2 days ago · 1 field to fill in<\/p>/);
+    for (const [act, name] of [['use', 'Use'], ['copy', 'Copy'], ['edit', 'Edit'], ['delete', 'Delete']]) {
+        assert.match(review, new RegExp(`data-act="${act}" aria-label="${name} Code review"`), act);
+    }
+    assert.equal((review.match(/<button /g) ?? []).length, 5, 'the star and four buttons');
+    // no description: how the prompt starts; no tags: no list; not starred: a star to give
+    const bug = libraryItemHtml(LIBRARY[0], now);
+    assert.match(bug, /<p class="lib-about lib-start">Write a bug report for \{\{issue\}\}\.<\/p>/);
+    assert.match(bug, /aria-pressed="false"\s+aria-label="Star Bug report"/);
+    assert.match(bug, /<li class="lib-item" data-id="4">/);
+    const bare = libraryItemHtml({ ...LIBRARY[2], tags: [], description: '' }, now);
+    assert.ok(!bare.includes('lib-tags'));
+    assert.match(bare, /Used 2 times · last used 1 day ago|Used 2 times · last used yesterday/);
+    // whatever the name, description or tags hold stays text
+    const nasty = libraryItemHtml({ ...LIBRARY[0], id: '7"><img src=x>', name: '<img src=x onerror=alert(1)>"',
+        description: '<b>x</b>', tags: ['<i>t</i>'], body: '\n\n  <script>x</script>\n', command: 'a"b' }, now);
+    assert.ok(!/<img|<script|<b>|<i>/.test(nasty), nasty);
+    assert.match(nasty, /data-id="NaN"/);
+    assert.match(nasty, /aria-label="Use &lt;img src=x onerror=alert\(1\)&gt;&quot;"/);
+    assert.match(libraryItemHtml({ ...LIBRARY[0], body: '\n\n  <script>x</script>\n' }, now),
+        /<p class="lib-about lib-start">&lt;script&gt;x&lt;\/script&gt;<\/p>/, 'how it starts: its first line with words');
+});
+
+test('Prompt library: Starred and the tags are toggles, a tag picked stays to be unpicked', () => {
+    const { libraryFiltersHtml } = render;
+    const html = libraryFiltersHtml(LIBRARY, { q: '', tags: ['java'], starred: false });
+    assert.match(html, /<button type="button" class="chip lib-starred" data-filter="starred"\s+aria-pressed="false">/);
+    assert.match(html, /Starred · 2<\/button>/);
+    assert.match(html, /<span class="lib-tags-label" id="lib-tags-label">Tags <small>\(all must match\)<\/small><\/span>/);
+    assert.match(html, /role="group" aria-labelledby="lib-tags-label"/);
+    assert.match(html, /<button type="button" class="chip on" data-tag="java"\s+aria-pressed="true">Java · 2<\/button>/);
+    assert.match(html, /data-tag="writing"\s+aria-pressed="false">writing · 2<\/button>/);
+    const on = libraryFiltersHtml(LIBRARY, { q: '', tags: ['gone'], starred: true });
+    assert.match(on, /class="chip lib-starred on" data-filter="starred"\s+aria-pressed="true"/);
+    assert.match(on, /data-tag="gone"\s+aria-pressed="true">gone · 0<\/button>/);
+    assert.match(libraryFiltersHtml([], { q: '', tags: [], starred: false }), /None yet: add some when you edit a prompt/);
+    assert.ok(!libraryFiltersHtml([{ ...LIBRARY[0], tags: ['<b>x</b>'] }], { tags: [], starred: false }).includes('<b>'));
+    // many tags: the most used show, the rest behind More tags, a picked one always in sight
+    const many = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, tags: [`t${String(i).padStart(2, '0')}`],
+        starredAt: null }));
+    many[0].tags.push('t29');
+    const folded = libraryFiltersHtml(many, { tags: ['t20'], starred: false });
+    assert.equal((folded.match(/data-tag=/g) ?? []).length, 17, '16 and the one picked');
+    assert.match(folded, /data-tag="t29"[^>]*>t29 · 2</, 'the most used first');
+    assert.match(folded, /data-tag="t20"\s+aria-pressed="true"/);
+    assert.match(folded, /<button type="button" class="text-btn lib-more-tags" data-filter="more-tags"\s+aria-expanded="false">More tags \(13\)<\/button>/);
+    const open = libraryFiltersHtml(many, { tags: [], starred: false, allTags: true });
+    assert.equal((open.match(/data-tag=/g) ?? []).length, 30);
+    assert.match(open, /aria-expanded="true">Fewer tags<\/button>/);
+    const eighteen = libraryFiltersHtml(many.slice(1, 19), { tags: [], starred: false });
+    assert.equal((eighteen.match(/data-tag=/g) ?? []).length, 18, 'two more than fit: all show, no button');
+    assert.ok(!eighteen.includes('more-tags'));
+});
+
+test('Prompt library: an empty page says why, with a way on', () => {
+    const { libraryEmptyHtml } = render;
+    const none = libraryEmptyHtml(false);
+    assert.match(none, /<h3>No prompts yet<\/h3>/);
+    assert.match(none, /<b>Save to library<\/b>/);
+    assert.match(none, /<button type="button" class="btn btn-primary btn-sm" data-act="new">New prompt<\/button>/);
+    const nothing = libraryEmptyHtml(true);
+    assert.match(nothing, /<h3>No prompts match<\/h3>/);
+    assert.match(nothing, /<button type="button" class="btn btn-outline btn-sm" data-act="clear">Clear the search and filters<\/button>/);
+});
+
+test('Prompt library: the tags field gets a tag in use with one click, once', () => {
+    const { addTagText } = render;
+    assert.equal(addTagText('', 'Java'), 'Java');
+    assert.equal(addTagText('review,  career ', 'Java'), 'review, career, Java');
+    assert.equal(addTagText('review, java', 'Java'), 'review, java', 'already there in another case');
+});
+
+test('Prompt library: the page, its way in from the sidebar and Quick actions, and uses counted', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
+    assert.match(app, /starTemplate: id => request\('PUT', `\/api\/templates\/\$\{id\}\/star`\),/);
+    assert.match(app, /unstarTemplate: id => request\('DELETE', `\/api\/templates\/\$\{id\}\/star`\),/);
+    assert.match(app, /templateUsed: id => request\('POST', `\/api\/templates\/\$\{id\}\/used`\),/);
+    // the sidebar: the page first under its heading, a popup over a narrow window's sidebar like the prompts
+    assert.ok(page.includes('<span class="side-fold-name">Prompt library</span>'));
+    assert.ok(page.includes('aria-label="New prompt in the library">+</button>'));
+    assert.ok(page.includes('Open an answer, then <b>Save to library</b>.'));
+    assert.ok(!/Template|template</.test(page.replace(/(id|class|aria-controls|data-fold)="[^"]*"/g, '')), 'no "template" left on the page');
+    const side = functionSource(app, 'function librarySideItem(');
+    assert.match(side, /name: 'All prompts', count: state\.templates\.length/);
+    assert.match(side, /data: \{ template: 'library' \}/);
+    assert.equal(render.closesSidebar({ template: 'library' }, false), false);
+    assert.match(functionSource(app, 'function renderSidebar('), /el\.templatesList\.replaceChildren\(librarySideItem\(\), \.\.\.state\.templates\.map/);
+    assert.match(functionSource(app, 'function onTemplateClick('), /if \(item\?\.dataset\.template === 'library'\) return openLibrary\(\);/);
+    assert.match(functionSource(app, 'function finderAction('), /if \(a\.library\) return openLibrary\(\);/);
+    // an answer's prompt goes to the library
+    assert.match(app, /title="Keep this prompt in your prompt library to reuse, with \{\{fields\}\} for the parts that change">Save to library<\/button>/);
+    assert.ok(!app.includes('>Save as template<'));
+    // Copy in the page and Use's copy each count a use; a count that fails never stops the copy
+    const library = functionSource(app, 'async function openLibrary(');
+    assert.match(library, /await navigator\.clipboard\.writeText\(t\.body\);[\s\S]*?await countUse\(t\);/);
+    assert.match(functionSource(app, 'function openTemplate('), /await navigator\.clipboard\.writeText\(fillTemplate\(t\.body, values\)\);[\s\S]*?await countUse\(t\);/);
+    assert.match(functionSource(app, 'async function countUse('), /try \{\s*replaceTemplate\(await api\.templateUsed\(t\.id\)\);\s*\} catch \{/);
+    assert.ok(!functionSource(app, 'function openTemplate(').includes("navigator.clipboard.writeText(slashCommand(t)).then(() => { countUse"),
+        'copying the command alone is no use: running it is, and the server counts that');
+    // the page: a named search box, a labelled sort, counts read out politely, and the way back from Use and Edit
+    assert.match(library, /<input type="search" class="form-field lib-q" aria-label="Search the prompt library"/);
+    assert.match(library, /<label class="lib-sort-label">Sort <select class="lib-sort">/);
+    assert.match(library, /<p class="lib-count" role="status"><\/p>/);
+    assert.match(library, /<ul class="lib-list" aria-label="Prompts" aria-describedby="lib-keys"><\/ul>/);
+    assert.match(library, /<span id="lib-keys">Up and Down move to the prompt above or below\.<\/span>/);
+    assert.match(library, /ArrowDown: item\.nextElementSibling, ArrowUp: item\.previousElementSibling,\s+Home: list\.firstElementChild, End: list\.lastElementChild/);
+    assert.match(library, /openTemplate\(t, \{ back: \(\) => openLibrary\(\{ focus: \{ id: t\.id, act: 'use' \} \}\) \}\)/);
+    assert.match(library, /if \(count\.textContent !== line\) count\.textContent = line;/, 'said once, when it changes');
+    assert.match(library, /for \(const part of tools\) part\.hidden = !state\.templates\.length;/,
+        'no prompts at all: only the way to add the first');
+    assert.match(library, /openModal\(\{ title: 'Prompt library', body: root/);
+    assert.match(library, /if \(fromSidebar\) modal\.focusBack = '#templates-list \.side-item\[data-template="library"\]';/,
+        'closed, the keys go back to the sidebar entry, drawn anew meanwhile');
+    // the form: a description and tags besides the name and the text
+    const form = functionSource(app, 'function openTemplateForm(');
+    assert.match(form, /about\.maxLength = LIBRARY_DESCRIPTION_MAX;/);
+    assert.match(form, /description: about\.value,\s*tags: parseTags\(tags\.value\)/);
+    assert.match(form, /formRow\('Description \(optional\)', about\), tagsRow, formRow\('Prompt', text\)/);
+    assert.match(form, /title: template \? 'Edit prompt' : body \? 'Save to library' : 'New prompt',/);
+    assert.match(form, /offer\.setAttribute\('aria-label', 'Tags you already use'\);/);
+    assert.match(form, /aria-label="Add the tag \$\{\s*escapeHtml\(tag\)\}"/);
+});
+
+test('Prompt library: its look uses the theme\'s colours only, with a clear focus ring in both themes', () => {
+    const rules = [...STYLES.matchAll(/((?:[^{}]*\.lib-|[^{}]*:has\(\.library\)|[^{}]*\.library\b|[^{}]*\.template-about)[^{}]*)\{([^}]*)\}/g)];
+    assert.ok(rules.length >= 20, `${rules.length} rules`);
+    for (const [, selector, body] of rules) {
+        for (const [, property, value] of body.matchAll(/([\w-]+)\s*:\s*([^;]+)/g)) {
+            if (!/^(?:color|background(?:-color)?|border(?:-(?:top|right|bottom|left))?(?:-color)?|outline(?:-color)?|box-shadow)$/
+                .test(property)) continue;
+            assert.match(value, /^(?:none|transparent|0|(?:\d+px (?:solid )?)?var\(--[\w-]+\)(?: \d+px)?)$/,
+                `${selector.trim()} sets a colour of its own: ${property}: ${value}`);
+        }
+    }
+    assert.match(STYLES, /\.library :is\(button, input, select\):focus-visible \{ box-shadow: none; outline: 2px solid var\(--teal-700\); outline-offset: 2px; \}/);
+    for (const dark of [false, true]) {
+        const colour = themeColours(dark);
+        assert.ok(contrast(colour('--teal-700'), colour('--white')) >= 3, 'the ring on the page');
+        assert.ok(contrast(colour('--teal-700'), colour('--teal-50')) >= 3, 'the ring on a starred prompt');
+        assert.ok(contrast(colour('--muted'), colour('--teal-50')) >= (dark ? 4.5 : 3.5), 'its quiet words');
+        assert.ok(contrast(colour('--danger'), colour('--white')) >= 4.5, 'Delete');
+    }
+    assert.match(STYLES, /dialog\.modal:has\(\.library\) \.modal-body \{ flex: 1; min-height: 0; overflow: hidden; \}/);
+    assert.match(STYLES, /\.lib-list \{ flex: 1; min-height: 0; overflow-y: auto;/);
 });
 
 console.log(`\n${passed} passed`);

@@ -69,8 +69,13 @@ public record BackupDocument(String format, Integer version, Instant exportedAt,
             Boolean starred, List<String> contains, String source, Instant createdAt) {
     }
 
-    /** A prompt template, its text verbatim. */
-    public record TemplateRow(long id, String name, String body, Instant createdAt, Instant updatedAt) {
+    /**
+     * A prompt template, its text verbatim, with what the prompt library keeps of it: its description, tags, when it
+     * was starred and how often and when last it was used (all absent in files from before the library, which restore
+     * with none).
+     */
+    public record TemplateRow(long id, String name, String body, Instant createdAt, Instant updatedAt,
+            String description, List<String> tags, Instant starredAt, Integer useCount, Instant lastUsedAt) {
     }
 
     /**

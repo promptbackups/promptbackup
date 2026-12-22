@@ -773,6 +773,9 @@ const api = {
     createTemplate: body => request('POST', '/api/templates', body),
     updateTemplate: (id, body) => request('PUT', `/api/templates/${id}`, body),
     deleteTemplate: id => request('DELETE', `/api/templates/${id}`),
+    starTemplate: id => request('PUT', `/api/templates/${id}/star`),
+    unstarTemplate: id => request('DELETE', `/api/templates/${id}/star`),
+    templateUsed: id => request('POST', `/api/templates/${id}/used`),
 
     secrets: () => request('GET', '/api/secrets'),
     secretSummary: () => request('GET', '/api/secrets/summary'),
@@ -2313,7 +2316,7 @@ const SIDE_FOLDS = ['pinned', 'workspaces', 'saved', 'templates', 'notes'];
 
 /** What each section's heading shows, or folds away. */
 const SIDE_FOLD_WHAT = { pinned: 'the pinned conversations', workspaces: 'the workspaces',
-    saved: 'the saved searches', templates: 'the templates', notes: 'your notes' };
+    saved: 'the saved searches', templates: 'the prompt library', notes: 'your notes' };
 
 /** Where this browser keeps the folded sections (on this PC, like the theme). */
 const SIDE_FOLDS_KEY = 'promptbackup.sideFolds';
@@ -2587,9 +2590,10 @@ function renderSidebar() {
         actions: true, kind: 'saved search', title: `${s.name}\n${describeSearch(s)}`, active: shown?.id === s.id,
         data: { saved: s.id } })));
 
-    el.templatesList.replaceChildren(...state.templates.map(t => sideItem({ name: t.name, count: null, icon: 'template',
-        actions: true, kind: 'template', editLabel: 'Edit', title: templateTitle(t), active: false,
-        data: { template: t.id } })));
+    // the prompt library's page first, then each prompt to fill in and copy at once
+    el.templatesList.replaceChildren(librarySideItem(), ...state.templates.map(t => sideItem({ name: t.name,
+        count: null, icon: 'template', actions: true, kind: 'prompt', editLabel: 'Edit', title: templateTitle(t),
+        active: false, data: { template: t.id } })));
     el.templatesHint.hidden = state.templates.length > 0;
 
     el.notesList.replaceChildren(
@@ -3142,7 +3146,7 @@ function fillTemplate(body, values) {
         (whole, label) => fieldValue(values, fieldId(label.trim())) || whole);
 }
 
-/** The name "Save as template" suggests: the prompt's first line, cut at a word. */
+/** The name "Save to library" suggests: the prompt's first line, cut at a word. */
 function defaultTemplateName(prompt) {
     const line = String(prompt ?? '').split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).find(Boolean) ?? '';
     if (line.length <= TEMPLATE_NAME_SUGGEST) return line;
@@ -3199,6 +3203,7 @@ async function reloadTemplates(focusId = null) {
 
 function onTemplateClick(event) {
     const item = event.target.closest('.side-item');
+    if (item?.dataset.template === 'library') return openLibrary();
     const template = item && state.templates.find(t => t.id === Number(item.dataset.template));
     if (!template) return;
     const action = event.target.closest('[data-action]')?.dataset.action;
@@ -3220,8 +3225,11 @@ function fieldBox() {
     return box;
 }
 
-/** Fills in a template's fields and copies the prompt, ready to paste into any AI chat (Ctrl+Enter copies). */
-function openTemplate(t) {
+/**
+ * Fills in a prompt's fields and copies it, ready to paste into any AI chat (Ctrl+Enter copies): a use, counted on
+ * this PC. {@code back}: where Back, the copy and a delete lead (the prompt library), else the copy closes the popup.
+ */
+function openTemplate(t, { back = null } = {}) {
     const values = Object.create(null);
     const grid = document.createElement('div');
     grid.className = 'form-grid template-values';
@@ -3234,12 +3242,15 @@ function openTemplate(t) {
         grid.append(formRow(f.label, box));
         return box;
     });
+    const about = document.createElement('p'); // what it is for, first
+    about.className = 'template-about';
+    about.textContent = t.description ?? '';
     const body = fragment(`
         <div class="section-label">Prompt <span><button type="button" class="text-btn" data-copy-prompt>Copy</button></span></div>
         <div class="template-preview" role="region" aria-label="The prompt as it will be copied" tabindex="0"></div>
         <p class="template-command">In Claude Code, type <code></code>
             <button type="button" class="text-btn" data-copy-command>Copy command</button></p>
-        <p class="muted small template-note">A new or renamed template shows up there once Claude Code reconnects:
+        <p class="muted small template-note">A new or renamed prompt shows up there once Claude Code reconnects:
             restart it, or reconnect PromptBackup in /mcp.</p>`);
     const preview = body.querySelector('.template-preview');
     const show = () => { preview.innerHTML = templatePreviewHtml(t.body, values); };
@@ -3251,7 +3262,9 @@ function openTemplate(t) {
         } catch {
             return toast("Couldn't copy: select the prompt and press Ctrl+C", 'error');
         }
-        closeModal();
+        await countUse(t);
+        if (back) back();
+        else closeModal();
         const empty = t.fields.filter(f => !values[f.id]).length;
         toast(empty ? `Prompt copied, with ${plural(empty, 'empty field')} left as {{…}}`
             : 'Prompt copied: paste it into your AI chat');
@@ -3265,15 +3278,17 @@ function openTemplate(t) {
     spacer.className = 'spacer';
     openModal({
         title: t.name,
-        body: t.fields.length ? [grid, body] : [body],
+        body: [...(t.description ? [about] : []), ...(t.fields.length ? [grid] : []), body],
         foot: [
+            ...(back ? [button('Back', 'btn btn-outline', back, { title: 'Back to the prompt library' })] : []),
             button('Delete', 'btn btn-danger', async () => {
-                if (!await deleteTemplate(t)) return;
+                if (!await deleteTemplate(t, { focusSidebar: !back })) return;
+                if (back) return back();
                 closeModal(); // its sidebar entry is gone: the keyboard goes to the next one
                 (el.templatesList.querySelector('.side-item') ?? el.addTemplate).focus();
             }),
             spacer,
-            button('Edit', 'btn btn-outline', () => openTemplateForm(t, { back: saved => openTemplate(saved) })),
+            button('Edit', 'btn btn-outline', () => openTemplateForm(t, { back: saved => openTemplate(saved, { back }) })),
             button('Copy prompt', 'btn btn-primary', copy, { title: 'Copy the filled-in prompt (Ctrl+Enter)',
                 'aria-keyshortcuts': 'Control+Enter' }),
         ],
@@ -3291,14 +3306,37 @@ function openTemplate(t) {
 }
 
 /**
- * Saves a prompt as a template ({@code body}: the prompt it starts from), or edits {@code template}. "Add a field" turns
- * the selected text into a {{field}}, or adds one at the cursor, with its name selected to type over. Cancel and Save
- * lead to {@code back} (it gets the saved template), else close.
+ * Saves a prompt to the prompt library ({@code body}: the prompt it starts from), or edits {@code template}: its name,
+ * description, tags and text. "Add a field" turns the selected text into a {{field}}, or adds one at the cursor, with
+ * its name selected to type over. Cancel and Save lead to {@code back} (it gets the saved prompt), else close.
  */
 function openTemplateForm(template = null, { body = '', back = null } = {}) {
     const source = template?.body ?? body;
     const name = input(template?.name ?? defaultTemplateName(body), { maxlength: TEMPLATE_NAME_MAX,
         placeholder: 'e.g. Security review' });
+    const about = fieldBox(); // one line that grows with what is typed
+    about.value = template?.description ?? '';
+    about.maxLength = LIBRARY_DESCRIPTION_MAX;
+    about.placeholder = 'What it is for, in a few words';
+    const tags = input((template?.tags ?? []).join(', '), { placeholder: 'comma separated, e.g. review, java' });
+    const tagsRow = formRow('Tags (optional)', tags);
+    const offered = libraryTagOffer(state.templates);
+    if (offered.length) {
+        const offer = document.createElement('div');
+        offer.className = 'lib-offer';
+        offer.setAttribute('role', 'group');
+        offer.setAttribute('aria-label', 'Tags you already use');
+        offer.innerHTML = '<span class="muted small" aria-hidden="true">Yours:</span>' + offered.map(tag =>
+            `<button type="button" class="chip" data-add-tag="${escapeHtml(tag)}" aria-label="Add the tag ${
+                escapeHtml(tag)}">${escapeHtml(tag)}</button>`).join('');
+        offer.addEventListener('click', e => {
+            const chip = e.target.closest('[data-add-tag]');
+            if (!chip) return;
+            tags.value = addTagText(tags.value, chip.dataset.addTag);
+            tags.focus();
+        });
+        tagsRow.append(offer);
+    }
     const text = textarea(source, true);
     const fieldsLine = document.createElement('p');
     fieldsLine.className = 'template-fields-line';
@@ -3325,18 +3363,19 @@ function openTemplateForm(template = null, { body = '', back = null } = {}) {
     tools.append(addField, fieldsLine);
     const hint = document.createElement('p');
     hint.className = 'muted small';
-    hint.textContent = 'Find it in the sidebar under Templates: fill in the fields, copy, paste into any AI chat. '
+    hint.textContent = 'Find it in the Prompt library: fill in the fields, copy, paste into any AI chat. '
         + 'AI tools connected to PromptBackup also get it as a slash command.';
     const error = errorSpan();
     const done = saved => (back ? back(saved) : closeModal());
     const save = async () => {
         error.textContent = '';
-        const request = { name: name.value, body: changed(source, text.value) ?? source };
+        const request = { name: name.value, body: changed(source, text.value) ?? source, description: about.value,
+            tags: parseTags(tags.value) };
         try {
             const saved = template ? await api.updateTemplate(template.id, request) : await api.createTemplate(request);
             state.templates = await api.templates();
             renderSidebar();
-            toast(template ? `Template “${saved.name}” saved` : `Saved as template “${saved.name}”: find it under Templates`);
+            toast(template ? `“${saved.name}” saved` : `Saved “${saved.name}” to the prompt library`);
             if (back) return done(saved);
             closeModal();
             el.templatesList.querySelector(`.side-item[data-template="${saved.id}"]`)?.focus();
@@ -3346,30 +3385,485 @@ function openTemplateForm(template = null, { body = '', back = null } = {}) {
     };
     name.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
     openModal({
-        title: template ? 'Edit template' : body ? 'Save as template' : 'New template',
-        body: [formRow('Name', name), formRow('Prompt', text), tools, hint],
+        title: template ? 'Edit prompt' : body ? 'Save to library' : 'New prompt',
+        body: [formRow('Name', name), formRow('Description (optional)', about), tagsRow, formRow('Prompt', text),
+            tools, hint],
         foot: [error, button('Cancel', 'btn btn-outline', () => leaveModal(back && template ? () => back(template)
-            : back ?? closeModal)), button('Save template', 'btn btn-primary', save)],
+            : back ?? closeModal)), button(template ? 'Save' : 'Save to library', 'btn btn-primary', save)],
         form: true,
     });
+    about.dispatchEvent(new Event('input')); // a description that was saved shows whole
     name.focus();
     name.select();
 }
 
-/** Asks first; true when the template was deleted. */
-async function deleteTemplate(t) {
-    const message = `Delete the template "${t.name}"? Its slash command goes too; the answers it came from stay.`;
-    if (!await confirmDialog(message, 'Delete template')) return false;
+/** Asks first; true when the prompt was deleted. {@code focusSidebar}: the keys go to the sidebar's list after. */
+async function deleteTemplate(t, { focusSidebar = true } = {}) {
+    const message = `Delete "${t.name}" from the prompt library? Its slash command goes too; the answers it came from `
+        + 'stay.';
+    if (!await confirmDialog(message, 'Delete prompt')) return false;
     try {
         await api.deleteTemplate(t.id);
-        toast(`Template "${t.name}" deleted`);
-        await reloadTemplates();
+        toast(`"${t.name}" deleted from the prompt library`);
+        if (focusSidebar) {
+            await reloadTemplates();
+        } else {
+            state.templates = await api.templates();
+            renderSidebar();
+        }
         return true;
     } catch (e) {
         toast(e.message, 'error');
         return false;
     }
 }
+
+// ---------------------------------------------------------------- prompt library (PBACKUP-27)
+
+/** How the prompt library can be sorted ([value, label]), the first being the one it starts with. */
+const LIBRARY_SORTS = [['name', 'Name'], ['used', 'Most used'], ['recent', 'Recently used'],
+    ['added', 'Recently added']];
+/** Where this browser keeps the sort picked last (on this PC, like the theme). */
+const LIBRARY_SORT_KEY = 'promptbackup.librarySort';
+const LIBRARY_DESCRIPTION_MAX = 500;
+/** How many of the tags in use the prompt form offers to add with one click: the most used. */
+const LIBRARY_TAGS_OFFERED = 12;
+/** How many tags the page shows before "More tags" (the most used, and any picked): the list stays in sight. */
+const LIBRARY_TAGS_SHOWN = 16;
+
+/**
+ * The page as it was left, while the app is open: the words searched, the tags picked, Starred, the sort, and
+ * whether every tag shows.
+ */
+const libraryUi = { q: '', tags: [], starred: false, sort: null, allTags: false };
+
+/** The sort picked last on this PC, else by name. */
+function storedLibrarySort(storage = globalThis.localStorage) {
+    try {
+        const kept = storage?.getItem(LIBRARY_SORT_KEY);
+        return LIBRARY_SORTS.some(([value]) => value === kept) ? kept : LIBRARY_SORTS[0][0];
+    } catch {
+        return LIBRARY_SORTS[0][0]; // storage switched off
+    }
+}
+
+function storeLibrarySort(sort, storage = globalThis.localStorage) {
+    try {
+        if (sort === LIBRARY_SORTS[0][0]) storage?.removeItem(LIBRARY_SORT_KEY);
+        else storage?.setItem(LIBRARY_SORT_KEY, sort);
+    } catch {
+        // storage switched off: the sort lasts while the page is open
+    }
+}
+
+/** A tag as tags are compared: trimmed, single spaces, without case (the server keeps one of each per prompt). */
+function tagKey(tag) {
+    return String(tag ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** Text as the search compares it: without case or accents ("resume" finds Résumé). */
+function foldText(text) {
+    return String(text ?? '').normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase();
+}
+
+/** Each prompt's words for the search, folded once per prompt as the server sent it. */
+const librarySearchText = new WeakMap();
+
+function searchTextOf(t) {
+    let text = librarySearchText.get(t);
+    if (text === undefined) {
+        text = foldText([t.name, t.command, t.description, t.body, ...(t.tags ?? [])].join('\n'));
+        librarySearchText.set(t, text);
+    }
+    return text;
+}
+
+/**
+ * Every tag of the library once, whatever its case, as it was first typed (the spelling of the oldest prompt that has
+ * it), with how many prompts have it: the most used first, then A to Z.
+ */
+function libraryTags(templates) {
+    const tags = new Map();
+    for (const t of [...templates].sort((a, b) => a.id - b.id)) {
+        const own = new Set();
+        for (const tag of t.tags ?? []) {
+            const key = tagKey(tag);
+            if (!key || own.has(key)) continue;
+            own.add(key);
+            const seen = tags.get(key);
+            if (seen) seen.count++;
+            else tags.set(key, { key, label: String(tag).trim(), count: 1 });
+        }
+    }
+    return [...tags.values()].sort((a, b) => b.count - a.count
+        || a.label.localeCompare(b.label, 'en', { sensitivity: 'base' }));
+}
+
+/** The tags the prompt form offers to add with one click: the most used, as first typed. */
+function libraryTagOffer(templates, most = LIBRARY_TAGS_OFFERED) {
+    return libraryTags(templates).slice(0, most).map(tag => tag.label);
+}
+
+/** The tags field with one more tag at its end, unless it has that tag already (in any case). */
+function addTagText(text, tag) {
+    const tags = parseTags(text ?? '');
+    if (tags.some(t => tagKey(t) === tagKey(tag))) return tags.join(', ');
+    return [...tags, tag].join(', ');
+}
+
+/** The words of a search, as compared: all of them must be found. */
+function libraryWords(q) {
+    return foldText(q).split(/\s+/).filter(Boolean);
+}
+
+/** Whether anything narrows the list: words searched, a tag or Starred. */
+function libraryFiltered(ui) {
+    return Boolean(String(ui.q ?? '').trim() || ui.tags?.length || ui.starred);
+}
+
+/**
+ * Whether the page shows a prompt: every word searched is in its name, slash command, description, text or tags,
+ * it has every tag picked (compared without case), and it is starred when Starred is picked.
+ */
+function libraryMatches(t, { words = [], tags = [], starred = false }) {
+    if (starred && !t.starredAt) return false;
+    if (tags.length) {
+        const own = new Set((t.tags ?? []).map(tagKey));
+        if (!tags.every(tag => own.has(tag))) return false;
+    }
+    if (!words.length) return true;
+    const text = searchTextOf(t);
+    return words.every(word => text.includes(word));
+}
+
+const libraryTime = iso => (iso ? Date.parse(iso) || 0 : 0);
+const libraryByName = (a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.id - b.id;
+
+/**
+ * The order of a sort: by name with the starred prompts first; the most used first (then the last used); the last
+ * used first (never used ones last, by name); or the newest first.
+ */
+function libraryCompare(sort) {
+    switch (sort) {
+        case 'used':
+            return (a, b) => (b.useCount ?? 0) - (a.useCount ?? 0) || libraryTime(b.lastUsedAt)
+                - libraryTime(a.lastUsedAt) || libraryByName(a, b);
+        case 'recent':
+            return (a, b) => libraryTime(b.lastUsedAt) - libraryTime(a.lastUsedAt) || libraryByName(a, b);
+        case 'added':
+            return (a, b) => libraryTime(b.createdAt) - libraryTime(a.createdAt) || b.id - a.id;
+        default:
+            return (a, b) => Number(Boolean(b.starredAt)) - Number(Boolean(a.starredAt)) || libraryByName(a, b);
+    }
+}
+
+/** The prompts the page shows, in its order. */
+function libraryShown(templates, { q = '', tags = [], starred = false, sort = 'name' } = {}) {
+    const filter = { words: libraryWords(q), tags: tags.map(tagKey), starred };
+    return templates.filter(t => libraryMatches(t, filter)).sort(libraryCompare(sort));
+}
+
+/** The line over the list, read out as it changes: how many prompts it shows of how many. */
+function libraryCountText(shown, total, filtered) {
+    if (!total) return 'No prompts yet';
+    if (!filtered) return plural(total, 'prompt');
+    if (!shown) return 'No prompts match';
+    return `${shown.toLocaleString('en-US')} of ${plural(total, 'prompt')}`;
+}
+
+/** How often a prompt was used on this PC, and when last: "Used 3 times · last used yesterday". */
+function libraryUsesText(t, now = Date.now()) {
+    const n = t.useCount ?? 0;
+    if (!n) return 'Not used yet';
+    const times = n === 1 ? 'Used once' : `Used ${n.toLocaleString('en-US')} times`;
+    return t.lastUsedAt ? `${times} · last used ${agoText(Math.max(0, now - libraryTime(t.lastUsedAt)))}` : times;
+}
+
+/** The first line of a prompt with words, on one line: what a prompt without a description shows instead. */
+function libraryStart(body) {
+    return oneLine(String(body ?? '').split(/\r?\n/).find(line => line.trim()) ?? '');
+}
+
+/**
+ * One prompt of the library: its star (a toggle), name, slash command, description (else how it starts), tags and
+ * uses, and its buttons, each named with the prompt ("Use Code review").
+ */
+function libraryItemHtml(t, now = Date.now()) {
+    const name = escapeHtml(t.name);
+    const starred = Boolean(t.starredAt);
+    const tags = t.tags?.length ? `<ul class="lib-tags" aria-label="Tags">${t.tags.map(tag =>
+        `<li class="chip">${escapeHtml(tag)}</li>`).join('')}</ul>` : '';
+    const fields = t.fields?.length ? ` · ${plural(t.fields.length, 'field')} to fill in` : '';
+    return `<li class="lib-item${starred ? ' starred' : ''}" data-id="${Number(t.id)}">
+        <button type="button" class="lib-star star-btn" data-act="star" aria-pressed="${starred}"
+            aria-label="Star ${name}" title="${starred ? 'Starred: click to take the star off'
+                : 'Star it: starred prompts come first'}">${ICONS.star}</button>
+        <div class="lib-main">
+            <h3 class="lib-name">${name}</h3> <code class="lib-command">${escapeHtml(slashCommand(t))}</code>
+            ${t.description ? `<p class="lib-about">${escapeHtml(t.description)}</p>`
+                : `<p class="lib-about lib-start">${escapeHtml(libraryStart(t.body))}</p>`}
+            ${tags}
+            <p class="lib-uses">${escapeHtml(libraryUsesText(t, now))}${fields}</p>
+        </div>
+        <div class="lib-acts">
+            <button type="button" class="btn btn-outline btn-sm lib-use" data-act="use" aria-label="Use ${name}"
+                title="Fill in its fields and copy it">Use</button>
+            <button type="button" class="btn btn-outline btn-sm" data-act="copy" aria-label="Copy ${name}"
+                title="Copy it as it is, {{fields}} and all">Copy</button>
+            <button type="button" class="text-btn" data-act="edit" aria-label="Edit ${name}">Edit</button>
+            <button type="button" class="text-btn lib-delete" data-act="delete" aria-label="Delete ${name}">Delete</button>
+        </div>
+    </li>`;
+}
+
+/**
+ * Starred and the tags as toggles ("java · 4"); a tag picked that no prompt has any more stays, to be unpicked. Past
+ * {@code most} tags, the rest wait behind "More tags (n)" unless {@code ui.allTags}; a picked tag always shows.
+ */
+function libraryFiltersHtml(templates, ui, most = LIBRARY_TAGS_SHOWN) {
+    const starred = templates.filter(t => t.starredAt).length;
+    const all = libraryTags(templates);
+    for (const key of ui.tags) {
+        if (!all.some(tag => tag.key === key)) all.push({ key, label: key, count: 0 });
+    }
+    const folds = all.length > most + 2; // two more would take no more room than the button
+    const tags = folds && !ui.allTags ? all.filter((tag, i) => i < most || ui.tags.includes(tag.key)) : all;
+    const more = !folds ? '' : `<button type="button" class="text-btn lib-more-tags" data-filter="more-tags"
+            aria-expanded="${Boolean(ui.allTags)}">${ui.allTags ? 'Fewer tags' : `More tags (${all.length - tags.length})`}</button>`;
+    const chips = tags.map(tag => {
+        const on = ui.tags.includes(tag.key);
+        return `<button type="button" class="chip${on ? ' on' : ''}" data-tag="${escapeHtml(tag.key)}"
+            aria-pressed="${on}">${escapeHtml(tag.label)} · ${tag.count}</button>`;
+    }).join('');
+    return `<button type="button" class="chip lib-starred${ui.starred ? ' on' : ''}" data-filter="starred"
+            aria-pressed="${ui.starred}">${ICONS.star}Starred · ${starred}</button>
+        <span class="lib-tags-label" id="lib-tags-label">Tags <small>(all must match)</small></span>
+        <span class="lib-tag-chips" role="group" aria-labelledby="lib-tags-label">${chips
+            || '<span class="muted small">None yet: add some when you edit a prompt</span>'}</span>${more}`;
+}
+
+/** What the list says when it shows nothing: no prompts yet (with New prompt), or none match (with Clear). */
+function libraryEmptyHtml(anyPrompts) {
+    return anyPrompts
+        ? `<h3>No prompts match</h3>
+            <p>Try other words, or fewer tags.</p>
+            <button type="button" class="btn btn-outline btn-sm" data-act="clear">Clear the search and filters</button>`
+        : `<h3>No prompts yet</h3>
+            <p>Keep the prompts you reuse here, with <code>{{fields}}</code> for the parts that change: open an answer
+                and choose <b>Save to library</b>, or add one now.</p>
+            <button type="button" class="btn btn-primary btn-sm" data-act="new">New prompt</button>`;
+}
+
+/** One more use of a prompt (copied, or filled in and copied), counted on this PC; a count that fails is let go. */
+async function countUse(t) {
+    try {
+        replaceTemplate(await api.templateUsed(t.id));
+    } catch {
+        // not counted: the copy worked all the same
+    }
+}
+
+function replaceTemplate(updated) {
+    if (updated) state.templates = state.templates.map(t => (t.id === updated.id ? updated : t));
+}
+
+/** The sidebar's way into the prompt library, first under its heading, with how many prompts it holds. */
+function librarySideItem() {
+    return sideItem({ name: 'All prompts', count: state.templates.length, active: false,
+        title: 'The prompt library: search, tag, star and sort your prompts', data: { template: 'library' } });
+}
+
+/**
+ * The prompt library: every prompt to search, pick by tag or Starred, sort, and use, copy, edit, star or delete; the
+ * search, tags, Starred and sort stay as left while the app is open (the sort on this PC). {@code focus}: the button
+ * that gets the keys ({ id, act }, coming back from Use or Edit), else the search box. {@code show}: a prompt just
+ * saved, which the filters must not hide.
+ */
+async function openLibrary({ focus = null, show = null } = {}) {
+    const fromSidebar = !el.modal.open && Boolean(document.activeElement?.closest?.('#templates-list'));
+    try {
+        state.templates = await api.templates();
+    } catch (e) {
+        return toast(e.message, 'error');
+    }
+    renderSidebar();
+    libraryUi.sort ??= storedLibrarySort();
+    if (show && !libraryShown(state.templates.filter(t => t.id === show.id), libraryUi).length) {
+        Object.assign(libraryUi, { q: '', tags: [], starred: false });
+    }
+    const root = fragment(`
+        <div class="lib-tools">
+            <input type="search" class="form-field lib-q" aria-label="Search the prompt library"
+                placeholder="Search names, text, descriptions and tags" spellcheck="false" autocomplete="off">
+            <label class="lib-sort-label">Sort <select class="lib-sort">${LIBRARY_SORTS.map(([value, label]) =>
+                `<option value="${value}">${label}</option>`).join('')}</select></label>
+        </div>
+        <div class="lib-filters"></div>
+        <div class="lib-status"><p class="lib-count" role="status"></p>
+            <button type="button" class="text-btn" data-act="clear" hidden>Clear filters</button></div>
+        <ul class="lib-list" aria-label="Prompts" aria-describedby="lib-keys"></ul>
+        <div class="lib-empty" hidden></div>
+        <p class="muted small lib-note"><span id="lib-keys">Up and Down move to the prompt above or below.</span>
+            Uses are counted on this PC only: Copy, Use, and each run of a slash command.</p>`);
+    root.className = 'library';
+    const q = root.querySelector('.lib-q');
+    const sort = root.querySelector('.lib-sort');
+    const filters = root.querySelector('.lib-filters');
+    const count = root.querySelector('.lib-count');
+    const clear = root.querySelector('.lib-status [data-act="clear"]');
+    const list = root.querySelector('.lib-list');
+    const empty = root.querySelector('.lib-empty');
+    // with no prompts at all, nothing to search, sort or pick: only the way to add the first
+    const tools = [root.querySelector('.lib-tools'), filters, root.querySelector('.lib-status'),
+        root.querySelector('.lib-note')];
+    q.value = libraryUi.q;
+    sort.value = libraryUi.sort;
+    let shown = [];
+
+    /** The keys back on a button after the list was drawn again: the same prompt's, else the one now in its place. */
+    const refocus = ({ id = null, act, index = -1, tag = null, filter = null } = {}) => {
+        let target = null;
+        if (tag !== null) target = [...filters.querySelectorAll('[data-tag]')].find(c => c.dataset.tag === tag);
+        else if (filter) target = filters.querySelector(`[data-filter="${filter}"]`);
+        else if (act === 'new') target = el.modalFoot.querySelector('.btn-primary');
+        else if (act) {
+            const items = [...list.children];
+            const item = items.find(li => Number(li.dataset.id) === id)
+                ?? items[Math.min(Math.max(index, 0), items.length - 1)];
+            target = item?.querySelector(`[data-act="${act}"]`);
+        }
+        (target ?? (q.offsetParent ? q : empty.querySelector('button'))).focus();
+    };
+    const draw = ({ focus: next = null } = {}) => {
+        shown = libraryShown(state.templates, libraryUi);
+        const filtered = libraryFiltered(libraryUi);
+        filters.innerHTML = libraryFiltersHtml(state.templates, libraryUi);
+        const line = libraryCountText(shown.length, state.templates.length, filtered);
+        if (count.textContent !== line) count.textContent = line;
+        clear.hidden = !filtered || !shown.length;
+        const now = Date.now();
+        list.innerHTML = shown.map(t => libraryItemHtml(t, now)).join('');
+        list.hidden = !shown.length;
+        empty.hidden = shown.length > 0;
+        empty.innerHTML = shown.length ? '' : libraryEmptyHtml(state.templates.length > 0);
+        for (const part of tools) part.hidden = !state.templates.length;
+        if (next) refocus(next);
+    };
+    const reset = () => {
+        Object.assign(libraryUi, { q: '', tags: [], starred: false });
+        q.value = '';
+        draw();
+        q.focus();
+    };
+    const newPrompt = () => openTemplateForm(null, { back: saved => openLibrary({
+        focus: saved ? { id: saved.id, act: 'use' } : { act: 'new' }, show: saved }) });
+    const byId = id => state.templates.find(t => t.id === id);
+
+    const star = async (t, index) => {
+        const on = !t.starredAt;
+        try {
+            if (on) replaceTemplate(await api.starTemplate(t.id));
+            else {
+                await api.unstarTemplate(t.id);
+                replaceTemplate({ ...t, starredAt: null });
+            }
+        } catch (e) {
+            return toast(e.message, 'error');
+        }
+        draw({ focus: { id: t.id, act: 'star', index } });
+    };
+    const copy = async t => {
+        try {
+            await navigator.clipboard.writeText(t.body);
+        } catch {
+            return toast("Couldn't copy: choose Use, select the prompt and press Ctrl+C", 'error');
+        }
+        await countUse(t);
+        draw({ focus: { id: t.id, act: 'copy' } });
+        toast(t.fields.length ? `Copied “${t.name}”: fill in its {{fields}} before you send it`
+            : `Copied “${t.name}”: paste it into your AI chat`);
+    };
+    const remove = async (t, index) => {
+        if (!await deleteTemplate(t, { focusSidebar: false })) return;
+        draw({ focus: { act: 'delete', index } });
+    };
+
+    q.addEventListener('input', debounce(() => {
+        libraryUi.q = q.value;
+        draw();
+    }, 120));
+    q.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && q.value) { // the first Escape empties the search; the next closes the page
+            e.preventDefault();
+            e.stopPropagation();
+            libraryUi.q = '';
+            q.value = '';
+            draw();
+        }
+    });
+    sort.addEventListener('change', () => {
+        libraryUi.sort = sort.value;
+        storeLibrarySort(sort.value);
+        draw();
+    });
+    filters.addEventListener('click', e => {
+        const chip = e.target.closest('[data-tag], [data-filter]');
+        if (!chip) return;
+        if (chip.dataset.filter === 'starred') {
+            libraryUi.starred = !libraryUi.starred;
+            return draw({ focus: { filter: 'starred' } });
+        }
+        if (chip.dataset.filter === 'more-tags') {
+            libraryUi.allTags = !libraryUi.allTags;
+            return draw({ focus: { filter: 'more-tags' } });
+        }
+        const tag = chip.dataset.tag;
+        libraryUi.tags = libraryUi.tags.includes(tag) ? libraryUi.tags.filter(k => k !== tag) : [...libraryUi.tags, tag];
+        draw({ focus: { tag } });
+    });
+    // Up and Down: the same button of the prompt above or below; Home and End: of the first or last
+    list.addEventListener('keydown', e => {
+        const act = e.target.closest?.('[data-act]')?.dataset.act;
+        const item = e.target.closest?.('.lib-item');
+        if (!act || !item || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        const next = { ArrowDown: item.nextElementSibling, ArrowUp: item.previousElementSibling,
+            Home: list.firstElementChild, End: list.lastElementChild }[e.key];
+        if (next === undefined) return;
+        e.preventDefault();
+        next?.querySelector(`[data-act="${act}"]`)?.focus();
+    });
+    root.addEventListener('click', e => {
+        const act = e.target.closest('[data-act]')?.dataset.act;
+        if (act === 'clear') return reset();
+        if (act === 'new') return newPrompt();
+        const item = e.target.closest('.lib-item');
+        const t = item && byId(Number(item.dataset.id));
+        if (!t || !act) return;
+        const index = shown.indexOf(t);
+        if (act === 'star') return star(t, index);
+        if (act === 'copy') return copy(t);
+        if (act === 'use') return openTemplate(t, { back: () => openLibrary({ focus: { id: t.id, act: 'use' } }) });
+        if (act === 'edit') {
+            return openTemplateForm(t, { back: saved => openLibrary({ focus: { id: (saved ?? t).id, act: 'edit' },
+                show: saved }) });
+        }
+        if (act === 'delete') return remove(t, index);
+    });
+
+    openModal({ title: 'Prompt library', body: root, foot: [button('Close', 'btn btn-outline', closeModal),
+        button('New prompt', 'btn btn-primary', newPrompt, { title: 'Add a prompt to reuse, with {{fields}} for '
+            + 'the parts that change' })] });
+    // the sidebar is drawn anew while the page is open: closed, the keys go back to its entry all the same
+    if (fromSidebar) modal.focusBack = '#templates-list .side-item[data-template="library"]';
+    draw();
+    refocus(focus ?? {});
+}
+
+// Pure helpers of the prompt library for scripts/test-markdown.js (the browser ignores these exports).
+export { addTagText, foldText, LIBRARY_SORT_KEY, LIBRARY_SORTS,
+    libraryCompare, libraryCountText, libraryEmptyHtml, libraryFiltered, libraryFiltersHtml, libraryItemHtml,
+    libraryMatches, libraryShown, libraryStart, libraryTagOffer, libraryTags, libraryUsesText, libraryWords,
+    storedLibrarySort, storeLibrarySort, tagKey };
 
 // ---------------------------------------------------------------- AI tools
 
@@ -10288,7 +10782,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
             title="${QUESTION_NAME_TITLE}">${entry.questionName ? 'Rename' : 'Name it'}</button>
             <button class="text-btn" data-raw>Raw</button>
             <button class="text-btn" data-copy="prompt">Copy</button>
-            <button class="text-btn" data-template title="Keep this prompt to reuse, with {{fields}} for the parts that change">Save as template</button></span></div>
+            <button class="text-btn" data-template title="Keep this prompt in your prompt library to reuse, with {{fields}} for the parts that change">Save to library</button></span></div>
         <div class="prompt-full md"></div>
         <div class="section-label">Response <span><button class="text-btn" data-sections aria-expanded="false"
             aria-controls="sections-${entry.id}" title="Go to a part of this answer by its headings"
@@ -12909,7 +13403,7 @@ function importSummary(r) {
     const counts = [plural(r.promptsImported, 'prompt'), plural(r.notesImported, 'note')];
     if (r.attachmentsImported) counts.push(plural(r.attachmentsImported, 'attachment'));
     if (r.savedSearchesImported) counts.push(plural(r.savedSearchesImported, 'saved search', 'saved searches'));
-    if (r.templatesImported) counts.push(plural(r.templatesImported, 'template'));
+    if (r.templatesImported) counts.push(plural(r.templatesImported, 'library prompt'));
     if (r.highlightsImported) counts.push(plural(r.highlightsImported, 'highlight'));
     const added = `${counts.slice(0, -1).join(', ')} and ${counts.at(-1)} added`;
     const skipped = r.promptsSkipped + r.notesSkipped + (r.attachmentsSkipped ?? 0) + (r.savedSearchesSkipped ?? 0)
@@ -15190,6 +15684,9 @@ function finderEntries(s) {
         icon: 'code' });
     add('Go to', 'Highlights', { go: { view: 'highlights', ws: '' } }, {
         words: 'marks marked passages decisions open questions dead ends', icon: 'highlight' });
+    add('Go to', 'Prompt library', { library: true }, {
+        words: 'prompts templates reuse saved slash commands favourites favorites tags',
+        hint: s.templates?.length ? plural(s.templates.length, 'prompt') : '', icon: 'template' });
     if (s.chats > 0) {
         add('Go to', `Your ${s.year}`, { open: 'recap' }, { words: 'year recap review stats look back', icon: 'year' });
     }
@@ -15230,7 +15727,7 @@ function finderEntries(s) {
     }
     for (const saved of s.savedSearches) add('Saved searches', saved.name, { saved: saved.id }, { icon: 'search' });
     for (const t of s.templates) {
-        add('Templates', t.name, { template: t.id }, { words: 'prompt reuse fill in', icon: 'template' });
+        add('Prompt library', t.name, { template: t.id }, { words: 'prompt reuse fill in template', icon: 'template' });
     }
     // the highlights, the bin and the conversations list have none
     const filters = !['highlights', 'trash', 'conversations'].includes(s.view);
@@ -15260,7 +15757,7 @@ function finderEntries(s) {
     add('Create', 'Add a prompt and response', { create: 'chat' }, { words: 'new add chat answer by hand' });
     add('Create', 'New note', { create: 'note' }, { words: 'add write' });
     add('Create', 'New workspace', { create: 'workspace' }, { words: 'add project' });
-    add('Create', 'New template', { create: 'template' }, { words: 'add prompt reuse' });
+    add('Create', 'New prompt in the library', { create: 'template' }, { words: 'add prompt reuse template' });
     add('Tags', 'Manage tags', { open: 'tags' }, { words: 'tags labels rename merge delete remove tidy clean up' });
     add('Backup and import', 'Backup & restore', { open: 'backup' }, { words: 'export download restore copy' });
     add('Backup and import', 'Import a ChatGPT or Claude export', { open: 'import-chats' },
@@ -15358,7 +15855,7 @@ function closeFinder() {
 }
 
 /** What an entry is, when typed words list entries of every kind together. */
-const FINDER_KINDS = { Workspaces: 'Workspace', 'Saved searches': 'Saved search', Templates: 'Template',
+const FINDER_KINDS = { Workspaces: 'Workspace', 'Saved searches': 'Saved search', 'Prompt library': 'Prompt',
     Filters: 'Filter' };
 
 /**
@@ -15464,6 +15961,7 @@ function finderAction(a) {
         const pinned = state.pinned?.items?.find(p => p.firstId === a.pinned);
         return pinned && openPinned(pinned);
     }
+    if (a.library) return openLibrary();
     if (a.template !== undefined) {
         const template = state.templates.find(t => t.id === a.template);
         return template && openTemplate(template);

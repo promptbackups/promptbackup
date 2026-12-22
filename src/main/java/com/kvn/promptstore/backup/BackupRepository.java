@@ -257,9 +257,12 @@ class BackupRepository {
     }
 
     List<TemplateRow> templates() {
-        return jdbc.sql("select id, name, body, created_at, updated_at from prompt_template order by id")
+        return jdbc.sql("select id, name, body, created_at, updated_at, description, tags, starred_at, use_count, "
+                + "last_used_at from prompt_template order by id")
                 .query((rs, n) -> new TemplateRow(rs.getLong("id"), rs.getString("name"), rs.getString("body"),
-                        instant(rs, "created_at"), instant(rs, "updated_at")))
+                        instant(rs, "created_at"), instant(rs, "updated_at"), rs.getString("description"),
+                        strings(rs, "tags"), instant(rs, "starred_at"), rs.getInt("use_count"),
+                        instant(rs, "last_used_at")))
                 .list();
     }
 
