@@ -735,6 +735,11 @@ class BackupCopiesApiTest extends ApiTestSupport {
         refused.put("x".repeat(1001), "too long");
         if (WINDOWS) {
             refused.put("\\\\server\\share\\PromptBackup", "can't use network drives or folders");
+            // Windows reads any two slashes at the start as \\server\share, and \\.\pipe is a device
+            refused.put("\\/server/share/PromptBackup", "can't use network drives or folders");
+            refused.put("/\\server\\share\\PromptBackup", "can't use network drives or folders");
+            refused.put("\\/./pipe/PromptBackup", "can't use network drives or folders");
+            refused.put("/\\.\\pipe\\PromptBackup", "can't use network drives or folders");
             refused.put("E:\\a|b", "isn't a folder name");
         }
         for (var entry : refused.entrySet()) {
@@ -750,6 +755,27 @@ class BackupCopiesApiTest extends ApiTestSupport {
         }
         assertThat(putJson("/api/backup/copies", Map.of()).getResponse().getStatus()).isEqualTo(400);
         assertThat(value(get("/api/backup/copies"), "$.folder")).as("nothing refused was saved").isNull();
+    }
+
+    @Test
+    void aNetworkFolderStoredBeforeIsNeverAskedFor() throws IOException {
+        assumeThat(WINDOWS).as("network paths").isTrue();
+        // a folder saved by an earlier build that let it through: nothing may connect to that computer
+        jdbc.sql("insert into backup_copies (id, folder) values (1, :folder)")
+                .param("folder", "\\\\192.0.2.1\\share\\PromptBackup").update();
+        backUpNow();
+
+        MvcTestResult status = get("/api/backup/copies");
+        assertThat((String) read(status, "$.problem")).isEqualTo("failed");
+        assertThat((String) read(status, "$.problemDetail")).contains("can't use network drives or folders");
+        MvcTestResult now = mvc.post().uri("/api/backup/copies/sync").exchange();
+        assertThat((String) read(now, "$.problemDetail")).contains("can't use network drives or folders");
+        assertThat((String) read(get("/api/backup/copies/files"), "$.problemDetail"))
+                .contains("can't use network drives or folders");
+        MvcTestResult restore = mvc.post().uri("/api/backup/copies/files/{name}/restore?fromElsewhere=true",
+                "promptbackup-20261219-023000.json.gz").exchange();
+        assertThat(restore).hasStatus(400);
+        assertThat((String) read(restore, "$.detail")).contains("can't use network drives or folders");
     }
 
     @Test

@@ -310,7 +310,11 @@ public class BackupCopies implements DisposableBean {
         if (name == null || !BackupFiles.NAME.matcher(name).matches()) {
             throw notFound(name);
         }
-        Path file = Path.of(settings.folder()).resolve(name);
+        Path folder = Path.of(settings.folder());
+        if (onNetwork(folder)) {
+            throw new BadRequestException(NETWORK);
+        }
+        Path file = folder.resolve(name);
         BasicFileAttributes a;
         try {
             a = Files.readAttributes(file, BasicFileAttributes.class, NOFOLLOW);
@@ -504,6 +508,9 @@ public class BackupCopies implements DisposableBean {
         } catch (InvalidPathException e) {
             throw new BadRequestException("\"" + text + "\" isn't a folder name this computer can use: type it again");
         }
+        if (onNetwork(path)) { // typed as \/host/share or /\host\share it is \\host\share all the same
+            throw new BadRequestException(NETWORK);
+        }
         if (!path.isAbsolute()) {
             throw new BadRequestException(
                     "Type the whole folder path, starting with its drive, for example E:\\PromptBackup");
@@ -585,6 +592,9 @@ public class BackupCopies implements DisposableBean {
      * whether it is there), or it is a file.
      */
     static Problem look(Path folder) {
+        if (onNetwork(folder)) {
+            return new Problem("failed", NETWORK); // never asked: that would connect to another computer
+        }
         try {
             return Files.readAttributes(folder, BasicFileAttributes.class).isDirectory() ? null : Problem.NOT_A_FOLDER;
         } catch (AccessDeniedException e) {
@@ -600,6 +610,15 @@ public class BackupCopies implements DisposableBean {
             }
             return failed(e);
         }
+    }
+
+    /**
+     * Whether a path is on another computer (\\host\share) or is a device (\\.\pipe): its root starts with two
+     * backslashes, whichever slashes were typed. Such a path is refused before anything asks for it.
+     */
+    static boolean onNetwork(Path path) {
+        Path root = path.getRoot();
+        return root != null && root.toString().startsWith("\\\\");
     }
 
     private static boolean driveThere(Path folder) {
