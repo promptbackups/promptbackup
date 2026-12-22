@@ -481,6 +481,19 @@ class IntegrationsTest {
     }
 
     @Test
+    void theCopilotInstructionsPeopleCopyByHandSayWhatTheSetupWrites() throws IOException {
+        // integrations/copilot/.github/copilot-instructions.md: the same as the setup writes for Copilot, but its heading
+        assertThat(body(Files.readString(Path.of("integrations/copilot/.github/copilot-instructions.md"))))
+                .isEqualTo(body(Integrations.copilotInstructions()));
+    }
+
+    /** Instructions without their heading (the first line), whatever their line ends. */
+    private static String body(String instructions) {
+        String text = instructions.replace("\r\n", "\n");
+        return text.substring(text.indexOf('\n') + 1).strip();
+    }
+
+    @Test
     void theSourceClaudeCodeIsToldToSaveWithIsOneItsImportPairsWith() {
         // the Claude Code import takes only Claude Code's own chats for its exchanges: those whose source starts so
         assertThat(Integrations.claudeInstructions()).contains("`claude-code-mcp`");
