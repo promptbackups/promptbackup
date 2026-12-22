@@ -662,6 +662,17 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
             $r = Test-CopyFolder -Folder $folder @rules
             Assert $r.Ok "'$folder': $($r.Reason)"
         }
+        # a known folder moved elsewhere (Documents on D:\Docs, Pictures that OneDrive backs up): refused wherever it is
+        $moved = New-AllowFolder 'elsewhere\Docs'
+        $r = Test-CopyFolder -Folder $moved @noRules -KnownFolders @($moved)
+        Assert (-not $r.Ok -and $r.Reason -eq "it is your whole Docs folder: choose a folder inside it, for example $moved\PromptBackup") `
+            "moved Documents: ok=$($r.Ok) reason=$($r.Reason)"
+        $inside = New-AllowFolder 'elsewhere\Docs\PromptBackup'
+        Assert (Test-CopyFolder -Folder $inside @noRules -KnownFolders @($moved)).Ok 'a folder inside a moved known folder'
+        $known = @(Get-KnownFolderPaths)
+        $documents = [Environment]::GetFolderPath('MyDocuments').TrimEnd('\')
+        Assert ($known -contains $documents) "this person's Documents ($documents) among: $($known -join '; ')"
+        Assert (@($known | Where-Object { $_ -notmatch '^[A-Za-z]:\\' }).Count -eq 0) "only full paths: $($known -join '; ')"
     }
     Check 'allow: refused: a folder programs start from (PATH), one in it, and one that holds it' {
         $bin = Join-Path $allow 'tools\bin'

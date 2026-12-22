@@ -223,6 +223,19 @@ function Get-ProtectedFolders {
     return @($folders | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') } | Select-Object -Unique)
 }
 
+# This person's known folders wherever they are (Documents moved to D:\Docs, Desktop or Pictures that OneDrive backs
+# up, OneDrive itself, Downloads): never given away as a whole, only a folder inside one.
+function Get-KnownFolderPaths {
+    $paths = @('Desktop', 'MyDocuments', 'MyMusic', 'MyPictures', 'MyVideos', 'Favorites' | ForEach-Object {
+            [Environment]::GetFolderPath($_) })
+    $paths += $env:OneDrive, $env:OneDriveConsumer, $env:OneDriveCommercial
+    try { # Downloads has no name in .NET's list: Explorer keeps it here
+        $shell = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' -ErrorAction Stop
+        $paths += [Environment]::ExpandEnvironmentVariables($shell.'{374DE290-123F-4565-9164-39C4925E467B}')
+    } catch { }
+    return @($paths | Where-Object { $_ -and $_ -match '^[A-Za-z]:\\' } | ForEach-Object { $_.TrimEnd('\') } | Select-Object -Unique)
+}
+
 # The folder that holds every user's folder (C:\Users).
 function Get-ProfilesFolder {
     try {
@@ -264,9 +277,15 @@ function Test-NameIn([string]$Name, [string[]]$Names) {
 }
 
 # Why nothing may be given away in this folder (a full path with its drive letter, no trailing backslash); '' when it may.
-function Get-ProtectedReason([string]$Folder, [string[]]$Protected, [string]$ProfilesDir, [string[]]$PathFolders) {
+function Get-ProtectedReason([string]$Folder, [string[]]$Protected, [string]$ProfilesDir, [string[]]$PathFolders,
+        [string[]]$KnownFolders = @()) {
     foreach ($p in $Protected) {
         if ($p -and (Test-Within $Folder $p)) { return 'Windows and installed programs keep their files there' }
+    }
+    foreach ($k in $KnownFolders) {
+        if ($k -and $Folder.Equals($k.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+            return "it is your whole $(Split-Path $k -Leaf) folder: choose a folder inside it, for example $Folder\PromptBackup"
+        }
     }
     $top = @($Folder.Substring([Math]::Min(3, $Folder.Length)).Split('\') | Where-Object { $_ })
     if ($top.Count -and (Test-NameIn $top[0] $script:DriveFolders)) { return 'Windows and installed programs keep their files there' }
@@ -367,7 +386,8 @@ function Get-DriveReason([string]$Root, [string]$DriveType, [string]$Label, [str
     separately (Get-ContentsReason).
 #>
 function Test-CopyFolder([string]$Folder, [string[]]$Protected = (Get-ProtectedFolders),
-        [string]$ProfilesDir = (Get-ProfilesFolder), [string[]]$PathFolders = (Get-PathFolders)) {
+        [string]$ProfilesDir = (Get-ProfilesFolder), [string[]]$PathFolders = (Get-PathFolders),
+        [string[]]$KnownFolders = (Get-KnownFolderPaths)) {
     $refuse = { param($reason, $missing = $false) @{ Ok = $false; Folder = $Folder; Reason = $reason; Missing = $missing } }
     if (-not $Folder -or -not $Folder.Trim()) { return & $refuse 'no folder was given' }
     $text = $Folder.Trim() -replace '/', '\'
@@ -381,7 +401,7 @@ function Test-CopyFolder([string]$Folder, [string[]]$Protected = (Get-ProtectedF
     if (-not $segments.Count) { return & $refuse 'it is a whole drive: choose a folder on it, for example E:\PromptBackup' }
     $root = $text.Substring(0, 3).ToUpperInvariant()
     $full = $root + ($segments -join '\')
-    $reason = Get-ProtectedReason $full $Protected $ProfilesDir $PathFolders
+    $reason = Get-ProtectedReason $full $Protected $ProfilesDir $PathFolders $KnownFolders
     if ($reason) { return & $refuse $reason }
 
     $drive = New-Object IO.DriveInfo $root
@@ -406,7 +426,7 @@ function Test-CopyFolder([string]$Folder, [string[]]$Protected = (Get-ProtectedF
     if (Test-HiddenCharacters $real) {
         return & $refuse 'its real name has characters in it that can''t be seen: make a new folder for the copies, with a plain name, and choose it'
     }
-    $reason = Get-ProtectedReason $real $Protected $ProfilesDir $PathFolders
+    $reason = Get-ProtectedReason $real $Protected $ProfilesDir $PathFolders $KnownFolders
     if ($reason) { return & $refuse $reason }
     return @{ Ok = $true; Folder = $real; Reason = ''; Missing = $false }
 }
@@ -473,8 +493,10 @@ function Get-HeldPath($Handle) {
     Text }.
 #>
 function Grant-CopyFolder([string]$Folder, [string]$ServiceSid, [string[]]$Protected = (Get-ProtectedFolders),
-        [string]$ProfilesDir = (Get-ProfilesFolder), [string[]]$PathFolders = (Get-PathFolders), [scriptblock]$BeforeGrant) {
-    $check = Test-CopyFolder -Folder $Folder -Protected $Protected -ProfilesDir $ProfilesDir -PathFolders $PathFolders
+        [string]$ProfilesDir = (Get-ProfilesFolder), [string[]]$PathFolders = (Get-PathFolders),
+        [string[]]$KnownFolders = (Get-KnownFolderPaths), [scriptblock]$BeforeGrant) {
+    $check = Test-CopyFolder -Folder $Folder -Protected $Protected -ProfilesDir $ProfilesDir -PathFolders $PathFolders `
+        -KnownFolders $KnownFolders
     if (-not $check.Ok) { return @{ Code = $script:Refused; Text = $check.Reason } }
     if (-not $ServiceSid) { return @{ Code = $script:NoService; Text = 'PromptBackup''s service isn''t set up on this PC' } }
     $held = New-Object 'Collections.Generic.List[Microsoft.Win32.SafeHandles.SafeFileHandle]'
