@@ -97,6 +97,14 @@ public class AttachmentService {
         return repository.restore(id, type, MediaTypes.filename(filename, source, type), source, createdAt, data);
     }
 
+    /** The stored file to send, read a chunk at a time as it is sent ({@link StoredFile}). */
+    Optional<StoredFile> open(String id) {
+        String key = id == null ? "" : id.toLowerCase(Locale.ROOT);
+        return ID.matcher(key).matches() ? repository.find(key).map(a -> new StoredFile(a,
+                (offset, length) -> repository.chunk(key, offset, length))) : Optional.empty();
+    }
+
+    /** The file whole, in memory: for small files only (a page serves files with {@link #open}). */
     public Optional<Attachment.Content> load(String id) {
         String key = id == null ? "" : id.toLowerCase(Locale.ROOT);
         return ID.matcher(key).matches() ? repository.load(key) : Optional.empty();
