@@ -565,6 +565,18 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
             Assert (-not $r.Ok -and $r.Reason -eq 'its name has characters in it that can''t be seen: type it again') `
                 ('U+{0:X4}: ok={1} reason={2}' -f [int]$odd, $r.Ok, $r.Reason)
         }
+        # typed plainly, by its short name, the real name still hides a right-to-left override
+        $hidden = Join-Path $allow ("Copies" + [char]0x202E + "txt.exe")
+        New-Item -ItemType Directory -Force -Path $hidden | Out-Null
+        $short = (& cmd.exe /c "for %I in (`"$hidden`") do @echo %~sI" | Select-Object -Last 1).Trim()
+        if ($short -eq $hidden -or (Test-HiddenCharacters $short)) {
+            Write-Host '  (no short names on this drive: the real name is checked by Test-HiddenCharacters only)'
+            Assert (Test-HiddenCharacters ("Copies" + [char]0x202E + "txt.exe")) 'a right-to-left override in a real name'
+            return
+        }
+        $r = Test-CopyFolder -Folder $short @noRules
+        Assert (-not $r.Ok -and $r.Reason -eq 'its real name has characters in it that can''t be seen: make a new ' +
+            'folder for the copies, with a plain name, and choose it') "'$short': ok=$($r.Ok) reason=$($r.Reason)"
     }
     Check 'allow: refused: a drive letter that stands for a folder (subst); a drive stands for a disk volume' {
         Assert ([PromptBackupAllow.Native]::DosDevice($env:SystemDrive) -match '^\\Device\\HarddiskVolume\d+$') `

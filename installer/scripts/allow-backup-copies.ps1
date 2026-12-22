@@ -246,6 +246,17 @@ function Test-Within([string]$Path, [string]$Folder) {
     return ($Path.TrimEnd('\') + '\').StartsWith($Folder.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
 }
 
+# True when the text has characters that can't be seen (Unicode "format" characters: a right-to-left override, a
+# zero-width space, ...): such a name can show as another.
+function Test-HiddenCharacters([string]$Text) {
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        if ([Globalization.CharUnicodeInfo]::GetUnicodeCategory($Text, $i) -eq [Globalization.UnicodeCategory]::Format) {
+            return $true
+        }
+    }
+    return $false
+}
+
 # True when $Name is one of the names or wildcard patterns, case ignored.
 function Test-NameIn([string]$Name, [string[]]$Names) {
     foreach ($n in $Names) { if ($Name -like $n) { return $true } }
@@ -360,11 +371,7 @@ function Test-CopyFolder([string]$Folder, [string[]]$Protected = (Get-ProtectedF
     $refuse = { param($reason, $missing = $false) @{ Ok = $false; Folder = $Folder; Reason = $reason; Missing = $missing } }
     if (-not $Folder -or -not $Folder.Trim()) { return & $refuse 'no folder was given' }
     $text = $Folder.Trim() -replace '/', '\'
-    for ($i = 0; $i -lt $text.Length; $i++) {
-        if ([Globalization.CharUnicodeInfo]::GetUnicodeCategory($text, $i) -eq [Globalization.UnicodeCategory]::Format) {
-            return & $refuse 'its name has characters in it that can''t be seen: type it again'
-        }
-    }
+    if (Test-HiddenCharacters $text) { return & $refuse 'its name has characters in it that can''t be seen: type it again' }
     if ($text -match '[\x00-\x1F"*?<>|]' -or $text.IndexOf(':', 2) -ge 0) {
         return & $refuse 'its name has characters Windows doesn''t allow in folder names'
     }
@@ -395,6 +402,10 @@ function Test-CopyFolder([string]$Folder, [string[]]$Protected = (Get-ProtectedF
         }
     }
     $real = $dir.FullName.TrimEnd('\')
+    # typed plainly (a short name such as COPIES~1), its real name may still hide characters: the question would show it
+    if (Test-HiddenCharacters $real) {
+        return & $refuse 'its real name has characters in it that can''t be seen: make a new folder for the copies, with a plain name, and choose it'
+    }
     $reason = Get-ProtectedReason $real $Protected $ProfilesDir $PathFolders
     if ($reason) { return & $refuse $reason }
     return @{ Ok = $true; Folder = $real; Reason = ''; Missing = $false }
