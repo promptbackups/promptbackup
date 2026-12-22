@@ -232,6 +232,14 @@ class ChatGptFilesTest {
         }
     }
 
+    @Test
+    void aNameIsLoggedOnOneLineAsItCanBeShown() {
+        assertThat(ChatGptFiles.forLog("a\r\nb\tc\u0000d\u0085e\u2028f\u2029g\u202Eh\u200Bi caf\u00e9 \uD83D\uDE02"))
+                .isEqualTo("a??b?c?d?e?f?g?h?i caf\u00e9 \uD83D\uDE02");
+        assertThat(ChatGptFiles.forLog("x".repeat(400))).hasSize(301).endsWith("x\u2026");
+        assertThat(ChatGptFiles.forLog(null)).isNull();
+    }
+
     private static long usedHeap() {
         System.gc();
         Runtime r = Runtime.getRuntime();

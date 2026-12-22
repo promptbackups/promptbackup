@@ -366,6 +366,42 @@ class ChatGptPicturesApiTest extends ApiTestSupport {
         assertThat(rows()).extracting(r -> r.get("prompt")).containsExactly("A picture\n\nEdited");
     }
 
+    @Test
+    @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
+    void aFileNameCanWriteNoLineOfItsOwnInTheLog(org.springframework.boot.test.system.CapturedOutput log)
+            throws IOException {
+        String name = "file_00000000aa11bb22cc33dd44ee55ff66-x\r\n2026-12-22 WARN Forged line\u2028\u202Egpj.png";
+        Chat chat = new Chat("c-log", "Log").ask("q", picture("sediment://file_00000000aa11bb22cc33dd44ee55ff66"),
+                "What is this?").answer("a", "A kite.");
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        entries.put("conversations.json", utf8(json.writeValueAsString(List.of(chat.conversation))));
+        entries.put(name, Arrays.copyOf(PNG, 4_000));
+        byte[] download = broken(zip(entries), name);
+
+        MvcTestResult result = upload(download);
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.pictures.unreadable")).isEqualTo(1);
+        assertThat(log.getOut()).contains("Could not read file_00000000aa11bb22cc33dd44ee55ff66-x??2026-12-22 WARN "
+                + "Forged line??gpj.png").doesNotContain("\nWARN Forged", "\n2026-12-22 WARN Forged", "\u2028",
+                "\u202E");
+    }
+
+    /** The .zip with the packed bytes of {@code name} spoilt, so reading it fails. */
+    private static byte[] broken(byte[] zip, String name) {
+        byte[] wanted = name.getBytes(StandardCharsets.UTF_8);
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(zip).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i + 30 <= zip.length; i++) {
+            if (b.getInt(i) == 0x04034b50 && Short.toUnsignedInt(b.getShort(i + 26)) == wanted.length
+                    && Arrays.equals(zip, i + 30, i + 30 + wanted.length, wanted, 0, wanted.length)) {
+                int data = i + 30 + wanted.length + Short.toUnsignedInt(b.getShort(i + 28));
+                Arrays.fill(zip, data, data + 8, (byte) 0xFF); // not a deflate block
+                return zip;
+            }
+        }
+        throw new IllegalArgumentException(name);
+    }
+
     // ---------------------------------------------------------------- an older download
 
     @Test

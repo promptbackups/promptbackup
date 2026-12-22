@@ -65,6 +65,8 @@ final class ChatGptFiles {
     private static final String DAT = ".dat";
     /** The longest name looked at; ChatGPT's are far shorter (an id, a dash, the original name). */
     static final int MAX_NAME = 255;
+    private static final int MAX_LOGGED = 300;
+    private static final Pattern NOT_PRINTABLE = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]");
     /** The longest name or path a list may give a file; a longer one is left out. */
     private static final int MAX_LISTED = 1_000;
     /** An id is looked for before the first few separators and within this many characters, never further. */
@@ -215,6 +217,19 @@ final class ChatGptFiles {
         return conversationId == null ? List.of() : generated.getOrDefault(conversationId, List.of());
     }
 
+    /**
+     * A name or message from a download as a log can show it: control characters, line and paragraph separators and
+     * marks that turn text around become "?", so a file name can't write a line of its own (or a forged one) in the
+     * log; at most {@value #MAX_LOGGED} characters.
+     */
+    static String forLog(String text) {
+        if (text == null) {
+            return null;
+        }
+        String shown = NOT_PRINTABLE.matcher(text).replaceAll("?");
+        return shown.length() > MAX_LOGGED ? shown.substring(0, MAX_LOGGED) + "\u2026" : shown;
+    }
+
     /** How many pictures ChatGPT made in this conversation were left out, past the limits. */
     int leftOut(String conversationId) {
         return conversationId == null ? 0 : leftOut.getOrDefault(conversationId, 0);
@@ -289,7 +304,8 @@ final class ChatGptFiles {
                 }
             }
         } catch (IOException | JacksonException e) {
-            log.warn("Left out {} of the ChatGPT download, which can't be read: {}", entry.getName(), e.getMessage());
+            log.warn("Left out {} of the ChatGPT download, which can't be read: {}", forLog(entry.getName()),
+                    forLog(e.getMessage()));
         }
     }
 
@@ -317,7 +333,8 @@ final class ChatGptFiles {
                 elements(parser, each);
             }
         } catch (IOException | JacksonException e) {
-            log.warn("Left out {} of the ChatGPT download, which can't be read: {}", entry.getName(), e.getMessage());
+            log.warn("Left out {} of the ChatGPT download, which can't be read: {}", forLog(entry.getName()),
+                    forLog(e.getMessage()));
         }
     }
 

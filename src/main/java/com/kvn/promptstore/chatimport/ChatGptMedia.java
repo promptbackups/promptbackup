@@ -182,7 +182,8 @@ final class ChatGptMedia {
             }
             return overBytes(note);
         } catch (IOException e) {
-            log.warn("Could not read {} of the ChatGPT download: {}", entry.getName(), e.getMessage());
+            log.warn("Could not read {} of the ChatGPT download: {}", ChatGptFiles.forLog(entry.getName()),
+                    ChatGptFiles.forLog(e.getMessage()));
             return new Result(Outcome.UNREADABLE, null);
         } finally {
             bytesRead += read == null ? 0 : read.count;
