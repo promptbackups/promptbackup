@@ -3751,7 +3751,13 @@ function suggestion(label, action) {
 }
 
 /** The first screen, before anything is saved: how to connect the AI tools (a Microsoft Store install leaves it out). */
-function nothingBackedUpHtml(origin) {
+function nothingBackedUpHtml(origin, cloud = false) {
+    if (cloud) {
+        return `<div class="empty-state"><h3>Nothing backed up yet</h3>
+        <p>Connect your AI tool in three steps on <a href="/profile.html">your account page</a>: create a token, run one
+        command, and every answer is saved from then on. Or save an exchange by hand.</p>
+        <div class="suggestions">${suggestion('Add prompt & response', 'add')}</div></div>`;
+    }
     return `<div class="empty-state"><h3>Nothing backed up yet</h3>
         <p>On Windows, open <strong>PromptBackup - Connect AI tools</strong> from the Start menu: it connects Claude
         Code, GitHub Copilot and Claude Desktop, and every answer is saved from then on. Other AI tools can use the MCP
@@ -3764,7 +3770,7 @@ function nothingBackedUpHtml(origin) {
 function emptyState() {
     const totalPrompts = state.workspaces.reduce((n, w) => n + w.promptCount, 0);
     if (state.view === 'prompts' && totalPrompts === 0 && !hasFilters()) {
-        return nothingBackedUpHtml(location.origin);
+        return nothingBackedUpHtml(location.origin, cloudEdition);
     }
     if (state.view === 'notes' && !hasFilters()) {
         return `<div class="empty-state"><h3>No notes here yet</h3>
@@ -15601,6 +15607,25 @@ function placeIcons() {
     el.sideFooter.append(button('Backup & restore', 'text-btn', () => openBackupDialog()), feedback);
 }
 
+/** True in the hosted edition, which has accounts and none of the features about this PC's folders. */
+let cloudEdition = false;
+
+async function readEdition() {
+    try {
+        const res = await fetch('/actuator/info', { headers: { Accept: 'application/json' } });
+        cloudEdition = (await res.json()).app?.edition === 'cloud';
+    } catch {
+        return; // not reachable: the health check says so
+    }
+    if (!cloudEdition) return;
+    const account = document.createElement('a');
+    account.className = 'text-btn';
+    account.href = '/profile.html';
+    account.textContent = 'Your account';
+    el.sideFooter.querySelector('button').replaceWith(account);
+    refreshAll();
+}
+
 // ---------------------------------------------------------------- the light and the dark theme
 
 /** Where the theme picked with the top bar's moon is kept on this PC (theme.js reads it before the page is drawn). */
@@ -16154,11 +16179,11 @@ function finderEntries(s) {
     add('Create', 'New workspace', { create: 'workspace' }, { words: 'add project' });
     add('Create', 'New template', { create: 'template' }, { words: 'add prompt reuse' });
     add('Tags', 'Manage tags', { open: 'tags' }, { words: 'tags labels rename merge delete remove tidy clean up' });
-    add('Backup and import', 'Backup & restore', { open: 'backup' }, { words: 'export download restore copy' });
-    add('Backup and import', 'Import a ChatGPT or Claude export', { open: 'import-chats' },
+    if (!cloudEdition) add('Backup and import', 'Backup & restore', { open: 'backup' }, { words: 'export download restore copy' });
+    if (!cloudEdition) add('Backup and import', 'Import a ChatGPT or Claude export', { open: 'import-chats' },
         { words: 'zip json conversations file' });
-    add('Backup and import', 'Import from Claude Code', { open: 'claude-code' }, { words: 'sessions jsonl folder kept automatically hook' });
-    add('Backup and import', 'Import from VS Code (GitHub Copilot)', { open: 'copilot' },
+    if (!cloudEdition) add('Backup and import', 'Import from Claude Code', { open: 'claude-code' }, { words: 'sessions jsonl folder kept automatically hook' });
+    if (!cloudEdition) add('Backup and import', 'Import from VS Code (GitHub Copilot)', { open: 'copilot' },
         { words: 'copilot vscode chats sessions folder workspace' });
     add('Appearance', s.theme === 'dark' ? 'Light theme' : 'Dark theme', { theme: 'switch' },
         { words: 'dark mode light mode night day theme colours colors look', icon: 'moon' });
@@ -17172,6 +17197,7 @@ if (typeof document !== 'undefined') {
     bindFinder();
     refreshAll();
     loadTemplates();
+    readEdition();
     if (linked) reopenPlace(linked);
     else offerContinue(); // the place read last, offered over the list
     // back from the AI tool (a terminal, an editor): the suggestions it made meanwhile show at once, and what it read

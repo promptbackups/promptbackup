@@ -24,7 +24,7 @@ class BearerAuthFilter extends OncePerRequestFilter {
             + "|recap|attachments|ai-reads)(?:/.*)?");
     /** The pages and their files: the same for everyone, no data in them. */
     private static final Pattern PUBLIC_PATHS = Pattern.compile("/[A-Za-z0-9_-]+\\.(?:html|js|css|svg|png|ico)"
-            + "|/webjars/[A-Za-z0-9_./-]+|/actuator/health");
+            + "|/webjars/[A-Za-z0-9_./-]+|/actuator/(?:health|info)");
 
     /** Request attribute: the signed-in {@link Account}. */
     static final String ACCOUNT = "promptstore.account";

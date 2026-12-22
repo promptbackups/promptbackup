@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Your account · PromptBackup Cloud</title>
+  <link rel="stylesheet" href="/cloud.css">
+</head>
+<body>
+<main>
+  <h1>Your account</h1>
+  <p><span id="who" class="muted"></span> · <a href="/">Open my chats</a></p>
+  <p id="message" role="status" aria-live="polite"></p>
+
+  <section aria-labelledby="connect-title">
+    <h2 id="connect-title">Connect your AI tool in 3 steps</h2>
+    <form id="token-form">
+      <label for="token-name">1. Name a token (for example: my laptop)</label>
+      <input id="token-name" maxlength="60" required>
+      <button type="submit">Create token</button>
+    </form>
+    <div id="made" hidden>
+      <p>2. Copy this command and run it in a terminal. The token is shown only now.</p>
+      <pre id="command" tabindex="0"></pre>
+      <button id="copy" type="button">Copy command</button>
+      <p>3. Start Claude Code and ask it anything. The chat appears under <a href="/">my chats</a>.</p>
+    </div>
+    <ul id="tokens" aria-label="Your tokens"></ul>
+  </section>
+
+  <section aria-labelledby="phone-title">
+    <h2 id="phone-title">Mobile number (optional)</h2>
+    <p id="phone-now" class="muted"></p>
+    <form id="phone-form">
+      <label for="phone">Number with country code (India: +91…)</label>
+      <input id="phone" type="tel" autocomplete="tel" pattern="\+91[0-9]{10}" required>
+      <button id="send" type="submit">Send code</button>
+    </form>
+    <form id="code-form" hidden>
+      <label for="code">Code from the SMS</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" required>
+      <button type="submit">Verify</button>
+    </form>
+    <div id="recaptcha"></div>
+  </section>
+
+  <section aria-labelledby="data-title">
+    <h2 id="data-title">Your data</h2>
+    <p><a href="/api/account/export" download>Download everything</a> (the desktop app can restore it).</p>
+    <button id="signout" type="button" class="plain">Sign out</button>
+    <button id="delete" type="button" class="danger">Delete my account</button>
+  </section>
+</main>
+<script type="module" src="/profile.js"></script>
+</body>
+</html>

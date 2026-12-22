@@ -1,1 +1,30 @@
-<!doctype html><html lang="en"><title>Sign in</title></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · PromptBackup Cloud</title>
+  <link rel="stylesheet" href="/cloud.css">
+</head>
+<body>
+<main>
+  <h1>PromptBackup Cloud</h1>
+  <p class="muted">Keep your AI chats and find them again, from any computer. Invite-only beta.</p>
+  <p id="message" role="status" aria-live="polite"></p>
+  <section>
+    <button id="google" type="button">Continue with Google</button>
+    <form id="email-form">
+      <label for="email">Email</label>
+      <input id="email" type="email" autocomplete="email" required>
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" minlength="8" required>
+      <button type="submit">Sign in</button>
+      <button id="create" type="button" class="plain">Create account</button>
+      <button id="reset" type="button" class="plain">Forgot password</button>
+    </form>
+  </section>
+  <p class="muted">Keys and passwords are removed from chats before they are stored.</p>
+</main>
+<script type="module" src="/signin.js"></script>
+</body>
+</html>
