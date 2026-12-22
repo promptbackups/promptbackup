@@ -14,7 +14,8 @@
       backups\   nightly exports
     Both services run as NT AUTHORITY\LocalService and start automatically: the database through PostgreSQL's own
     pg_ctl, the app through the service host service\PromptBackup.exe (built from installer\service), which Windows
-    restarts after a failure. Re-running is safe: an existing database is kept (its app password is re-applied from
+    restarts after a failure. The app's service has a SID of its own (sc sidtype unrestricted: NT SERVICE\PromptBackup),
+    which "PromptBackup - Allow backup copies" gives access to the one folder chosen for backup copies. Re-running is safe: an existing database is kept (its app password is re-applied from
     .env), the services are set up again.
 
 .EXAMPLE
@@ -260,6 +261,10 @@ try {
     # a stop with an error code counts as a failure, not only a crash: that is how the host reports the app's exit
     Invoke-Native "sc failureflag $AppService" { sc.exe failureflag $AppService 1 } | Out-Null
     Set-ServiceAccount $AppService $AppService $description
+    # Windows puts a SID of the service's own (NT SERVICE\PromptBackup) in its token: "PromptBackup - Allow backup
+    # copies" gives that SID access to the folder of the copies, so no other service that runs as LocalService gets it.
+    # Set on every install and update, before the service starts (it takes effect when the service starts).
+    Invoke-Native "sc sidtype $AppService" { sc.exe sidtype $AppService unrestricted } | Out-Null
     Start-Service -Name $AppService
 
     Write-Host "Waiting for http://127.0.0.1:$Port/actuator/health (the first start creates the tables)"

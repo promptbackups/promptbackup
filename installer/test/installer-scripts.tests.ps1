@@ -930,13 +930,16 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         $components = Get-Content (Join-Path $installer 'components.json') -Raw | ConvertFrom-Json
         Assert (-not $components.PSObject.Properties['winsw']) 'components.json still pins WinSW'
     }
-    Check 'setup-services.ps1: the app service starts with Windows after the database and restarts after a failure' {
+    Check 'setup-services.ps1: the app service starts with Windows after the database, restarts after a failure, has its own SID' {
         $text = [IO.File]::ReadAllText((Join-Path $scripts 'setup-services.ps1'))
         Assert ($text -notmatch '(?i)winsw') 'setup-services.ps1 still uses WinSW'
         Assert ($text -match 'New-Service [^\r\n]*-StartupType Automatic -DependsOn \$DbService') 'not registered to start automatically after the database'
         Assert ($text -match 'start= auto depend= %PB_DEP%') 'an update does not set the start mode and the dependency again'
         Assert ($text -match 'sc\.exe failure \$AppService reset= 3600 actions= restart/10000/restart/30000/restart/60000') 'no restarts after a failure'
         Assert ($text -match 'sc\.exe failureflag \$AppService 1') 'a stop with an error would not count as a failure'
+        $sid = $text.IndexOf('sc.exe sidtype $AppService unrestricted')
+        Assert ($sid -ge 0) 'the app''s service gets no SID of its own (Allow backup copies grants NT SERVICE\PromptBackup)'
+        Assert ($sid -lt $text.IndexOf('Start-Service -Name $AppService')) 'the SID type is set after the service started'
     }
     Check 'WinSW is gone: no license file for it, the notices do not list it' {
         Assert (-not (Test-Path (Join-Path $installer 'licenses\components\WinSW-2.12.0-LICENSE.txt'))) 'WinSW license file'
