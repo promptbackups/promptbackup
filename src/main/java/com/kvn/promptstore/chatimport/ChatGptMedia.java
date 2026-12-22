@@ -32,8 +32,15 @@ import org.springframework.web.server.ResponseStatusException;
  */
 final class ChatGptMedia {
 
-    /** How much one import keeps: at most {@code bytes} read from the download, from at most {@code files} files. */
-    record Limits(long bytes, int files) {
+    /**
+     * How much one import keeps: at most {@code bytes} read from the download, from at most {@code files} files;
+     * {@code packed}: the size of the download, which the packed sizes its files claim can't add up to more than.
+     */
+    record Limits(long bytes, int files, long packed) {
+
+        Limits(long bytes, int files) {
+            this(bytes, files, Long.MAX_VALUE);
+        }
 
         /** Room for a small .zip whose voice clips hold some silence (which packs well). */
         static final long SLACK = 16L << 20;
@@ -41,7 +48,7 @@ final class ChatGptMedia {
         /** Twice the size of the file chosen and {@link #SLACK} bytes more, at most {@code most}. */
         static Limits forUpload(long uploadBytes, long most, int files) {
             long twice = uploadBytes > (Long.MAX_VALUE - SLACK) / 2 ? Long.MAX_VALUE : 2 * uploadBytes + SLACK;
-            return new Limits(Math.min(twice, most), files);
+            return new Limits(Math.min(twice, most), files, uploadBytes);
         }
     }
 
@@ -72,6 +79,8 @@ final class ChatGptMedia {
     private final Map<String, Result> results = new HashMap<>();
     private final Set<String> unknown = new HashSet<>();
     private long bytesRead;
+    /** The packed sizes the files read claim, together: past {@link Limits#packed} they can't all be true. */
+    private long packedClaimed;
     private int filesRead;
     private boolean saidBytes;
     private boolean saidFiles;
@@ -154,7 +163,11 @@ final class ChatGptMedia {
             }
             return new Result(Outcome.OVER_LIMIT, null);
         }
-        long packed = packedLimit(entry);
+        // the 20 times rests on the packed size the .zip's list claims: those of the files read can't add up to more
+        // than the whole download, and once they do, no claim from here on is believed
+        long claimed = Math.max(0, entry.getCompressedSize());
+        packedClaimed = claimed > Long.MAX_VALUE - packedClaimed ? Long.MAX_VALUE : packedClaimed + claimed;
+        long packed = packedClaimed > limits.packed() ? 0 : packedLimit(entry);
         long left = limits.bytes() - bytesRead;
         if (entry.getSize() > packed) {
             note.accept(tooPacked(chat, what));

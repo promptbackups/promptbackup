@@ -90,7 +90,7 @@ class ChatGptImportLimitsApiTest extends ApiTestSupport {
     @Test
     void theLimitOfAnImportIsAboutTwiceTheSizeOfTheFileChosen() {
         assertThat(ChatGptMedia.Limits.forUpload(10L * MIB, 1L << 34, 7))
-                .isEqualTo(new ChatGptMedia.Limits(20L * MIB + ChatGptMedia.Limits.SLACK, 7));
+                .isEqualTo(new ChatGptMedia.Limits(20L * MIB + ChatGptMedia.Limits.SLACK, 7, 10L * MIB));
         assertThat(ChatGptMedia.Limits.forUpload(20L << 30, 1L << 34, 7).bytes()).isEqualTo(1L << 34);
         assertThat(ChatGptMedia.Limits.forUpload(Long.MAX_VALUE, 1L << 34, 7).bytes()).isEqualTo(1L << 34);
     }
@@ -128,6 +128,15 @@ class ChatGptImportLimitsApiTest extends ApiTestSupport {
 
     /** The .zip with the size its list of files gives {@code name} changed to {@code size}, as a crafted one would. */
     static byte[] sayingSize(byte[] zip, String name, int size) {
+        return saying(zip, name, 24, size);
+    }
+
+    /** The .zip with the packed size its list at the end gives {@code name} changed to {@code size}. */
+    static byte[] sayingPacked(byte[] zip, String name, int size) {
+        return saying(zip, name, 20, size);
+    }
+
+    private static byte[] saying(byte[] zip, String name, int offset, int size) {
         byte[] out = zip.clone();
         ByteBuffer buffer = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN);
         byte[] wanted = name.getBytes(StandardCharsets.UTF_8);
@@ -135,7 +144,7 @@ class ChatGptImportLimitsApiTest extends ApiTestSupport {
             if (buffer.getInt(i) == 0x02014b50) { // a file header of the list at the end
                 int length = Short.toUnsignedInt(buffer.getShort(i + 28));
                 if (Arrays.equals(out, i + 46, i + 46 + length, wanted, 0, wanted.length)) {
-                    buffer.putInt(i + 24, size);
+                    buffer.putInt(i + offset, size);
                     return out;
                 }
             }

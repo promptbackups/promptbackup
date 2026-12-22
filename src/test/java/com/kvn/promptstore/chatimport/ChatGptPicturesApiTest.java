@@ -418,6 +418,28 @@ class ChatGptPicturesApiTest extends ApiTestSupport {
     }
 
     @Test
+    void packedSizesLargerThanTheWholeDownloadAreNotBelieved() throws IOException {
+        String lie = "file_00000000cc22cc33dd44ee55ff66aa11";
+        String next = "file_00000000cc22cc33dd44ee55ff66aa22";
+        Chat chat = new Chat("c-packed", "Packed").ask("q", picture("sediment://" + lie), picture("sediment://" + next),
+                "Look").answer("a", "Ok.");
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        entries.put("conversations.json", utf8(json.writeValueAsString(List.of(chat.conversation))));
+        entries.put(lie + ".dat", Arrays.copyOf(PNG, 15 << 20)); // 15 MiB of nothing: packs to some 15 KB
+        entries.put(next + ".dat", WEBP);
+        byte[] honest = zip(entries);
+        // the list at the end says it packs to 1,000,000 bytes, so it would seem to unpack to only 15 times that
+        byte[] lying = ChatGptImportLimitsApiTest.sayingPacked(honest, lie + ".dat", 1_000_000);
+
+        MvcTestResult result = upload(lying);
+
+        assertThat(lying.length).isLessThan(1_000_000);
+        assertThat(readLong(result, "$.pictures.tooPacked")).isEqualTo(2); // and the rest: their sizes can't be true
+        assertThat(readLong(result, "$.pictures.kept")).isZero();
+        assertThat(jdbc.sql("select count(*) from attachment").query(Long.class).single()).isZero();
+    }
+
+    @Test
     void aFileThatIsNoPictureIsNotKeptWhateverTheDownloadCallsIt() throws IOException {
         String id = "file_00000000bb22cc33dd44ee55ff66aa11";
         Chat chat = new Chat("c-exe", "Exe").ask("q", picture("sediment://" + id), "Look").answer("a", "Ok.");

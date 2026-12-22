@@ -87,7 +87,8 @@ Option 2.
   the uploaded file's size of pictures and voice clips (plus 16 MiB), at most 16 GiB and 50,000 files
   (`promptstore.import.max-media-bytes`, `-files`), and no file that unpacks to more than 20 times its packed size
   (past 1 MiB): real pictures and sound hardly pack. The size the .zip gives a file is not trusted: reading stops at
-  the limit. Each limit is counted in the result and said once in the problems. Library pictures are placed by date
+  the limit. Nor is the packed size it gives: the packed sizes of the files read can't add up to more than the
+  upload, and once they do every file from there on counts as too packed. Each limit is counted in the result and said once in the problems. Library pictures are placed by date
   with one sort of the chat's exchanges, not a pass per picture.
 - Text: a character written as its two UTF-16 halves (CESU-8, seen in ChatGPT downloads) is read as the one character
   it is (`SurrogatePairsInput`); before, the whole download was refused as invalid JSON. It works on 64 KiB at a time
