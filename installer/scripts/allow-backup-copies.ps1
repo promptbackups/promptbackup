@@ -578,8 +578,9 @@ function Get-ElevatedArguments([string]$Script, [string]$Folder) {
 }
 
 function Get-AllowQuestion([string]$Folder) {
-    return "Let PromptBackup write its backup copies to this folder?`n`n$Folder`n`nWindows asks for your permission " +
-        'next. PromptBackup gets access to this folder and what is in it, nothing else.'
+    return "Let PromptBackup write its backup copies to this folder?`n`n$Folder`n`nWindows then asks whether Windows " +
+        'PowerShell may make changes: that is this step. PromptBackup gets access to this folder and what is in it, ' +
+        'nothing else.'
 }
 
 # What the copy did once the folder was allowed (PromptBackup's answer to POST /api/backup/copies/sync).

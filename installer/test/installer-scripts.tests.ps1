@@ -931,7 +931,9 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
             Assert ($declined.Text -eq 'Nothing was changed.') "declined: $($declined.Text)"
             $uac = Invoke-AllowCopies -Server $fake.Server -Confirm $yes -Elevate { param($f) $null } -Rules $noRules -ServiceSid $serviceSid
             Assert ($uac.Text -like 'Nothing was changed: Windows didn''t get your permission*') "UAC: $($uac.Text)"
-            Assert ($script:asked -like "Let PromptBackup write its backup copies to this folder?*$realCopies*nothing else.") "asked: $script:asked"
+            Assert ($script:asked -ceq "Let PromptBackup write its backup copies to this folder?`n`n$realCopies`n`nWindows then " +
+                'asks whether Windows PowerShell may make changes: that is this step. PromptBackup gets access to this ' +
+                'folder and what is in it, nothing else.') "asked: $script:asked"
             $script:elevated = $null
             $done = Invoke-AllowCopies -Server $fake.Server -Confirm $yes -Elevate { param($f) $script:elevated = $f; 0 } -Rules $noRules -ServiceSid $serviceSid
             Assert ($script:elevated -ceq $realCopies) "elevated with: $script:elevated"
