@@ -65,4 +65,30 @@ class SnippetsTest {
         String snippet = Snippets.window(text, Snippets.literal("needle"), 21);
         assertThat(snippet.codePoints().noneMatch(cp -> Character.isSurrogate((char) cp) && cp < 0x10000)).isTrue();
     }
+
+    private static final String SHA = "ab".repeat(32);
+
+    @Test
+    void aStoredPictureVideoOrSoundIsItsWordsNotItsAddress() {
+        assertThat(Snippets.pictureWords("Fix ![Picture you added](/api/attachments/" + SHA + "/screen.png) please"))
+                .isEqualTo("Fix [Picture you added] please");
+        assertThat(Snippets.pictureWords("![a [b] c](</api/attachments/" + SHA.toUpperCase() + "/x.gif> \"t\")"))
+                .isEqualTo("[a [b] c]");
+        assertThat(Snippets.pictureWords("![](/api/attachments/" + SHA + "/talk.WEBM) ![ ](/api/attachments/" + SHA
+                + "/memo.m4a) ![](/api/attachments/" + SHA + ")")).isEqualTo("[video] [audio clip] [image]");
+        // a picture on the web, a link to a stored file and text without any stay as they are
+        for (String same : new String[] {"![logo](https://example.com/a.png)", "[clip](/api/attachments/" + SHA + ")",
+                "![x](/api/attachments/abc/x.png)", "plain", ""}) {
+            assertThat(Snippets.pictureWords(same)).isEqualTo(same);
+        }
+        assertThat(Snippets.pictureWords(null)).isNull();
+    }
+
+    @Test
+    void wordsForPicturesCostLittleWhateverTheText() {
+        String text = "![".repeat(25_000) + "x".repeat(50_000) + "![a](".repeat(10_000);
+        long start = System.nanoTime();
+        assertThat(Snippets.pictureWords(text)).isEqualTo(text);
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(1));
+    }
 }

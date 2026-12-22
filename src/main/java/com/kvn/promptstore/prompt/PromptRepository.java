@@ -951,11 +951,13 @@ class PromptRepository {
         Map<String, Object> params = new HashMap<>(parts.params());
         switch (parts.snippets()) {
             case HEADLINE -> {
-                String headline = "ts_headline('english', left(%s, " + Snippets.SCAN_CAP + "), " + parts.tsquery()
-                        + ", :hlopts)";
+                // pictures as their words before the text is cut, as Snippets.window's callers do
+                String headline = "ts_headline('english', " + Snippets.pictureWordsSql("left(%1$s, " + Snippets.SCAN_CAP
+                        + ")") + ", " + parts.tsquery() + ", :hlopts)";
                 promptSnippet = wantPrompt ? headline.formatted("p.prompt") : "null";
                 responseSnippet = wantResponse ? headline.formatted("p.response") : "null";
                 params.put("hlopts", TextSearchSql.HEADLINE_OPTIONS);
+                params.putAll(Snippets.pictureWordsParams());
             }
             case WINDOW -> {
                 promptSnippet = wantPrompt ? "left(p.prompt, " + Snippets.SCAN_CAP + ")" : "null";

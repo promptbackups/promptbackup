@@ -372,6 +372,16 @@ test('related answers: the question shows as text, never as markup', () => {
     assert.ok(!html.includes('star-icon'), 'not starred, so no star');
 });
 
+test('related answers: a picture in the question shows as its words, not its address', () => {
+    const sha = 'c'.repeat(64);
+    const html = render.relatedItemHtml({ id: 9, workspace: 'w', createdAt: '2026-12-03T03:00:00Z', starredAt: null,
+        promptPreview: `Fix this ![Picture you added](/api/attachments/${sha}/screen.png) <b>` });
+    assert.ok(!html.includes('/api/attachments/'), html);
+    assert.ok(html.includes('<span class="prompt-media">') && html.includes('Picture you added</span> &lt;b&gt;'), html);
+    // the button is named by its text: the icon says nothing to a screen reader
+    assert.ok(/<svg[^>]*aria-hidden="true"/.test(html.slice(html.indexOf('prompt-media'))), html);
+});
+
 test('related answers: a starred one shows its star', () => {
     const html = render.relatedItemHtml({ id: 8, workspace: 'w', promptPreview: 'q', createdAt: '2026-12-03T03:00:00Z',
         starredAt: '2026-12-03T04:00:00Z' });

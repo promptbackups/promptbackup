@@ -43,6 +43,10 @@ Option 2.
   never added twice. A picture or voice clip kept is a paragraph of its own (a blank line around it), so the page
   draws it above or below the words of its message, not beside them. Other attachments are listed by name:
   `[file not imported: report.pdf]`.
+- Where a picture's link is shown as text: search snippets (cut by `ts_headline` in SQL or a window in Java) and the
+  answer lines of find-in-conversation show it as its words in brackets, `[Sunset over the sea]` (`[image]`, `[video]`
+  or `[audio clip]` without words), from one pattern both read alike (`Snippets.pictureWords`/`pictureWordsSql`);
+  related answers show it like a chat's card, a small mark with its words. Only the display changes, never the text.
 - Lists that can't be read: when `conversation_asset_file_names.json` or `library_files.json` is broken or isn't the
   shape described above, the chats are imported without it and the import says once "The list of pictures in this
   download couldn't be read, so some pictures may be missing."

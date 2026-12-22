@@ -3,6 +3,7 @@ package com.kvn.promptstore.search;
 import java.io.Serial;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -21,7 +22,63 @@ public final class Snippets {
     private static final String ELLIPSIS = "…";
     private static final int MAX_MATCHES = 1_000;
 
+    // A stored picture, video or sound in Markdown, as app.js PROMPT_MEDIA reads it: its words (one level of [ ] in
+    // them), then its address. Java and PostgreSQL (ARE) read it alike, so snippets cut in SQL (ts_headline) and in
+    // Java show the same; Java's runs are possessive ("*+", which ARE lacks and doesn't need), so a long line holds
+    // no stack: the words can't end in a bracket, so nothing they give up could match.
+    private static final String WORDS = "!\\[([^\\[\\]\\n]*+(?:\\[[^\\[\\]\\n]*+\\][^\\[\\]\\n]*+){0,100})\\]";
+    private static final String BLANK = "!\\[\\s*\\]";
+    private static final String TITLE = "(?:\\s+(?:\"[^\"\\n]*\"|'[^'\\n]*'))?\\s*\\)";
+    private static final String AT = "\\(\\s*<?[ \\t]*/api/attachments/[0-9a-fA-F]{64}";
+    private static final String ADDRESS = AT + "(/[\\w.-]+)?[ \\t]*>?" + TITLE;
+    private static final String VIDEO = "mp4|m4v|webm|mov|ogv|mkv";
+    private static final String AUDIO = "mp3|m4a|aac|ogg|oga|wav|weba|flac|opus";
+    private static final Pattern MEDIA = Pattern.compile(WORDS + ADDRESS, Pattern.CASE_INSENSITIVE);
+    private static final Pattern VIDEO_NAME = Pattern.compile(".*\\.(?:" + VIDEO + ")", Pattern.CASE_INSENSITIVE);
+    private static final Pattern AUDIO_NAME = Pattern.compile(".*\\.(?:" + AUDIO + ")", Pattern.CASE_INSENSITIVE);
+
     private Snippets() {
+    }
+
+    /**
+     * The text with each stored picture, video or sound ({@code ![words](/api/attachments/<id>/<name>)}) as its words
+     * in brackets, or what it is when it has none ({@code [image]}, {@code [video]}, {@code [audio clip]}, as the
+     * page names them): a snippet then shows what the picture is, not a long address it may be cut in the middle of.
+     * Only for showing: the stored text is never changed.
+     */
+    public static String pictureWords(String text) {
+        if (text == null || !text.contains("![")) {
+            return text;
+        }
+        return MEDIA.matcher(text).replaceAll(m -> Matcher.quoteReplacement("[" + (m.group(1).isBlank()
+                ? kind(m.group(2)) : m.group(1)) + "]"));
+    }
+
+    private static String kind(String name) {
+        if (name != null && VIDEO_NAME.matcher(name).matches()) {
+            return "video";
+        }
+        return name != null && AUDIO_NAME.matcher(name).matches() ? "audio clip" : "image";
+    }
+
+    /**
+     * {@link #pictureWords} in SQL, for a text {@code expression} cut by the database (ts_headline); needs
+     * {@link #pictureWordsParams()} among the query's named parameters.
+     */
+    public static String pictureWordsSql(String expression) {
+        String words = expression;
+        words = "regexp_replace(" + words + ", :pbBlankVideo, '[video]', 'gi')";
+        words = "regexp_replace(" + words + ", :pbBlankAudio, '[audio clip]', 'gi')";
+        words = "regexp_replace(" + words + ", :pbBlank, '[image]', 'gi')";
+        words = "regexp_replace(" + words + ", :pbMedia, '[\\1]', 'gi')";
+        return "(case when strpos(" + expression + ", '![') > 0 then " + words + " else " + expression + " end)";
+    }
+
+    /** The named parameters {@link #pictureWordsSql} uses. */
+    public static Map<String, Object> pictureWordsParams() {
+        String blank = BLANK + AT + "/[\\w.-]*\\.(?:%s)[ \\t]*>?" + TITLE;
+        return Map.of("pbBlankVideo", blank.formatted(VIDEO), "pbBlankAudio", blank.formatted(AUDIO),
+                "pbBlank", BLANK + ADDRESS, "pbMedia", WORDS.replace("*+", "*") + ADDRESS);
     }
 
     /** Case-insensitive literal pattern, or null for blank text. */

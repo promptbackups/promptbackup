@@ -10952,7 +10952,7 @@ async function showRelated(id, box) {
 /** One related answer: its question as text, where and when it was asked, and a star when it has one. */
 function relatedItemHtml(item) {
     return `<li><button type="button" class="related-item" data-related="${Number(item.id)}"><span class="related-star">${
-        item.starredAt ? ICONS.star : ''}</span><span class="related-q">${escapeHtml(item.promptPreview)}</span>
+        item.starredAt ? ICONS.star : ''}</span><span class="related-q">${promptPreviewHtml(item.promptPreview)}</span>
         <span class="related-meta">${meta(item.workspace, formatDate(item.createdAt), item.model)}</span></button></li>`;
 }
 

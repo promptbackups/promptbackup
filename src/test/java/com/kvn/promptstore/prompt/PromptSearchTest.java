@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import com.kvn.promptstore.ApiTestSupport;
+import com.kvn.promptstore.search.Snippets;
 
 class PromptSearchTest extends ApiTestSupport {
 
@@ -181,6 +182,43 @@ class PromptSearchTest extends ApiTestSupport {
         assertThat(readLong(result, "$.total")).isEqualTo(6);
         assertThat(result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8))
                 .doesNotContain("[[HL]][[/HL]]");
+    }
+
+    @Test
+    void aPictureInASnippetIsItsWordsNotItsAddress() {
+        String sha = "cd".repeat(32);
+        long id = add("pictures", "Why is it red? ![Sunset over the sea](/api/attachments/" + sha + "/sunset.png) asks",
+                "Dust. ![](/api/attachments/" + sha + "/clip.mp4) ![Ocean waves](</api/attachments/" + sha
+                        + "/waves.wav> \"x\")", null, List.of());
+
+        var fulltext = search("q", "sunset");
+        assertThat(ids("q", "sunset")).containsExactly(id);
+        assertThat((String) read(fulltext, "$.items[0].promptSnippet"))
+                .isEqualTo("Why is it red? [[[HL]]Sunset[[/HL]] over the sea] asks");
+        // (ts_headline ends a fragment at its last word, so without the closing bracket)
+        assertThat((String) read(search("q", "dust"), "$.items[0].responseSnippet"))
+                .isEqualTo("[[HL]]Dust[[/HL]]. [video] [Ocean waves");
+
+        var window = search("mode", "exact", "q", "asks");
+        assertThat((String) read(window, "$.items[0].promptSnippet"))
+                .isEqualTo("Why is it red? [Sunset over the sea] [[HL]]asks[[/HL]]");
+        assertThat((String) read(window, "$.items[0].responseSnippet")).isEqualTo("Dust. [video] [Ocean waves]");
+    }
+
+    @Test
+    void theDatabaseAndJavaGivePicturesTheSameWords() {
+        String sha = "0f".repeat(32);
+        String at = "/api/attachments/" + sha;
+        for (String text : List.of("Fix ![Picture you added](" + at + "/s.png) now", "![a [b] c](<" + at.toUpperCase()
+                + "/x.gif> 'title')", "![](" + at + "/t.WEBM) ![ ](" + at + "/m.m4a) ![](" + at + ")",
+                "![logo](https://example.com/a.png) [clip](" + at + ") ![x](/api/attachments/abc/x.png)",
+                "![$x$ ＄5 \\ \"q\"](" + at + "/q.png)\n![two\nlines](" + at + ")", "no pictures", "")) {
+            Map<String, Object> params = new HashMap<>(Snippets.pictureWordsParams());
+            params.put("t", text);
+            assertThat(jdbc.sql("select " + Snippets.pictureWordsSql("cast(:t as text)"))
+                    .params(params).query(String.class).single()).as(text)
+                    .isEqualTo(Snippets.pictureWords(text));
+        }
     }
 
     @Test
