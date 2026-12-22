@@ -13321,27 +13321,48 @@ function copilotFoundText(picked, plan) {
 /** The counts of one import from VS Code, added up over its parts. */
 function copilotTotals(planned) {
     return { planned, sessions: 0, stopped: false, chats: 0, added: 0, alreadyThere: 0, skipped: 0, inProgress: 0,
-        workspaces: [], unknownFormat: 0, damaged: 0, tooLarge: 0, empty: 0, unreadable: 0, problems: [] };
+        workspaces: [], unknownFormat: 0, damaged: 0, tooLarge: 0, empty: 0, unreadable: 0, refused: 0, cutShort: 0,
+        truncated: 0, problems: [] };
 }
 
 const COPILOT_COUNTS = ['sessions', 'chats', 'added', 'alreadyThere', 'skipped', 'inProgress', 'unknownFormat',
-    'damaged', 'tooLarge', 'empty', 'unreadable'];
+    'damaged', 'tooLarge', 'empty', 'unreadable', 'cutShort', 'truncated'];
+
+function copilotProblem(totals, problem) {
+    if (totals.problems.length < 5 && !totals.problems.includes(problem)) totals.problems.push(problem);
+}
 
 function addCopilotImport(totals, r) {
     for (const key of COPILOT_COUNTS) totals[key] += r[key] ?? 0;
     for (const name of r.workspaces ?? []) {
         if (!totals.workspaces.includes(name)) totals.workspaces.push(name);
     }
-    for (const problem of r.problems ?? []) {
-        if (totals.problems.length < 5 && !totals.problems.includes(problem)) totals.problems.push(problem);
-    }
+    for (const problem of r.problems ?? []) copilotProblem(totals, problem);
     return totals;
+}
+
+/** A part the service turned down (a 4xx, with its reason): its sessions aren't imported, and the others go on. */
+function addCopilotRefusal(totals, part, reason) {
+    totals.sessions += part.length;
+    totals.refused += part.length;
+    copilotProblem(totals, reason);
+    return totals;
+}
+
+/** The lines under the summary: sessions VS Code was still writing, texts it had shortened, then the service's own. */
+function copilotProblems(t) {
+    const lines = [];
+    if (t.cutShort) lines.push(`${plural(t.cutShort, 'session')} ended in a line VS Code hadn\u2019t finished writing: ${
+        t.cutShort === 1 ? 'it was' : 'they were'} imported up to that line.`);
+    if (t.truncated) lines.push(`VS Code had already shortened a long text in ${plural(t.truncated, 'chat')} (it says `
+        + `\u201cvalue truncated for persistence\u201d): imported as VS Code left ${t.truncated === 1 ? 'it' : 'them'}.`);
+    return [...lines, ...t.problems];
 }
 
 /**
  * "312 chats from 14 folders (VS Code no longer shows 3 of them): 280 added, 32 already there." with where they went
- * and the sessions skipped, by why. {@code found}: the folders found ({@code count}, {@code notShown}), whether any
- * chat came from a window without a folder ({@code noFolder}) and the largest file taken ({@code mostBytes}).
+ * and the sessions skipped, by why. {@code found}: the folders found ({@code count}, {@code notShown}) and whether any
+ * chat came from a window without a folder ({@code noFolder}).
  */
 function copilotSummary(t, found) {
     const n = count => count.toLocaleString('en-US');
@@ -13363,12 +13384,12 @@ function copilotSummary(t, found) {
     const why = [];
     if (t.unknownFormat) why.push(`${n(t.unknownFormat)} in a format PromptBackup doesn\u2019t know yet`);
     if (t.damaged) why.push(`${n(t.damaged)} damaged`);
-    if (t.tooLarge) why.push(`${n(t.tooLarge)} too large to import for now (over ${
-        Math.round(found.mostBytes / (1024 * 1024))} MB)`);
+    if (t.tooLarge) why.push(`${n(t.tooLarge)} too large to import for now`);
     if (t.empty) why.push(`${n(t.empty)} empty`);
     if (t.unreadable) why.push(`${n(t.unreadable)} that couldn\u2019t be read (VS Code may have been writing ${
         t.unreadable === 1 ? 'it' : 'them'}: import again)`);
-    const skipped = t.unknownFormat + t.damaged + t.tooLarge + t.empty + t.unreadable;
+    if (t.refused) why.push(`${n(t.refused)} that PromptBackup turned down (why is below)`);
+    const skipped = t.unknownFormat + t.damaged + t.tooLarge + t.empty + t.unreadable + t.refused;
     if (skipped) sentences.push(`Skipped ${plural(skipped, 'session')}: ${why.join(', ')}.`);
     return sentences.join(' ');
 }
@@ -13443,29 +13464,37 @@ function wireCopilotImport(body) {
         progress.hidden = false;
         result.hidden = true;
         progress.scrollIntoView({ block: 'nearest' });
+        stop.focus(); // the Import button is out of reach while it runs: the keyboard goes on from Stop
         for (const part of copilotBatches(picked.sessions, plan.mostBytes)) {
             if (stopping) break;
             shown();
             try {
                 addCopilotImport(totals, await api.importCopilot(await copilotPart(part, metas, plan.mostBytes)));
             } catch (e) {
-                failure = e.message;
+                if (e.status >= 400 && e.status < 500) {
+                    addCopilotRefusal(totals, part, e.message); // this part only: the next one may well go in
+                    continue;
+                }
+                failure = e.message; // PromptBackup unreachable, or its database: the parts after it would fail too
                 break;
             }
         }
         totals.stopped = stopping && totals.sessions < totals.planned;
+        const focusHere = box.contains(document.activeElement) || document.activeElement === document.body;
         progress.hidden = true;
         result.hidden = false;
         result.textContent = copilotSummary(totals, { count: plan.count, notShown: plan.notShown,
-            noFolder: picked.noFolder > 0, mostBytes: plan.mostBytes }) + (failure ? ` It stopped there: ${failure}` : '');
-        if (totals.problems.length) {
+            noFolder: picked.noFolder > 0 }) + (failure ? ` It stopped there: ${failure}` : '');
+        const problems = copilotProblems(totals);
+        if (problems.length) {
             const list = document.createElement('ul');
-            for (const problem of totals.problems) {
+            for (const problem of problems) {
                 list.append(Object.assign(document.createElement('li'), { textContent: problem }));
             }
             result.append(list);
         }
         result.scrollIntoView({ block: 'nearest' });
+        if (focusHere) result.focus({ preventScroll: true }); // unless someone went on elsewhere meanwhile
         start.disabled = choose.disabled = false;
         toast(failure ?? (totals.added ? `Added ${plural(totals.added, 'chat')} from VS Code`
             : 'Nothing new from VS Code'), failure ? 'error' : 'info');
@@ -13623,7 +13652,7 @@ async function openBackupDialog() {
                 <span class="code-count copilot-count" aria-hidden="true"></span>
                 <button type="button" class="text-btn" data-stop-copilot>Stop</button>
             </div>
-            <p class="chats-result copilot-result" role="status" hidden></p>
+            <p class="chats-result copilot-result" role="status" tabindex="-1" hidden></p>
             <div class="note-box code-note">
                 <p>VS Code lists only your latest Copilot chats, and none from a folder you renamed, moved or cloned
                     again, yet it keeps their files. Import them to keep them here: each request and Copilot's answer
@@ -16649,7 +16678,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     readerAsideLine, asideTitle, asideMessage,
     keptMessage,
     claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine,
-    addCopilotImport, copilotBatches, copilotFiles, copilotFolder, copilotFolderList, copilotFoundText, copilotPart,
+    addCopilotImport, addCopilotRefusal, copilotBatches, copilotFiles, copilotFolder, copilotFolderList, copilotFoundText, copilotPart, copilotProblems,
     copilotSummary, copilotTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate, savedFileText, webPageDocument,

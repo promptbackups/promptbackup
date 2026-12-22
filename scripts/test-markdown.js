@@ -2169,8 +2169,8 @@ test('VS Code: what an import did, in a few sentences', () => {
     const { copilotTotals, addCopilotImport, copilotSummary } = render;
     const part = counts => ({ sessions: 0, chats: 0, added: 0, alreadyThere: 0, skipped: 0, inProgress: 0,
         workspaces: [], unknownFormat: 0, damaged: 0, tooLarge: 0, empty: 0, unreadable: 0, cutShort: 0,
-        unknownParts: 0, problems: [], ...counts });
-    const found = { count: 14, notShown: 3, noFolder: false, mostBytes: 100 * 1024 * 1024 };
+        truncated: 0, unknownParts: 0, problems: [], ...counts });
+    const found = { count: 14, notShown: 3, noFolder: false };
     const totals = copilotTotals(320);
     addCopilotImport(totals, part({ sessions: 300, chats: 200, added: 180, alreadyThere: 20, workspaces: ['shop', 'blog'],
         unknownFormat: 2, damaged: 1, problems: ['Chat "x": a NUL character'] }));
@@ -2180,7 +2180,7 @@ test('VS Code: what an import did, in a few sentences', () => {
     assert.equal(copilotSummary(totals, found), '312 chats from 14 folders (VS Code no longer shows 3 of them): '
         + '280 added, 32 already there, 2 still in progress (import again later to add them). Workspaces: shop, blog, '
         + 'notes and 1 more. Skipped 8 sessions: 2 in a format PromptBackup doesn\u2019t know yet, 1 damaged, 1 too '
-        + 'large to import for now (over 100 MB), 3 empty, 1 that couldn\u2019t be read (VS Code may have been writing '
+        + 'large to import for now, 3 empty, 1 that couldn\u2019t be read (VS Code may have been writing '
         + 'it: import again).');
     assert.deepEqual(totals.problems, ['Chat "x": a NUL character']);
 
@@ -2200,6 +2200,37 @@ test('VS Code: what an import did, in a few sentences', () => {
     assert.equal(copilotSummary(nothing, found), 'No Copilot chats were imported. Skipped 1 session: 1 empty.');
 });
 
+test('VS Code: a part PromptBackup turns down is counted, and the parts after it go on', () => {
+    const { copilotTotals, addCopilotImport, addCopilotRefusal, copilotSummary } = render;
+    const totals = copilotTotals(45);
+    addCopilotImport(totals, { sessions: 20, chats: 20, added: 20, workspaces: ['shop'], problems: [] });
+    addCopilotRefusal(totals, [{ id: 'a' }, { id: 'b' }, { id: 'c' }], 'A part can hold at most 400 MB of chat files');
+    addCopilotImport(totals, { sessions: 22, chats: 30, added: 30, workspaces: ['shop'], problems: [] });
+    assert.equal(totals.sessions, 45, 'the progress gets to the end');
+    assert.equal(copilotSummary(totals, { count: 1, notShown: 0, noFolder: false }), '50 chats from 1 folder: '
+        + '50 added. Workspaces: shop. Skipped 3 sessions: 3 that PromptBackup turned down (why is below).');
+    assert.deepEqual(totals.problems, ['A part can hold at most 400 MB of chat files']);
+    addCopilotRefusal(totals, [{ id: 'd' }], 'A part can hold at most 400 MB of chat files');
+    assert.deepEqual(totals.problems, ['A part can hold at most 400 MB of chat files'], 'said once');
+});
+
+test('VS Code: sessions VS Code was still writing and texts it shortened, listed under the summary', () => {
+    const { copilotTotals, addCopilotImport, copilotProblems } = render;
+    const totals = copilotTotals(3);
+    addCopilotImport(totals, { sessions: 3, chats: 9, added: 9, cutShort: 1, truncated: 2, unknownParts: 4,
+        problems: ['A chat session wasn\u2019t imported: its data is nested more than 500 levels deep'] });
+    assert.deepEqual(copilotProblems(totals), [
+        '1 session ended in a line VS Code hadn\u2019t finished writing: it was imported up to that line.',
+        'VS Code had already shortened a long text in 2 chats (it says \u201cvalue truncated for persistence\u201d): '
+            + 'imported as VS Code left them.',
+        'A chat session wasn\u2019t imported: its data is nested more than 500 levels deep']);
+    addCopilotImport(totals, { sessions: 1, chats: 1, added: 1, cutShort: 1, truncated: 0, problems: [] });
+    assert.equal(copilotProblems(totals)[0],
+        '2 sessions ended in a line VS Code hadn\u2019t finished writing: they were imported up to that line.');
+    assert.deepEqual(copilotProblems(copilotTotals(1)), [], 'nothing to say');
+    assert.equal(totals.unknownParts, undefined, 'parts of unknown kinds stay in the service\u2019s answer and log');
+});
+
 test('VS Code: the import in Backup & restore, after Import from Claude Code, with its folder and plain help', () => {
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
     assert.match(app, /copilotFolders: folders => request\('POST', '\/api\/import\/copilot\/folders', \{ folders \}\),/);
@@ -2210,7 +2241,7 @@ test('VS Code: the import in Backup & restore, after Import from Claude Code, wi
     assert.match(dialog, /data-choose-copilot>Keep the Copilot chats still on this PC\\u2026<\/button>/);
     assert.match(dialog, /<span class="code-found copilot-found" role="status"><\/span>/);
     assert.match(dialog, /<progress max="1" value="0" aria-label="Copilot chat sessions imported"><\/progress>/);
-    assert.match(dialog, /<p class="chats-result copilot-result" role="status" hidden><\/p>/);
+    assert.match(dialog, /<p class="chats-result copilot-result" role="status" tabindex="-1" hidden><\/p>/);
     assert.match(dialog, /data-copy-copilot-folder>Copy<\/button>/);
     assert.match(dialog, /If your browser won't open that folder, copy its <code>workspaceStorage<\/code> folder/);
     assert.match(dialog, /wireClaudeCodeImport\(body\);\s*wireCopilotImport\(body\);/);
@@ -2219,6 +2250,13 @@ test('VS Code: the import in Backup & restore, after Import from Claude Code, wi
     assert.equal((wire.match(/\.(text|arrayBuffer)\(\)/g) ?? []).length, 0, 'the page reads files only in the helpers');
     assert.match(wire, /plan = await api\.copilotFolders\(folders\);/);
     assert.match(wire, /addCopilotImport\(totals, await api\.importCopilot\(await copilotPart\(part, metas, plan\.mostBytes\)\)\);/);
+    // a part turned down (4xx) is counted and the next goes; PromptBackup unreachable or failing stops it
+    assert.match(wire, /if \(e\.status >= 400 && e\.status < 500\) \{\s*addCopilotRefusal\(totals, part, e\.message\);[^\n]*\n\s*continue;/);
+    // the keyboard: on Stop while it runs, then on the result (unless it went on elsewhere)
+    assert.ok(wire.indexOf('stop.focus();') > wire.indexOf('progress.hidden = false;'));
+    assert.match(wire, /if \(focusHere\) result\.focus\(\{ preventScroll: true \}\);/);
+    assert.ok(wire.indexOf('const focusHere') < wire.indexOf('progress.hidden = true;'), 'before Stop is hidden');
+    assert.match(wire, /for \(const problem of problems\)/);
     const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
     assert.match(css, /^\.copilot-import \{ display: contents; \}$/m, 'its rows keep the dialog\u2019s column and gap');
     assert.equal(render.toolName('copilot-import'), 'GitHub Copilot (imported)');
