@@ -89,6 +89,8 @@ public class BackupCopies implements DisposableBean {
     private static final String NETWORK = "PromptBackup can't use network drives or folders: " + ANOTHER_FOLDER;
     private static final String BACKUPS_IN_IT = "The backups folder is inside that folder: " + ANOTHER_FOLDER;
     private static final String BACKUPS_ALREADY = "The backups are written to that folder already: " + ANOTHER_FOLDER;
+    private static final String HIDDEN_IN_REAL_NAME = "That folder's real name has characters in it that can't be "
+            + "seen: make a new folder for the copies, with a plain name, and choose it";
     private static final String DATA_FOLDER = "PromptBackup keeps its own files in that folder: " + ANOTHER_FOLDER;
 
     /**
@@ -592,7 +594,8 @@ public class BackupCopies implements DisposableBean {
 
     /**
      * Why a folder (its real path) can't hold the copies: on a network, the backups folder, in it or holding it, or in
-     * PromptBackup's own data folder.
+     * PromptBackup's own data folder; or its real name (reached through a short name such as COPIES~1, or a link) has
+     * characters that can't be seen, so what the page shows isn't what it is.
      */
     private String overlap(Path real) {
         if (real == null) {
@@ -600,6 +603,9 @@ public class BackupCopies implements DisposableBean {
         }
         if (windows && real.toString().startsWith("\\\\")) {
             return NETWORK;
+        }
+        if (real.toString().codePoints().anyMatch(c -> Character.getType(c) == Character.FORMAT)) {
+            return HIDDEN_IN_REAL_NAME;
         }
         Path backups = files.directory();
         try {

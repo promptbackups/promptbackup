@@ -811,6 +811,30 @@ class BackupCopiesApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aFolderWhoseRealNameHidesCharactersIsRefusedThoughItWasTypedPlainly() throws Exception {
+        // reached through a short name (COPIES~1) or a link, the name typed has nothing hidden; the real one has
+        Path disguised = Files.createDirectories(tmp.resolve("Copies\u202Etxt.exe"));
+        Path plain = tmp.resolve("copies-plain");
+        link(plain, disguised);
+
+        MvcTestResult refused = choose(plain.toString(), null);
+        assertThat(refused).hasStatus(400);
+        assertThat((String) read(refused, "$.detail")).isEqualTo("That folder's real name has characters in it that "
+                + "can't be seen: make a new folder for the copies, with a plain name, and choose it");
+
+        // a folder chosen as it was, replaced later by a link to such a folder
+        Path later = Files.createDirectories(tmp.resolve("later"));
+        assertThat(choose(later.toString(), null)).hasStatusOk();
+        Files.delete(later);
+        link(later, disguised);
+        backUpNow();
+        MvcTestResult status = get("/api/backup/copies");
+        assertThat((String) read(status, "$.problem")).isEqualTo("failed");
+        assertThat((String) read(status, "$.problemDetail")).startsWith("That folder's real name has characters");
+        assertThat(names(disguised)).isEmpty();
+    }
+
+    @Test
     void aNetworkFolderStoredBeforeIsNeverAskedFor() throws IOException {
         assumeThat(WINDOWS).as("network paths").isTrue();
         // a folder saved by an earlier build that let it through: nothing may connect to that computer
