@@ -616,9 +616,23 @@ function Write-PermissionsExactly($Handle, [byte[]]$Sd) {
 $script:WritePermissions = { param($Handle, [byte[]]$Sd) Write-PermissionsExactly $Handle $Sd }
 
 <#
-    Puts the permissions of what Grant-CopyFolder changed back exactly as they were, and checks they are; what came
-    into the folder meanwhile (files, folders and what is in them; links are not followed) loses the entry it took on
-    from the folder. @{ Ok; Text }.
+    Whether an entry is the service's entry as a folder or file made in the folder took it on: the SID, Modify, and for
+    a folder passed on again to what is made in it. Whether Windows marked it "inherited" doesn't count: it does so
+    only where the folder's permissions are marked "inherited automatically", which permissions set by older tools
+    aren't (there such an entry looks like one of the folder's own).
+#>
+function Test-TakenOnEntry($Ace, [string]$Sid, [bool]$Folder) {
+    $passedOn = if ($Folder) { $script:ForFiles -bor $script:ForFolders } else { 0 }
+    return $Ace -is [Security.AccessControl.CommonAce] -and $Ace.AceQualifier -eq 'AccessAllowed' -and
+        $Ace.SecurityIdentifier.Value -eq $Sid -and $Ace.AccessMask -eq $script:ModifyMask -and
+        ([int]$Ace.AceFlags -band ($script:ForFiles -bor $script:ForFolders -bor $script:OneLevel -bor $script:NotItself)) -eq $passedOn
+}
+
+<#
+    Puts the permissions of what Grant-CopyFolder changed back exactly as they were, and checks they are. What came
+    into the folder meanwhile (files, folders and what is in them) loses the entry it took on from the folder, and is
+    read again to check it did. Links are neither followed nor changed, nor are files that are also elsewhere (hard
+    links): such a file took nothing on from the folder, and its permissions are the other place's too. @{ Ok; Text }.
 #>
 function Restore-Permissions($Targets, [string]$Folder, [string]$Sid) {
     $left = @()
@@ -638,30 +652,33 @@ function Restore-Permissions($Targets, [string]$Folder, [string]$Sid) {
       try { $entries = @((New-Object IO.DirectoryInfo $dir).GetFileSystemInfos()) } catch { $entries = @() }
       foreach ($file in $entries) {
         if ($dir -eq $Folder -and $known -contains $file.Name) { continue }
+        $name = $file.FullName.Substring($Folder.Length + 1)
         try {
             $handle = [PromptBackupAllow.Native]::OpenPermissions($file.FullName)
             try {
-                if ([PromptBackupAllow.Native]::IsFolder($handle) -and -not [PromptBackupAllow.Native]::IsLink($handle)) {
-                    $todo.Enqueue($file.FullName)
-                }
-                $descriptor = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList ([PromptBackupAllow.Native]::ReadPermissions($handle)), 0
-                $acl = $descriptor.DiscretionaryAcl
-                $removed = $false
-                for ($i = $acl.Count - 1; $acl -and $i -ge 0; $i--) {
-                    $ace = $acl[$i]
-                    if ($ace -is [Security.AccessControl.CommonAce] -and $ace.SecurityIdentifier.Value -eq $Sid -and
-                            ([int]$ace.AceFlags -band $script:PassedOn)) {
-                        $acl.RemoveAce($i)
-                        $removed = $true
+                if ([PromptBackupAllow.Native]::IsLink($handle)) { continue }
+                $isFolder = [PromptBackupAllow.Native]::IsFolder($handle)
+                if ($isFolder) { $todo.Enqueue($file.FullName) }
+                elseif ([PromptBackupAllow.Native]::Links($handle) -gt 1) { continue }
+                $taken = {
+                    param([byte[]]$Sd)
+                    $d = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList $Sd, 0
+                    $at = @()
+                    for ($i = 0; $d.DiscretionaryAcl -and $i -lt $d.DiscretionaryAcl.Count; $i++) {
+                        if (Test-TakenOnEntry $d.DiscretionaryAcl[$i] $Sid $isFolder) { $at += $i }
                     }
+                    return @{ Descriptor = $d; At = $at }
                 }
-                if ($removed) {
-                    $bytes = New-Object byte[] $descriptor.BinaryLength
-                    $descriptor.GetBinaryForm($bytes, 0)
+                $found = & $taken ([PromptBackupAllow.Native]::ReadPermissions($handle))
+                if ($found.At.Count) {
+                    for ($j = $found.At.Count - 1; $j -ge 0; $j--) { $found.Descriptor.DiscretionaryAcl.RemoveAce($found.At[$j]) }
+                    $bytes = New-Object byte[] $found.Descriptor.BinaryLength
+                    $found.Descriptor.GetBinaryForm($bytes, 0)
                     & $script:WritePermissions $handle $bytes
+                    if ((& $taken ([PromptBackupAllow.Native]::ReadPermissions($handle))).At.Count) { $left += $name }
                 }
             } finally { $handle.Dispose() }
-        } catch { $left += "$($file.FullName.Substring($Folder.Length + 1)) ($($_.Exception.Message))" }
+        } catch { $left += "$name ($($_.Exception.Message))" }
       }
     }
     if ($left.Count) {
