@@ -33,23 +33,32 @@ public class SaveRules {
         if (found.isEmpty()) {
             return text;
         }
-        StringBuilder clean = new StringBuilder(text);
-        for (Secrets.Finding f : found.reversed()) {
-            clean.replace(f.start(), f.end(), Secrets.replacement(f.kind()));
+        StringBuilder clean = new StringBuilder(text.length());
+        int at = 0;
+        for (Secrets.Finding f : found) {
+            clean.append(text, at, f.start()).append(Secrets.replacement(f.kind()));
+            at = f.end();
         }
-        return clean.toString();
+        return clean.append(text, at, text.length()).toString();
     }
 
-    /** Refuses a new save once the account's own schema has reached its limit. */
+    /** Refuses a new save once the account holds its limit. */
     public void requireRoom() {
+        requireRoom(0);
+    }
+
+    /** Refuses when what is stored plus {@code incoming} bytes would pass the limit. */
+    public void requireRoom(long incoming) {
         if (maxBytes <= 0) {
             return;
         }
+        // text and file sizes as stored; octet_length reads the size without unpacking the text
         long used = jdbc.sql("""
-                select coalesce(sum(pg_total_relation_size(c.oid)), 0) from pg_class c
-                join pg_namespace n on n.oid = c.relnamespace
-                where n.nspname = current_schema() and c.relkind = 'r'""").query(Long.class).single();
-        if (used >= maxBytes) {
+                select (select coalesce(sum(octet_length(prompt) + octet_length(response)), 0) from prompt_entry)
+                     + (select coalesce(sum(octet_length(content)), 0) from note)
+                     + (select coalesce(sum(size_bytes), 0) from attachment)
+                     + (select coalesce(sum(octet_length(prompt) + octet_length(response)), 0) from deleted_chat)""").query(Long.class).single();
+        if (used + Math.max(0, incoming) >= maxBytes) {
             throw new BadRequestException("Your storage is full (" + maxBytes / (1024 * 1024)
                     + " MB). Delete some chats, or empty Recently deleted, and try again.");
         }

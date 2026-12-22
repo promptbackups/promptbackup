@@ -16,7 +16,8 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
 
 /** The cloud edition over real HTTP: no token, no data; one account never sees another's. */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "promptstore.cloud.invited=a@b.test,b@b.test,mcp-a@b.test,mcp-b@b.test,desk@b.test,redact@b.test")
 @ActiveProfiles("cloud")
 @Import(TestcontainersConfiguration.class)
 class CloudApiIsolationTest {

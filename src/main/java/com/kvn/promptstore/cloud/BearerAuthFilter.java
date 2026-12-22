@@ -36,7 +36,11 @@ class BearerAuthFilter extends OncePerRequestFilter {
     private final AccountSchemas schemas;
     private final Set<Long> ready = ConcurrentHashMap.newKeySet();
 
-    BearerAuthFilter(TokenService tokens, SessionService sessions, AccountSchemas schemas) {
+    private final Set<String> invited;
+    private final ConcurrentHashMap<String, long[]> signIns = new ConcurrentHashMap<>();
+
+    BearerAuthFilter(TokenService tokens, SessionService sessions, AccountSchemas schemas, Set<String> invited) {
+        this.invited = invited;
         this.sessions = sessions;
         this.tokens = tokens;
         this.schemas = schemas;
@@ -57,6 +61,10 @@ class BearerAuthFilter extends OncePerRequestFilter {
             chain.doFilter(request, response);
             return;
         }
+        if (path.equals("/api/session") && tooManySignIns(request)) {
+            response.sendError(429, "Too many sign-in attempts; wait a minute.");
+            return;
+        }
         if (path.equals("/api/session") || (PUBLIC_PATHS.matcher(path).matches() && !path.contains(".."))) {
             chain.doFilter(request, response);
             return;
@@ -71,6 +79,8 @@ class BearerAuthFilter extends OncePerRequestFilter {
         Optional<Account> account = bearer.isPresent()
                 ? (profile ? Optional.empty() : bearer.flatMap(tokens::verify))
                 : sessionCookie(request).flatMap(sessions::verify);
+        // taking an address off the list locks its tokens and sessions out too
+        account = account.filter(a -> invited.contains(a.email().toLowerCase(java.util.Locale.ROOT)));
         if (account.isEmpty()) {
             response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
             response.sendError(HttpServletResponse.SC_UNAUTHORIZED);
@@ -114,6 +124,17 @@ class BearerAuthFilter extends OncePerRequestFilter {
         long[] window = rate.compute(account, (id, w) -> w == null || w[0] != minute
                 ? new long[] {minute, 1} : new long[] {minute, w[1] + 1});
         return window[1] > REQUESTS_A_MINUTE;
+    }
+
+    /** By the caller's address: Cloud Run appends it last to X-Forwarded-For, so earlier entries don't count. */
+    private boolean tooManySignIns(HttpServletRequest request) {
+        String forwarded = request.getHeader("X-Forwarded-For");
+        String from = forwarded == null ? request.getRemoteAddr()
+                : forwarded.substring(forwarded.lastIndexOf(',') + 1).strip();
+        long minute = System.currentTimeMillis() / 60_000;
+        signIns.values().removeIf(w -> w[0] != minute);
+        return signIns.compute(from,
+                (k, w) -> w == null ? new long[] {minute, 1} : new long[] {minute, w[1] + 1})[1] > 30;
     }
 
     private static void secure(HttpServletResponse response) {

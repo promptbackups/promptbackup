@@ -26,6 +26,6 @@ public class AdvisoryLocks {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("advisory xact locks need an active transaction");
         }
-        jdbc.sql("select pg_advisory_xact_lock(hashtextextended(?, 0))::text").param(key).query(String.class).single();
+        jdbc.sql("select pg_advisory_xact_lock(hashtextextended(current_schema() || ':' || ?, 0))::text").param(key).query(String.class).single();
     }
 }

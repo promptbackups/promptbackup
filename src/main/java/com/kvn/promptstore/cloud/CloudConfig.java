@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
+import com.kvn.promptstore.secret.SaveRules;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
@@ -35,6 +36,13 @@ class CloudConfig {
                         ? new TenantDataSource(dataSource) : bean;
             }
         };
+    }
+
+    @Bean
+    FilterRegistrationBean<BodyGuardFilter> bodyGuard(SaveRules rules) {
+        var registration = new FilterRegistrationBean<>(new BodyGuardFilter(rules));
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 11); // inside the account bound by the door before it
+        return registration;
     }
 
     @Bean
@@ -76,8 +84,9 @@ class CloudConfig {
 
     @Bean
     FilterRegistrationBean<BearerAuthFilter> bearerAuth(TokenService tokens, SessionService sessions,
-            AccountSchemas schemas) {
-        var registration = new FilterRegistrationBean<>(new BearerAuthFilter(tokens, sessions, schemas));
+            AccountSchemas schemas, Set<String> invitedEmails) {
+        var registration = new FilterRegistrationBean<>(
+                new BearerAuthFilter(tokens, sessions, schemas, invitedEmails));
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 10); // after the Host and Origin check
         return registration;
     }

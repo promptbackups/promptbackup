@@ -52,6 +52,7 @@ class AccountController {
     private final AccountSchemas schemas;
     private final BackupService backups;
     private final Set<String> invited;
+    private final java.util.concurrent.Semaphore exporting = new java.util.concurrent.Semaphore(1);
 
     AccountController(JdbcClient jdbc, JwtDecoder decoder, AccountStore accounts, SessionService sessions,
             TokenService tokens, AccountSchemas schemas, BackupService backups, Set<String> invitedEmails) {
@@ -144,22 +145,32 @@ class AccountController {
             throws IOException {
         response.setContentType("application/gzip");
         response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"promptbackup-export.json.gz\"");
+        // one export at a time: it reads everything the account holds into memory
+        if (!exporting.tryAcquire()) {
+            response.sendError(429, "Another download is being prepared; try again in a minute.");
+            return;
+        }
         // written on this thread, which is bound to the account
-        Tenant.call(AccountSchemas.name(me.id()), () -> {
-            try {
-                backups.writeGzip(response.getOutputStream());
-            } catch (IOException e) {
-                throw new java.io.UncheckedIOException(e);
-            }
-            return null;
-        });
+        try {
+            Tenant.call(AccountSchemas.name(me.id()), () -> {
+                try {
+                    backups.writeGzip(response.getOutputStream());
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+                return null;
+            });
+        } finally {
+            exporting.release();
+        }
     }
 
     @DeleteMapping("/api/account")
     ResponseEntity<Object> delete(@RequestAttribute(BearerAuthFilter.ACCOUNT) Account me) {
+        // the account goes first, so nothing can sign in to it while its chats are being dropped;
         // the name is "acct_" and digits only
-        jdbc.sql("drop schema if exists " + AccountSchemas.name(me.id()) + " cascade").update();
         jdbc.sql("delete from cloud.account where id = ?").param(me.id()).update();
+        jdbc.sql("drop schema if exists " + AccountSchemas.name(me.id()) + " cascade").update();
         return cookie("", 0);
     }
 

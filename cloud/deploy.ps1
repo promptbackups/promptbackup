@@ -22,7 +22,7 @@ $hosts = "$HostName,$Service-$number.$r.run.app"
 # one instance, always on: the background jobs and the request limit live in it
 gcloud run deploy $Service --image=$image --region=$r --project=$p --allow-unauthenticated `
   --service-account="promptbackup-cloud@$p.iam.gserviceaccount.com" --network=default --subnet=default `
-  --vpc-egress=private-ranges-only --min-instances=1 --max-instances=1 --no-cpu-throttling --memory=1Gi `
+  --vpc-egress=private-ranges-only --min-instances=1 --max-instances=1 --no-cpu-throttling --memory=2Gi `
   --set-secrets=DB_PASSWORD=promptbackup-db-password:latest `
   --set-env-vars="^;^DB_URL=jdbc:postgresql://${ip}:5432/promptbackup?sslmode=require;DB_USERNAME=promptbackup;PROMPTSTORE_ALLOWED_HOSTS=$hosts;PROMPTSTORE_INVITED=$Invited"
 if ($LASTEXITCODE) { throw 'deploy failed' }

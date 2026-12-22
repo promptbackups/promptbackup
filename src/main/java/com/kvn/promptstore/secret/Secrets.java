@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import com.kvn.promptstore.support.Text;
@@ -25,7 +26,7 @@ import com.kvn.promptstore.support.Text;
 public final class Secrets {
 
     /** The detector's version: exchanges checked by an older one are checked again in the background. */
-    public static final short VERSION = 1;
+    public static final short VERSION = 2;
 
     /** How much text the list shows on each side of a value (code units). */
     static final int AROUND = 50;
@@ -45,6 +46,7 @@ public final class Secrets {
             Map.entry("private-key", "Private key"),
             Map.entry("aws-access-key", "AWS access key"),
             Map.entry("aws-secret-key", "AWS secret key"),
+            Map.entry("promptbackup-token", "PromptBackup token"),
             Map.entry("github-token", "GitHub token"),
             Map.entry("gitlab-token", "GitLab token"),
             Map.entry("anthropic-key", "Anthropic API key"),
@@ -84,6 +86,7 @@ public final class Secrets {
                     + "(?![A-Za-z0-9/+=])", 1),
             rule("github-token", "\\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,255}+|github_pat_[A-Za-z0-9_]{60,255}+)"
                     + "(?![A-Za-z0-9_])", 0),
+            rule("promptbackup-token", "\\bpbk_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])", 0),
             rule("gitlab-token", "\\bglpat-[A-Za-z0-9_-]{20,64}+(?![A-Za-z0-9_-])", 0),
             rule("anthropic-key", "\\bsk-ant-[A-Za-z0-9_-]{32,300}+(?![A-Za-z0-9_-])", 0),
             rule("openai-key", "\\bsk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,300}+(?![A-Za-z0-9_-])"
@@ -134,6 +137,8 @@ public final class Secrets {
             return List.of();
         }
         List<Finding> found = new ArrayList<>(privateKeys(text));
+        TreeMap<Integer, Integer> taken = new TreeMap<>(); // start to end of each finding, none overlapping
+        found.forEach(f -> taken.put(f.start(), f.end()));
         for (Rule rule : RULES) {
             Matcher m = rule.pattern().matcher(text);
             while (m.find()) {
@@ -143,8 +148,10 @@ public final class Secrets {
                 String kind = rule.kind().equals("password|secret")
                         ? (m.group(1).toLowerCase(Locale.ROOT).matches(".*(pass|pwd).*") ? "password" : "secret")
                         : rule.kind();
-                if (looksReal(kind, value) && found.stream().noneMatch(f -> f.start() < end && start < f.end())) {
+                var before = taken.lowerEntry(end);
+                if (looksReal(kind, value) && (before == null || before.getValue() <= start)) {
                     found.add(new Finding(kind, start, end));
+                    taken.put(start, end);
                 }
             }
         }
@@ -175,8 +182,11 @@ public final class Secrets {
                 break;
             }
             int endAt = ends.get(next);
+            if (endAt - bodyStart > PRIVATE_KEY_MAX) {
+                continue;
+            }
             String body = text.substring(bodyStart, endAt);
-            if (endAt - bodyStart <= PRIVATE_KEY_MAX && text.startsWith(endMarker, endAt)
+            if (text.startsWith(endMarker, endAt)
                     && body.replaceAll("[^A-Za-z0-9+/=]", "").length() >= 64 && !PLACEHOLDER.matcher(body).find()) {
                 found.add(new Finding("private-key", header.start(), endAt + endMarker.length()));
                 from = endAt + endMarker.length();
