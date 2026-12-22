@@ -808,7 +808,8 @@ const api = {
     stopBackupCopies: () => request('DELETE', '/api/backup/copies'),
     syncBackupCopies: () => request('POST', '/api/backup/copies/sync'),
     backupCopyFiles: () => request('GET', '/api/backup/copies/files'),
-    restoreBackupCopy: name => request('POST', `/api/backup/copies/files/${encodeURIComponent(name)}/restore`),
+    restoreBackupCopy: (name, fromElsewhere = false) => request('POST',
+        `/api/backup/copies/files/${encodeURIComponent(name)}/restore${fromElsewhere ? '?fromElsewhere=true' : ''}`),
     claudeCodeKeeping: () => request('GET', '/api/claude-code/keeping'),
     setClaudeCodeKeeping: turnedOff => request('PUT', '/api/claude-code/keeping', { turnedOff }),
 };
@@ -13237,6 +13238,11 @@ async function showSpaceUsed(box) {
 /** Days without a copy, while a backup waits for one, after which the line starts by saying so. */
 const COPY_OVERDUE_DAYS = 7;
 const ALLOW_COPIES = 'open PromptBackup - Allow backup copies from the Start menu';
+/** Asked before a backup in the folder of the copies that this PC didn't make is restored (BackupCopies.NOT_MADE_HERE). */
+const COPY_NOT_MADE_HERE = 'This backup wasn\u2019t made by this PC: restore it only if you know where it came from, '
+    + 'such as your previous PC.';
+/** How often the line is asked again while a copy is being made, as long as the dialog is open. */
+const COPYING_RECHECK_MS = 3000;
 
 /** "today 02:31", "yesterday 14:05", "Dec 12 02:31" (with the year when it isn't this year), on this PC's clock. */
 function copyWhen(iso, now = Date.now()) {
@@ -13253,29 +13259,37 @@ function copyWhen(iso, now = Date.now()) {
 
 /**
  * The line in Backup & restore › Also keep a copy in…, from GET /api/backup/copies: where the copies go and when the
- * last one was made and checked, or why the newest backup waits for its copy, and what to do about it. After 7 days
- * without a copy while one waits, it starts by saying so. { state: none, ok, waiting or overdue; text }.
+ * last one was made and checked (read back: same size and SHA-256), or that one is being made, or why the newest
+ * backup waits for its copy and what to do about it (unplugged: the drive isn't there; missing: the drive is, the
+ * folder isn't; denied: PromptBackup may not see or write to it; failed: the reason, and when it's tried again).
+ * Whenever a backup waits for its copy and none was made for 7 days, it starts by saying so.
+ * { state: none, ok, waiting or overdue; text }.
  */
 function copiesLine(c, now = Date.now()) {
     if (!c?.folder) return { state: 'none', text: 'No second copy yet: your backups are only on this PC\u2019s disk.' };
     const last = c.lastCopyAt ? copyWhen(c.lastCopyAt, now) : null;
     let text;
-    if (c.problem === 'missing') {
+    if (c.copying) {
+        text = `Copies: ${c.folder}, copying the newest backup now\u2026`;
+    } else if (c.problem === 'unplugged') {
         text = `Copies: ${c.folder} isn\u2019t there. Is the drive plugged in?`
             + (c.waiting ? ' The newest backup waits and is copied when it\u2019s back.' : '');
+    } else if (c.problem === 'missing') {
+        text = `Copies: ${c.folder} isn\u2019t there, though its drive is. Make the folder, or choose another one`
+            + (c.waiting ? '; the newest backup waits until then.' : '.');
     } else if (c.problem === 'denied') {
-        text = `Copies: PromptBackup may not write to ${c.folder} yet. ` + (c.windows
-            ? `To allow it once, ${ALLOW_COPIES}: Windows asks for your permission, then PromptBackup may write to `
-                + 'this folder only.'
+        text = `Copies: PromptBackup may not see or write to ${c.folder} yet. ` + (c.windows
+            ? `If the folder isn\u2019t there, make it first. Then, to allow it once, ${ALLOW_COPIES}: Windows asks `
+                + 'for your permission, then PromptBackup may write to this folder only.'
             : 'Give the account PromptBackup runs as permission to write to this folder.');
     } else if (c.problem) {
         text = `Copies: the last copy to ${c.folder} didn\u2019t work (${c.problemDetail || 'no reason given'}). `
-            + 'It\u2019s tried again in a few minutes.';
-    } else if (last) {
-        return { state: 'ok', text: `Copies: ${c.folder}, last one ${last}, checked` };
-    } else {
-        return { state: 'ok', text: c.waiting ? `Copies: ${c.folder}. The newest backup is copied in a few minutes.`
+            + `It\u2019s tried again ${c.nextTryAt ? copyWhen(c.nextTryAt, now) : 'in a few minutes'}.`;
+    } else if (!c.waiting) {
+        return { state: 'ok', text: last ? `Copies: ${c.folder}, last one ${last}, checked`
             : `Copies: ${c.folder}. The first one is made after the next backup.` };
+    } else {
+        text = `Copies: ${c.folder}. The newest backup is copied in a few minutes.`;
     }
     if (last) text += ` Last copy: ${last}, checked.`;
     const days = Math.floor((now - Date.parse(c.lastCopyAt ?? c.chosenAt)) / 86_400_000);
@@ -13283,7 +13297,7 @@ function copiesLine(c, now = Date.now()) {
         return { state: 'overdue', text: `No copy for ${plural(days, 'day')}, so your newest backups are only on this `
             + `PC\u2019s disk. ${text}` };
     }
-    return { state: 'waiting', text };
+    return { state: c.problem ? 'waiting' : 'ok', text };
 }
 
 /** The toast after Back up now: its size, and whether its copy was made and checked (POST /api/backup/run). */
@@ -13291,6 +13305,7 @@ function backupWrittenText(file) {
     const written = `Backup written (${formatBytes(file.size)})`;
     const c = file.copies;
     if (!c?.folder) return written;
+    if (c.copying) return `${written}. Its copy to ${c.folder} is still being made: see Also keep a copy in\u2026`;
     return !c.problem && !c.waiting ? `${written} and copied to ${c.folder}, checked`
         : `${written}. Its copy waits: see Also keep a copy in\u2026`;
 }
@@ -13308,6 +13323,7 @@ async function wireBackupCopies(body) {
     const prune = body.querySelector('[data-copies-prune]');
     const count = body.querySelector('[data-copies-count]');
     const files = body.querySelector('.copies-files');
+    let recheck = null;
     const draw = copies => {
         const line = copiesLine(copies);
         status.textContent = line.text;
@@ -13317,16 +13333,21 @@ async function wireBackupCopies(body) {
         if (copies.keepNewest != null) count.value = copies.keepNewest;
         count.disabled = !prune.checked;
         save.textContent = copies.folder ? 'Save' : 'Keep copies here';
-        again.hidden = !copies.folder || (!copies.problem && !copies.waiting);
+        again.hidden = !copies.folder || copies.copying || (!copies.problem && !copies.waiting);
         stop.hidden = !copies.folder;
         showCopyFiles(files, copies.folder);
+        // while a copy is being made, the line is asked again until it's done (as long as the dialog is open)
+        clearTimeout(recheck);
+        if (copies.copying) {
+            recheck = setTimeout(() => {
+                if (status.isConnected) api.backupCopies().then(draw, () => {});
+            }, COPYING_RECHECK_MS);
+        }
     };
     const act = async (button, call) => {
         button.disabled = true;
         try {
-            const copies = await call();
-            draw(copies);
-            toast(copiesLine(copies).text);
+            draw(await call()); // the line is a live region (role=status): it says what happened, no toast on top
         } catch (e) {
             toast(e.message, 'error');
         } finally {
@@ -13378,24 +13399,32 @@ async function showCopyFiles(box, folder) {
         say(`The backups there couldn\u2019t be listed: ${e.message}`);
         return;
     }
-    box.append(Object.assign(document.createElement('p'), { className: 'copies-sub',
-        textContent: `Backups in ${listing.folder}` }));
-    if (listing.problem) return say('They are listed here once PromptBackup can reach the folder (see above).');
-    if (!listing.files.length) return say('No backups in this folder yet.');
+    const heading = `Backups in ${listing.folder}`;
+    if (listing.problem || !listing.files.length) {
+        box.append(Object.assign(document.createElement('p'), { className: 'copies-sub', textContent: heading }));
+        return say(listing.problem ? 'They are listed here once PromptBackup can reach the folder (see above).'
+            : 'No backups in this folder yet.');
+    }
     const table = document.createElement('table');
-    table.className = 'backup-table';
-    table.innerHTML = '<thead><tr><th>Created</th><th>Size</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody></tbody>';
+    table.className = 'backup-table copies-table';
+    table.innerHTML = '<caption class="copies-sub"></caption><thead><tr><th>Created</th><th>Size</th><th>Made by</th>'
+        + '<th><span class="sr-only">Actions</span></th></tr></thead><tbody></tbody>';
+    table.caption.textContent = heading;
     for (const f of listing.files) {
         const row = table.tBodies[0].insertRow();
         row.insertCell().textContent = formatDate(f.createdAt);
         row.insertCell().textContent = formatBytes(f.size);
+        row.insertCell().textContent = f.madeHere ? 'This PC' : 'Not this PC';
         const actions = row.insertCell();
         actions.className = 'actions';
         const restore = button('Restore', 'text-btn', async () => {
-            if (!await confirmDialog(`Restore the backup from ${formatDate(f.createdAt)} in ${listing.folder}? It merges `
-                + 'into the current data; nothing is deleted.', 'Restore')) return;
+            const question = `Restore the backup from ${formatDate(f.createdAt)} in ${listing.folder}? It merges `
+                + 'into the current data; nothing is deleted.';
+            if (!await confirmDialog(f.madeHere ? question : `${COPY_NOT_MADE_HERE} ${question}`, 'Restore')) return;
             try {
-                toast(`Restored: ${importSummary(await api.restoreBackupCopy(f.name))}`);
+                const result = await restoreCopy(f.name, !f.madeHere, question);
+                if (!result) return;
+                toast(`Restored: ${importSummary(result)}`);
                 closeModal();
                 await Promise.all([refreshAll(), loadTemplates()]);
             } catch (e) {
@@ -13406,6 +13435,21 @@ async function showCopyFiles(box, folder) {
         actions.append(restore);
     }
     box.append(table);
+}
+
+/**
+ * Restores a backup from the folder of the copies. One listed as made by this PC that no longer matches what this PC
+ * wrote down (changed, or replaced since) is refused (409): the person is asked as for any other file there, and it's
+ * restored only when they confirm. Null when they don't.
+ */
+async function restoreCopy(name, fromElsewhere, question) {
+    try {
+        return await api.restoreBackupCopy(name, fromElsewhere);
+    } catch (e) {
+        if (fromElsewhere || e.status !== 409) throw e;
+        if (!await confirmDialog(`${COPY_NOT_MADE_HERE} ${question}`, 'Restore')) return null;
+        return api.restoreBackupCopy(name, true);
+    }
 }
 
 async function openBackupDialog() {
@@ -13438,12 +13482,13 @@ async function openBackupDialog() {
                 <span>copies there</span>
             </div>
             <div class="note-box copies-note">
-                <p>After each backup, PromptBackup copies it to this folder and checks that the copy matches. Choose a
-                    folder on another drive, a USB drive, or a folder that OneDrive or Google Drive syncs, so a failed
-                    or stolen disk, or a fresh install of Windows, can\u2019t take your chats and every backup at once.
-                    If the drive isn\u2019t plugged in, the copy waits and is made when it\u2019s back. Nothing there is
-                    deleted unless you keep only the newest copies: then older PromptBackup backups there go after each
-                    new copy, and other files are never touched.</p>
+                <p>After each backup, PromptBackup copies it to this folder, reads the copy back and checks that it
+                    matches. Choose a folder on another drive, a USB drive, or a folder that OneDrive or Google Drive
+                    syncs, so a failed or stolen disk, or a fresh install of Windows, can\u2019t take your chats and
+                    every backup at once. If the drive isn\u2019t plugged in, the copy waits and is made when it\u2019s
+                    back. Nothing there is deleted unless you keep only the newest copies: then, after each new copy,
+                    only older copies this PC made are deleted. Other PCs\u2019 backups and every other file there are
+                    never touched.</p>
                 <p>About synced folders: if OneDrive, Google Drive or a similar app syncs the folder, that app uploads
                     each copy to its cloud. A backup holds every chat and note word for word, so choose a synced folder
                     only if you\u2019re happy for your chats to be kept there. PromptBackup itself never connects to

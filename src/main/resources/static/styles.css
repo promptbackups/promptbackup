@@ -786,6 +786,7 @@ dialog.modal.full .template-preview { max-height: none; }
 .copies-note p { margin: 0; }
 .copies-note p + p { margin-top: 6px; }
 .copies-sub { margin: 4px 0 0; font-size: 13px; font-weight: 600; color: var(--teal-800); overflow-wrap: anywhere; }
+.copies-table caption { caption-side: top; text-align: left; margin: 4px 0 2px; }
 /* Space used, in Backup & restore */
 /* Tidy up (Conversations): what it lists, its two choices, and what to do with the ticked ones */
 .tidy-btn[aria-pressed="true"] { border-color: var(--fill); background: var(--fill); color: var(--on-fill); }
