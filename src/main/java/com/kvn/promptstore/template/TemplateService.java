@@ -152,8 +152,9 @@ public class TemplateService {
      * tags, no star, no uses. A file edited by hand, or from a version with other limits, never fails the restore:
      * the tags are tidied and the first 10 that can be tags kept, the description is cut to 500 characters, the uses
      * kept between 0 and {@link #MAX_USES}, and a time after now (or before 1970) becomes now. A template that is
-     * still not one (no name or text, or too long) is left out: {@link Restored#INVALID}. Run in a savepoint, so that
-     * one the database refuses all the same throws without spoiling the rest of the restore, which goes on.
+     * still not one (no name or text, a NUL character, or too long) is left out: {@link Restored#INVALID}, whether or
+     * not the library is full. Run in a savepoint, so that one the database refuses all the same throws without
+     * spoiling the rest of the restore, which goes on.
      */
     @Transactional(propagation = Propagation.NESTED)
     public Restored restore(TemplateRequest request, Instant createdAt, Instant updatedAt, Instant starredAt,
@@ -265,6 +266,8 @@ public class TemplateService {
         if (r == null || r.name() == null || r.name().isBlank()) {
             throw new BadRequestException("The prompt needs a name");
         }
+        Text.requireNoNul(r.name(), "The name"); // here, so a restore counts it invalid before the library is full
+        Text.requireNoNul(r.body(), "The prompt");
         String name = r.name().strip();
         if (name.length() > MAX_NAME) {
             throw new BadRequestException("The name is too long: use at most " + MAX_NAME + " characters");

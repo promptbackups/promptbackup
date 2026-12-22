@@ -109,7 +109,8 @@ class PromptLibraryRestoreTest extends ApiTestSupport {
                 template("Future", ",\"createdAt\":\"2999-01-01T00:00:00Z\",\"updatedAt\":\"2999-01-01T00:00:00Z\","
                         + "\"starredAt\":\"2999-01-01T00:00:00Z\",\"lastUsedAt\":\"2999-01-01T00:00:00Z\","
                         + "\"useCount\":3"),
-                template("Far", ",\"lastUsedAt\":\"+999999-12-31T23:59:59Z\",\"starredAt\":\"-999999-01-01T00:00:00Z\""),
+                template("Far", ",\"lastUsedAt\":\"+999999-12-31T23:59:59Z\","
+                        + "\"starredAt\":\"-999999-01-01T00:00:00Z\""),
                 template("Past", ",\"createdAt\":\"2026-11-01T10:00:00Z\",\"starredAt\":\"2026-11-02T10:00:00Z\","
                         + "\"lastUsedAt\":\"2026-11-03T10:00:00Z\"")));
         Instant after = Instant.now().plusSeconds(1);
@@ -135,7 +136,7 @@ class PromptLibraryRestoreTest extends ApiTestSupport {
                 "{\"id\":2,\"name\":\"No text\",\"body\":\"\"}",
                 "{\"id\":3,\"name\":\"" + "n".repeat(81) + "\",\"body\":\"name too long\"}",
                 "{\"id\":4,\"name\":\"Too long\",\"body\":\"" + "b".repeat(TemplateService.MAX_BODY + 1) + "\"}",
-                "{\"id\":5,\"name\":\"Nul in the text\",\"body\":\"a\\u0000b\"}", // the database refuses it
+                "{\"id\":5,\"name\":\"Nul in the text\",\"body\":\"a\\u0000b\"}", // it can't be stored
                 template("Fine", ",\"tags\":[\"kept\"]")));
 
         restoredWithItsChat(result);
@@ -162,5 +163,36 @@ class PromptLibraryRestoreTest extends ApiTestSupport {
         assertThat(readLong(result, "$.templatesLibraryFull")).isEqualTo(2);
         assertThat(readLong(result, "$.templatesInvalid")).isEqualTo(1);
         assertThat(list(get("/api/templates"), "$")).hasSize(TemplateService.MAX_TEMPLATES);
+    }
+
+    @Test
+    void aPromptWithANulCharacterIsInvalidEvenWhenTheLibraryIsFull() {
+        fillTheLibrary();
+
+        MvcTestResult result = restore(String.join(",",
+                "{\"id\":1,\"name\":\"Nul in the text\",\"body\":\"a\\u0000b\"}",
+                "{\"id\":2,\"name\":\"Nul in the name\\u0000\",\"body\":\"nul in name\"}"));
+
+        restoredWithItsChat(result);
+        assertThat(readLong(result, "$.templatesLibraryFull")).as("not the reason they were left out").isZero();
+        assertThat(readLong(result, "$.templatesInvalid")).isEqualTo(2);
+    }
+
+    @Test
+    void aPromptWithANulCharacterIsRefusedWithASayWhy() {
+        for (Map<String, String> sent : List.of(Map.of("name", "Nul in the text", "body", "a\u0000b"),
+                Map.of("name", "Nul in the name\u0000", "body", "text"))) {
+            MvcTestResult result = postJson("/api/templates", sent);
+
+            assertThat(result).hasStatus(400);
+            assertThat((String) read(result, "$.detail")).contains("NUL character");
+        }
+        assertThat(list(get("/api/templates"), "$")).isEmpty();
+    }
+
+    private void fillTheLibrary() {
+        String values = IntStream.range(0, TemplateService.MAX_TEMPLATES)
+                .mapToObj(i -> "('Filler " + i + "', 'filler-" + i + "', 'x')").collect(Collectors.joining(","));
+        jdbc.sql("insert into prompt_template(name, command, body) values " + values).update();
     }
 }

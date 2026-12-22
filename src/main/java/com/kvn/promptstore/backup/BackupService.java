@@ -372,7 +372,7 @@ public class BackupService {
                 restored = templates.restore(new TemplateRequest(t.name(), t.body(), t.description(), t.tags()),
                         t.createdAt(), t.updatedAt(), t.starredAt(), t.useCount(), t.lastUsedAt());
             } catch (DataIntegrityViolationException e) {
-                // the database refused it (a NUL in its text); its savepoint is undone and the rest restores
+                // the database refused it all the same (no check saw why): its savepoint is undone, the rest goes on
                 restored = TemplateService.Restored.INVALID;
             }
             switch (restored) {

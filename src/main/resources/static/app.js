@@ -13552,7 +13552,8 @@ function importSummary(r) {
             LIBRARY_MAX} prompts)`);
     }
     if (r.templatesInvalid) {
-        notAdded.push(`${plural(r.templatesInvalid, 'library prompt')} not added: no name or text, or too long`);
+        notAdded.push(`${plural(r.templatesInvalid, 'library prompt')} not added: no name or text, too long, or with `
+            + 'a character that can\'t be stored');
     }
     return [skipped ? `${added}, ${skipped} already present` : added, ...notAdded].join('; ');
 }

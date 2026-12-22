@@ -547,7 +547,8 @@ test('import summary names saved searches only when some were added', () => {
     assert.equal(render.importSummary({ promptsImported: 4, notesImported: 0, promptsSkipped: 0, notesSkipped: 0,
         templatesImported: 1, templatesSkipped: 2, templatesLibraryFull: 3, templatesInvalid: 1 }),
         '4 prompts, 0 notes and 1 library prompt added, 2 already present; 3 library prompts not added: the prompt '
-        + 'library is full (200 prompts); 1 library prompt not added: no name or text, or too long');
+        + 'library is full (200 prompts); 1 library prompt not added: no name or text, too long, or with a character '
+        + 'that can\'t be stored');
     assert.equal(render.importSummary({ promptsImported: 0, notesImported: 0, promptsSkipped: 0, notesSkipped: 0,
         templatesLibraryFull: 1 }), '0 prompts and 0 notes added; 1 library prompt not added: the prompt library is '
         + 'full (200 prompts)');
