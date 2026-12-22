@@ -2195,6 +2195,17 @@ test('VS Code: what an import did, in a few sentences', () => {
     assert.equal(copilotSummary(stopped, found), 'Stopped after 20 of 1,216 sessions. 31 chats: 31 added. '
         + 'Workspaces: shop.');
 
+    // PromptBackup out of reach after a few parts: said as Stop says it, then why, never "from 14 folders"
+    const cut = copilotTotals(1216);
+    addCopilotImport(cut, part({ sessions: 20, chats: 1, added: 1, workspaces: ['shop'] }));
+    cut.stopped = true;
+    cut.failure = 'Can\'t reach PromptBackup. Check that the PromptBackup service is running, then try again.';
+    assert.equal(copilotSummary(cut, found), 'Stopped after 20 of 1,216 sessions. Can\'t reach PromptBackup. Check '
+        + 'that the PromptBackup service is running, then try again. 1 chat: 1 added. Workspaces: shop.');
+    cut.failure = 'PromptBackup\'s database could not complete this request';
+    assert.ok(copilotSummary(cut, found).includes('sessions. PromptBackup\'s database could not complete this request. '
+        + '1 chat'), 'a full stop after the reason');
+
     const nothing = copilotTotals(1);
     addCopilotImport(nothing, part({ sessions: 1, empty: 1 }));
     assert.equal(copilotSummary(nothing, found), 'No Copilot chats were imported. Skipped 1 session: 1 empty.');
@@ -2282,6 +2293,9 @@ test('VS Code: the import in Backup & restore, after Import from Claude Code, wi
         'an empty live region before the parts go');
     assert.ok(run.indexOf('result.hidden = false;') < run.indexOf('for (const part of copilotBatches('));
     assert.match(wire, /for \(const problem of problems\)/);
+    // stopped by Stop or by a failure, the summary says how far it got
+    assert.match(wire, /totals\.stopped = \(stopping \|\| failure !== null\) && totals\.sessions < totals\.planned;/);
+    assert.ok(!wire.includes('It stopped there'), 'the reason comes after "Stopped after", not at the end');
     assert.equal(render.toolName('copilot-import'), 'GitHub Copilot (imported)');
 });
 

@@ -13320,7 +13320,8 @@ function copilotFoundText(picked, plan) {
 
 /** The counts of one import from VS Code, added up over its parts. */
 function copilotTotals(planned) {
-    return { planned, sessions: 0, stopped: false, chats: 0, added: 0, alreadyThere: 0, skipped: 0, inProgress: 0,
+    return { planned, sessions: 0, stopped: false, failure: null, chats: 0, added: 0, alreadyThere: 0, skipped: 0,
+        inProgress: 0,
         workspaces: [], unknownFormat: 0, damaged: 0, tooLarge: 0, empty: 0, unreadable: 0, refused: 0, cutShort: 0,
         truncated: 0, problems: [] };
 }
@@ -13370,13 +13371,15 @@ function copilotProblems(t) {
 
 /**
  * "312 chats from 14 folders (VS Code no longer shows 3 of them): 280 added, 32 already there." with where they went
- * and the sessions skipped, by why. {@code found}: the folders found ({@code count}, {@code notShown}) and whether any
- * chat came from a window without a folder ({@code noFolder}).
+ * and the sessions skipped, by why; "Stopped after 20 of 1,216 sessions." first, with why when it wasn't Stop ({@code
+ * failure}). {@code found}: the folders found ({@code count}, {@code notShown}) and whether any chat came from a window
+ * without a folder ({@code noFolder}).
  */
 function copilotSummary(t, found) {
     const n = count => count.toLocaleString('en-US');
     const sentences = [];
     if (t.stopped) sentences.push(`Stopped after ${n(t.sessions)} of ${plural(t.planned, 'session')}.`);
+    if (t.failure) sentences.push(/[.!?\u2026]$/.test(t.failure) ? t.failure : `${t.failure}.`);
     if (t.chats || t.inProgress) {
         let from = '';
         if (!t.stopped && found.count) from = ` from ${plural(found.count, 'folder')}${copilotNotShown(found.count, found.notShown)}`;
@@ -13489,12 +13492,13 @@ function wireCopilotImport(body) {
                 break;
             }
         }
-        totals.stopped = stopping && totals.sessions < totals.planned;
+        totals.stopped = (stopping || failure !== null) && totals.sessions < totals.planned;
+        totals.failure = failure;
         const focusHere = progress.contains(document.activeElement) || document.activeElement === document.body;
         progress.hidden = true;
         result.hidden = false;
         result.textContent = copilotSummary(totals, { count: plan.count, notShown: plan.notShown,
-            noFolder: picked.noFolder > 0 }) + (failure ? ` It stopped there: ${failure}` : '');
+            noFolder: picked.noFolder > 0 });
         const problems = copilotProblems(totals);
         if (problems.length) {
             const list = document.createElement('ul');
