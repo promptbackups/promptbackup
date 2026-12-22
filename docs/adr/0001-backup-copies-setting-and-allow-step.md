@@ -1,47 +1,71 @@
 # 1. Where "Also keep a copy in…" lives, and what the allow step grants
 
 - Status: proposed (PBACKUP-14)
-- Date: 2026-12-19
+- Date: 2026-12-19; revised 2026-12-22 after the code and security reviews
 
 ## Context
 
 Backups are written to `promptstore.backup.dir`, on the same disk as the database. PBACKUP-14 copies each new backup
 to a second folder the person chooses (another drive, a USB drive, a folder OneDrive or Google Drive syncs), checks the
-copy, waits while the drive is away and says so after 7 days. The setting must survive updates, must not travel with
-backups (a folder belongs to one PC), and must be changeable from the page while the service runs.
+copy (it is read back: same size and SHA-256 as the backup), waits while the drive is away and says so after 7 days.
+The setting must survive updates, must not travel with backups (a folder belongs to one PC), and must be changeable
+from the page while the service runs.
 
 On Windows the app service runs as LocalService, which can't write into a person's own folders.
 
-## Decision 1: a one-row table, `backup_copies` (V43)
+## Decision 1: a one-row table, `backup_copies`, and a record of each copy, `backup_copy_file` (V43)
 
-The folder, "Keep only the newest N copies" and the state of the last copy (name, time, problem) live in one row of a
-new table, read and written by `BackupCopies`.
+The folder, "Keep only the newest N copies" and the state of the last copy (name, time, problem, failures in a row)
+live in one row of `backup_copies`, read and written by `BackupCopies`. Each copy this PC makes is written down in
+`backup_copy_file` (folder, name, size, SHA-256): "Keep only the newest N" deletes only older copies this PC made that
+still match what was written down, so other PCs' backups in a synced folder, exports with the same names and every
+other file stay; a backup there that this PC didn't make is restored only once the person confirms it.
 
 | Option | For | Against |
 | --- | --- | --- |
-| **Table (chosen)** | Changed live from the page; the copy state ("last one today 02:31, checked", "No copy for 9 days") survives restarts in the same place; the database is in `%ProgramData%\PromptBackup`, which updates keep; `BackupDocument` lists its fields, so a new table is never exported | A migration (adds only) |
+| **Tables (chosen)** | Changed live from the page; the copy state ("last one today 02:31, checked", "No copy for 9 days") survives restarts in the same place; the database is in `%ProgramData%\PromptBackup`, which updates keep; `BackupDocument` lists its fields, so a new table is never exported | A migration (adds only) |
 | `.env` line | Already per PC | Needs a restart; the setup rewrites its own lines; the copy state would still need a table |
 | A file beside the backups | No migration | A second store of settings; would sit on the very disk the copy is meant to outlive |
 
 It follows `claude_code_keeping` (V42), the same kind of per-PC switch.
 
-## Decision 2: the allow step grants LocalService Modify on that one folder
+## Decision 2: the allow step grants PromptBackup's own service SID Modify on that one folder
 
 The Start-menu item "PromptBackup - Allow backup copies" (`installer/scripts/allow-backup-copies.ps1`) asks the running
 app which folder was chosen, checks it, asks the person, and runs itself elevated (UAC) to run
-`icacls "<folder>" /grant *S-1-5-19:(OI)(CI)M`: Modify for LocalService on that folder and what is in it, nothing else.
-The elevated run gets the folder base64-encoded and checks it again before any change. It refuses network paths, drive
-roots, links and junctions, and folders that Windows, programs or other accounts depend on (Windows, Program Files,
-ProgramData, the profiles folder and whole user folders, AppData, folders on the PATH).
+`icacls "<folder>" /grant *<NT SERVICE\PromptBackup's SID>:(OI)(CI)M /L`: Modify on that folder and what is in it for
+the app's service alone, nothing else. `setup-services.ps1` runs `sc sidtype PromptBackup unrestricted` on every
+install and update, so that SID is in the service's token; the service still runs as LocalService, and the data
+folder's grants are unchanged.
+
+The checks, in the person's run and again in the elevated one:
+
+- The folder: on a drive of this PC (its drive letter stands for a disk volume: no network drive, no subst), not a
+  whole drive, no link on the way, no invisible format characters in its name, and not in a folder Windows, programs
+  or other accounts depend on (Windows, Program Files* and the like on any drive, ProgramData, the profiles folder,
+  whole user folders and whole known folders such as Documents or OneDrive, AppData, dot-folders, Public, Default,
+  folders on the PATH).
+- What is in it (an allow list): nothing, or only PromptBackup's own files (its backups, the copy being written, the
+  write test), none a link or a hard link, no folders.
+
+The elevated run holds every folder on the way open, from the drive root down, shared for reading only, until icacls
+and the check after it are done, so none can be renamed or swapped for a junction meanwhile (the handles ask for
+`FILE_LIST_DIRECTORY`: Windows doesn't apply the share mode of a handle with `FILE_READ_ATTRIBUTES` alone). It compares
+the held folder's final path with the checked one, and checks the contents again after icacls: anything that turned up
+meanwhile (a folder made in it, a hard link in that) has the access taken away again.
 
 | Option | For | Against |
 | --- | --- | --- |
-| **LocalService SID (chosen)** | The account the service already runs as; the data folder is granted the same way; no change to the service | Any other service running as LocalService may write there too |
-| Per-service SID (`NT SERVICE\PromptBackup`, `sc sidtype unrestricted`) | Only PromptBackup | Changes how the service is set up on every install and update; the data folder grant would need to move too |
+| **Per-service SID (chosen)** | Only PromptBackup's service may write there | `sc sidtype` on every install and update (one line in the setup) |
+| LocalService SID | The account the service already runs as; no change to the service | Any other service running as LocalService may write there too |
 | Run the service as the person | Writes anywhere they can | Needs their password; a much larger change of trust |
 
 ## Consequences
 
-- An update keeps the folder and its state (`UpgradeKeepsDataTest`); a restore never brings another PC's folder.
+- An update keeps the folder, its state and the records (`UpgradeKeepsDataTest`); a restore never brings another PC's
+  folder.
 - The uninstaller doesn't take the grant back; the folder and the copies stay the person's.
-- Revisit Decision 2 with security review: a per-service SID is the tighter grant.
+- A folder with anything but PromptBackup's backups in it can't be allowed (a desktop.ini that File Explorer adds
+  counts too): the person makes a new folder for the copies.
+- The setup sets the program folder's permissions (Administrators and SYSTEM change it, everyone else reads and runs
+  it) wherever it is installed.

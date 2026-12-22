@@ -16,8 +16,8 @@
     Both services run as NT AUTHORITY\LocalService and start automatically: the database through PostgreSQL's own
     pg_ctl, the app through the service host service\PromptBackup.exe (built from installer\service), which Windows
     restarts after a failure. The app's service has a SID of its own (sc sidtype unrestricted: NT SERVICE\PromptBackup),
-    which "PromptBackup - Allow backup copies" gives access to the one folder chosen for backup copies. Re-running is safe: an existing database is kept (its app password is re-applied from
-    .env), the services are set up again.
+    which "PromptBackup - Allow backup copies" gives access to the one folder chosen for backup copies. Re-running is
+    safe: an existing database is kept (its app password is re-applied from .env), the services are set up again.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File setup-services.ps1 -AppDir "C:\Program Files\PromptBackup"

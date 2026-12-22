@@ -73,8 +73,9 @@ Name: "{autoprograms}\PromptBackup"; Filename: "{app}\PromptBackup.url"; IconFil
 ; connects the AI tools of whoever clicks it (a Microsoft Store install is silent and leaves the "integrations" task out;
 ; AI tools installed later need it too); scripts\connect-ai-tools.ps1 says what it did in a message box
 Name: "{autoprograms}\PromptBackup - Connect AI tools"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\scripts\connect-ai-tools.ps1"" -Server http://localhost:{code:AppPortText}"; IconFilename: "{app}\PromptBackup.ico"; Comment: "Connect Claude Code, GitHub Copilot and Claude Desktop to PromptBackup"
-; lets the service (LocalService) write the backup copies to the one folder chosen in Backup & restore, such as a folder
-; OneDrive syncs; scripts\allow-backup-copies.ps1 asks Windows for permission (UAC) and says what it did in a message box
+; lets the service (its own SID, NT SERVICE\PromptBackup) write the backup copies to the one folder chosen in Backup &
+; restore, such as a folder OneDrive syncs; scripts\allow-backup-copies.ps1 asks Windows for permission (UAC) and says
+; what it did in a message box
 Name: "{autoprograms}\PromptBackup - Allow backup copies"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\scripts\allow-backup-copies.ps1"" -Server http://localhost:{code:AppPortText}"; IconFilename: "{app}\PromptBackup.ico"; Comment: "Let PromptBackup write its backup copies to the folder you chose in Backup & restore"
 
 [Run]
