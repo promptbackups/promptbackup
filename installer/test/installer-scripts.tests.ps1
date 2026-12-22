@@ -896,22 +896,41 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         Assert ($r.Code -eq 0 -and -not (Test-Path (Join-Path $folder 'promptbackup-20261219-023000.json.gz'))) "code $($r.Code): $($r.Text)"
         Assert ((Get-AnySidRules $outside $serviceSid).Count -eq 0) 'the file outside got access'
 
-        # a folder can still be made in it meanwhile, and a hard link in that one: before the entries are written,
-        # nothing is given; after, the check that follows takes it all back
-        foreach ($when in 'BeforeGrant', 'AfterGrant') {
-            $folder = New-AllowFolder "late-folder-$when"
-            $hook = @{ $when = {
-                    param($checked)
-                    New-Item -ItemType Directory -Path "$checked\sub" | Out-Null
-                    & cmd.exe /c mklink /H "$checked\sub\private.txt" "$outside" | Out-Null
-                } }
-            $r = Grant-CopyFolder -Folder $folder -ServiceSid $serviceSid @noRules @hook
-            Assert (Test-Path (Join-Path $folder 'sub\private.txt')) "the stand-in could not put the hard link in a new folder ($when)"
-            $said = if ($when -eq 'BeforeGrant') { 'something was put in it meanwhile (sub): make a new, empty folder for the copies' } else {
-                'it has a folder in it (sub): make a new, empty folder for the copies; the access was taken away again' }
-            Assert ($r.Code -eq 2 -and $r.Text -eq $said) "${when}: code $($r.Code): $($r.Text)"
-            foreach ($place in $folder, (Join-Path $folder 'sub'), $outside) {
-                Assert ((Get-AnySidRules $place $serviceSid).Count -eq 0) "$place kept the access ($when)"
+        # a folder can still be made in it meanwhile, with a folder, a file and hard links in it: before the entries
+        # are written, nothing is given; after, the check that follows takes it all back. Also from a folder whose
+        # permissions aren't marked "inherited automatically" (set by older tools; GitHub's runner has such folders):
+        # what is made in it takes the entry on unmarked, like one of its own.
+        $theirs = Join-Path (New-AllowFolder 'late-link-theirs') 'theirs.txt'
+        [IO.File]::WriteAllText($theirs, 'a file the service may read already, elsewhere')
+        & icacls.exe $theirs /grant "*${serviceSid}:(R)" /Q | Out-Null
+        $sddl = { param($p) $a = Get-Acl -LiteralPath $p; "$($a.Sddl) (owner $($a.GetOwner([Security.Principal.SecurityIdentifier]).Value))" }
+        foreach ($marked in $true, $false) {
+            foreach ($when in 'BeforeGrant', 'AfterGrant') {
+                $folder = New-AllowFolder "late-folder-$when-$marked"
+                if (-not $marked) { # the same entries written back without the mark
+                    $handle = [PromptBackupAllow.Native]::OpenPermissions($folder)
+                    try { [PromptBackupAllow.Native]::WritePermissions($handle, [PromptBackupAllow.Native]::ReadPermissions($handle)) } finally { $handle.Dispose() }
+                }
+                $script:events = @("folder: $(& $sddl $folder)")
+                $hook = @{ $when = {
+                        param($checked)
+                        New-Item -ItemType Directory -Path "$checked\sub\deeper" | Out-Null
+                        [IO.File]::WriteAllText("$checked\sub\new.txt", 'made meanwhile')
+                        & cmd.exe /c mklink /H "$checked\sub\private.txt" "$outside" | Out-Null
+                        & cmd.exe /c mklink /H "$checked\sub\theirs.txt" "$theirs" | Out-Null
+                        $script:events += "${when}: made sub: $(& $sddl "$checked\sub")"
+                    } }
+                $r = Grant-CopyFolder -Folder $folder -ServiceSid $serviceSid @noRules @hook
+                $script:events += "after: folder $(& $sddl $folder); sub $(& $sddl "$folder\sub")"
+                $story = "marked $marked, $when; " + ($script:events -join ' / ')
+                Assert (Test-Path (Join-Path $folder 'sub\private.txt')) "the stand-in could not put the hard link in a new folder ($story)"
+                $said = if ($when -eq 'BeforeGrant') { 'something was put in it meanwhile (sub): make a new, empty folder for the copies' } else {
+                    'it has a folder in it (sub): make a new, empty folder for the copies; the access was taken away again' }
+                Assert ($r.Code -eq 2 -and $r.Text -eq $said) "code $($r.Code): $($r.Text) ($story)"
+                foreach ($place in $folder, "$folder\sub", "$folder\sub\deeper", "$folder\sub\new.txt", $outside) {
+                    Assert ((Get-AnySidRules $place $serviceSid).Count -eq 0) "$place kept the access: $(& $sddl $place) ($story)"
+                }
+                Assert ((Get-SidRules $theirs $serviceSid $false).Count -eq 1) "a file that is also elsewhere was changed: $(& $sddl $theirs) ($story)"
             }
         }
     }

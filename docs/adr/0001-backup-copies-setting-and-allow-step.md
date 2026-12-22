@@ -68,7 +68,11 @@ entries are written and checked, so none can be renamed or swapped for a junctio
 `FILE_LIST_DIRECTORY`: Windows doesn't apply the share mode of a handle with `FILE_READ_ATTRIBUTES` alone). It compares
 the held folder's final path with the checked one, and checks the contents again after writing: anything that turned up
 meanwhile (a folder made in it, a hard link in that, and the entry they took on from the folder), a block that doesn't
-read back as written, or any error has the access taken away again. When the elevated run gives nothing, it says why through a named pipe the
+read back as written, or any error has the access taken away again. The entry something made meanwhile took on is
+recognised by what it is (the SID, Modify, passed on as from the folder), not by Windows' "inherited" flag: in a folder
+whose permissions aren't marked "inherited automatically" (set by older tools) Windows doesn't set it. Files that are
+also elsewhere (hard links) took nothing on and are left as they are; every change is read back before the person is
+told the access was taken away. When the elevated run gives nothing, it says why through a named pipe the
 person's run opened (text only, at most 1000 characters; it connects for identification only), and the person reads
 that reason.
 
