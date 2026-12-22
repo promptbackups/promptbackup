@@ -548,6 +548,29 @@ class CopilotImportApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aChatAnotherSessionTookStaysFreeForItInAPartWhereAnotherRequestHoldsItsTextFirst() {
+        String question = "Refactor the payment retry loop to use exponential backoff with jitter";
+        savedByCopilot(question, "z2 answer.", T0.plusSeconds(15)); // in both requests' times; z2's answer
+        java.util.function.Function<String, Sent> window = id -> Sent.of(SHOP, id + ".json", snapshot(id, null,
+                request("r1", question, text(id + " answer."), T0.plusSeconds(id.equals("z1") ? 0 : 1),
+                        T0.plusSeconds(id.equals("z1") ? 12 : 13), "")), OLD);
+        // z1 alone first: the chat saved in its time stands for it; then z2, whose text that chat holds
+        assertThat(readLong(upload(part(Map.of(SHOP, SHOP_META), List.of(window.apply("z1")))), "$.alreadyThere"))
+                .isEqualTo(1);
+        assertThat(readLong(upload(part(Map.of(SHOP, SHOP_META), List.of(window.apply("z2")))), "$.alreadyThere"))
+                .isEqualTo(1);
+
+        // both again in one part, z2 first: its text is there, but the chat stays z1's
+        MvcTestResult again = upload(part(Map.of(SHOP, SHOP_META), List.of(window.apply("z2"), window.apply("z1"))));
+
+        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(2);
+        assertThat(readLong(again, "$.added")).isZero();
+        assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isEqualTo(1);
+        assertThat(jdbc.sql("select conversation_id from import_match").query(String.class).list())
+                .containsExactly("z1");
+    }
+
+    @Test
     void aTakenChatDeletedIsFreeAgainAndRestoredIsPairedAgain() {
         String question = "Why does checkout fail on an empty cart?";
         savedByCopilot(question, "Saved by Copilot", T0.plusSeconds(15)); // in both sessions' times

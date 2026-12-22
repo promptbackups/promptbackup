@@ -508,14 +508,17 @@ public class CopilotImportService {
                     turn.response(), turn.model(), ChatService.COPILOT.source(),
                     turn.typed() ? List.of() : List.of(NOT_TYPED), request.sessionId(), turn.at(), request.path(),
                     PromptService.cutConversationTitle(request.title())), ChatService.COPILOT.source());
-            tally.taken.add(result.id());
             if (result.duplicate()) {
                 // the same text already there: unless another AI tool or an import saved it, it stands for this
-                // request from now on (Claude Code's own chat stays for Claude Code's import to find)
-                prompts.claim(result.id(), ChatService.SOURCES, ChatService.COPILOT.otherTools(),
-                        ChatService.COPILOT.source(), request.conversation());
+                // request from now on (Claude Code's own chat stays for Claude Code's import to find); taken in this
+                // part only when it does, so a chat another session took stays free for that session's request
+                if (prompts.claim(result.id(), ChatService.SOURCES, ChatService.COPILOT.otherTools(),
+                        ChatService.COPILOT.source(), request.conversation())) {
+                    tally.taken.add(result.id());
+                }
                 tally.alreadyThere++;
             } else {
+                tally.taken.add(result.id());
                 tally.added++;
             }
         } catch (BadRequestException e) {
