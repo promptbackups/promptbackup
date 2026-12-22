@@ -1061,13 +1061,69 @@ class BackupCopiesApiTest extends ApiTestSupport {
         MvcTestResult bomb = mvc.post().uri("/api/backup/copies/files/{name}/restore?fromElsewhere=true",
                 "promptbackup-20200101-000000.json.gz").exchange();
         assertThat(bomb).hasStatus(400);
-        assertThat((String) read(bomb, "$.detail")).isEqualTo("This backup is too big to restore here: it unpacks to "
-                + "more than 1 MB");
+        assertThat((String) read(bomb, "$.detail")).isEqualTo("This backup is larger than 1 MB once unpacked, too "
+                + "large to restore from here. To restore it, choose the file under Restore from a file, then Import");
         MvcTestResult large = mvc.post().uri("/api/backup/copies/files/{name}/restore?fromElsewhere=true",
                 "promptbackup-20200101-000001.json.gz").exchange();
         assertThat(large).hasStatus(400);
-        assertThat((String) read(large, "$.detail")).isEqualTo("This backup is too big to restore here: it is more "
-                + "than 1 MB");
+        assertThat((String) read(large, "$.detail")).isEqualTo("This backup is larger than 1 MB, too large to "
+                + "restore from here. To restore it, choose the file under Restore from a file, then Import");
+        assertThat(list(get("/api/backup/copies/files"), "$.files[*].tooLarge")).as("the page offers Import instead")
+                .containsExactly(true, false); // newest first
+        try (var left = Files.list(DIR)) {
+            assertThat(left.map(p -> p.getFileName().toString())).as("the service's own copy is gone")
+                    .noneMatch(n -> n.startsWith("promptbackup-restore-"));
+        }
+    }
+
+    @Test
+    void thisPcsOwnCopyIsRestoredWhateverItsSizeAndOneSwappedForAnotherOfTheSameSizeIsNot() throws Exception {
+        Path copiesDir = Files.createDirectories(tmp.resolve("synced"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        String mine = backUpNow();
+        BackupCopies copies = copies();
+        long limit = copies.restoreLimit();
+        undo.add(() -> copies.restoreLimit(limit));
+        copies.restoreLimit(16); // smaller than any backup: this PC's own copy is still read like its own backups
+        jdbc.sql("TRUNCATE workspace CASCADE").update();
+
+        assertThat(list(get("/api/backup/copies/files"), "$.files[*].tooLarge")).containsExactly(false);
+        MvcTestResult restored = mvc.post().uri("/api/backup/copies/files/{name}/restore", mine).exchange();
+        assertThat(restored).hasStatusOk();
+        assertThat(readLong(restored, "$.promptsImported")).isEqualTo(1);
+
+        // the same name and size, other bytes (a synced file, or a gzip bomb): not this PC's, so the limit holds
+        byte[] changed = Files.readAllBytes(copiesDir.resolve(mine));
+        changed[changed.length - 9] ^= 0x01;
+        Files.write(copiesDir.resolve(mine), changed);
+        MvcTestResult swapped = mvc.post().uri("/api/backup/copies/files/{name}/restore?fromElsewhere=true", mine)
+                .exchange();
+        assertThat(swapped).hasStatus(400);
+        assertThat((String) read(swapped, "$.detail")).startsWith("This backup is larger than 0 MB, too large");
+    }
+
+    @Test
+    void aCopyKeptOnlyOnlineBySyncAppSaysHowToBringItBack() throws Exception {
+        Path copiesDir = Files.createDirectories(tmp.resolve("OneDrive").resolve("PromptBackup"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        String mine = backUpNow();
+        unreadable(copiesDir.resolve(mine)); // what the service meets when the data is only in the cloud
+        BackupCopies copies = copies();
+        undo.add(() -> copies.inTheCloudOnly(p -> false));
+        copies.inTheCloudOnly(p -> p.getFileName().toString().equals(mine));
+
+        MvcTestResult restore = mvc.post().uri("/api/backup/copies/files/{name}/restore", mine).exchange();
+
+        assertThat(restore).hasStatus(400);
+        assertThat((String) read(restore, "$.detail")).isEqualTo("This copy is only in OneDrive's cloud right now. In "
+                + "File Explorer, right-click it and choose Always keep on this device, then try again");
+        assertThat(BackupCopies.onlyInTheCloudText(Path.of("E:\\Dropbox\\PromptBackup"))).isEqualTo("This copy is only "
+                + "online right now. In File Explorer, make it available on this device (for OneDrive: right-click it "
+                + "and choose Always keep on this device), then try again");
+        assertThat(BackupCopies.onlyInTheCloud(0x400000 | 0x20)).as("recall on data access").isTrue();
+        assertThat(BackupCopies.onlyInTheCloud(0x40000)).as("recall on open").isTrue();
+        assertThat(BackupCopies.onlyInTheCloud(0x1000)).as("offline").isTrue();
+        assertThat(BackupCopies.onlyInTheCloud(0x20 | 0x400 | 0x80000)).as("archive, a pinned placeholder").isFalse();
     }
 
     @Test
@@ -1334,6 +1390,38 @@ class BackupCopiesApiTest extends ApiTestSupport {
             undo.add(() -> {
                 try {
                     Files.setPosixFilePermissions(dir, before);
+                } catch (IOException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+        }
+    }
+
+    /** A file nobody may read (its data can't be had, as when a sync app keeps it only online). */
+    private void unreadable(Path file) throws IOException {
+        AclFileAttributeView acl = Files.getFileAttributeView(file, AclFileAttributeView.class);
+        if (acl != null) {
+            List<AclEntry> before = acl.getAcl();
+            var me = file.getFileSystem().getUserPrincipalLookupService()
+                    .lookupPrincipalByName(System.getProperty("user.name"));
+            acl.setAcl(List.of(AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(me)
+                    .setPermissions(AclEntryPermission.READ_ATTRIBUTES, AclEntryPermission.READ_ACL,
+                            AclEntryPermission.WRITE_ACL, AclEntryPermission.SYNCHRONIZE)
+                    .build()));
+            undo.add(() -> {
+                try {
+                    acl.setAcl(before);
+                } catch (IOException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+        } else {
+            assumeThat(System.getProperty("user.name")).as("root may read anything").isNotEqualTo("root");
+            Set<PosixFilePermission> before = Files.getPosixFilePermissions(file);
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("---------"));
+            undo.add(() -> {
+                try {
+                    Files.setPosixFilePermissions(file, before);
                 } catch (IOException e) {
                     throw new IllegalStateException(e);
                 }

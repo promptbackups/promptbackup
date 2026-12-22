@@ -65,6 +65,6 @@ class BackupCopiesController {
     @PostMapping("/files/{name}/restore")
     ImportResult restore(@PathVariable String name,
             @RequestParam(defaultValue = "false") boolean fromElsewhere) throws IOException {
-        return service.importDocument(service.parse(copies.restore(name, fromElsewhere), copies.restoreLimit()));
+        return service.importDocument(copies.restore(name, fromElsewhere, service::parse));
     }
 }

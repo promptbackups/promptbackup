@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
@@ -131,7 +132,7 @@ public class BackupCopies implements DisposableBean {
     }
 
     /** A backup in the folder of the copies: {@code madeHere} when this PC made it (written down, same size). */
-    public record CopyFile(String name, long size, Instant createdAt, boolean madeHere) {
+    public record CopyFile(String name, long size, Instant createdAt, boolean madeHere, boolean tooLarge) {
     }
 
     /** The backups in the folder of the copies, newest first, to restore from; or why they can't be read. */
@@ -172,6 +173,8 @@ public class BackupCopies implements DisposableBean {
     private volatile BackupCopier copier = new BackupCopier();
     /** Tests: something happens to an older copy right before "Keep only the newest" deletes it. */
     private volatile java.util.function.Consumer<Path> beforeDeleting = p -> { };
+    /** Whether a copy that couldn't be read is kept only online by a sync app (tests: any file). */
+    private volatile java.util.function.Predicate<Path> inTheCloudOnly = BackupCopies::onlyInTheCloud;
     private volatile long restoreLimit = Math.max(64L << 20, Runtime.getRuntime().maxMemory() / 4);
     /** PromptBackup's own data (%ProgramData%\PromptBackup on Windows: the database, logs, backups, settings). */
     private volatile Path dataFolder;
@@ -213,6 +216,11 @@ public class BackupCopies implements DisposableBean {
     /** Tests break the copy on the way. */
     void useCopier(BackupCopier copier) {
         this.copier = copier;
+    }
+
+    /** Tests: which copies count as kept only online by a sync app. */
+    void inTheCloudOnly(java.util.function.Predicate<Path> test) {
+        this.inTheCloudOnly = test;
     }
 
     /** Tests: something happens to an older copy right before "Keep only the newest" deletes it. */
@@ -423,8 +431,9 @@ public class BackupCopies implements DisposableBean {
                     BasicFileAttributes a = Files.readAttributes(p, BasicFileAttributes.class, NOFOLLOW);
                     if (a.isRegularFile()) {
                         String name = p.getFileName().toString();
-                        found.add(new CopyFile(name, a.size(), a.lastModifiedTime().toInstant(),
-                                Objects.equals(mine.get(name), a.size())));
+                        boolean made = Objects.equals(mine.get(name), a.size());
+                        found.add(new CopyFile(name, a.size(), a.lastModifiedTime().toInstant(), made,
+                                !made && a.size() > restoreLimit));
                     }
                 } catch (IOException | RuntimeException e) {
                     // gone meanwhile, or can't be read: not listed
@@ -437,12 +446,21 @@ public class BackupCopies implements DisposableBean {
         }
     }
 
+    /** Reads a backup as it streams in; one that unpacks to more than {@code maxUnpacked} bytes is refused. */
+    @FunctionalInterface
+    public interface Reader<T> {
+        T read(InputStream backup, long maxUnpacked);
+    }
+
     /**
-     * The backup of this exact name in the folder of the copies, to restore: refused when it is bigger than the
-     * service can unpack, and, unless {@code fromElsewhere} (the person confirmed it), when this PC didn't make it
-     * (written down here with the same size and SHA-256): a file anyone put in a shared folder isn't merged unasked.
+     * The backup of this exact name in the folder of the copies, read by {@code reader} to restore it. It is copied
+     * first into the service's own folder (deleted when it is closed, also should the service stop), and the SHA-256
+     * of what was copied decides whether this PC made it: such a copy is read whatever its size, like a backup on this
+     * PC's own disk. Unless {@code fromElsewhere} (the person confirmed it), one this PC didn't make is refused: a file
+     * anyone put in a shared folder isn't merged unasked; and one larger than the service can safely read from a
+     * shared folder (packed, or once unpacked) is to be restored through Import, where the person picks the file.
      */
-    public byte[] restore(String name, boolean fromElsewhere) throws IOException {
+    public <T> T restore(String name, boolean fromElsewhere, Reader<T> reader) throws IOException {
         Settings settings = load().orElseThrow(() -> notFound(name));
         if (name == null || !BackupFiles.NAME.matcher(name).matches()) {
             throw notFound(name);
@@ -462,22 +480,91 @@ public class BackupCopies implements DisposableBean {
             throw notFound(name);
         }
         long limit = restoreLimit;
-        if (a.size() > limit) {
-            throw new BadRequestException("This backup is too big to restore here: it is more than "
-                    + limit / (1024 * 1024) + " MB");
+        Optional<Made> mine = madeHere(settings.folder(), name);
+        boolean sameSize = mine.isPresent() && mine.get().size() == a.size();
+        if (!sameSize && a.size() > limit) {
+            throw new BadRequestException(tooLarge(limit, false));
         }
-        byte[] bytes;
-        try (InputStream in = Files.newInputStream(file, NOFOLLOW)) {
-            bytes = in.readNBytes((int) Math.min(limit + 1, Integer.MAX_VALUE - 8));
+        Path own = files.directory().resolve("promptbackup-restore-" + UUID.randomUUID() + ".tmp");
+        try (FileChannel copy = FileChannel.open(own, StandardOpenOption.CREATE_NEW, StandardOpenOption.READ,
+                StandardOpenOption.WRITE, StandardOpenOption.DELETE_ON_CLOSE)) {
+            MessageDigest sha = sha256();
+            long copied;
+            try (InputStream in = Files.newInputStream(file, NOFOLLOW)) {
+                copied = copyAtMost(in, copy, sha, (sameSize ? a.size() : limit) + 1);
+            } catch (NoSuchFileException e) {
+                throw notFound(name);
+            } catch (IOException e) {
+                if (inTheCloudOnly.test(file)) {
+                    throw new BadRequestException(onlyInTheCloudText(folder));
+                }
+                throw e;
+            }
+            boolean made = sameSize && copied == a.size()
+                    && HexFormat.of().formatHex(sha.digest()).equals(mine.get().sha256());
+            if (!made && copied > limit) {
+                throw new BadRequestException(tooLarge(limit, false));
+            }
+            if (!made && !fromElsewhere) {
+                throw new ConflictException(NOT_MADE_HERE);
+            }
+            copy.position(0);
+            return reader.read(Channels.newInputStream(copy), made ? Long.MAX_VALUE : limit);
         }
-        if (bytes.length > limit) {
-            throw new BadRequestException("This backup is too big to restore here: it is more than "
-                    + limit / (1024 * 1024) + " MB");
+    }
+
+    /** Copies at most {@code most} bytes, and returns how many it copied. */
+    private static long copyAtMost(InputStream in, FileChannel out, MessageDigest sha, long most) throws IOException {
+        byte[] buffer = new byte[1 << 16];
+        long copied = 0;
+        int n;
+        while (copied < most && (n = in.read(buffer, 0, (int) Math.min(buffer.length, most - copied))) > 0) {
+            sha.update(buffer, 0, n);
+            ByteBuffer b = ByteBuffer.wrap(buffer, 0, n);
+            while (b.hasRemaining()) {
+                out.write(b);
+            }
+            copied += n;
         }
-        if (!fromElsewhere && !madeHere(settings.folder(), name, bytes)) {
-            throw new ConflictException(NOT_MADE_HERE);
+        return copied;
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
-        return bytes;
+    }
+
+    /** Why a backup from the folder of the copies is restored through Import instead. */
+    static String tooLarge(long limit, boolean unpacked) {
+        return "This backup is larger than " + limit / (1024 * 1024) + " MB" + (unpacked ? " once unpacked" : "")
+                + ", too large to restore from here. To restore it, choose the file under Restore from a file, then "
+                + "Import";
+    }
+
+    /** A copy a sync app keeps only online (OneDrive's Files On-Demand) can't be read by the service. */
+    static String onlyInTheCloudText(Path folder) {
+        return folder.toString().toLowerCase(java.util.Locale.ROOT).contains("onedrive")
+                ? "This copy is only in OneDrive's cloud right now. In File Explorer, right-click it and choose Always "
+                        + "keep on this device, then try again"
+                : "This copy is only online right now. In File Explorer, make it available on this device (for "
+                        + "OneDrive: right-click it and choose Always keep on this device), then try again";
+    }
+
+    /** Offline, recall on open, recall on data access: the file's data is not on this PC (Windows' attributes). */
+    static boolean onlyInTheCloud(int attributes) {
+        return (attributes & (0x1000 | 0x40000 | 0x400000)) != 0;
+    }
+
+    private static boolean onlyInTheCloud(Path file) {
+        try {
+            return Files.getAttribute(file, "dos:attributes", NOFOLLOW) instanceof Integer attributes
+                    && onlyInTheCloud(attributes);
+        } catch (IOException | RuntimeException e) {
+            return false; // no such attributes here (not Windows)
+        }
     }
 
     // ------------------------------------------------------------------ the copies' thread
@@ -1028,13 +1115,15 @@ public class BackupCopies implements DisposableBean {
             forget(key, temp);
             throw e;
         }
-        boolean ours;
+        Boolean ours; // null: it couldn't be read (a sync app keeps it only online): tried again next time
+        String unread = null;
         try {
             ours = BackupCopier.digest(t).equals(new BackupCopier.Digest(m.size(), m.sha256()));
         } catch (IOException e) {
-            ours = false;
+            ours = null;
+            unread = e.getMessage();
         }
-        if (ours && stillWanted.getAsBoolean()) {
+        if (Boolean.TRUE.equals(ours) && stillWanted.getAsBoolean()) {
             Files.delete(t);
             forget(key, temp);
             forget(key, m.name());
@@ -1042,10 +1131,11 @@ public class BackupCopies implements DisposableBean {
         }
         Files.move(t, p); // back under its own name
         forget(key, temp);
-        if (!ours) {
+        if (Boolean.FALSE.equals(ours)) {
             forget(key, m.name());
         }
-        return ours ? "the copies' settings changed meanwhile" : "it changed since this PC copied it there";
+        return ours == null ? "it couldn't be read (" + unread + ")"
+                : ours ? "the copies' settings changed meanwhile" : "it changed since this PC copied it there";
     }
 
     /** Whether a file in the folder of the copies is one of the backups themselves (a hard link, or through a link). */
@@ -1076,21 +1166,13 @@ public class BackupCopies implements DisposableBean {
         return made;
     }
 
-    private boolean madeHere(String key, String name, byte[] bytes) {
-        Optional<Made> made = jdbc.sql("""
+    /** This PC's record of the copy of that name in the folder: its size and SHA-256. */
+    private Optional<Made> madeHere(String key, String name) {
+        return jdbc.sql("""
                 select name, size, sha256 from backup_copy_file
                 where folder = :folder and name = :name and not temporary""")
                 .param("folder", key).param("name", name)
                 .query((rs, n) -> new Made(rs.getString(1), rs.getLong(2), rs.getString(3))).optional();
-        if (made.isEmpty() || made.get().size() != bytes.length) {
-            return false;
-        }
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
-                    .equals(made.get().sha256());
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
     }
 
     private void forget(String key, String name) {

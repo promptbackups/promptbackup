@@ -1,8 +1,11 @@
 package com.kvn.promptstore.backup;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.time.Instant;
@@ -149,42 +152,50 @@ public class BackupService {
 
     /** Parses an export, gzip-compressed or plain JSON; anything else is a 400. */
     public BackupDocument parse(byte[] body) {
-        return parse(body, Long.MAX_VALUE);
-    }
-
-    /**
-     * Like {@link #parse(byte[])}, but an export that unpacks to more than {@code maxUnpacked} bytes is a 400 before it
-     * is unpacked any further (a file from a shared folder can't fill the memory: the service has 512 MB).
-     */
-    public BackupDocument parse(byte[] body, long maxUnpacked) {
         if (body == null || body.length == 0) {
             throw new BadRequestException("The file is empty");
         }
+        return parse(new ByteArrayInputStream(body), Long.MAX_VALUE);
+    }
+
+    /**
+     * Reads an export as it streams in, gzip-compressed or plain JSON, without holding the file or its unpacked text
+     * in memory, only what is read from it; one that unpacks to more than {@code maxUnpacked} bytes is a 400 as soon
+     * as it gets there (a file from a shared folder can't fill the memory: the service has 512 MB).
+     */
+    public BackupDocument parse(InputStream body, long maxUnpacked) {
+        BufferedInputStream in = new BufferedInputStream(body, 1 << 16);
         BackupDocument doc;
+        boolean gzip = false;
+        AtMost unpacked = null;
         try {
-            boolean gzip = body.length > 2 && (body[0] & 0xff) == 0x1f && (body[1] & 0xff) == 0x8b;
-            byte[] raw;
-            if (!gzip) {
-                raw = body;
-            } else if (maxUnpacked == Long.MAX_VALUE) {
-                raw = new GZIPInputStream(new ByteArrayInputStream(body)).readAllBytes();
-            } else {
-                raw = new GZIPInputStream(new ByteArrayInputStream(body))
-                        .readNBytes((int) Math.min(maxUnpacked + 1, Integer.MAX_VALUE - 8));
+            in.mark(2);
+            int first = in.read();
+            int second = in.read();
+            in.reset();
+            if (first < 0) {
+                throw new BadRequestException("The file is empty");
             }
-            if (raw.length > maxUnpacked) {
-                throw new BadRequestException("This backup is too big to restore here: it unpacks to more than "
-                        + maxUnpacked / (1024 * 1024) + " MB");
-            }
-            doc = json.readValue(raw, BackupDocument.class);
+            gzip = first == 0x1f && second == 0x8b;
+            unpacked = new AtMost(gzip ? new GZIPInputStream(in, 1 << 16) : in, maxUnpacked);
+            doc = json.readValue(unpacked, BackupDocument.class);
+            unpacked.transferTo(OutputStream.nullOutputStream()); // the rest, so damaged gzip data is noticed
         } catch (JacksonException e) {
+            if (unpacked != null && unpacked.over()) {
+                throw tooLargeToUnpack(maxUnpacked);
+            }
+            if (gzip && e.getCause() instanceof IOException) {
+                throw damaged();
+            }
             throw new BadRequestException("This file is not a PromptBackup export: it is not valid JSON"
                     + (e.getLocation() == null || e.getLocation().getLineNr() <= 0 ? ""
                             : " (line " + e.getLocation().getLineNr() + ", column " + e.getLocation().getColumnNr() + ")")
                     + ". Choose a .json.gz or .json file that PromptBackup exported.");
         } catch (IOException e) {
-            throw new BadRequestException("This file is not a PromptBackup export: its compressed (gzip) data is damaged. "
-                    + "Choose a .json.gz or .json file that PromptBackup exported.");
+            if (unpacked != null && unpacked.over()) {
+                throw tooLargeToUnpack(maxUnpacked);
+            }
+            throw damaged();
         }
         if (doc == null || !BackupDocument.FORMAT.equals(doc.format())) {
             throw new BadRequestException("This file is not a PromptBackup export (its format is \""
@@ -195,6 +206,74 @@ public class BackupService {
                     + " (this server reads versions 1 to " + BackupDocument.VERSION + ")");
         }
         return doc;
+    }
+
+    private static BadRequestException damaged() {
+        return new BadRequestException("This file is not a PromptBackup export: its compressed (gzip) data is damaged. "
+                + "Choose a .json.gz or .json file that PromptBackup exported.");
+    }
+
+    private static BadRequestException tooLargeToUnpack(long maxUnpacked) {
+        return new BadRequestException(BackupCopies.tooLarge(maxUnpacked, true));
+    }
+
+    /** What is read through it, up to {@code most} bytes: reading past that fails (and says so through over()). */
+    private static final class AtMost extends FilterInputStream {
+        private final long most;
+        private long read;
+        private boolean over;
+
+        AtMost(InputStream in, long most) {
+            super(in);
+            this.most = most;
+        }
+
+        boolean over() {
+            return over;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b >= 0) {
+                count(1);
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int n = super.read(buffer, offset, length);
+            if (n > 0) {
+                count(n);
+            }
+            return n;
+        }
+
+        @Override
+        public long skip(long n) throws IOException {
+            long skipped = super.skip(n);
+            count(skipped);
+            return skipped;
+        }
+
+        @Override
+        public boolean markSupported() {
+            return false;
+        }
+
+        @Override
+        public void close() {
+            // the JSON reader closes what it reads at the end: the rest is still read after it (see parse)
+        }
+
+        private void count(long n) throws IOException {
+            read += n;
+            if (read > most) {
+                over = true;
+                throw new IOException("more than " + most + " bytes once unpacked");
+            }
+        }
     }
 
     @Transactional

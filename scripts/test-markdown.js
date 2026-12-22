@@ -8496,6 +8496,8 @@ test('Copies: the switches work from the keyboard and nothing is deleted from th
     assert.match(files, /confirmDialog\(f\.madeHere \? question : `\$\{COPY_NOT_MADE_HERE\} \$\{question\}`, 'Restore'\)/,
         'a backup this PC didn\'t make is restored only once the person confirms it');
     assert.match(files, /await restoreCopy\(f\.name, !f\.madeHere, question\)/);
+    assert.match(files, /if \(f\.tooLarge\) \{[^\n]*\n\s*actions\.append\(Object\.assign\(document\.createElement\('span'\), \{ className: 'muted small',\s*textContent: 'Too large to restore from here: use Import\.' \}\)\);\s*continue;/,
+        'another PC\'s copy larger than the service reads from a shared folder offers Import, not a Restore that fails');
     const again = functionSource(app, 'async function restoreCopy(');
     assert.match(again, /if \(fromElsewhere \|\| e\.status !== 409\) throw e;\s*if \(!await confirmDialog\(`\$\{COPY_NOT_MADE_HERE\} \$\{question\}`, 'Restore'\)\) return null;\s*return api\.restoreBackupCopy\(name, true\);/,
         'one changed since this PC made it is asked about too');
