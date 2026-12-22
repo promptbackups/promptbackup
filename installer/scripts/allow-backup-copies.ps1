@@ -632,6 +632,8 @@ function Test-TakenOnEntry($Ace, [string]$Sid, [bool]$Folder) {
     Puts the permissions of what Grant-CopyFolder changed back exactly as they were, and checks they are. What came
     into the folder meanwhile (files, folders and what is in them, hard links too) loses the entry it took on from the
     folder, and is read again to check it did. A link loses it too, but isn't followed: what it leads to is left alone.
+    What was there before is recognised by its file ID, never by its name (something else may have been put under a
+    name that was there). A folder whose contents can't be read is said, as are things that couldn't be changed.
     Only that one kind of entry is taken away, which nothing but this step gives the service. @{ Ok; Text }.
 #>
 function Restore-Permissions($Targets, [string]$Folder, [string]$Sid) {
@@ -644,18 +646,26 @@ function Restore-Permissions($Targets, [string]$Folder, [string]$Sid) {
             if ([Convert]::ToBase64String($now) -ne [Convert]::ToBase64String($t.Saved)) { $left += $t.Name }
         } catch { $left += "$($t.Name) ($($_.Exception.Message))" }
     }
-    $known = @($Targets | ForEach-Object { $_.Name })
+    # what was there before, put back above, by file ID: still held, so no other file can have the same ID meanwhile
+    $known = @{}
+    foreach ($t in $Targets) {
+        try { $known[[PromptBackupAllow.Native]::FileId($t.Handle)] = $true } catch { }
+    }
     $todo = New-Object 'Collections.Generic.Queue[string]'
     $todo.Enqueue($Folder)
     while ($todo.Count) {
       $dir = $todo.Dequeue()
-      try { $entries = @((New-Object IO.DirectoryInfo $dir).GetFileSystemInfos()) } catch { $entries = @() }
+      try { $entries = @((New-Object IO.DirectoryInfo $dir).GetFileSystemInfos()) } catch {
+        $where = if ($dir -eq $Folder) { $Folder } else { $dir.Substring($Folder.Length + 1) }
+        $left += "$where (what is in it couldn't be read)"
+        continue
+      }
       foreach ($file in $entries) {
-        if ($dir -eq $Folder -and $known -contains $file.Name) { continue }
         $name = $file.FullName.Substring($Folder.Length + 1)
         try {
             $handle = [PromptBackupAllow.Native]::OpenPermissions($file.FullName)
             try {
+                if ($known.ContainsKey([PromptBackupAllow.Native]::FileId($handle))) { continue }
                 $isFolder = [PromptBackupAllow.Native]::IsFolder($handle)
                 if ($isFolder -and -not [PromptBackupAllow.Native]::IsLink($handle)) { $todo.Enqueue($file.FullName) }
                 $taken = {
