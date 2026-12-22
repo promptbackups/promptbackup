@@ -1,0 +1,29 @@
+# Each release: build, then deploy. -Invited is who may sign up (comma-separated addresses).
+param([Parameter(Mandatory)][string]$Invited, [string]$Service = 'promptbackup-cloud',
+      [string]$HostName = 'app.promptbackups.com')
+$ErrorActionPreference = 'Stop'
+$p = 'promptbackups'; $r = 'asia-south1'
+Set-Location (Split-Path $PSScriptRoot)
+mvn -q -Prelease package
+if ($LASTEXITCODE) { throw 'build or tests failed: nothing deployed' }
+$image = "$r-docker.pkg.dev/$p/promptbackup/cloud:$(git rev-parse --short HEAD)"
+gcloud artifacts repositories describe promptbackup --location=$r --project=$p 2>$null | Out-Null
+if ($LASTEXITCODE) { gcloud artifacts repositories create promptbackup --repository-format=docker --location=$r --project=$p }
+$stage = Join-Path $env:TEMP "pb-cloud-$(Get-Random)"
+New-Item -ItemType Directory -Force "$stage\target", "$stage\installer" | Out-Null
+Copy-Item cloud\Dockerfile, LICENSE $stage
+Copy-Item installer\THIRD-PARTY-NOTICES.txt "$stage\installer"
+Copy-Item target\prompt-store-*.war "$stage\target"
+gcloud builds submit $stage --tag $image --project=$p
+if ($LASTEXITCODE) { throw 'image build failed' }
+$ip = gcloud sql instances describe promptbackup-db --project=$p --format='value(ipAddresses[0].ipAddress)'
+$number = gcloud projects describe $p --format='value(projectNumber)'
+$hosts = "$HostName,$Service-$number.$r.run.app"
+# one instance, always on: the background jobs and the request limit live in it
+gcloud run deploy $Service --image=$image --region=$r --project=$p --allow-unauthenticated `
+  --service-account="promptbackup-cloud@$p.iam.gserviceaccount.com" --network=default --subnet=default `
+  --vpc-egress=private-ranges-only --min-instances=1 --max-instances=1 --no-cpu-throttling --memory=1Gi `
+  --set-secrets=DB_PASSWORD=promptbackup-db-password:latest `
+  --set-env-vars="^;^DB_URL=jdbc:postgresql://${ip}:5432/promptbackup?sslmode=require;DB_USERNAME=promptbackup;PROMPTSTORE_ALLOWED_HOSTS=$hosts;PROMPTSTORE_INVITED=$Invited"
+if ($LASTEXITCODE) { throw 'deploy failed' }
+Write-Host "Roll back with: gcloud run services update-traffic $Service --to-revisions=<previous>=100 --region=$r --project=$p"
