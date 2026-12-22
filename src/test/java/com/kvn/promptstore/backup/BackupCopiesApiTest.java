@@ -758,6 +758,36 @@ class BackupCopiesApiTest extends ApiTestSupport {
     }
 
     @Test
+    void foldersInPromptBackupsOwnDataFolderAreRefusedAlsoThroughALink() throws Exception {
+        BackupCopies copies = copies();
+        Path installed = copies.dataFolder();
+        if (WINDOWS) {
+            assertThat(installed).isEqualTo(Path.of(System.getenv("ProgramData"), "PromptBackup"));
+            MvcTestResult logs = choose(installed.resolve("logs").toString(), null);
+            assertThat(logs).hasStatus(400);
+            assertThat((String) read(logs, "$.detail")).isEqualTo("PromptBackup keeps its own files in that folder: "
+                    + "choose a folder on another drive, a USB drive, or a folder that OneDrive or Google Drive syncs");
+        }
+        Path data = Files.createDirectories(tmp.resolve("ProgramData").resolve("PromptBackup"));
+        Files.createDirectories(data.resolve("pgdata"));
+        undo.add(() -> copies.dataFolder(installed));
+        copies.dataFolder(data);
+        for (Path inside : List.of(data, data.resolve("pgdata"), data.resolve("logs").resolve("copies"))) {
+            MvcTestResult refused = choose(inside.toString(), null);
+            assertThat(refused).as(inside.toString()).hasStatus(400);
+            assertThat((String) read(refused, "$.detail")).startsWith("PromptBackup keeps its own files in that folder");
+        }
+        Path link = tmp.resolve("looks-like-a-usb-drive");
+        link(link, data);
+        MvcTestResult linked = choose(link.resolve("pgdata").toString(), null);
+        assertThat(linked).hasStatus(400);
+        assertThat((String) read(linked, "$.detail")).startsWith("PromptBackup keeps its own files in that folder");
+        assertThat(data.resolve("pgdata")).as("nothing was written there").isEmptyDirectory();
+        assertThat(data.resolve("logs")).doesNotExist();
+        assertThat(value(get("/api/backup/copies"), "$.folder")).isNull();
+    }
+
+    @Test
     void aNetworkFolderStoredBeforeIsNeverAskedFor() throws IOException {
         assumeThat(WINDOWS).as("network paths").isTrue();
         // a folder saved by an earlier build that let it through: nothing may connect to that computer

@@ -89,6 +89,7 @@ public class BackupCopies implements DisposableBean {
     private static final String NETWORK = "PromptBackup can't use network drives or folders: " + ANOTHER_FOLDER;
     private static final String BACKUPS_IN_IT = "The backups folder is inside that folder: " + ANOTHER_FOLDER;
     private static final String BACKUPS_ALREADY = "The backups are written to that folder already: " + ANOTHER_FOLDER;
+    private static final String DATA_FOLDER = "PromptBackup keeps its own files in that folder: " + ANOTHER_FOLDER;
 
     /**
      * The copies for Backup & restore: the folder ({@code null} when none was chosen), when it was chosen, "Keep only
@@ -138,6 +139,8 @@ public class BackupCopies implements DisposableBean {
     private volatile Future<Status> last = CompletableFuture.completedFuture(null);
     private volatile BackupCopier copier = new BackupCopier();
     private volatile long restoreLimit = Math.max(64L << 20, Runtime.getRuntime().maxMemory() / 4);
+    /** PromptBackup's own data (%ProgramData%\PromptBackup on Windows: the database, logs, backups, settings). */
+    private volatile Path dataFolder;
 
     BackupCopies(JdbcClient jdbc, BackupFiles files, DatabaseStatus database,
             @Value("${promptstore.backup.copies.retry-ms:300000}") long retryMs,
@@ -148,6 +151,9 @@ public class BackupCopies implements DisposableBean {
         this.windows = System.getProperty("os.name", "").startsWith("Windows");
         this.retry = Duration.ofMillis(retryMs);
         this.wait = Duration.ofMillis(waitMs);
+        String programData = System.getenv("ProgramData");
+        this.dataFolder = windows && programData != null && !programData.isBlank()
+                ? Path.of(programData, "PromptBackup").toAbsolutePath().normalize() : null;
         this.worker = Executors.newSingleThreadExecutor(runnable -> {
             Thread thread = new Thread(runnable, "backup-copies");
             thread.setDaemon(true);
@@ -174,6 +180,15 @@ public class BackupCopies implements DisposableBean {
     /** Tests: how long a request waits for the copies' thread before it answers "copying". */
     void waitFor(Duration wait) {
         this.wait = wait;
+    }
+
+    /** Tests: PromptBackup's own data folder, where no copies may go. */
+    void dataFolder(Path folder) {
+        this.dataFolder = folder;
+    }
+
+    Path dataFolder() {
+        return dataFolder;
     }
 
     /** Tests restore with a smaller limit. */
@@ -526,6 +541,10 @@ public class BackupCopies implements DisposableBean {
         if (files.directory().startsWith(path)) {
             throw new BadRequestException(BACKUPS_IN_IT);
         }
+        Path data = dataFolder;
+        if (data != null && path.startsWith(data)) {
+            throw new BadRequestException(DATA_FOLDER);
+        }
         return path;
     }
 
@@ -550,7 +569,10 @@ public class BackupCopies implements DisposableBean {
         return null;
     }
 
-    /** Why a folder (its real path) can't hold the copies: on a network, or the backups folder, in it or holding it. */
+    /**
+     * Why a folder (its real path) can't hold the copies: on a network, the backups folder, in it or holding it, or in
+     * PromptBackup's own data folder.
+     */
     private String overlap(Path real) {
         if (real == null) {
             return null; // can't be read: the copy says why
@@ -567,7 +589,11 @@ public class BackupCopies implements DisposableBean {
         if (real.startsWith(backups)) {
             return BACKUPS_ALREADY;
         }
-        return backups.startsWith(real) ? BACKUPS_IN_IT : null;
+        if (backups.startsWith(real)) {
+            return BACKUPS_IN_IT;
+        }
+        Path data = dataFolder == null ? null : realPath(dataFolder);
+        return data != null && real.startsWith(data) ? DATA_FOLDER : null;
     }
 
     /** A folder chosen just now is made when the folder it goes in is there; then the test file. */
