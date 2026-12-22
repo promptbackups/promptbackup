@@ -91,4 +91,24 @@ class SnippetsTest {
         assertThat(Snippets.pictureWords(text)).isEqualTo(text);
         assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(1));
     }
+
+    @Test
+    void aLongRunOfSpacesInAnAddressCostsLittle() {
+        String at = "![a](/api/attachments/" + SHA;
+        String spaces = " ".repeat(49_000);
+        for (String text : new String[] {"![a](" + spaces + "x", at + spaces + "x", "![a](<" + at.substring(5) + spaces
+                + "x", at + "/k.png" + spaces + "x", at + "/k.png \"t\"" + spaces + "x", at + spaces + ">" + spaces
+                + "x", at + "/k.png" + "\t \n".repeat(16_000) + "x"}) {
+            long start = System.nanoTime();
+            assertThat(Snippets.pictureWords(text, Long.MAX_VALUE)).isEqualTo(text);
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).as(text.substring(0, 20)).isLessThan(Duration.ofMillis(300));
+        }
+    }
+
+    @Test
+    void picturesPastTheDeadlineAreLeftAsTheyAre() {
+        String text = "x".repeat(5_000) + "![a](/api/attachments/" + SHA + "/k.png)";
+        assertThat(Snippets.pictureWords(text, System.nanoTime() - 1)).isEqualTo(text);
+        assertThat(Snippets.pictureWords(text, Long.MAX_VALUE)).endsWith("x[a]");
+    }
 }

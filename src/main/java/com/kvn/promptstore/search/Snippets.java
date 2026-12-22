@@ -23,14 +23,17 @@ public final class Snippets {
     private static final int MAX_MATCHES = 1_000;
 
     // A stored picture, video or sound in Markdown, as app.js PROMPT_MEDIA reads it: its words (one level of [ ] in
-    // them), then its address. Java and PostgreSQL (ARE) read it alike, so snippets cut in SQL (ts_headline) and in
-    // Java show the same; Java's runs are possessive ("*+", which ARE lacks and doesn't need), so a long line holds
-    // no stack: the words can't end in a bracket, so nothing they give up could match.
+    // them), then its address. Written once for Java, where every run that a following part could also match is
+    // possessive ("*+", "++", "?+") so a match attempt costs time in proportion to the text, not its square (49,000
+    // spaces after an address took 23 s): nothing a run gives up could let the rest match, as the parts after each
+    // run can't start with what it holds. PostgreSQL (ARE) has no possessive forms and needs none: sql() drops the
+    // marks, so snippets cut by ts_headline and in Java read the same pictures.
     private static final String WORDS = "!\\[([^\\[\\]\\n]*+(?:\\[[^\\[\\]\\n]*+\\][^\\[\\]\\n]*+){0,100})\\]";
-    private static final String BLANK = "!\\[\\s*\\]";
-    private static final String TITLE = "(?:\\s+(?:\"[^\"\\n]*\"|'[^'\\n]*'))?\\s*\\)";
-    private static final String AT = "\\(\\s*<?[ \\t]*/api/attachments/[0-9a-fA-F]{64}";
-    private static final String ADDRESS = AT + "(/[\\w.-]+)?[ \\t]*>?" + TITLE;
+    private static final String BLANK = "!\\[\\s*+\\]";
+    private static final String TITLE = "(?:\\s++(?:\"[^\"\\n]*+\"|'[^'\\n]*+'))?\\s*+\\)";
+    private static final String AT = "\\(\\s*+(?:<[ \\t]*+)?/api/attachments/[0-9a-fA-F]{64}";
+    private static final String CLOSE = "(?:[ \\t]*+>)?" + TITLE;
+    private static final String ADDRESS = AT + "(/[\\w.-]+)?" + CLOSE;
     private static final String VIDEO = "mp4|m4v|webm|mov|ogv|mkv";
     private static final String AUDIO = "mp3|m4a|aac|ogg|oga|wav|weba|flac|opus";
     private static final Pattern MEDIA = Pattern.compile(WORDS + ADDRESS, Pattern.CASE_INSENSITIVE);
@@ -47,11 +50,23 @@ public final class Snippets {
      * Only for showing: the stored text is never changed.
      */
     public static String pictureWords(String text) {
+        return pictureWords(text, System.nanoTime() + DEFAULT_BUDGET_NANOS);
+    }
+
+    /**
+     * Like {@link #pictureWords(String)}, giving up at {@code deadlineNanos} ({@link System#nanoTime()} clock), the
+     * deadline the snippets of a page share: the text is then left as it is.
+     */
+    public static String pictureWords(String text, long deadlineNanos) {
         if (text == null || !text.contains("![")) {
             return text;
         }
-        return MEDIA.matcher(text).replaceAll(m -> Matcher.quoteReplacement("[" + (m.group(1).isBlank()
-                ? kind(m.group(2)) : m.group(1)) + "]"));
+        try {
+            return MEDIA.matcher(new Deadlined(text, deadlineNanos)).replaceAll(m -> Matcher.quoteReplacement("["
+                    + (m.group(1).isBlank() ? kind(m.group(2)) : m.group(1)) + "]"));
+        } catch (Timeout e) {
+            return text;
+        }
     }
 
     private static String kind(String name) {
@@ -76,9 +91,14 @@ public final class Snippets {
 
     /** The named parameters {@link #pictureWordsSql} uses. */
     public static Map<String, Object> pictureWordsParams() {
-        String blank = BLANK + AT + "/[\\w.-]*\\.(?:%s)[ \\t]*>?" + TITLE;
-        return Map.of("pbBlankVideo", blank.formatted(VIDEO), "pbBlankAudio", blank.formatted(AUDIO),
-                "pbBlank", BLANK + ADDRESS, "pbMedia", WORDS.replace("*+", "*") + ADDRESS);
+        String blank = BLANK + AT + "/[\\w.-]*\\.(?:%s)" + CLOSE;
+        return Map.of("pbBlankVideo", sql(blank.formatted(VIDEO)), "pbBlankAudio", sql(blank.formatted(AUDIO)),
+                "pbBlank", sql(BLANK + ADDRESS), "pbMedia", sql(WORDS + ADDRESS));
+    }
+
+    /** A pattern above as PostgreSQL reads it: without the possessive marks, which it lacks (and has no need of). */
+    static String sql(String pattern) {
+        return pattern.replace("*+", "*").replace("++", "+").replace("?+", "?");
     }
 
     /** Case-insensitive literal pattern, or null for blank text. */

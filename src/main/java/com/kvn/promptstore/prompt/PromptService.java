@@ -279,7 +279,8 @@ public class PromptService {
         long deadline = System.nanoTime() + FIND_SNIPPETS_NANOS;
         List<ThreadFind.Item> items = rows.stream().map(row -> new ThreadFind.Item(row.id(), row.position(),
                 row.createdAt(), Text.preview(row.head(), PromptRepository.THREAD_PREVIEW),
-                row.inAnswer() ? Snippets.window(Snippets.pictureWords(row.answer()), words, FIND_SNIPPET, deadline)
+                row.inAnswer()
+                        ? Snippets.window(Snippets.pictureWords(row.answer(), deadline), words, FIND_SNIPPET, deadline)
                         : null, row.starredAt()))
                 .toList();
         return new ThreadFind(terms, rows.isEmpty() ? 0 : rows.getFirst().matches(), items);
@@ -951,10 +952,10 @@ public class PromptService {
             long deadline = System.nanoTime() + SNIPPET_BUDGET_NANOS;
             items = items.stream().map(p -> p.withSnippets(
                     p.promptSnippet() == null ? null
-                            : Snippets.window(Snippets.pictureWords(p.promptSnippet()), parts.pattern(),
+                            : Snippets.window(Snippets.pictureWords(p.promptSnippet(), deadline), parts.pattern(),
                                     Snippets.PROMPT_WIDTH, deadline),
                     p.responseSnippet() == null ? null
-                            : Snippets.window(Snippets.pictureWords(p.responseSnippet()), parts.pattern(),
+                            : Snippets.window(Snippets.pictureWords(p.responseSnippet(), deadline), parts.pattern(),
                                     Snippets.RESPONSE_WIDTH, deadline)))
                     .toList();
         }

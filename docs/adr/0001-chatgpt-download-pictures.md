@@ -45,7 +45,9 @@ Option 2.
   `[file not imported: report.pdf]`.
 - Where a picture's link is shown as text: search snippets (cut by `ts_headline` in SQL or a window in Java) and the
   answer lines of find-in-conversation show it as its words in brackets, `[Sunset over the sea]` (`[image]`, `[video]`
-  or `[audio clip]` without words), from one pattern both read alike (`Snippets.pictureWords`/`pictureWordsSql`);
+  or `[audio clip]` without words), from one pattern both read alike (`Snippets.pictureWords`/`pictureWordsSql`;
+  possessive in Java so its time grows with the text, not its square, and run under the snippets' shared deadline,
+  after which the text is shown as it is);
   related answers show it like a chat's card, a small mark with its words. Only the display changes, never the text.
 - Lists that can't be read: when `conversation_asset_file_names.json` or `library_files.json` is broken or isn't the
   shape described above, the chats are imported without it and the import says once "The list of pictures in this

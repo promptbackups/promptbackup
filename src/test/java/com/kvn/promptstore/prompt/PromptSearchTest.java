@@ -219,6 +219,31 @@ class PromptSearchTest extends ApiTestSupport {
                     .params(params).query(String.class).single()).as(text)
                     .isEqualTo(Snippets.pictureWords(text));
         }
+        // PostgreSQL has no possessive forms: it gets the patterns without them
+        assertThat(Snippets.pictureWordsParams().values()).allSatisfy(pattern -> assertThat((String) pattern)
+                .doesNotContain("*+", "++", "?+", "(?>"));
+    }
+
+    @Test
+    void longRunsOfSpacesInAPictureAddressCostTheDatabaseAndJavaLittle() {
+        String at = "![a](/api/attachments/" + "0f".repeat(32);
+        for (String run : List.of(" ".repeat(50_000), "\t".repeat(50_000))) {
+            for (String text : List.of("![a](" + run + "x", at + run + "x", at + "/k.png" + run + "x",
+                    "![](" + at.substring(4) + "/k.mp4" + run + "x", "![ ](" + at.substring(4) + run + ">" + run + "x")) {
+                Map<String, Object> params = new HashMap<>(Snippets.pictureWordsParams());
+                params.put("t", text);
+                long start = System.nanoTime();
+                String database = jdbc.sql("select " + Snippets.pictureWordsSql("cast(:t as text)")).params(params)
+                        .query(String.class).single();
+                long databaseMs = (System.nanoTime() - start) / 1_000_000;
+                start = System.nanoTime();
+                String java = Snippets.pictureWords(text, Long.MAX_VALUE);
+                long javaMs = (System.nanoTime() - start) / 1_000_000;
+                assertThat(database).isEqualTo(java).isEqualTo(text);
+                assertThat(databaseMs).as("database, " + text.substring(0, 6)).isLessThan(1_000);
+                assertThat(javaMs).as("Java, " + text.substring(0, 6)).isLessThan(300);
+            }
+        }
     }
 
     @Test
