@@ -13518,11 +13518,6 @@ function drawCopyFiles(box, listing, error) {
         row.insertCell().textContent = f.madeHere ? 'This PC' : 'Another PC or an earlier install';
         const actions = row.insertCell();
         actions.className = 'actions';
-        if (f.tooLarge) { // another PC's, larger than the service reads from a shared folder: Import reads it
-            actions.append(Object.assign(document.createElement('span'), { className: 'muted small',
-                textContent: 'Too large to restore from here: use Import.' }));
-            continue;
-        }
         const restore = button('Restore', 'text-btn', async () => {
             const question = `Restore the backup from ${formatDate(f.createdAt)} in ${listing.folder}? It merges `
                 + 'into the current data; nothing is deleted.';

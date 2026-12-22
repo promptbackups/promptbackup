@@ -17,13 +17,13 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import com.kvn.promptstore.backup.BackupDocument.ImportResult;
 import com.kvn.promptstore.backup.BackupFiles.BackupFile;
 import com.kvn.promptstore.web.NotFoundException;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 /** Export / import (merge restore) and the backup files on disk. */
@@ -59,9 +59,18 @@ class BackupController {
         service.writeGzip(response.getOutputStream());
     }
 
+    /**
+     * An export chosen under Restore from a file: written to the backups folder as it comes in (never whole in
+     * memory, whatever its size), restored from there and deleted. An empty file gets its own message.
+     */
     @PostMapping("/import")
-    ImportResult importFile(@RequestBody(required = false) byte[] body) { // an empty file gets its own message
-        return service.importDocument(service.parse(body));
+    ImportResult importFile(HttpServletRequest request) throws IOException {
+        Path spooled = files.spool(request.getInputStream());
+        try {
+            return service.restore(() -> Files.newInputStream(spooled), Long.MAX_VALUE, files.directory());
+        } finally {
+            Files.deleteIfExists(spooled);
+        }
     }
 
     @PostMapping("/run")
@@ -96,10 +105,11 @@ class BackupController {
                 .body(new FileSystemResource(path));
     }
 
+    /** A backup file of the backups folder, read as it is restored (twice: see {@link BackupService#restore}). */
     @PostMapping("/files/{name}/restore")
-    ImportResult restore(@PathVariable String name) throws IOException {
+    ImportResult restore(@PathVariable String name) {
         Path path = files.find(name).orElseThrow(() -> notFound(name));
-        return service.importDocument(service.parse(Files.readAllBytes(path)));
+        return service.restore(() -> Files.newInputStream(path), Long.MAX_VALUE, files.directory());
     }
 
     private static NotFoundException notFound(String name) {

@@ -1130,19 +1130,51 @@ class BackupCopiesApiTest extends ApiTestSupport {
         MvcTestResult bomb = mvc.post().uri("/api/backup/copies/files/{name}/restore?fromElsewhere=true",
                 "promptbackup-20200101-000000.json.gz").exchange();
         assertThat(bomb).hasStatus(400);
-        assertThat((String) read(bomb, "$.detail")).isEqualTo("This backup is larger than 1 MB once unpacked, too "
-                + "large to restore from here. To restore it, choose the file under Restore from a file, then Import");
+        assertThat((String) read(bomb, "$.detail")).isEqualTo("The chats and notes in this backup are larger than "
+                + "1 MB once unpacked, too large to restore from here. To restore it, choose the file under Restore "
+                + "from a file, then Import");
+        // its size alone is no reason: what it is says why it can't be restored
         MvcTestResult large = mvc.post().uri("/api/backup/copies/files/{name}/restore?fromElsewhere=true",
                 "promptbackup-20200101-000001.json.gz").exchange();
         assertThat(large).hasStatus(400);
-        assertThat((String) read(large, "$.detail")).isEqualTo("This backup is larger than 1 MB, too large to "
-                + "restore from here. To restore it, choose the file under Restore from a file, then Import");
-        assertThat(list(get("/api/backup/copies/files"), "$.files[*].tooLarge")).as("the page offers Import instead")
-                .containsExactly(true, false); // newest first
+        assertThat((String) read(large, "$.detail")).startsWith("This file is not a PromptBackup export");
+        assertThat(get("/api/backup/copies/files").getResponse().getContentAsString())
+                .as("every backup there can be restored from here: nothing is marked too large").doesNotContain("tooLarge");
         try (var left = Files.list(DIR)) {
             assertThat(left.map(p -> p.getFileName().toString())).as("the service's own copy is gone")
-                    .noneMatch(n -> n.startsWith("promptbackup-restore-"));
+                    .noneMatch(n -> n.startsWith("promptbackup-") && n.endsWith(".tmp"));
         }
+    }
+
+    @Test
+    void anotherPcsBackupWithPicturesLargerThanTheLimitIsRestoredFromHere() throws Exception {
+        // a new PC restoring the old one's backup: its pictures are read one at a time, so only the chats and notes
+        // count towards what the service reads from a shared folder
+        byte[] large = BackupApiTest.picture(3 << 20, 7);
+        MvcTestResult stored = mvc.post().uri("/api/attachments?filename=large").contentType("image/png").content(large)
+                .exchange();
+        assertThat(stored).hasStatus(201);
+        String id = read(stored, "$.id");
+        postJson("/api/notes", Map.of("workspace", "alpha", "title", "Picture", "content",
+                "![a](/api/attachments/" + id + "/large.png)"));
+        Path copiesDir = Files.createDirectories(tmp.resolve("from-the-old-pc"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        String copied = backUpNow();
+        assertThat(Files.size(copiesDir.resolve(copied))).isGreaterThan(3L << 20);
+        jdbc.sql("TRUNCATE workspace, attachment, backup_copy_file CASCADE").update(); // a fresh install
+        BackupCopies copies = copies();
+        long limit = copies.restoreLimit();
+        undo.add(() -> copies.restoreLimit(limit));
+        copies.restoreLimit(1 << 20);
+
+        MvcTestResult restored = mvc.post().uri("/api/backup/copies/files/{name}/restore?fromElsewhere=true", copied)
+                .exchange();
+
+        assertThat(restored).hasStatusOk();
+        assertThat(readLong(restored, "$.attachmentsImported")).isEqualTo(1);
+        assertThat(readLong(restored, "$.notesImported")).isEqualTo(1);
+        assertThat(jdbc.sql("select data from attachment where sha256 = :id").param("id", id).query(byte[].class)
+                .single()).isEqualTo(large);
     }
 
     @Test
@@ -1156,7 +1188,6 @@ class BackupCopiesApiTest extends ApiTestSupport {
         copies.restoreLimit(16); // smaller than any backup: this PC's own copy is still read like its own backups
         jdbc.sql("TRUNCATE workspace CASCADE").update();
 
-        assertThat(list(get("/api/backup/copies/files"), "$.files[*].tooLarge")).containsExactly(false);
         MvcTestResult restored = mvc.post().uri("/api/backup/copies/files/{name}/restore", mine).exchange();
         assertThat(restored).hasStatusOk();
         assertThat(readLong(restored, "$.promptsImported")).isEqualTo(1);
@@ -1168,7 +1199,8 @@ class BackupCopiesApiTest extends ApiTestSupport {
         MvcTestResult swapped = mvc.post().uri("/api/backup/copies/files/{name}/restore?fromElsewhere=true", mine)
                 .exchange();
         assertThat(swapped).hasStatus(400);
-        assertThat((String) read(swapped, "$.detail")).startsWith("This backup is larger than 0 MB, too large");
+        assertThat((String) read(swapped, "$.detail")).startsWith("The chats and notes in this backup are larger than "
+                + "0 MB once unpacked, too large");
     }
 
     @Test

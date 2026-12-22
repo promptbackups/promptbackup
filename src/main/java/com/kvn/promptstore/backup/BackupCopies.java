@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
-import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
@@ -139,7 +138,7 @@ public class BackupCopies implements DisposableBean {
     }
 
     /** A backup in the folder of the copies: {@code madeHere} when this PC made it (written down, same size). */
-    public record CopyFile(String name, long size, Instant createdAt, boolean madeHere, boolean tooLarge) {
+    public record CopyFile(String name, long size, Instant createdAt, boolean madeHere) {
     }
 
     /** The backups in the folder of the copies, newest first by their time, to restore from; or why they can't be read. */
@@ -459,8 +458,7 @@ public class BackupCopies implements DisposableBean {
                     if (a.isRegularFile()) {
                         String name = p.getFileName().toString();
                         boolean made = Objects.equals(mine.get(name), a.size());
-                        found.add(new CopyFile(name, a.size(), a.lastModifiedTime().toInstant(), made,
-                                !made && a.size() > restoreLimit));
+                        found.add(new CopyFile(name, a.size(), a.lastModifiedTime().toInstant(), made));
                     }
                 } catch (IOException | RuntimeException e) {
                     // gone meanwhile, or can't be read: not listed
@@ -476,19 +474,22 @@ public class BackupCopies implements DisposableBean {
         }
     }
 
-    /** Reads a backup as it streams in; one that unpacks to more than {@code maxUnpacked} bytes is refused. */
+    /**
+     * Reads a backup, as often as it needs ({@link BackupService#restore}): its chats and notes (all but the pictures)
+     * may be at most {@code maxOutsideAttachments} bytes once unpacked; {@code workDir} is for its temporary files.
+     */
     @FunctionalInterface
     public interface Reader<T> {
-        T read(InputStream backup, long maxUnpacked);
+        T read(BackupService.Source backup, long maxOutsideAttachments, Path workDir);
     }
 
     /**
      * The backup of this exact name in the folder of the copies, read by {@code reader} to restore it. It is copied
      * first into the service's own folder (deleted when it is closed, also should the service stop), and the SHA-256
-     * of what was copied decides whether this PC made it: such a copy is read whatever its size, like a backup on this
-     * PC's own disk. Unless {@code fromElsewhere} (the person confirmed it), one this PC didn't make is refused: a file
-     * anyone put in a shared folder isn't merged unasked; and one larger than the service can safely read from a
-     * shared folder (packed, or once unpacked) is to be restored through Import, where the person picks the file.
+     * of what was copied decides whether this PC made it. Unless {@code fromElsewhere} (the person confirmed it), one
+     * this PC didn't make is refused: a file anyone put in a shared folder isn't merged unasked. Any size is read (the
+     * pictures one at a time); only the chats and notes of one this PC didn't make may be at most what the service can
+     * safely hold in memory, else it is to be restored through Import, where the person picks the file.
      */
     public <T> T restore(String name, boolean fromElsewhere, Reader<T> reader) throws IOException {
         Settings settings = load().orElseThrow(() -> notFound(name));
@@ -512,9 +513,6 @@ public class BackupCopies implements DisposableBean {
         long limit = restoreLimit;
         Optional<Made> mine = madeHere(settings.folder(), name);
         boolean sameSize = mine.isPresent() && mine.get().size() == a.size();
-        if (!sameSize && a.size() > limit) {
-            throw new BadRequestException(tooLarge(limit, false));
-        }
         // the copy is read into the backups folder first, which a fresh install hasn't made yet
         Path own = Files.createDirectories(files.directory())
                 .resolve("promptbackup-restore-" + UUID.randomUUID() + ".tmp");
@@ -523,7 +521,7 @@ public class BackupCopies implements DisposableBean {
             MessageDigest sha = sha256();
             long copied;
             try (InputStream in = Files.newInputStream(file, NOFOLLOW)) {
-                copied = copyAtMost(in, copy, sha, (sameSize ? a.size() : limit) + 1);
+                copied = copy(in, copy, sha);
             } catch (NoSuchFileException e) {
                 throw notFound(name);
             } catch (IOException e) {
@@ -534,23 +532,44 @@ public class BackupCopies implements DisposableBean {
             }
             boolean made = sameSize && copied == a.size()
                     && HexFormat.of().formatHex(sha.digest()).equals(mine.get().sha256());
-            if (!made && copied > limit) {
-                throw new BadRequestException(tooLarge(limit, false));
-            }
             if (!made && !fromElsewhere) {
                 throw new ConflictException(NOT_MADE_HERE);
             }
-            copy.position(0);
-            return reader.read(Channels.newInputStream(copy), made ? Long.MAX_VALUE : limit);
+            return reader.read(() -> from(copy), made ? Long.MAX_VALUE : limit, files.directory());
         }
     }
 
-    /** Copies at most {@code most} bytes, and returns how many it copied. */
-    private static long copyAtMost(InputStream in, FileChannel out, MessageDigest sha, long most) throws IOException {
+    /** The copy read from its start; closing what it gives leaves the copy open (closing it deletes it). */
+    private static InputStream from(FileChannel copy) {
+        return new InputStream() {
+            private long at;
+
+            @Override
+            public int read() throws IOException {
+                byte[] one = new byte[1];
+                return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                if (len == 0) {
+                    return 0;
+                }
+                int n = copy.read(ByteBuffer.wrap(b, off, len), at);
+                if (n > 0) {
+                    at += n;
+                }
+                return n;
+            }
+        };
+    }
+
+    /** Copies it all, and returns how many bytes it copied. */
+    private static long copy(InputStream in, FileChannel out, MessageDigest sha) throws IOException {
         byte[] buffer = new byte[1 << 16];
         long copied = 0;
         int n;
-        while (copied < most && (n = in.read(buffer, 0, (int) Math.min(buffer.length, most - copied))) > 0) {
+        while ((n = in.read(buffer)) > 0) {
             sha.update(buffer, 0, n);
             ByteBuffer b = ByteBuffer.wrap(buffer, 0, n);
             while (b.hasRemaining()) {
@@ -570,9 +589,9 @@ public class BackupCopies implements DisposableBean {
     }
 
     /** Why a backup from the folder of the copies is restored through Import instead. */
-    static String tooLarge(long limit, boolean unpacked) {
-        return "This backup is larger than " + limit / (1024 * 1024) + " MB" + (unpacked ? " once unpacked" : "")
-                + ", too large to restore from here. To restore it, choose the file under Restore from a file, then "
+    static String tooLarge(long limit) {
+        return "The chats and notes in this backup are larger than " + limit / (1024 * 1024) + " MB once unpacked, "
+                + "too large to restore from here. To restore it, choose the file under Restore from a file, then "
                 + "Import";
     }
 

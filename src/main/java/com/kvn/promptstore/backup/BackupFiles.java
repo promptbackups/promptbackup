@@ -1,6 +1,7 @@
 package com.kvn.promptstore.backup;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
@@ -57,6 +59,22 @@ public class BackupFiles {
 
     public Path directory() {
         return dir;
+    }
+
+    /**
+     * Writes what comes in to a new file of the backups folder as it comes (never whole in memory), under a name the
+     * list of backups doesn't show; the caller deletes it. Nothing is left of one that couldn't be written.
+     */
+    public Path spool(InputStream in) throws IOException {
+        Files.createDirectories(dir);
+        Path spooled = dir.resolve("promptbackup-import-" + UUID.randomUUID() + ".tmp");
+        try {
+            Files.copy(in, spooled);
+            return spooled;
+        } catch (IOException | RuntimeException | Error e) {
+            Files.deleteIfExists(spooled);
+            throw e;
+        }
     }
 
     public String schedule() {
