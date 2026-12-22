@@ -233,6 +233,17 @@ class ChatGptFilesTest {
     }
 
     @Test
+    void onlyTheShapesOfRealIdsAreNoName() {
+        assertThat(ChatGptFiles.named("file-K1aB2cD3eF4gH5iJ6kL7mN.png")).isFalse();
+        assertThat(ChatGptFiles.named("file_00000000ab12cd34ef56ab12cd34ef56")).isFalse();
+        assertThat(ChatGptFiles.named("0f8fad5b-d9cb-469f-a165-70867728950e.webp")).isFalse();
+        assertThat(ChatGptFiles.named("file-report.png")).isTrue(); // a person's name for a file
+        assertThat(ChatGptFiles.named("File_Q3.pdf")).isTrue();
+        assertThat(ChatGptFiles.named("FILE_00000000AB12CD34EF56AB12CD34EF56")).isTrue();
+        assertThat(ChatGptFiles.named(" ")).isFalse();
+    }
+
+    @Test
     void aNameIsLoggedOnOneLineAsItCanBeShown() {
         assertThat(ChatGptFiles.forLog("a\r\nb\tc\u0000d\u0085e\u2028f\u2029g\u202Eh\u200Bi caf\u00e9 \uD83D\uDE02"))
                 .isEqualTo("a??b?c?d?e?f?g?h?i caf\u00e9 \uD83D\uDE02");

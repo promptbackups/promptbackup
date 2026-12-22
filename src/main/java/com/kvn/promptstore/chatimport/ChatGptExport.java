@@ -46,9 +46,10 @@ final class ChatGptExport {
     /**
      * A picture or voice clip a message points at: {@code id} the one ChatGPT gave it (null when the pointer is of
      * another kind, so it can't be found), {@code alt} its text alternative, {@code name} the file name people know it
-     * by (null when there is none) and {@code type} the media type the export gives it (null when none).
+     * by (null when there is none), {@code type} the media type the export gives it (null when none) and
+     * {@code pointer} the pointer as the export writes it (null for a picture only the library lists).
      */
-    record Media(Kind kind, String id, String alt, String name, String type) {
+    record Media(Kind kind, String id, String alt, String name, String type, String pointer) {
     }
 
     static final String MADE = "Picture made by ChatGPT";
@@ -64,7 +65,10 @@ final class ChatGptExport {
         return conversation != null && conversation.path("mapping").isObject();
     }
 
-    /** The exchanges as text when none of the download's files is at hand (each picture a marker line). */
+    /**
+     * Tests only: the exchanges as text when none of the download's files is at hand (each picture a marker line). The
+     * import uses {@link #read} and renders each exchange itself.
+     */
     static List<ChatExchange> exchanges(JsonNode conversation) {
         return read(conversation, ChatGptFiles.NONE).stream().map(e -> e.render(Version.FULL, media -> null)).toList();
     }
@@ -147,9 +151,10 @@ final class ChatGptExport {
                     for (JsonNode result : message.path("metadata").path("aggregate_result").path("messages")
                             .values()) {
                         if ("image".equals(text(result.get("message_type")))) { // a chart the code drew
-                            String fileId = id(text(result.get("image_url")));
+                            String pointer = text(result.get("image_url"));
+                            String fileId = id(pointer);
                             turn.answer.add(new Message(List.of(new Shown(new Media(Kind.PICTURE, fileId, MADE,
-                                    files.name(fileId), null), false)), false));
+                                    files.name(fileId), null, pointer), false)), false));
                         }
                     }
                 } else if ("assistant".equals(role) && !toEveryone(message)) {
@@ -325,10 +330,11 @@ final class ChatGptExport {
                     pieces.add(new Words(text(part.get("text")))); // what was said in a voice chat
                 } else if ("audio_asset_pointer".equals(type) || part.path("audio_asset_pointer").isObject()) {
                     JsonNode audio = "audio_asset_pointer".equals(type) ? part : part.get("audio_asset_pointer");
-                    String fileId = id(text(audio.get("asset_pointer")));
+                    String pointer = text(audio.get("asset_pointer"));
+                    String fileId = id(pointer);
                     shown.add(fileId);
                     pieces.add(new Shown(new Media(Kind.VOICE, fileId, user ? SAID : SPOKEN, name(fileId, attached,
-                            files), type(fileId, attached)), false));
+                            files), type(fileId, attached), pointer), false));
                 }
             }
         } else if (text(content.get("text")) != null) {
@@ -347,19 +353,20 @@ final class ChatGptExport {
     /** {@code byPerson}: in the person's message, so a picture without prompt or name is one they added. */
     private static Media picture(JsonNode part, Map<String, JsonNode> attached, String toolPrompt, ChatGptFiles files,
             boolean byPerson) {
-        String fileId = id(text(part.get("asset_pointer")));
+        String pointer = text(part.get("asset_pointer"));
+        String fileId = id(pointer);
         String name = name(fileId, attached, files);
         String prompt = first(text(part.path("metadata").path("dalle").get("prompt")),
                 text(part.path("metadata").path("generation").get("prompt")));
         prompt = blank(prompt) ? toolPrompt : prompt;
         String alt = !blank(prompt) ? prompt : name != null ? name : byPerson ? ADDED : MADE;
-        return new Media(Kind.PICTURE, fileId, alt, name, type(fileId, attached));
+        return new Media(Kind.PICTURE, fileId, alt, name, type(fileId, attached), pointer);
     }
 
     private static Media generated(ChatGptFiles.Generated g, String callPrompt, ChatGptFiles files) {
         String name = files.name(g.fileId());
         String alt = !blank(callPrompt) ? callPrompt : name != null ? name : MADE;
-        return new Media(Kind.PICTURE, g.fileId(), alt, name, g.type());
+        return new Media(Kind.PICTURE, g.fileId(), alt, name, g.type(), null);
     }
 
     /** The name a message's attachments, else the download's lists, give the file; null if none. */

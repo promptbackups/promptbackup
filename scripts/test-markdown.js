@@ -2073,6 +2073,11 @@ test('Import from ChatGPT: what became of the download\'s pictures, and where th
         'The picture was already kept. All 2 voice clips were already kept.');
     assert.equal(pictureSummary({ ...none, kept: 2, keptNew: 2, voiceClips: 3, voiceClipsNew: 1 }),
         '2 pictures kept. 3 voice clips kept, 1 of them new.');
+    // a limit under 1 MB, as the problems say it
+    assert.equal(pictureSummary({ ...none, tooLarge: 1, limitBytes: 32 }), '1 file is over the 32 bytes limit for '
+        + 'stored files and wasn\u2019t kept.');
+    assert.equal(pictureSummary({ ...none, tooLarge: 2, limitBytes: 512 * 1024 }), '2 files are over the 512 KB limit '
+        + 'for stored files and weren\u2019t kept.');
     assert.equal(pictureSummary(none), '');
     assert.equal(pictureSummary(undefined), '', 'a Claude download says nothing of pictures');
     // the list it opens: the chats ChatGPT imports left a marker in, as a saved search would show them

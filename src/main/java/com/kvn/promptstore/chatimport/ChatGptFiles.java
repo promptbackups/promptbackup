@@ -72,9 +72,12 @@ final class ChatGptFiles {
     /** An id is looked for before the first few separators and within this many characters, never further. */
     private static final int MAX_ID = 100;
     private static final int MAX_SEPARATORS = 8;
-    /** A name that tells people nothing: a UUID or a file id, with or without an extension. */
-    private static final Pattern NO_NAME = Pattern.compile("(?i)(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
-            + "[0-9a-f]{12}|file[-_][A-Za-z0-9]+)(?:\\.\\w+)?");
+    /**
+     * A name that tells people nothing: a UUID or a file id as ChatGPT writes them ({@code file-} and 20 or more
+     * letters and digits, {@code file_} and 32 hex digits), with or without an extension. "file-report.png" is a name.
+     */
+    private static final Pattern NO_NAME = Pattern.compile("(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
+            + "[0-9a-f]{12}|file-[A-Za-z0-9]{20,}|file_[0-9a-f]{32})(?:\\.\\w+)?");
 
     private final ZipFile zip;
     private final Map<String, ZipEntry> exact;

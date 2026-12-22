@@ -24,6 +24,20 @@ class ChatGptMediaTest {
     }
 
     @Test
+    void aPointerNoDownloadHoldsIsMissingOnceHoweverOftenItIsShown() {
+        ChatGptMedia media = new ChatGptMedia(ChatGptFiles.NONE, null, new ChatGptMedia.Limits(1, 1));
+        ChatGptExport.Media web = new ChatGptExport.Media(ChatGptExport.Kind.PICTURE, null, "a", null, null,
+                "https://x.test/y.png");
+        ChatGptExport.Media other = new ChatGptExport.Media(ChatGptExport.Kind.PICTURE, null, "b", null, null,
+                "https://x.test/z.png");
+        ChatGptExport.Media voice = new ChatGptExport.Media(ChatGptExport.Kind.VOICE, null, "c", null, null,
+                "https://x.test/v.wav");
+        media.keep(java.util.List.of(web, other, web), "Chat", problem -> { });
+        media.keep(java.util.List.of(web, voice), "Chat", problem -> { });
+        assertThat(media.missing).isEqualTo(2);
+    }
+
+    @Test
     void aLongPromptIsCut() {
         String alt = ChatGptMedia.alt("\uD83D\uDE02".repeat(600));
         assertThat(alt.codePointCount(0, alt.length())).isEqualTo(ChatGptMedia.ALT_MOST);

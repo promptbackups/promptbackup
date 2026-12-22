@@ -52,6 +52,7 @@ class ChatExportReader {
         this.json = json;
     }
 
+    /** Tests only: {@link #read(Path, Each)} without the download's files. */
     void read(Path file, BiConsumer<ChatService, JsonNode> each) {
         read(file, (service, conversation, files) -> each.accept(service, conversation));
     }

@@ -12931,6 +12931,15 @@ function chatImportSummary(r) {
 /** The marker an import leaves where a picture was that the download didn't hold. */
 const MISSING_PICTURE = '[image not imported]';
 
+/** A size limit as the import's problems say it (ChatGptMedia.size): "100 MB", "512 KB", "32 bytes". */
+function limitSize(bytes) {
+    const kb = 1024;
+    const mb = kb * kb;
+    if (bytes >= mb) return `${Math.ceil(bytes / mb).toLocaleString('en-US')} MB`;
+    if (bytes >= kb) return `${Math.ceil(bytes / kb).toLocaleString('en-US')} KB`;
+    return bytes === 1 ? '1 byte' : `${bytes} bytes`;
+}
+
 /**
  * How many pictures (or voice clips) an import kept, and how many of them were new: "3 pictures kept", "3 pictures
  * kept, 1 of them new", "All 4 pictures were already kept" (an import of the same download again).
@@ -12958,7 +12967,7 @@ function pictureSummary(p) {
     if (p.voiceClips) lines.push(`${keptSummary(p.voiceClips, p.voiceClipsNew, 'voice clip')}.`);
     if (p.filledIn) lines.push(`Pictures added to ${plural(p.filledIn, 'chat')} imported before.`);
     if (p.tooLarge) {
-        const limit = `${Math.floor(p.limitBytes / (1024 * 1024)).toLocaleString('en-US')} MB`;
+        const limit = limitSize(p.limitBytes);
         lines.push(`${plural(p.tooLarge, 'file')} ${p.tooLarge === 1 ? 'is' : 'are'} over the ${limit} limit for `
             + `stored files and ${p.tooLarge === 1 ? 'wasn\u2019t' : 'weren\u2019t'} kept.`);
     }

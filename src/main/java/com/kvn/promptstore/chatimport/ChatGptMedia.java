@@ -5,10 +5,12 @@ import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -68,6 +70,7 @@ final class ChatGptMedia {
     private final AttachmentService attachments;
     private final Limits limits;
     private final Map<String, Result> results = new HashMap<>();
+    private final Set<String> unknown = new HashSet<>();
     private long bytesRead;
     private int filesRead;
     private boolean saidBytes;
@@ -104,8 +107,8 @@ final class ChatGptMedia {
     void keep(List<ChatGptExport.Media> media, String chat, Consumer<String> note) {
         for (ChatGptExport.Media m : media) {
             boolean picture = m.kind() == ChatGptExport.Kind.PICTURE;
-            if (m.id() == null) {
-                missing += picture ? 1 : 0; // a pointer of a kind no download holds
+            if (m.id() == null) { // a pointer of a kind no download holds: missing, once however often it is shown
+                missing += picture && (m.pointer() == null || unknown.add(m.pointer())) ? 1 : 0;
                 continue;
             }
             if (results.containsKey(m.id())) {
