@@ -5,12 +5,21 @@
 
 .DESCRIPTION
     The service runs as NT AUTHORITY\LocalService, which can't write to a person's own folders (such as a folder that
-    OneDrive syncs). This asks PromptBackup on this computer which folder was chosen, checks it (a folder of its own on
-    a drive of this PC: not a whole drive, not where Windows or programs keep their files, not a user folder as a whole,
-    not a link to somewhere else), asks the person, then starts itself again with administrator rights (Windows asks for
-    permission) with -Grant, which checks the folder again and gives LocalService "Modify" on that folder and what is in
-    it: icacls <folder> /grant *S-1-5-19:(OI)(CI)M. Nothing else changes. Then PromptBackup is asked to copy the newest
-    backup at once, and a message box says how it went.
+    OneDrive syncs). This asks PromptBackup on this computer which folder was chosen and checks it:
+      - a folder of its own on a drive of this PC (no network drive, no drive letter that stands for another folder),
+        not a whole drive, not where Windows or programs keep their files (on any drive: Program Files*, Recovery,
+        inetpub, $Recycle.Bin, Config.Msi, ...), not a user folder as a whole, nor a known folder as a whole (Documents,
+        Desktop, OneDrive, ...), not in AppData, a dot-folder (.ssh) or the Public and Default users' folders, not on the
+        PATH, no link anywhere on the way, and no characters in its name that can't be seen;
+      - what is in it: nothing, or only PromptBackup's own files (its backups, and the temp and write-test files it
+        makes), none of them a link or a hard link, no folders.
+    Then it asks the person and starts itself again with administrator rights (Windows asks for permission) with
+    -Grant. That run checks everything again while it holds every folder on the way open (so none can be renamed or
+    swapped for a link), compares the folder's final path, and gives PromptBackup's own service SID
+    (NT SERVICE\PromptBackup, S-1-5-80-...; setup-services.ps1 turns it on) "Modify" on that folder and what is in it:
+    icacls <folder> /grant *<SID>:(OI)(CI)M /L. Other services that run as LocalService get nothing. Then it checks
+    again; anything that changed meanwhile takes the access away again. Nothing else changes. Then PromptBackup is
+    asked to copy the newest backup at once, and a message box says how it went.
     The installer checks dot-source this file for its functions (installer\test\installer-scripts.tests.ps1).
 
     powershell -ExecutionPolicy Bypass -File allow-backup-copies.ps1 [-Server http://localhost:18080]
@@ -24,8 +33,129 @@ param(
     [string]$FolderBase64 = ''
 )
 
-# The well-known SID of NT AUTHORITY\LocalService, the account both PromptBackup services run as (setup-services.ps1).
-$script:LocalServiceSid = 'S-1-5-19'
+# The app's service (setup-services.ps1): Windows gives it a SID of its own, and only that SID is allowed in the folder.
+$script:AppService = 'PromptBackup'
+
+# PromptBackup's own files in the folder of the copies: its backups (BackupFiles.NAME), the copy being written
+# (BackupCopier.TEMP) and the check that it may write there (BackupCopies.probe). Nothing else may be in the folder.
+$script:OwnFiles = '^promptbackup-(\d{8}-\d{6}(-\d{1,6})?\.json\.gz|(copy|write-test)-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp)$'
+
+# Folders at the top of any drive that Windows and programs keep their files in.
+$script:DriveFolders = @('Program Files*', 'ProgramData', 'Windows', 'Recovery', 'inetpub', '$Recycle.Bin', 'Config.Msi',
+    'System Volume Information', '$WinREAgent')
+
+# Folders at the top of a user's folder that may be chosen only as a whole folder's subfolder (Documents\PromptBackup).
+$script:KnownFolders = @('Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Videos', 'Favorites', 'Links',
+    'Contacts', 'Searches', 'Saved Games', '3D Objects', 'OneDrive', 'OneDrive - *', 'Dropbox', 'Google Drive', 'iCloudDrive')
+
+# Exit codes of the run with administrator rights.
+$script:Given = 0; $script:IcaclsFailed = 1; $script:Refused = 2; $script:Busy = 3; $script:NoService = 4
+
+if (-not ('PromptBackupAllow.Native' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace PromptBackupAllow {
+    public static class Native {
+        const uint FILE_LIST_DIRECTORY = 0x1, FILE_READ_ATTRIBUTES = 0x80;
+        const uint FILE_SHARE_READ = 0x1, FILE_SHARE_ALL = 0x7, OPEN_EXISTING = 3;
+        const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+        const uint FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
+        const uint NAME_SURROGATE = 0x20000000;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct TagInfo { public uint Attributes; public uint ReparseTag; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct ByHandleInfo {
+            public uint Attributes; public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written;
+            public uint VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security,
+            uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int infoClass, out TagInfo info, uint size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandle(SafeFileHandle handle, out ByHandleInfo info);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern uint QueryDosDeviceW(string device, StringBuilder target, uint size);
+
+        static SafeFileHandle Open(string path, uint access, uint share) {
+            SafeFileHandle handle = CreateFileW(@"\\?\" + path, access, share, IntPtr.Zero, OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+            if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return handle;
+        }
+
+        // A folder on the way, held open: not shared for writing or deleting, so it can't be renamed, moved or
+        // replaced while the handle is open. FILE_LIST_DIRECTORY is what makes Windows hold others to that share mode:
+        // a handle with FILE_READ_ATTRIBUTES alone takes no part in it. A drive's root can't be renamed: it is opened
+        // with FILE_READ_ATTRIBUTES only. A link is opened itself, never followed.
+        public static SafeFileHandle Hold(string path, bool root) {
+            return Open(path, root ? FILE_READ_ATTRIBUTES : FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ);
+        }
+
+        // Anything, to look at it: shared with everyone, a link opened itself.
+        public static SafeFileHandle Look(string path) {
+            return Open(path, FILE_READ_ATTRIBUTES, FILE_SHARE_ALL);
+        }
+
+        static TagInfo Tag(SafeFileHandle handle) {
+            TagInfo info;
+            if (!GetFileInformationByHandleEx(handle, 9 /* FileAttributeTagInfo */, out info, (uint) Marshal.SizeOf(typeof(TagInfo)))) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            return info;
+        }
+
+        // A junction, a symbolic link, a mount point: anything that names another place. (A OneDrive placeholder is a
+        // reparse point too, but not one that leads elsewhere.)
+        public static bool IsLink(SafeFileHandle handle) {
+            TagInfo info = Tag(handle);
+            return (info.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && (info.ReparseTag & NAME_SURROGATE) != 0;
+        }
+
+        public static bool IsReparsePoint(SafeFileHandle handle) {
+            return (Tag(handle).Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        }
+
+        public static bool IsFolder(SafeFileHandle handle) {
+            return (Tag(handle).Attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        }
+
+        // How many names the file has (more than one: a hard link).
+        public static uint Links(SafeFileHandle handle) {
+            ByHandleInfo info;
+            if (!GetFileInformationByHandle(handle, out info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return info.Links;
+        }
+
+        // Where the handle really is, with its drive letter: \\?\C:\... (\\?\UNC\... for a network folder).
+        public static string FinalPath(SafeFileHandle handle) {
+            StringBuilder path = new StringBuilder(32768);
+            uint length = GetFinalPathNameByHandleW(handle, path, (uint) path.Capacity, 0);
+            if (length == 0 || length >= path.Capacity) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return path.ToString();
+        }
+
+        // What a drive letter stands for: \Device\HarddiskVolume3 for a drive, \??\C:\folder for subst, ... for others.
+        public static string DosDevice(string drive) {
+            StringBuilder target = new StringBuilder(4096);
+            if (QueryDosDeviceW(drive, target, (uint) target.Capacity) == 0) return "";
+            return target.ToString();
+        }
+    }
+}
+'@
+}
 
 # PromptBackup's address with 127.0.0.1 for its host; $null when it names another computer or isn't plain http.
 function Get-LoopbackServer([string]$Server) {
@@ -63,6 +193,13 @@ function Invoke-AppRequest([string]$Method, [string]$Url, [int]$TimeoutSeconds =
     } finally { $response.Close() }
 }
 
+# The SID of a service's own account (NT SERVICE\<name>, S-1-5-80-...); $null when there is no such service here.
+function Get-ServiceSid([string]$Name = $script:AppService) {
+    try {
+        return (New-Object Security.Principal.NTAccount('NT SERVICE', $Name)).Translate([Security.Principal.SecurityIdentifier]).Value
+    } catch { return $null }
+}
+
 # Folders (with everything in them) where Windows and installed programs keep their files: never given away.
 function Get-ProtectedFolders {
     $folders = @([Environment]::GetFolderPath('Windows'), [Environment]::GetFolderPath('ProgramFiles'),
@@ -94,15 +231,31 @@ function Test-Within([string]$Path, [string]$Folder) {
     return ($Path.TrimEnd('\') + '\').StartsWith($Folder.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
 }
 
-# Why nothing may be given away in this folder (a full path, no trailing backslash); '' when it may.
+# True when $Name is one of the names or wildcard patterns, case ignored.
+function Test-NameIn([string]$Name, [string[]]$Names) {
+    foreach ($n in $Names) { if ($Name -like $n) { return $true } }
+    return $false
+}
+
+# Why nothing may be given away in this folder (a full path with its drive letter, no trailing backslash); '' when it may.
 function Get-ProtectedReason([string]$Folder, [string[]]$Protected, [string]$ProfilesDir, [string[]]$PathFolders) {
     foreach ($p in $Protected) {
         if ($p -and (Test-Within $Folder $p)) { return 'Windows and installed programs keep their files there' }
     }
+    $top = @($Folder.Substring([Math]::Min(3, $Folder.Length)).Split('\') | Where-Object { $_ })
+    if ($top.Count -and (Test-NameIn $top[0] $script:DriveFolders)) { return 'Windows and installed programs keep their files there' }
     if ($ProfilesDir -and (Test-Within $Folder $ProfilesDir)) {
         $inside = @($Folder.Substring($ProfilesDir.TrimEnd('\').Length).Split('\') | Where-Object { $_ })
+        if ($inside.Count -and $inside[0] -eq 'Public') { return 'every user of this PC shares that folder (Public)' }
+        if ($inside.Count -and (Test-NameIn $inside[0] @('Default', 'Default User', 'All Users'))) {
+            return 'Windows makes the folders of new users from it'
+        }
         if ($inside.Count -lt 2) { return 'it is a whole user folder: choose a folder inside it' }
         if ($inside[1] -eq 'AppData') { return 'programs keep their settings there (AppData)' }
+        if ($inside[1].StartsWith('.')) { return "programs keep their settings there ($($inside[1]))" }
+        if ($inside.Count -eq 2 -and (Test-NameIn $inside[1] $script:KnownFolders)) {
+            return "it is your whole $($inside[1]) folder: choose a folder inside it, for example $Folder\PromptBackup"
+        }
     }
     foreach ($p in $PathFolders) {
         if ($p -and ((Test-Within $Folder $p) -or (Test-Within $p $Folder))) {
@@ -112,17 +265,47 @@ function Get-ProtectedReason([string]$Folder, [string[]]$Protected, [string]$Pro
     return ''
 }
 
+# Why what is in the folder can't be given away: '' when it holds nothing, or only PromptBackup's own files, each with
+# one name (no hard link) and none of them a link or a folder.
+function Get-ContentsReason([string]$Folder) {
+    $only = 'only an empty folder, or one with only PromptBackup''s backups in it, can be allowed'
+    try { $entries = @((New-Object IO.DirectoryInfo $Folder).GetFileSystemInfos()) } catch {
+        return "what is in it can't be read ($($_.Exception.Message))"
+    }
+    foreach ($entry in $entries) {
+        if ($entry.Attributes -band [IO.FileAttributes]::Directory) { return "it has a folder in it ($($entry.Name)): $only" }
+        if ($entry.Name -cnotmatch $script:OwnFiles) { return "it has other files in it ($($entry.Name)): $only" }
+        try {
+            $handle = [PromptBackupAllow.Native]::Look($entry.FullName)
+            try {
+                if ([PromptBackupAllow.Native]::IsReparsePoint($handle)) { return "a file in it is a link ($($entry.Name)): $only" }
+                if ([PromptBackupAllow.Native]::Links($handle) -ne 1) {
+                    return "a file in it is also somewhere else, a hard link ($($entry.Name)): $only"
+                }
+            } finally { $handle.Dispose() }
+        } catch { return "a file in it can't be checked ($($entry.Name))" }
+    }
+    return ''
+}
+
 <#
-    Checks the folder the service would be allowed to write to: @{ Ok; Folder (its real, full path); Reason }.
-    It must be a folder of its own on a drive of this PC (written with its drive letter: no network folder), exist,
-    not be a whole drive, contain no link to another place (a junction or symbolic link), and not be (or hold, or be in)
-    a folder that Windows, programs or another user needs. Short names (PROGRA~1) are checked by their full names.
+    Checks the folder the service would be allowed to write to: @{ Ok; Folder (its real, full path); Reason; Missing }.
+    It must be a folder of its own on a drive of this PC (written with its drive letter, which stands for a drive: no
+    network drive, no subst), exist, not be a whole drive, contain no link to another place (a junction or symbolic
+    link), not be (or hold, or be in) a folder that Windows, programs or another user needs, and have no characters in
+    its name that can't be seen. Short names (PROGRA~1) are checked by their full names. What is in it is checked
+    separately (Get-ContentsReason).
 #>
 function Test-CopyFolder([string]$Folder, [string[]]$Protected = (Get-ProtectedFolders),
         [string]$ProfilesDir = (Get-ProfilesFolder), [string[]]$PathFolders = (Get-PathFolders)) {
-    $refuse = { param($reason) @{ Ok = $false; Folder = $Folder; Reason = $reason } }
+    $refuse = { param($reason, $missing = $false) @{ Ok = $false; Folder = $Folder; Reason = $reason; Missing = $missing } }
     if (-not $Folder -or -not $Folder.Trim()) { return & $refuse 'no folder was given' }
     $text = $Folder.Trim() -replace '/', '\'
+    for ($i = 0; $i -lt $text.Length; $i++) {
+        if ([Globalization.CharUnicodeInfo]::GetUnicodeCategory($text, $i) -eq [Globalization.UnicodeCategory]::Format) {
+            return & $refuse 'its name has characters in it that can''t be seen: type it again'
+        }
+    }
     if ($text -match '[\x00-\x1F"*?<>|]' -or $text.IndexOf(':', 2) -ge 0) {
         return & $refuse 'its name has characters Windows doesn''t allow in folder names'
     }
@@ -137,14 +320,20 @@ function Test-CopyFolder([string]$Folder, [string[]]$Protected = (Get-ProtectedF
 
     $drive = New-Object IO.DriveInfo $root
     if ($drive.DriveType -eq 'NoRootDirectory') { return & $refuse "there is no drive $($root.Substring(0, 2)) on this PC right now" }
+    if ($drive.DriveType -eq 'Network') {
+        return & $refuse 'it is on a network drive, and network drives can''t be used: choose a folder on this PC''s own drives or on a USB drive'
+    }
     if ($drive.DriveType -ne 'Fixed' -and $drive.DriveType -ne 'Removable') {
         return & $refuse 'only folders on this PC''s own drives or on a USB drive can be allowed'
+    }
+    if ([PromptBackupAllow.Native]::DosDevice($root.Substring(0, 2)) -notmatch '^\\Device\\HarddiskVolume\d+$') {
+        return & $refuse "the drive letter $($root.Substring(0, 2)) stands for another folder or place (subst): type the folder's own path"
     }
     # the real path, part by part: a short name becomes its full name, and no part may lead somewhere else
     $dir = New-Object IO.DirectoryInfo $root
     foreach ($segment in $segments) {
         try { $found = @($dir.GetDirectories($segment)) } catch { $found = @() }
-        if ($found.Count -ne 1) { return & $refuse 'there is no such folder on this PC right now' }
+        if ($found.Count -ne 1) { return & $refuse 'there is no such folder on this PC right now' $true }
         $dir = $found[0]
         if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             $kind = (Get-Item -LiteralPath $dir.FullName -Force).LinkType
@@ -156,20 +345,26 @@ function Test-CopyFolder([string]$Folder, [string[]]$Protected = (Get-ProtectedF
     $real = $dir.FullName.TrimEnd('\')
     $reason = Get-ProtectedReason $real $Protected $ProfilesDir $PathFolders
     if ($reason) { return & $refuse $reason }
-    return @{ Ok = $true; Folder = $real; Reason = '' }
+    return @{ Ok = $true; Folder = $real; Reason = ''; Missing = $false }
 }
 
-# icacls' arguments: LocalService may change (M) this folder and what is in it, (OI)(CI) for files and folders made later.
-function Get-GrantArguments([string]$Folder) {
-    return @($Folder, '/grant', "*$($script:LocalServiceSid):(OI)(CI)M")
+# icacls' arguments: the service's SID may change (M) this folder and what is in it, (OI)(CI) for files and folders
+# made later; /L: if the folder were a link, the link itself, never what it points to.
+function Get-GrantArguments([string]$Folder, [string]$Sid) {
+    return @($Folder, '/grant', "*${Sid}:(OI)(CI)M", '/L')
 }
 
-# True when the folder itself gives LocalService "Modify" for itself and everything in it.
-function Test-ServiceMayWrite([string]$Folder) {
+# icacls' arguments that take the access away again.
+function Get-RemoveArguments([string]$Folder, [string]$Sid) {
+    return @($Folder, '/remove:g', "*$Sid", '/L')
+}
+
+# True when the folder itself gives the SID "Modify" for itself and everything in it.
+function Test-ServiceMayWrite([string]$Folder, [string]$Sid) {
     $modify = [Security.AccessControl.FileSystemRights]::Modify
     $acl = Get-Acl -LiteralPath $Folder
     foreach ($rule in $acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])) {
-        if ($rule.IdentityReference.Value -eq $script:LocalServiceSid -and $rule.AccessControlType -eq 'Allow' -and
+        if ($rule.IdentityReference.Value -eq $Sid -and $rule.AccessControlType -eq 'Allow' -and
                 ($rule.FileSystemRights -band $modify) -eq $modify -and
                 ($rule.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ContainerInherit) -and
                 ($rule.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ObjectInherit)) {
@@ -179,25 +374,97 @@ function Test-ServiceMayWrite([string]$Folder) {
     return $false
 }
 
-<#
-    The run with administrator rights: checks the folder again and gives LocalService "Modify" on it, nothing else.
-    @{ Code (0: given, 1: icacls failed, 2: refused); Text }.
-#>
-function Grant-CopyFolder([string]$Folder, [string[]]$Protected = (Get-ProtectedFolders),
-        [string]$ProfilesDir = (Get-ProfilesFolder), [string[]]$PathFolders = (Get-PathFolders)) {
-    $check = Test-CopyFolder -Folder $Folder -Protected $Protected -ProfilesDir $ProfilesDir -PathFolders $PathFolders
-    if (-not $check.Ok) { return @{ Code = 2; Text = $check.Reason } }
-    # icacls from Windows' own folder, never one found on the PATH
+# icacls from Windows' own folder, never one found on the PATH: @{ Code; Output }.
+function Invoke-Icacls([string[]]$Arguments) {
     $icacls = Join-Path ([Environment]::SystemDirectory) 'icacls.exe'
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $output = @(& $icacls @(Get-GrantArguments $check.Folder) 2>&1 | ForEach-Object { "$_" })
-        $code = $LASTEXITCODE
+        $output = @(& $icacls @Arguments 2>&1 | ForEach-Object { "$_" })
+        return @{ Code = $LASTEXITCODE; Output = ($output -join ' ') }
     } finally { $ErrorActionPreference = $previous }
-    if ($code -ne 0) { return @{ Code = 1; Text = "icacls failed (exit $code): $($output -join ' ')" } }
-    if (-not (Test-ServiceMayWrite $check.Folder)) { return @{ Code = 1; Text = 'the access is not there after icacls' } }
-    return @{ Code = 0; Text = "LocalService may now change $($check.Folder) and what is in it" }
+}
+
+# The Win32 error of an exception from the native helper (32: the folder is in use), 0 for any other exception.
+function Get-NativeError($Exception) {
+    $e = $Exception
+    while ($e -and -not ($e -is [ComponentModel.Win32Exception])) { $e = $e.InnerException }
+    if ($e) { return $e.NativeErrorCode }
+    return 0
+}
+
+# The folder a held handle really is (no \\?\), or '' for a network folder.
+function Get-HeldPath($Handle) {
+    $final = [PromptBackupAllow.Native]::FinalPath($Handle)
+    if ($final.StartsWith('\\?\UNC\', [StringComparison]::OrdinalIgnoreCase)) { return '' }
+    if ($final.StartsWith('\\?\')) { $final = $final.Substring(4) }
+    return $final.TrimEnd('\')
+}
+
+<#
+    The run with administrator rights: checks the folder again, holds every folder on its way open from the drive root
+    down (none can be renamed or swapped for a link until the end), checks that the folder it holds is the folder that
+    was checked and what is in it, gives the service's SID "Modify" on it, nothing else, and checks it all again;
+    anything that changed meanwhile takes the access away again. $BeforeGrant: the installer checks try to change the
+    folder there. @{ Code (0: given, 1: icacls failed, 2: refused, 3: a program is using the folder, 4: no service);
+    Text }.
+#>
+function Grant-CopyFolder([string]$Folder, [string]$ServiceSid, [string[]]$Protected = (Get-ProtectedFolders),
+        [string]$ProfilesDir = (Get-ProfilesFolder), [string[]]$PathFolders = (Get-PathFolders), [scriptblock]$BeforeGrant) {
+    $check = Test-CopyFolder -Folder $Folder -Protected $Protected -ProfilesDir $ProfilesDir -PathFolders $PathFolders
+    if (-not $check.Ok) { return @{ Code = $script:Refused; Text = $check.Reason } }
+    if (-not $ServiceSid) { return @{ Code = $script:NoService; Text = 'PromptBackup''s service isn''t set up on this PC' } }
+    $held = New-Object 'Collections.Generic.List[Microsoft.Win32.SafeHandles.SafeFileHandle]'
+    try {
+        $path = $check.Folder.Substring(0, 3)
+        try {
+            $held.Add([PromptBackupAllow.Native]::Hold($path, $true))
+            foreach ($part in $check.Folder.Substring(3).Split('\')) {
+                $path = if ($path.EndsWith('\')) { $path + $part } else { "$path\$part" }
+                $handle = [PromptBackupAllow.Native]::Hold($path, $false)
+                $held.Add($handle)
+                if ([PromptBackupAllow.Native]::IsLink($handle)) {
+                    return @{ Code = $script:Refused; Text = 'it is a link to another folder: choose the folder it points to' }
+                }
+                if (-not [PromptBackupAllow.Native]::IsFolder($handle)) { return @{ Code = $script:Refused; Text = 'it is not a folder' } }
+            }
+        } catch {
+            if ((Get-NativeError $_.Exception) -eq 32) {
+                return @{ Code = $script:Busy; Text = 'a program is using the folder right now' }
+            }
+            return @{ Code = $script:Refused; Text = "it can't be opened ($($_.Exception.Message))" }
+        }
+        if (-not $check.Folder.Equals((Get-HeldPath $held[$held.Count - 1]), [StringComparison]::OrdinalIgnoreCase)) {
+            return @{ Code = $script:Refused; Text = 'the folder changed while it was checked' }
+        }
+        $contents = Get-ContentsReason $check.Folder
+        if ($contents) { return @{ Code = $script:Refused; Text = $contents } }
+
+        if ($BeforeGrant) { & $BeforeGrant $check.Folder }
+        $granted = Invoke-Icacls (Get-GrantArguments $check.Folder $ServiceSid)
+        if ($granted.Code -ne 0) {
+            return @{ Code = $script:IcaclsFailed; Text = "icacls failed (exit $($granted.Code)): $($granted.Output)" }
+        }
+        # the same checks with the access in place: what changed meanwhile (a hard link put in) gets no access
+        $after = ''
+        if (-not $check.Folder.Equals((Get-HeldPath $held[$held.Count - 1]), [StringComparison]::OrdinalIgnoreCase)) {
+            $after = 'the folder changed while it was allowed'
+        } else {
+            $after = Get-ContentsReason $check.Folder
+        }
+        if ($after) {
+            $removed = Invoke-Icacls (Get-RemoveArguments $check.Folder $ServiceSid)
+            $undone = if ($removed.Code -eq 0) { 'the access was taken away again' } else {
+                "the access couldn't be taken away again (icacls exit $($removed.Code))" }
+            return @{ Code = $script:Refused; Text = "$after; $undone" }
+        }
+        if (-not (Test-ServiceMayWrite $check.Folder $ServiceSid)) {
+            return @{ Code = $script:IcaclsFailed; Text = 'the access is not there after icacls' }
+        }
+        return @{ Code = $script:Given; Text = "PromptBackup's service may now change $($check.Folder) and what is in it" }
+    } finally {
+        foreach ($h in $held) { $h.Dispose() }
+    }
 }
 
 function ConvertTo-FolderArgument([string]$Folder) {
@@ -223,11 +490,13 @@ function Get-AllowQuestion([string]$Folder) {
 function Format-CopyAfterAllow([hashtable]$Answer) {
     if ($Answer.Status -ne 200) { return 'PromptBackup makes the copy within a few minutes.' }
     try { $copies = $Answer.Text | ConvertFrom-Json } catch { return 'PromptBackup makes the copy within a few minutes.' }
+    if ($copies.copying) { return 'PromptBackup is copying the newest backup there now.' }
     switch ($copies.problem) {
         'denied' {
             return 'But PromptBackup still can''t write there: something else blocks it, such as Controlled folder ' +
                 'access in Windows Security.'
         }
+        'unplugged' { return 'The folder isn''t there right now: the copy is made when it is back.' }
         'missing' { return 'The folder isn''t there right now: the copy is made when it is back.' }
         'failed' { return "The copy didn't work yet ($($copies.problemDetail)). It is tried again in a few minutes." }
     }
@@ -235,11 +504,30 @@ function Format-CopyAfterAllow([hashtable]$Answer) {
     return 'The first copy is made after the next backup.'
 }
 
+# Why the run with administrator rights gave nothing, by its exit code.
+function Format-GrantRefusal([string]$Folder, [int]$Code) {
+    if ($Code -eq $script:Busy) {
+        return "A program is using $Folder right now (such as OneDrive syncing it). Nothing was changed: try again in " +
+            'a moment.'
+    }
+    if ($Code -eq $script:NoService) {
+        return 'PromptBackup''s service isn''t set up on this PC. Nothing was changed: run the PromptBackup setup ' +
+            'again, then open PromptBackup - Allow backup copies again.'
+    }
+    if ($Code -eq $script:Refused) {
+        return "$Folder changed while it was being allowed, or something was put in it. Nothing was changed: check " +
+            'the folder, then open PromptBackup - Allow backup copies again.'
+    }
+    return "Windows didn't give PromptBackup access to $Folder (code $Code). Nothing was changed."
+}
+
 <#
-    The Start-menu run: which folder, checked, the person's yes, the run with administrator rights ($Elevate: the folder
-    in, its exit code out, $null when the person said no to Windows), then the copy. @{ Text; Icon } for the message box.
+    The Start-menu run: which folder, checked (and what is in it), the person's yes, the run with administrator rights
+    ($Elevate: the folder in, its exit code out, $null when the person said no to Windows), then the copy.
+    @{ Text; Icon } for the message box.
 #>
-function Invoke-AllowCopies([string]$Server, [scriptblock]$Confirm, [scriptblock]$Elevate, [hashtable]$Rules = @{}) {
+function Invoke-AllowCopies([string]$Server, [scriptblock]$Confirm, [scriptblock]$Elevate, [hashtable]$Rules = @{},
+        [string]$ServiceSid = (Get-ServiceSid)) {
     $app = Get-LoopbackServer $Server
     if (-not $app) { return @{ Text = 'PromptBackup - Allow backup copies works only with PromptBackup on this computer.'; Icon = 'Error' } }
     $answer = Invoke-AppRequest 'GET' "$app/api/backup/copies" -TimeoutSeconds 30
@@ -252,7 +540,16 @@ function Invoke-AllowCopies([string]$Server, [scriptblock]$Confirm, [scriptblock
         return @{ Text = 'Choose a folder first: in PromptBackup, open Backup & restore and type it under Also keep a ' +
             'copy in. Then open PromptBackup - Allow backup copies again.'; Icon = 'Information' }
     }
+    if (-not $ServiceSid) { return @{ Text = (Format-GrantRefusal $folder $script:NoService); Icon = 'Warning' } }
     $check = Test-CopyFolder -Folder $folder @Rules
+    if (-not $check.Ok -and $check.Missing) {
+        return @{ Text = "$folder isn't there yet. Make the folder (in File Explorer, for example), then open " +
+            'PromptBackup - Allow backup copies again.'; Icon = 'Information' }
+    }
+    if ($check.Ok) {
+        $contents = Get-ContentsReason $check.Folder
+        if ($contents) { $check = @{ Ok = $false; Reason = $contents } }
+    }
     if (-not $check.Ok) {
         return @{ Text = "PromptBackup can't be allowed to write to $folder`: $($check.Reason). Choose another folder " +
             'in PromptBackup > Backup & restore.'; Icon = 'Warning' }
@@ -262,9 +559,7 @@ function Invoke-AllowCopies([string]$Server, [scriptblock]$Confirm, [scriptblock
     if ($null -eq $code) {
         return @{ Text = 'Nothing was changed: Windows didn''t get your permission.'; Icon = 'Information' }
     }
-    if ($code -ne 0) {
-        return @{ Text = "Windows didn't give PromptBackup access to $($check.Folder) (code $code). Nothing was changed."; Icon = 'Error' }
-    }
+    if ($code -ne 0) { return @{ Text = (Format-GrantRefusal $check.Folder $code); Icon = 'Error' } }
     $copy = Format-CopyAfterAllow (Invoke-AppRequest 'POST' "$app/api/backup/copies/sync")
     return @{ Text = "Done: PromptBackup may now write to $($check.Folder), and only there.`n`n$copy"; Icon = 'Information' }
 }
@@ -293,8 +588,8 @@ function Show-AllowMessage([string]$Text, [string]$Icon, [string]$Buttons = 'OK'
 if ($MyInvocation.InvocationName -eq '.') { return } # dot-sourced by the installer checks: the functions only
 
 if ($Grant) {
-    try { $folder = ConvertFrom-FolderArgument $FolderBase64 } catch { exit 2 }
-    exit (Grant-CopyFolder $folder).Code
+    try { $folder = ConvertFrom-FolderArgument $FolderBase64 } catch { exit $script:Refused }
+    exit (Grant-CopyFolder -Folder $folder -ServiceSid (Get-ServiceSid)).Code
 }
 
 $self = $PSCommandPath
