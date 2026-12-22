@@ -1,6 +1,7 @@
 package com.kvn.promptstore.chatimport;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -16,6 +17,7 @@ import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import com.kvn.promptstore.web.BadRequestException;
 import tools.jackson.databind.json.JsonMapper;
 
 /** Finding a download's files by the id ChatGPT gives them, and what its lists say about them. */
@@ -149,5 +151,49 @@ class ChatGptFilesTest {
             assertThat(files.name("file-A1")).isNull();
             assertThat(read(files, "file-A1")).isEqualTo("a");
         }
+    }
+
+    // ---------------------------------------------------------------- crafted downloads
+
+    @Test
+    void aVeryLongNameIsLeftOutAndCostsAlmostNothing() throws IOException {
+        Map<String, String> entries = new LinkedHashMap<>();
+        entries.put("conversations.json", "[]");
+        entries.put("a" + "-".repeat(65_000), "long"); // 65,000 prefixes of 32,500 characters on average
+        for (char c = 'b'; c <= 'k'; c++) {
+            entries.put(c + "-".repeat(20_000), "long too");
+        }
+        entries.put("l" + "-".repeat(254), "255 characters");
+        entries.put("file-K1aB2-" + "x-".repeat(60) + "kite.png", "many dashes after the id");
+        long heapBefore = usedHeap();
+        try (ZipFile zip = zip(entries)) {
+            ChatGptFiles files = ChatGptFiles.of(zip, JSON);
+            assertThat(usedHeap() - heapBefore).isLessThan(64L << 20);
+            assertThat(files.find("a")).isEmpty(); // over 255 characters: no ChatGPT name is that long
+            assertThat(files.find("b")).isEmpty();
+            assertThat(read(files, "l")).isEqualTo("255 characters");
+            assertThat(read(files, "file-K1aB2")).isEqualTo("many dashes after the id");
+            assertThat(files.find("file-K1aB2-x-x-x-x-x-x-x-x-x-x")).isEmpty(); // only the first few separators
+        }
+    }
+
+    @Test
+    void aZipWithMoreFilesThanADownloadHasIsRefused() throws IOException {
+        Map<String, String> entries = new LinkedHashMap<>();
+        entries.put("conversations.json", "[]");
+        entries.put("a.png", "a");
+        entries.put("b.png", "b");
+        try (ZipFile zip = zip(entries)) {
+            assertThatThrownBy(() -> ChatGptFiles.of(zip, JSON, 2)).isInstanceOf(BadRequestException.class)
+                    .hasMessage("This .zip holds more than 2 files, more than a ChatGPT or Claude download has, so it "
+                            + "wasn't read.");
+            assertThat(ChatGptFiles.of(zip, JSON, 3).find("a")).isPresent();
+        }
+    }
+
+    private static long usedHeap() {
+        System.gc();
+        Runtime r = Runtime.getRuntime();
+        return r.totalMemory() - r.freeMemory();
     }
 }

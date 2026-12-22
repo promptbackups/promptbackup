@@ -9,12 +9,14 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import com.kvn.promptstore.web.BadRequestException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.core.JacksonException;
@@ -49,6 +51,13 @@ final class ChatGptFiles {
     private static final Pattern EXPORT_ROOT = Pattern.compile("(?:.*/)?(?:conversations(?:-\\d+)?|export_manifest)"
             + "\\.json", Pattern.CASE_INSENSITIVE);
     private static final String DAT = ".dat";
+    /** More files than any ChatGPT or Claude download holds: such a .zip isn't read. */
+    static final int MAX_ENTRIES = 100_000;
+    /** The longest name looked at; ChatGPT's are far shorter (an id, a dash, the original name). */
+    static final int MAX_NAME = 255;
+    /** An id is looked for before the first few separators and within this many characters, never further. */
+    private static final int MAX_ID = 100;
+    private static final int MAX_SEPARATORS = 8;
     /** A name that tells people nothing: a UUID or a file id, with or without an extension. */
     private static final Pattern NO_NAME = Pattern.compile("(?i)(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
             + "[0-9a-f]{12}|file[-_][A-Za-z0-9]+)(?:\\.\\w+)?");
@@ -80,7 +89,21 @@ final class ChatGptFiles {
 
     /** Reads the .zip's directory and its two lists (never its other files). */
     static ChatGptFiles of(ZipFile zip, JsonMapper json) {
-        List<? extends ZipEntry> entries = zip.stream().filter(e -> !e.isDirectory()).toList();
+        return of(zip, json, MAX_ENTRIES);
+    }
+
+    /**
+     * As {@link #of(ZipFile, JsonMapper)}, refusing a .zip of more than {@code maxEntries} entries. A name longer than
+     * {@value #MAX_NAME} characters is left out, and an id is looked for only in the first {@value #MAX_SEPARATORS}
+     * places a name could end one, within {@value #MAX_ID} characters: the index stays small whatever the names.
+     */
+    static ChatGptFiles of(ZipFile zip, JsonMapper json, int maxEntries) {
+        if (zip.size() > maxEntries) {
+            throw new BadRequestException(String.format(Locale.ROOT, "This .zip holds more than %,d files, more than a "
+                    + "ChatGPT or Claude download has, so it wasn't read.", maxEntries));
+        }
+        List<? extends ZipEntry> entries = zip.stream()
+                .filter(e -> !e.isDirectory() && e.getName().length() <= MAX_NAME).toList();
         String root = entries.stream().map(ZipEntry::getName).filter(n -> EXPORT_ROOT.matcher(n).matches())
                 .map(ChatGptFiles::folder).min(Comparator.comparingInt(ChatGptFiles::depth)).orElse("");
         // the export's own folder first, then the shallowest copy, then by name: the same file wins every time
@@ -98,10 +121,12 @@ final class ChatGptFiles {
                 exact.putIfAbsent(base.substring(0, base.length() - DAT.length()), entry);
             }
             loose.putIfAbsent(base, entry);
-            for (int i = 1; i < base.length(); i++) {
+            int separators = 0;
+            for (int i = 1; i < Math.min(base.length(), MAX_ID + 1) && separators < MAX_SEPARATORS; i++) {
                 char c = base.charAt(i);
                 if (c == '-' || c == '_' || c == '.') {
                     loose.putIfAbsent(base.substring(0, i), entry); // the id, then the name after - _ or .
+                    separators++;
                 }
             }
             if (index == null && base.equalsIgnoreCase("conversation_asset_file_names.json")) {
