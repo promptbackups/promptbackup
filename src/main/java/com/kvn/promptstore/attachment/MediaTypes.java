@@ -99,6 +99,9 @@ final class MediaTypes {
         if (starts(d, 0, 'I', 'D', '3') || (d.length > 1 && (d[0] & 0xFF) == 0xFF && ((d[1] & 0xE0) == 0xE0))) {
             return Optional.of("audio/mpeg");
         }
+        if (starts(d, 0, 'I', 'I', '*', 0) || starts(d, 0, 'M', 'M', 0, '*')) {
+            return Optional.of("image/tiff");
+        }
         if (starts(d, 0, 'B', 'M')) {
             return Optional.of("image/bmp");
         }

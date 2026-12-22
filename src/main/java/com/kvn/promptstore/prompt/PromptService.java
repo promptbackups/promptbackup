@@ -18,6 +18,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -48,6 +50,8 @@ import com.kvn.promptstore.workspace.WorkspaceService;
  */
 @Service
 public class PromptService {
+
+    private static final Logger log = LoggerFactory.getLogger(PromptService.class);
 
     public static final int PROMPT_PREVIEW = 300;
     /** The most exchanges "find in this conversation" lists (it counts them all). */
@@ -109,6 +113,7 @@ public class PromptService {
     private final ChecklistService checklists;
     private final TrashService trash;
     private final TransactionTemplate readOnly;
+    private final TransactionTemplate writes;
     private final ApplicationEventPublisher events;
 
     PromptService(PromptRepository repository, WorkspaceService workspaces, AdvisoryLocks locks,
@@ -124,6 +129,7 @@ public class PromptService {
         this.trash = trash;
         this.readOnly = new TransactionTemplate(transactionManager);
         this.readOnly.setReadOnly(true);
+        this.writes = new TransactionTemplate(transactionManager);
         this.events = events;
     }
 
@@ -315,7 +321,9 @@ public class PromptService {
         long deadline = System.nanoTime() + FIND_SNIPPETS_NANOS;
         List<ThreadFind.Item> items = rows.stream().map(row -> new ThreadFind.Item(row.id(), row.position(),
                 row.createdAt(), Text.preview(row.head(), PromptRepository.THREAD_PREVIEW),
-                row.inAnswer() ? Snippets.window(row.answer(), words, FIND_SNIPPET, deadline) : null, row.starredAt()))
+                row.inAnswer()
+                        ? Snippets.window(Snippets.pictureWords(row.answer(), deadline), words, FIND_SNIPPET, deadline)
+                        : null, row.starredAt()))
                 .toList();
         return new ThreadFind(terms, rows.isEmpty() ? 0 : rows.getFirst().matches(), items);
     }
@@ -860,6 +868,77 @@ public class PromptService {
         return get(id);
     }
 
+    /** A chat as an import saved it: from {@code source}, of conversation {@code conversationId}, with this text. */
+    public record Imported(String source, String conversationId, String prompt, String response) {
+
+        String hash() {
+            return Text.sha256(prompt, response == null ? "" : response);
+        }
+
+        /** The source as {@link #backup} stores it (stripped, cut), null when there is none. */
+        String storedSource() {
+            return Text.meta(source, MAX_SOURCE);
+        }
+
+        /** The conversation id as {@link #backup} stores it (stripped, cut), null when there is none. */
+        String storedConversation() {
+            return Text.meta(conversationId, MAX_CONVERSATION);
+        }
+    }
+
+    /**
+     * The chat of the workspace (by name) that an import from the same source saved for the same conversation, with
+     * exactly this question and answer; never one another tool saved or one of another conversation.
+     */
+    public Optional<Long> findImported(String workspace, Imported chat) {
+        String source = chat.storedSource();
+        String conversation = chat.storedConversation();
+        if (source == null || conversation == null) {
+            return Optional.empty();
+        }
+        return workspaces.findByName(workspace).flatMap(ws -> repository.findImported(ws.id(), chat.hash(), source,
+                conversation));
+    }
+
+    /**
+     * Puts what an import found into a chat it saved before (the pictures where its marker lines were): the question
+     * and answer become this text, and what is read from the text (code, keys and passwords, checklists) is read
+     * again; tags, dates, the star and the rest stay as they are. Only while chat {@code id} is still {@code before}
+     * (same source, conversation and text): false, changing nothing, when it was edited, moved to the bin or isn't
+     * one, or when another chat of the workspace already holds this text.
+     */
+    public boolean fillInImported(long id, Imported before, String prompt, String response) {
+        Text.requireNoNul(prompt, "prompt");
+        Text.requireNoNul(response, "response");
+        String source = before.storedSource();
+        String conversation = before.storedConversation();
+        if (source == null || conversation == null) {
+            return false;
+        }
+        String answer = response == null ? "" : response;
+        String hash = Text.sha256(prompt, answer);
+        try {
+            return Boolean.TRUE.equals(writes.execute(status -> {
+                Optional<Long> workspace = repository.workspaceOf(id);
+                if (workspace.isEmpty()) {
+                    return false;
+                }
+                locks.lock("prompt:" + workspace.get() + ":" + hash);
+                if (repository.findIdByHash(workspace.get(), hash).filter(other -> other != id).isPresent()
+                        || repository.replaceImportedText(id, before.hash(), source, conversation, prompt, answer,
+                                hash) == 0) {
+                    return false;
+                }
+                code.index(id, answer);
+                secrets.index(id, prompt, answer);
+                checklists.index(id, answer);
+                return true;
+            }));
+        } catch (DuplicateKeyException e) { // rolled back: another chat took this text meanwhile
+            return false;
+        }
+    }
+
     /** Moves the chat to Recently deleted, where it waits {@value TrashService#KEEP_DAYS} days to be brought back. */
     @Transactional
     public void delete(long id) {
@@ -878,8 +957,15 @@ public class PromptService {
     public int tagUntagged(int limit) {
         List<PromptRepository.Untagged> rows = repository.untagged(Tagging.VERSION, limit);
         for (PromptRepository.Untagged row : rows) {
-            repository.retag(row.id(), tagging.redo(row.tags(), row.autoTags(), row.prompt(), row.response()),
-                    Tagging.VERSION);
+            Tagging.Tags tags;
+            try {
+                tags = tagging.redo(row.tags(), row.autoTags(), row.prompt(), row.response());
+            } catch (RuntimeException | StackOverflowError e) {
+                // one chat the tagger can't read never stops the others: it keeps its tags and isn't tried again
+                log.warn("Could not add automatic tags to prompt #{}; keeping its tags", row.id(), e);
+                tags = new Tagging.Tags(row.tags(), row.autoTags());
+            }
+            repository.retag(row.id(), tags, Tagging.VERSION);
         }
         return rows.size();
     }
@@ -922,10 +1008,16 @@ public class PromptService {
             long deadline = System.nanoTime() + SNIPPET_BUDGET_NANOS;
             items = items.stream().map(p -> p.withSnippets(
                     p.promptSnippet() == null ? null
-                            : Snippets.window(p.promptSnippet(), parts.pattern(), Snippets.PROMPT_WIDTH, deadline),
+                            : Snippets.window(Snippets.pictureWords(p.promptSnippet(), deadline), parts.pattern(),
+                                    Snippets.PROMPT_WIDTH, deadline),
                     p.responseSnippet() == null ? null
-                            : Snippets.window(p.responseSnippet(), parts.pattern(), Snippets.RESPONSE_WIDTH, deadline)))
+                            : Snippets.window(Snippets.pictureWords(p.responseSnippet(), deadline), parts.pattern(),
+                                    Snippets.RESPONSE_WIDTH, deadline)))
                     .toList();
+        } else if (parts.snippets() == TextSearchSql.SnippetKind.HEADLINE) {
+            long deadline = System.nanoTime() + SNIPPET_BUDGET_NANOS;
+            items = items.stream().map(p -> p.withSnippets(Snippets.headlinePictures(p.promptSnippet(), deadline),
+                    Snippets.headlinePictures(p.responseSnippet(), deadline))).toList();
         }
         long tookMs = (System.nanoTime() - start) / 1_000_000;
         return new PageResult<>(items, page.total(), criteria.page(), criteria.size(), tookMs);

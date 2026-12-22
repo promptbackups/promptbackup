@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Optional;
@@ -34,6 +35,11 @@ public class AttachmentService {
     static final int MAX_SOURCE_URL = 2000;
     private static final Logger log = LoggerFactory.getLogger(AttachmentService.class);
 
+    /** The most bytes set aside for a file of a download before any have come; then at most 8 times what came. */
+    static final int FIRST_BYTES = 256 << 10;
+    /** The highest {@code promptstore.attachments.max-bytes} may be: 1 GiB. */
+    static final long MOST_BYTES = 1L << 30;
+
     private final AttachmentRepository repository;
     private final DatabaseStatus database;
     private final long maxBytes;
@@ -44,6 +50,12 @@ public class AttachmentService {
             @Value("${promptstore.attachments.grace-hours:24}") int graceHours) {
         this.repository = repository;
         this.database = database;
+        if (maxBytes < 1 || maxBytes > MOST_BYTES) {
+            // a file is held in memory as one array, so past 1 GiB it couldn't be read whatever the setting said
+            throw new IllegalArgumentException(String.format(Locale.ROOT, "promptstore.attachments.max-bytes "
+                    + "(PROMPTSTORE_ATTACHMENTS_MAX_BYTES) is %d: it must be from 1 to %d (1 GiB)", maxBytes,
+                    MOST_BYTES));
+        }
         this.maxBytes = maxBytes;
         this.graceHours = Math.max(1, graceHours);
     }
@@ -54,17 +66,16 @@ public class AttachmentService {
 
     /**
      * Reads at most {@code maxBytes} from {@code body} and stores them; the type is the declared one when it is a
-     * supported image/video/audio type, otherwise what the bytes look like (415 if they are none of those).
+     * supported image/video/audio type, otherwise what the bytes look like (415 if they are none of those). The body
+     * is read as it comes: {@code declaredLength} (an upload's Content-Length) only refuses a claim over the limit at
+     * once, and sets nothing aside, so a sender holds no more memory than it sent.
      */
     public Stored store(InputStream body, long declaredLength, String declaredType, String filename, String sourceUrl)
             throws IOException {
         if (declaredLength > maxBytes) {
             throw tooLarge(declaredLength);
         }
-        byte[] data = body.readNBytes((int) Math.min(Integer.MAX_VALUE - 8, maxBytes + 1));
-        if (data.length > maxBytes) {
-            throw tooLarge(-1);
-        }
+        byte[] data = readAtMost(body, maxBytes);
         if (data.length == 0) {
             throw new BadRequestException("The file is empty");
         }
@@ -77,6 +88,82 @@ public class AttachmentService {
         String id = sha256(data);
         boolean created = repository.insertIfAbsent(id, type, MediaTypes.filename(filename, source, type), source, data);
         return new Stored(repository.find(id).orElseThrow(), created);
+    }
+
+    /** The largest file stored, in bytes ({@code promptstore.attachments.max-bytes}). */
+    public long maxBytes() {
+        return maxBytes;
+    }
+
+    /**
+     * Keeps a copy of a file found in a chat history download, like {@link #store}: only when its bytes are an image,
+     * a sound or a video (their first bytes say so), of that type, whatever the download calls it or names it (an
+     * .exe typed image/png, a page named drawing.svg); empty when the file is none of those, or empty. Bytes already
+     * stored aren't sent to the database again. A file over the limit is a 413 like {@link #store}, and nothing of it
+     * is stored. {@code size}: the size the download gives it (-1 when unknown): when it is true the file is held
+     * once, in an array of that size, not copied while it is read or stored; when it isn't, the file is read whole all
+     * the same.
+     */
+    public Optional<Stored> keepFound(InputStream body, long size, String filename) throws IOException {
+        byte[] data = readFound(body, size);
+        Optional<String> type = data.length == 0 ? Optional.empty() : MediaTypes.sniff(data);
+        if (type.isEmpty()) {
+            return Optional.empty();
+        }
+        String id = sha256(data);
+        Optional<Attachment> stored = repository.find(id);
+        if (stored.isPresent()) {
+            return Optional.of(new Stored(stored.get(), false));
+        }
+        boolean created = repository.insertIfAbsent(id, type.get(), MediaTypes.filename(filename, null, type.get()),
+                null, data);
+        return Optional.of(new Stored(repository.find(id).orElseThrow(), created));
+    }
+
+    /**
+     * A file found in a download: its bytes, at most {@link #maxBytes} (more is a 413), in one array of {@code size}
+     * when that is what it holds; read whole whatever size it was said to have. The size is only the .zip's claim (the
+     * packed sizes and the import's limits bound how much is read): {@value #FIRST_BYTES} bytes are set aside first,
+     * and twice as many each time they fill, until the size is at most 8 times what came, then the size. So a false
+     * size never sets aside more than 8 times what came, and a true one costs the file and at most a quarter of it
+     * again.
+     */
+    private byte[] readFound(InputStream body, long size) throws IOException {
+        if (size < 0 || size > maxBytes) {
+            return readAtMost(body, maxBytes);
+        }
+        // from here size <= maxBytes <= 1 GiB (checked at start), so it fits an int
+        int want = (int) size;
+        byte[] data = new byte[Math.min(want, FIRST_BYTES)];
+        int read = 0;
+        while (true) {
+            read += body.readNBytes(data, read, data.length - read);
+            if (read < data.length) {
+                return Arrays.copyOf(data, read); // shorter than it was said to be
+            }
+            if (data.length == want) {
+                break;
+            }
+            data = Arrays.copyOf(data, want <= 8L * data.length ? want : 2 * data.length);
+        }
+        int next = body.read();
+        if (next < 0) {
+            return data;
+        }
+        byte[] rest = readAtMost(body, maxBytes - data.length - 1); // longer than it was said to be
+        byte[] all = Arrays.copyOf(data, data.length + 1 + rest.length);
+        all[data.length] = (byte) next;
+        System.arraycopy(rest, 0, all, data.length + 1, rest.length);
+        return all;
+    }
+
+    /** At most {@code most} bytes; a 413 when there are more. */
+    private byte[] readAtMost(InputStream body, long most) throws IOException {
+        byte[] data = body.readNBytes((int) Math.min(Integer.MAX_VALUE - 8, Math.max(0, most) + 1));
+        if (data.length > most) {
+            throw tooLarge(-1);
+        }
+        return data;
     }
 
     /**

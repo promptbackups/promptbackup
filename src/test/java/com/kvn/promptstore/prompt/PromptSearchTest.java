@@ -2,6 +2,7 @@ package com.kvn.promptstore.prompt;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
@@ -181,6 +182,78 @@ class PromptSearchTest extends ApiTestSupport {
         assertThat(readLong(result, "$.total")).isEqualTo(6);
         assertThat(result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8))
                 .doesNotContain("[[HL]][[/HL]]");
+    }
+
+    @Test
+    void aPictureInASnippetIsItsWordsNotItsAddress() {
+        String sha = "cd".repeat(32);
+        long id = add("pictures", "Why is it red? ![Sunset over the sea](/api/attachments/" + sha + "/sunset.png) asks",
+                "Dust. ![](/api/attachments/" + sha + "/clip.mp4) ![Ocean waves](</api/attachments/" + sha
+                        + "/waves.wav> \"x\")", null, List.of());
+
+        var fulltext = search("q", "sunset");
+        assertThat(ids("q", "sunset")).containsExactly(id);
+        assertThat((String) read(fulltext, "$.items[0].promptSnippet"))
+                .isEqualTo("Why is it red? [[[HL]]Sunset[[/HL]] over the sea] asks");
+        // (ts_headline ends a fragment at its last word: here the address, without its ">" and title)
+        assertThat((String) read(search("q", "dust"), "$.items[0].responseSnippet"))
+                .isEqualTo("[[HL]]Dust[[/HL]]. [video] [Ocean waves]");
+
+        var window = search("mode", "exact", "q", "asks");
+        assertThat((String) read(window, "$.items[0].promptSnippet"))
+                .isEqualTo("Why is it red? [Sunset over the sea] [[HL]]asks[[/HL]]");
+        assertThat((String) read(window, "$.items[0].responseSnippet")).isEqualTo("Dust. [video] [Ocean waves]");
+    }
+
+    @Test
+    void whatAFullTextSearchFindsInAPicturesWordsIsMarkedAndStaysText() {
+        String at = "/api/attachments/" + "0f".repeat(32);
+        add("marks", "Look ![<img src=x onerror=alert(1)> red & [kite] <b>kite</b>](" + at + "/k.png \"kite\") now",
+                "ok", null, List.of());
+        // ts_headline drops the <b> tags and marks "kite" in the title too; the title goes, with its mark
+        assertThat((String) read(search("q", "kite"), "$.items[0].promptSnippet")).isEqualTo(
+                "Look [<img src=x onerror=alert(1)> red & [[[HL]]kite[[/HL]]]  [[HL]]kite[[/HL]] ] now");
+        // a fragment begun in a picture's words
+        String words = String.join(" ", java.util.stream.IntStream.range(0, 45).mapToObj(i -> "w" + i).toList());
+        add("marks", words + " ![" + words + " calm sea](" + at + "/sunset.png) " + words, "ok", null, List.of());
+        assertThat((String) read(search("q", "calm"), "$.items[0].promptSnippet")).isEqualTo(
+                words.substring(words.indexOf("w26")) + " [[HL]]calm[[/HL]] sea] " + words.substring(0,
+                        words.indexOf(" w18")));
+    }
+
+    /** The best of two searches (after one to warm up) whose chats are all on one page. */
+    private Duration best(String... params) {
+        String[] all = java.util.Arrays.copyOf(params, params.length + 2);
+        all[params.length] = "size";
+        all[params.length + 1] = "200";
+        search(all);
+        long best = Long.MAX_VALUE;
+        for (int i = 0; i < 2; i++) {
+            long start = System.nanoTime();
+            search(all);
+            best = Math.min(best, System.nanoTime() - start);
+        }
+        return Duration.ofNanos(best);
+    }
+
+    @Test
+    void picturesCostAFullTextSearchLittleMoreThanAnExactOne() {
+        String at = "/api/attachments/" + "0f".repeat(32);
+        // many ordinary pictures in each field, and the review's crafted words: 50 groups of [ ] in each of 200.
+        // Both searches read the same chats and count their pictures; only their snippets differ (ts_headline, then
+        // the pictures' words in Java, against Java's window).
+        for (String[] shape : new String[][] {{"seagull", ("![a kite over the sea](" + at + "/k.png) ").repeat(450)},
+                {"osprey", ("![" + "[y]".repeat(50) + "](" + at + ")").repeat(200)}}) {
+            for (int chat = 0; chat < 5; chat++) {
+                String text = shape[0] + " " + chat + " " + shape[1];
+                add("pictures", text, text, null, List.of());
+            }
+            assertThat(readLong(search("q", shape[0]), "$.total")).isEqualTo(5);
+            Duration fullText = best("q", shape[0]);
+            Duration exact = best("mode", "exact", "q", shape[0]);
+            assertThat(fullText).as("%s: full text %s, exact %s", shape[0], fullText, exact)
+                    .isLessThan(exact.multipliedBy(3).dividedBy(2).plusMillis(200));
+        }
     }
 
     @Test

@@ -161,6 +161,27 @@ test('md: stored attachments show inline as image, video or audio; other images 
     assert.equal(renderMarkdown('![cat](https://img.test/cat.png)'), `<p><a href="https://img.test/cat.png" ${LINK_ATTRS}>cat</a></p>`);
 });
 
+test('md: a ChatGPT import\'s pictures and voice clips show in their place with their text alternative', () => {
+    // as ChatImportService writes them: a paragraph each, square brackets in a prompt turned round
+    const picture = `/api/attachments/${SHA}/kite.webp`;
+    const question = `![A red kite over (green) hills at dusk](${picture})\n\nWhat is this?\n[file not imported: report.pdf]`;
+    assert.equal(renderMarkdown(question), `<p><a href="${picture}" ${LINK_ATTRS}><img src="${picture}" `
+        + `alt="A red kite over (green) hills at dusk" loading="lazy"></a></p>\n<p>What is this?\n`
+        + '[file not imported: report.pdf]</p>');
+    // its words as ChatGptMedia.alt writes them: a backslash and a dollar sign full-width, so nothing reads as an
+    // escape or a formula and drops them
+    // ("price $5 or $x$", "\(x\)" and "\[x\]" as ChatGptMedia.alt writes them)
+    for (const alt of ['a \uFF04E=mc^2\uFF04 poster', '\uFF04x^2\uFF04 and \uFF045', 'C:\uFF3CUsers\uFF3C(me\uFF3C)',
+        'price \uFF045 or \uFF04x\uFF04', 'inline \uFF3C(x\uFF3C) and display \uFF3C(x\uFF3C)',
+        '\uFF04\uFF04 a \uFF04\uFF04', 'x *y* _z_ ~~w~~ \'code\'']) {
+        const html = renderMarkdown(`![${alt}](${picture})`);
+        assert.ok(html.includes(`alt="${alt.replaceAll("'", '&#39;')}"`), html);
+    }
+    assert.equal(renderMarkdown(`Draw one\n\n![Your voice message](/api/attachments/${SHA}/voice.wav)`),
+        `<p>Draw one</p>\n<p><audio controls preload="metadata" src="/api/attachments/${SHA}/voice.wav" `
+        + 'aria-label="Your voice message"></audio></p>');
+});
+
 test('md: only exact same-origin attachment URLs become media', () => {
     for (const url of [`https://evil.test/api/attachments/${SHA}/x.png`, `//evil.test/api/attachments/${SHA}/x.png`,
         `/api/attachments/${SHA.slice(1)}/x.png`, `/api/attachments/${SHA}/../../x.png`, `/api/attachments/${SHA}?x=1`,
@@ -349,6 +370,16 @@ test('related answers: the question shows as text, never as markup', () => {
     assert.ok(html.includes('a&lt;b') && html.includes('gpt&quot;x'));
     assert.ok(html.includes('data-related="7"'));
     assert.ok(!html.includes('star-icon'), 'not starred, so no star');
+});
+
+test('related answers: a picture in the question shows as its words, not its address', () => {
+    const sha = 'c'.repeat(64);
+    const html = render.relatedItemHtml({ id: 9, workspace: 'w', createdAt: '2026-12-03T03:00:00Z', starredAt: null,
+        promptPreview: `Fix this ![Picture you added](/api/attachments/${sha}/screen.png) <b>` });
+    assert.ok(!html.includes('/api/attachments/'), html);
+    assert.ok(html.includes('<span class="prompt-media">') && html.includes('Picture you added</span> &lt;b&gt;'), html);
+    // the button is named by its text: the icon says nothing to a screen reader
+    assert.ok(/<svg[^>]*aria-hidden="true"/.test(html.slice(html.indexOf('prompt-media'))), html);
 });
 
 test('related answers: a starred one shows its star', () => {
@@ -2299,6 +2330,53 @@ test('VS Code: the import in Backup & restore, after Import from Claude Code, wi
     assert.match(wire, /totals\.stopped = \(stopping \|\| failure !== null\) && totals\.sessions < totals\.planned;/);
     assert.ok(!wire.includes('It stopped there'), 'the reason comes after "Stopped after", not at the end');
     assert.equal(render.toolName('copilot-import'), 'GitHub Copilot (imported)');
+});
+
+test('Import from ChatGPT: what became of the download\'s pictures, and where the missing ones are', () => {
+    const { pictureSummary, missingPicturesSearch, savedSearchState } = render;
+    const none = { kept: 0, missing: 0, voiceClips: 0, tooLarge: 0, unreadable: 0, filledIn: 0, limitBytes: 104857600,
+        tooPacked: 0, overLimit: 0 };
+    assert.equal(pictureSummary({ ...none, kept: 1556, missing: 132 }),
+        '1,556 pictures kept; 132 are named in the chats but missing from this download.');
+    assert.equal(pictureSummary({ ...none, kept: 1, missing: 1 }),
+        '1 picture kept; 1 is named in the chats but missing from this download.');
+    assert.equal(pictureSummary({ ...none, missing: 3 }), 'No pictures kept; 3 are named in the chats but missing from '
+        + 'this download.');
+    assert.equal(pictureSummary({ ...none, kept: 2, voiceClips: 1, filledIn: 1 }),
+        '2 pictures kept. 1 voice clip kept. Pictures added to 1 chat imported before.');
+    assert.equal(pictureSummary({ ...none, kept: 4, tooLarge: 2, unreadable: 1 }), '4 pictures kept. 2 files are over '
+        + 'the 100 MB limit for stored files and weren\u2019t kept. 1 file couldn\u2019t be read as a picture or a sound '
+        + 'and wasn\u2019t kept.');
+    // the limit as ChatGptMedia.size says it: whole gigabytes, not 1,024 MB
+    assert.equal(pictureSummary({ ...none, tooLarge: 1, limitBytes: 1073741824 }), '1 file is over the 1 GB limit for '
+        + 'stored files and wasn\u2019t kept.');
+    assert.equal(pictureSummary({ ...none, tooLarge: 1, limitBytes: 1073741825 }), '1 file is over the 1.1 GB limit '
+        + 'for stored files and wasn\u2019t kept.');
+    assert.equal(pictureSummary({ ...none, kept: 3, tooPacked: 1, overLimit: 2 }), '3 pictures kept. 1 file unpacks to '
+        + 'far more than a picture or a sound does and wasn\u2019t kept. 2 files weren\u2019t kept: they were past the '
+        + 'most one import keeps.');
+    assert.equal(pictureSummary({ ...none, tooPacked: 2, overLimit: 1 }), '2 files unpack to far more than a picture or '
+        + 'a sound does and weren\u2019t kept. 1 file wasn\u2019t kept: it was past the most one import keeps.');
+    // an import of a download kept before: what is new, and what was kept already
+    assert.equal(pictureSummary({ ...none, kept: 3, keptNew: 1 }), '3 pictures kept, 1 of them new.');
+    assert.equal(pictureSummary({ ...none, kept: 4, keptNew: 0, missing: 2 }), 'All 4 pictures were already kept; 2 '
+        + 'are named in the chats but missing from this download.');
+    assert.equal(pictureSummary({ ...none, kept: 1, keptNew: 0, voiceClips: 2, voiceClipsNew: 0 }),
+        'The picture was already kept. All 2 voice clips were already kept.');
+    assert.equal(pictureSummary({ ...none, kept: 2, keptNew: 2, voiceClips: 3, voiceClipsNew: 1 }),
+        '2 pictures kept. 3 voice clips kept, 1 of them new.');
+    // a limit under 1 MB, as the problems say it
+    assert.equal(pictureSummary({ ...none, tooLarge: 1, limitBytes: 32 }), '1 file is over the 32 bytes limit for '
+        + 'stored files and wasn\u2019t kept.');
+    assert.equal(pictureSummary({ ...none, tooLarge: 2, limitBytes: 512 * 1024 }), '2 files are over the 512 KB limit '
+        + 'for stored files and weren\u2019t kept.');
+    assert.equal(pictureSummary(none), '');
+    assert.equal(pictureSummary(undefined), '', 'a Claude download says nothing of pictures');
+    // the list it opens: the chats ChatGPT imports left a marker in, as a saved search would show them
+    assert.deepEqual(savedSearchState(missingPicturesSearch(7)), { view: 'prompts', workspaceId: 7, notebookId: null,
+        q: '[image not imported]', mode: 'exact', scope: 'all', sort: 'auto', model: '', source: 'chatgpt-export',
+        tags: [], from: '', to: '', starred: false, contains: [], page: 0 });
+    assert.equal(missingPicturesSearch(undefined).workspaceId, null, 'no such workspace: every workspace');
 });
 
 // ---------------------------------------------------------------- Quick actions (Ctrl+K) and keyboard shortcuts

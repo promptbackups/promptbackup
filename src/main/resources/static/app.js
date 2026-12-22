@@ -10965,7 +10965,7 @@ async function showRelated(id, box) {
 /** One related answer: its question as text, where and when it was asked, and a star when it has one. */
 function relatedItemHtml(item) {
     return `<li><button type="button" class="related-item" data-related="${Number(item.id)}"><span class="related-star">${
-        item.starredAt ? ICONS.star : ''}</span><span class="related-q">${escapeHtml(item.promptPreview)}</span>
+        item.starredAt ? ICONS.star : ''}</span><span class="related-q">${promptPreviewHtml(item.promptPreview)}</span>
         <span class="related-meta">${meta(item.workspace, formatDate(item.createdAt), item.model)}</span></button></li>`;
 }
 
@@ -12941,6 +12941,79 @@ function chatImportSummary(r) {
     return `Imported from ${r.service} into ${r.workspace}: ${counts.join(', ')}.`;
 }
 
+/** The marker an import leaves where a picture was that the download didn't hold. */
+const MISSING_PICTURE = '[image not imported]';
+
+/** A size limit as the import's problems say it (ChatGptMedia.size): "1.5 GB", "100 MB", "512 KB", "32 bytes". */
+function limitSize(bytes) {
+    const kb = 1024;
+    const mb = kb * kb;
+    const gb = mb * kb;
+    if (bytes >= gb) return `${(Math.ceil(bytes / gb * 10) / 10).toLocaleString('en-US')} GB`;
+    if (bytes >= mb) return `${Math.ceil(bytes / mb).toLocaleString('en-US')} MB`;
+    if (bytes >= kb) return `${Math.ceil(bytes / kb).toLocaleString('en-US')} KB`;
+    return bytes === 1 ? '1 byte' : `${bytes} bytes`;
+}
+
+/**
+ * How many pictures (or voice clips) an import kept, and how many of them were new: "3 pictures kept", "3 pictures
+ * kept, 1 of them new", "All 4 pictures were already kept" (an import of the same download again).
+ */
+function keptSummary(kept, fresh, word) {
+    if (!kept) return `No ${word}s kept`;
+    if (fresh === undefined || fresh >= kept) return `${plural(kept, word)} kept`;
+    if (fresh === 0) return kept === 1 ? `The ${word} was already kept` : `All ${plural(kept, word)} were already kept`;
+    return `${plural(kept, word)} kept, ${fresh.toLocaleString('en-US')} of them new`;
+}
+
+/**
+ * What became of a ChatGPT download's pictures (ChatImportResult.Pictures): "1,556 pictures kept; 132 are named in the
+ * chats but missing from this download." and the rest that happened; '' when there were none.
+ */
+function pictureSummary(p) {
+    if (!p) return '';
+    const lines = [];
+    const n = count => count.toLocaleString('en-US');
+    if (p.kept || p.missing) {
+        const kept = keptSummary(p.kept, p.keptNew, 'picture');
+        lines.push(p.missing ? `${kept}; ${n(p.missing)} ${p.missing === 1 ? 'is' : 'are'} named in the chats but `
+            + 'missing from this download.' : `${kept}.`);
+    }
+    if (p.voiceClips) lines.push(`${keptSummary(p.voiceClips, p.voiceClipsNew, 'voice clip')}.`);
+    if (p.filledIn) lines.push(`Pictures added to ${plural(p.filledIn, 'chat')} imported before.`);
+    if (p.tooLarge) {
+        const limit = limitSize(p.limitBytes);
+        lines.push(`${plural(p.tooLarge, 'file')} ${p.tooLarge === 1 ? 'is' : 'are'} over the ${limit} limit for `
+            + `stored files and ${p.tooLarge === 1 ? 'wasn\u2019t' : 'weren\u2019t'} kept.`);
+    }
+    if (p.unreadable) {
+        lines.push(`${plural(p.unreadable, 'file')} couldn\u2019t be read as a picture or a sound and `
+            + `${p.unreadable === 1 ? 'wasn\u2019t' : 'weren\u2019t'} kept.`);
+    }
+    if (p.tooPacked) {
+        lines.push(`${plural(p.tooPacked, 'file')} ${p.tooPacked === 1 ? 'unpacks' : 'unpack'} to far more than a `
+            + `picture or a sound does and ${p.tooPacked === 1 ? 'wasn\u2019t' : 'weren\u2019t'} kept.`);
+    }
+    if (p.overLimit) {
+        lines.push(p.overLimit === 1 ? '1 file wasn\u2019t kept: it was past the most one import keeps.'
+            : `${plural(p.overLimit, 'file')} weren\u2019t kept: they were past the most one import keeps.`);
+    }
+    return lines.join(' ');
+}
+
+/** The search that lists the ChatGPT chats with a picture the download didn't hold, in one workspace or all. */
+function missingPicturesSearch(workspaceId) {
+    return { view: 'prompts', workspaceId: workspaceId ?? null, q: MISSING_PICTURE, mode: 'exact',
+        source: 'chatgpt-export' };
+}
+
+/** Closes the dialog and lists the chats of the import's workspace whose pictures weren't in the download. */
+function showMissingPictures(workspace) {
+    const name = (workspace ?? '').toLowerCase();
+    closeModal();
+    applySavedSearch(missingPicturesSearch(state.workspaces.find(w => w.name.toLowerCase() === name)?.id));
+}
+
 // ---------------------------------------------------------------- Claude Code sessions kept automatically
 
 const CONNECT_TO_KEEP = 'open PromptBackup - Connect AI tools from the Start menu';
@@ -13994,7 +14067,9 @@ async function openBackupDialog(typed = null, keyboard = null) {
         <p class="note-box">First download your history: in ChatGPT, Settings → Data controls → Export data; in Claude,
             Settings → Privacy → Export data. Choose the .zip you receive, unchanged. Each of your messages and the
             answer after it becomes a saved prompt with its original date, in the workspace ChatGPT or Claude unless
-            you name another. Chats imported before are skipped; images and files aren't imported.</p>
+            you name another. The pictures and voice clips in a ChatGPT download are kept with their chats; other
+            files are listed by name, without their contents. Chats imported before are skipped: they only get the
+            pictures they were missing.</p>
         <p class="chats-result" role="status" hidden></p>
         <div class="section-label" id="keeping-label">Claude Code sessions</div>
         <div class="keeping-row" role="group" aria-labelledby="keeping-label">
@@ -14151,6 +14226,12 @@ async function openBackupDialog(typed = null, keyboard = null) {
         try {
             const r = await api.importChats(file, body.querySelector('[data-chats-workspace]').value.trim());
             chatsResult.textContent = chatImportSummary(r);
+            const pictures = pictureSummary(r.pictures);
+            if (pictures) chatsResult.append(` ${pictures}`);
+            if (r.pictures?.missing) {
+                chatsResult.append(' ', button('Show the chats with missing pictures', 'text-btn',
+                    () => showMissingPictures(r.workspace)));
+            }
             if (r.problems.length) {
                 const list = document.createElement('ul');
                 for (const problem of r.problems) {
@@ -17120,7 +17201,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     highlightRanges, highlightStats, importSummary, insideItems, languageName, parseContains, readableQuote,
     markdown, markdownDocument, monthTitle, movedBackMessage, movedMessage, moveSuggestions, moveThreadChoice,
     nothingBackedUpHtml, pickDates, plural, promptPreviewHtml, relatedItemHtml, restoreLineEndings,
-    restoredMessage, savedSearchState,
+    restoredMessage, savedSearchState, missingPicturesSearch, pictureSummary,
     searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,
     sidebarTarget, snippetHtml, templateFields, texForCopy, threadNav, toggleContains, tokenEstimate, conversationGauge, lengthMeterHtml, CONTEXT_WINDOWS, windowLabel,
     storedContextWindow, storeContextWindow, SIZE_ESTIMATE_TITLE, toolChoices, toolName,

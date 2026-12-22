@@ -157,7 +157,9 @@ If you started PromptBackup without Compose, the container is called `promptback
 | `DB_USERNAME` | `promptbackup` | The database user |
 | `DB_PASSWORD` | empty | The database password |
 | `PROMPTSTORE_BACKUP_CRON` | `0 30 2 * * *` | When the nightly backup runs (second, minute, hour, day, month, weekday) |
-| `PROMPTSTORE_ATTACHMENTS_MAX_BYTES` | `104857600` | The largest image, video or audio file kept with a note (100 MB) |
+| `PROMPTSTORE_ATTACHMENTS_MAX_BYTES` | `104857600` | The largest image, video or audio file kept with a note or an imported chat (100 MB; at most 1 GiB, `1073741824`) |
+| `PROMPTSTORE_IMPORT_MAX_MEDIA_BYTES` | `17179869184` | The most bytes of pictures and voice clips one import of a ChatGPT download keeps (16 GB; it also stops at about twice the size of the file chosen) |
+| `PROMPTSTORE_IMPORT_MAX_MEDIA_FILES` | `50000` | The most picture and voice clip files one import of a ChatGPT download keeps |
 | `PROMPTSTORE_ALLOWED_HOSTS` | `localhost,127.0.0.1,[::1],::1` | The host names PromptBackup answers to |
 
 The Compose file also reads `PROMPTBACKUP_PORT` (default `18080`) and `PROMPTBACKUP_DB_PASSWORD` (default

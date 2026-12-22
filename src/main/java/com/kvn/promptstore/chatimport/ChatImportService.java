@@ -1,5 +1,6 @@
 package com.kvn.promptstore.chatimport;
 
+import com.kvn.promptstore.attachment.AttachmentService;
 import com.kvn.promptstore.prompt.BackupResult;
 import com.kvn.promptstore.prompt.PromptInput;
 import com.kvn.promptstore.prompt.PromptService;
@@ -20,11 +21,16 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.stereotype.Service;
 
 /**
@@ -32,6 +38,10 @@ import org.springframework.stereotype.Service;
  * backed-up prompt (same dedupe, so importing a newer download adds only what is new; automatic tags; the original
  * date). An exchange that can't be stored is skipped and reported; it never stops the rest. Each exchange is its own
  * transaction, so an import cut short keeps what it saved and a second run finishes it.
+ *
+ * <p>A ChatGPT download's pictures and voice clips are kept with their chats ({@link ChatGptMedia}); a chat imported
+ * before that, with a marker line where each picture was, is found again by that text and gets its pictures in place
+ * of the markers, and nothing else of it changes ({@link #saveChatGpt}).
  */
 @Service
 public class ChatImportService {
@@ -41,13 +51,37 @@ public class ChatImportService {
     static final Duration BEFORE = Duration.ofMinutes(1);
     static final Duration AFTER = Duration.ofMinutes(2);
     private static final Logger log = LoggerFactory.getLogger(ChatImportService.class);
+    /** Why an exchange was left out when saving it failed for a reason of its own (logged in full). */
+    static final String NOT_SAVED = "an exchange couldn't be saved, so it was left out";
+    static final String LIST_UNREADABLE = "The list of pictures in this download couldn't be read, so some pictures "
+            + "may be missing.";
 
     private final ChatExportReader reader;
     private final PromptService prompts;
+    private final AttachmentService attachments;
+    private final long mostMediaBytes;
+    private final int mostMediaFiles;
 
-    ChatImportService(ChatExportReader reader, PromptService prompts) {
+    /**
+     * {@code mostMediaBytes} and {@code mostMediaFiles}: the most bytes of pictures and voice clips one import reads
+     * from a download (besides at most about twice the download's size) and the most of those files it keeps.
+     */
+    ChatImportService(ChatExportReader reader, PromptService prompts, AttachmentService attachments,
+            @Value("${promptstore.import.max-media-bytes:17179869184}") long mostMediaBytes,
+            @Value("${promptstore.import.max-media-files:50000}") int mostMediaFiles) {
         this.reader = reader;
         this.prompts = prompts;
+        this.attachments = attachments;
+        if (mostMediaBytes < 1) {
+            throw new IllegalArgumentException("promptstore.import.max-media-bytes (PROMPTSTORE_IMPORT_MAX_MEDIA_BYTES) "
+                    + "is " + mostMediaBytes + ": it must be 1 or more");
+        }
+        if (mostMediaFiles < 1) {
+            throw new IllegalArgumentException("promptstore.import.max-media-files (PROMPTSTORE_IMPORT_MAX_MEDIA_FILES) "
+                    + "is " + mostMediaFiles + ": it must be 1 or more");
+        }
+        this.mostMediaBytes = mostMediaBytes;
+        this.mostMediaFiles = mostMediaFiles;
     }
 
     /**
@@ -78,19 +112,21 @@ public class ChatImportService {
             try (OutputStream out = Files.newOutputStream(file)) {
                 body.transferTo(out);
             }
-            Tally tally = new Tally();
+            Tally tally = new Tally(attachments,
+                    ChatGptMedia.Limits.forUpload(Files.size(file), mostMediaBytes, mostMediaFiles));
             if (ClaudeCodeSession.looksLike(firstLine(file))) {
                 importSession(file, chosen, tally);
             } else if (sessionOnly) {
                 throw new BadRequestException("This isn't a Claude Code session: only the .jsonl files Claude Code "
                         + "writes in its projects folder are kept");
             } else {
-                reader.read(file, (service, conversation) -> save(service, conversation, chosen, tally));
+                reader.read(file, (service, conversation, files) -> save(service, conversation, files, chosen, tally));
             }
+            ChatImportResult result = tally.result();
             log.info("Chat import: {} chats, {} exchanges, {} added, {} already there, {} skipped, {} saved by the "
-                    + "tool, {} in progress", tally.chats, tally.exchanges, tally.added, tally.alreadyThere,
-                    tally.skipped, tally.savedByTool, tally.inProgress);
-            return tally.result();
+                    + "tool, {} in progress; {}", tally.chats, tally.exchanges, tally.added, tally.alreadyThere,
+                    tally.skipped, tally.savedByTool, tally.inProgress, result.pictures());
+            return result;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         } finally {
@@ -98,16 +134,110 @@ public class ChatImportService {
         }
     }
 
-    private void save(ChatService service, tools.jackson.databind.JsonNode conversation, String chosen, Tally tally) {
-        List<ChatExchange> exchanges = service == ChatService.CHATGPT ? ChatGptExport.exchanges(conversation)
-                : ClaudeExport.exchanges(conversation);
+    private void save(ChatService service, tools.jackson.databind.JsonNode conversation, ChatGptFiles files,
+            String chosen, Tally tally) {
         String workspace = chosen != null ? chosen : service.label();
         tally.chats++;
         tally.services.add(service.label());
         tally.workspaces.add(workspace);
-        for (ChatExchange exchange : exchanges) {
+        if (service == ChatService.CHATGPT) {
+            ChatGptMedia media = tally.media(files);
+            List<ChatGptExport.Exchange> exchanges = ChatGptExport.read(conversation, files);
+            for (ChatGptExport.Exchange exchange : exchanges) {
+                saveChatGpt(exchange, media, workspace, tally);
+            }
+            ChatGptFiles.LeftOut leftOut = files.leftOut(ChatGptExport.id(conversation));
+            if (leftOut.count() > 0) {
+                media.overLimit += leftOut.count();
+                String chat = exchanges.isEmpty() ? "A chat"
+                        : chatName(exchanges.getFirst().render(ChatGptExport.Version.EARLIER, null));
+                tally.note(leftOutNote(chat, leftOut, files.limits()));
+            }
+            return;
+        }
+        for (ChatExchange exchange : ClaudeExport.exchanges(conversation)) {
             saveExchange(service, exchange, workspace, null, tally);
         }
+    }
+
+    /**
+     * Keeps the exchange's pictures and voice clips, then saves it in full, unless the workspace holds it already:
+     * as an import before this one wrote it (a marker line for each picture), which then gets the pictures kept in
+     * place of its markers (its voice clips and pictures ChatGPT made too), and nothing else; or already filled in.
+     */
+    private void saveChatGpt(ChatGptExport.Exchange exchange, ChatGptMedia media, String workspace, Tally tally) {
+        try {
+            keepAndSave(exchange, media, workspace, tally);
+        } catch (TransientDataAccessException | DataAccessResourceFailureException e) {
+            throw e;
+        } catch (RuntimeException | StackOverflowError e) {
+            // before saveExchange counted it (it handles its own failures)
+            log.warn("Could not keep the pictures of an imported exchange; leaving it out", e);
+            tally.exchanges++;
+            tally.skip(chatName(exchange.render(ChatGptExport.Version.EARLIER, null)) + ": " + NOT_SAVED);
+        }
+    }
+
+    private void keepAndSave(ChatGptExport.Exchange exchange, ChatGptMedia media, String workspace, Tally tally) {
+        if (!exchange.pointsAtFiles()) {
+            saveExchange(ChatService.CHATGPT, exchange.render(ChatGptExport.Version.FULL, null), workspace, null,
+                    tally);
+            return;
+        }
+        media.keep(exchange.media(), chatName(exchange.render(ChatGptExport.Version.EARLIER, null)), tally::note);
+        ChatExchange full = exchange.render(ChatGptExport.Version.FULL, media::shown);
+        ChatExchange save = full;
+        if (!hasNul(full)) {
+            ChatExchange filled = exchange.render(ChatGptExport.Version.FILLED_IN, media::shown);
+            ChatExchange earlier = exchange.render(ChatGptExport.Version.EARLIER, media::shown);
+            Optional<Long> before;
+            PromptService.Imported was = imported(earlier);
+            if (!sameText(filled, full) && prompts.findImported(workspace, imported(filled)).isPresent()) {
+                save = filled; // filled in by an import before this one
+            } else if (!sameText(earlier, full) && (before = prompts.findImported(workspace, was)).isPresent()) {
+                if (!sameText(earlier, filled) && prompts.fillInImported(before.get(), was, filled.prompt(),
+                        filled.response())) {
+                    tally.filledIn++;
+                }
+                save = filled;
+            }
+        }
+        saveExchange(ChatService.CHATGPT, save, workspace, null, tally);
+    }
+
+    /** The chat an import of this ChatGPT exchange saved, as the import would have saved it. */
+    private static PromptService.Imported imported(ChatExchange exchange) {
+        return new PromptService.Imported(ChatService.CHATGPT.source(), exchange.conversationId(), exchange.prompt(),
+                exchange.response());
+    }
+
+    private static boolean sameText(ChatExchange a, ChatExchange b) {
+        return a.prompt().equals(b.prompt()) && Objects.equals(a.response(), b.response());
+    }
+
+    /** A message of the exchange holds U+0000: it is never sent to the database. */
+    private static boolean hasNul(ChatExchange exchange) {
+        return hasNul(exchange.prompt()) || hasNul(exchange.response());
+    }
+
+    /** What a chat says of the pictures ChatGPT made that it left out, with the limit or limits that did. */
+    static String leftOutNote(String chat, ChatGptFiles.LeftOut leftOut, ChatGptFiles.Limits limits) {
+        List<String> past = new ArrayList<>();
+        if (leftOut.pastChat() > 0) {
+            past.add(String.format(Locale.ROOT, "%,d in a chat", limits.madePerChat()));
+        }
+        if (leftOut.pastDownload() > 0) {
+            past.add(String.format(Locale.ROOT, "%,d in a download", limits.entries()));
+        }
+        int count = leftOut.count();
+        return String.format(Locale.ROOT, "%s: %,d %s ChatGPT made %s kept, past the most one import keeps (%s)", chat,
+                count, count == 1 ? "picture" : "pictures", count == 1 ? "wasn't" : "weren't", String.join(", ", past));
+    }
+
+    /** How problems name a chat: by its conversation's title. */
+    private static String chatName(ChatExchange exchange) {
+        return exchange.title() == null || exchange.title().isBlank() ? "An untitled chat"
+                : "Chat \"" + exchange.title() + "\"";
     }
 
     /** One Claude Code session: its exchanges go to the workspace of the project folder Claude Code worked in. */
@@ -179,9 +309,8 @@ public class ChatImportService {
     /** {@code path}: the project folder, for a workspace that has none yet; null to leave it. */
     private void saveExchange(ChatService service, ChatExchange exchange, String workspace, String path, Tally tally) {
         tally.exchanges++;
-        String chat = exchange.title() == null || exchange.title().isBlank() ? "An untitled chat"
-                : "Chat \"" + exchange.title() + "\"";
-        if (hasNul(exchange.prompt()) || hasNul(exchange.response())) {
+        String chat = chatName(exchange);
+        if (hasNul(exchange)) {
             tally.skip(chat + ": a message contains a NUL character (U+0000), which can't be stored, so that "
                     + "exchange was left out");
             return;
@@ -197,6 +326,11 @@ public class ChatImportService {
             }
         } catch (BadRequestException e) {
             tally.skip(chat + ": " + e.getMessage());
+        } catch (TransientDataAccessException | DataAccessResourceFailureException e) {
+            throw e; // the database, not this exchange: the import stops, and running it again finishes it
+        } catch (RuntimeException | StackOverflowError e) {
+            log.warn("Could not save an imported exchange; leaving it out", e);
+            tally.skip(chat + ": " + NOT_SAVED);
         }
     }
 
@@ -228,6 +362,10 @@ public class ChatImportService {
 
     private static final class Tally {
 
+        final AttachmentService attachments;
+        final ChatGptMedia.Limits limits;
+        ChatGptMedia media;
+        int filledIn;
         int chats;
         int exchanges;
         int added;
@@ -238,6 +376,22 @@ public class ChatImportService {
         final Set<String> services = new LinkedHashSet<>();
         final Set<String> workspaces = new LinkedHashSet<>();
         final List<String> problems = new ArrayList<>();
+
+        Tally(AttachmentService attachments, ChatGptMedia.Limits limits) {
+            this.attachments = attachments;
+            this.limits = limits;
+        }
+
+        /** What keeps this download's pictures (one download per import). */
+        ChatGptMedia media(ChatGptFiles files) {
+            if (media == null || !media.of(files)) {
+                media = new ChatGptMedia(files, attachments, limits);
+                if (files.listUnreadable()) {
+                    note(LIST_UNREADABLE);
+                }
+            }
+            return media;
+        }
 
         void skip(String problem) {
             skipped++;
@@ -253,8 +407,13 @@ public class ChatImportService {
         ChatImportResult result() {
             String service = services.isEmpty() ? null : String.join(" and ", services);
             String workspace = workspaces.isEmpty() ? null : workspaces.stream().collect(Collectors.joining(", "));
+            ChatGptMedia m = media;
+            ChatImportResult.Pictures pictures = new ChatImportResult.Pictures(m == null ? 0 : m.kept,
+                    m == null ? 0 : m.missing, m == null ? 0 : m.voiceClips, m == null ? 0 : m.tooLarge,
+                    m == null ? 0 : m.unreadable, filledIn, attachments.maxBytes(), m == null ? 0 : m.tooPacked,
+                    m == null ? 0 : m.overLimit, m == null ? 0 : m.keptNew, m == null ? 0 : m.voiceClipsNew);
             return new ChatImportResult(service, workspace, chats, exchanges, added, alreadyThere, skipped,
-                    List.copyOf(problems), savedByTool, inProgress);
+                    List.copyOf(problems), savedByTool, inProgress, pictures);
         }
     }
 }

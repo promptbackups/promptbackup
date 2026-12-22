@@ -40,6 +40,28 @@ public final class TagExtractor {
     /** Letters and digits, plus "+" and "#" inside a word (c++, c#). Everything else separates words. */
     private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N}+#]*");
     private static final Pattern NUMBERISH = Pattern.compile("[\\p{N}+#]+|\\p{N}+[a-z]{0,2}");
+    /**
+     * A picture, video or sound stored here as markdown.js shows it ({@code ![words](/api/attachments/<sha256>/name)},
+     * in angle brackets or not, with a title or not), or its bare address: a file name and an address, not a topic.
+     * Only character classes repeat, each at most {@value #MOST_WORDS} times: no repeated group, whose matching
+     * recurses once a character and runs out of stack on a long line after "![". Each run is possessive, and "<" or
+     * ">" takes the spaces next to it with it, so no two runs can share the same spaces: one try costs time in
+     * proportion to its length, not its square or cube (a chat of "![a](", spaces, "<", spaces, an address and spaces
+     * took minutes to tag).
+     */
+    private static final Pattern STORED_FILE = Pattern.compile("!\\[[^\\[\\]\\n]{0,1000}+\\]\\([ \\t]{0,1000}+"
+            + "(?:<[ \\t]{0,1000}+)?/api/attachments/[0-9a-fA-F]{64}(?:/[\\w.-]{0,1000}+)?(?:[ \\t]{0,1000}+>)?"
+            + "(?:[ \\t]{1,1000}+(?:\"[^\"\\n]{0,1000}+\"|'[^'\\n]{0,1000}+'))?[ \\t]{0,1000}+\\)"
+            + "|/api/attachments/[0-9a-fA-F]{64}(?:/[\\w.-]{0,1000}+)?");
+    /**
+     * What a chat import writes for a file it couldn't keep ({@code [image not imported]}, {@code [file not imported]},
+     * {@code [file not imported: report.pdf]}): not a topic, though the file's name may tell one.
+     */
+    private static final Pattern NOT_IMPORTED = Pattern.compile(
+            "\\[(?:image|file) not imported(?:: ([^\\[\\]\\n]{0,1000}))?\\]");
+    /** The most characters a stored file's words, name or title may have and still be recognised. */
+    private static final int MOST_WORDS = 1000;
+    private static final String STORED_MARK = "/api/attachments/";
 
     private final Map<String, String> aliases = new HashMap<>();          // lower-case words joined by " " -> tag
     private final Map<String, String> exactAliases = new HashMap<>();     // case-sensitive words joined by " " -> tag
@@ -221,11 +243,18 @@ public final class TagExtractor {
         return all;
     }
 
+    /**
+     * The text up to {@link #MAX_CHARS}, without the pictures, video and sound stored here (their Markdown) and without
+     * the words an import writes for a file it left out (the file's name stays).
+     */
     private static String clip(String text) {
         if (text == null) {
             return "";
         }
-        return text.length() <= MAX_CHARS ? text : text.substring(0, MAX_CHARS);
+        String clipped = text.length() <= MAX_CHARS ? text : text.substring(0, MAX_CHARS);
+        String found = clipped.contains(STORED_MARK) ? STORED_FILE.matcher(clipped).replaceAll(" ") : clipped;
+        return found.contains(" not imported") ? NOT_IMPORTED.matcher(found).replaceAll(m -> m.group(1) == null ? " "
+                : Matcher.quoteReplacement(" " + m.group(1) + " ")) : found;
     }
 
     static List<String> words(String text) {

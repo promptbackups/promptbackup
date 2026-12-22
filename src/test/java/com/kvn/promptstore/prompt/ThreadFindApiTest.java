@@ -170,4 +170,14 @@ class ThreadFindApiTest extends ApiTestSupport {
         assertThat(tooLong).hasStatus(400);
         assertThat((String) read(tooLong, "$.detail")).contains("too long (2001 characters)", "at most 2000");
     }
+
+    @Test
+    void aPictureInAnAnswerFoundIsItsWordsNotItsAddress() {
+        String sha = "ef".repeat(32);
+        long id = backup("find-pictures", "Draw a kite", "Here is your kite: ![A red kite](/api/attachments/" + sha
+                + "/kite.png)", "chatgpt-export", "c-kite", "2026-12-01T10:00:00Z");
+        MvcTestResult found = find(id, "red kite");
+        assertThat((String) read(found, "$.items[0].snippet"))
+                .isEqualTo("Here is your [[HL]]kite[[/HL]]: [A [[HL]]red[[/HL]] [[HL]]kite[[/HL]]]");
+    }
 }
