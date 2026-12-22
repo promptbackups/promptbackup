@@ -43,19 +43,20 @@ files by their relative path, reads the session files and `workspace.json` files
   copy), then the place with the newest file; within a storage folder `.jsonl` before `.json`, within the places of
   windows without a folder the newest file. The first one that reads is used. A copy that is too large or could not
   be read stops there (it is what VS Code shows); a damaged or unknown one falls back to the next.
-- Already there: the content hash of `PromptService.backup`, plus `savedDuring`: the same question saved by an AI tool
-  (any source but an import or export, `ChatService.SOURCES`: MCP backups such as `copilot-mcp` and untagged ones
-  count) or by an earlier import of the same session (this import's source and the session's conversation id), from
-  the turn's start to 30 seconds after it ended, or 10 minutes when VS Code doesn't say, never past the next turn's
-  start. Another import's or an export's chat never counts, so the Claude Code import (which uses the same rule) and
-  this one never take each other's chats. For a question under 16 characters ("continue") another AI tool's chat
-  counts only by the hash; what the session's earlier import saved or took and a chat naming the same session id still
-  count, and in the Claude Code import so does Claude Code's own (`claude-code-%`: its MCP backups and the old Stop
-  hook). Of several, the session's own comes first, then the one with the same answer, then the one saved nearest the
-  turn's end. One chat stands for one request at most: within a part by the run's taken set, and for an AI tool's chat
-  across parts and imports by a row in `import_match` (V44: the chat's id, this import's source and the session id;
-  the chat itself never changes, and the row goes with the chat). A chat with a request's exact text that `backup`
-  finds is claimed the same way.
+- Already there: the content hash of `PromptService.backup`, plus `savedDuring`: the same question saved by Copilot
+  itself (a source starting with `copilot-`, `ChatService.tools()`: its MCP backups, `copilot-mcp`) or by an earlier
+  import of the same session (this import's source and the session's conversation id, or a chat it took), whatever the
+  question's length, from the turn's start to 30 seconds after it ended, or 10 minutes when VS Code doesn't say, never
+  past the next turn's start. Another AI tool's answer to the same question never counts (the question asked of Claude
+  Code side by side: a second copy is better than an answer lost), nor does a chat without a source (`mcp`, `manual`)
+  or another import's or an export's chat. The Claude Code import uses the same rule with `claude-code-` (its MCP
+  backups and the old Stop hook's `claude-code-hook`), so the two never take each other's chats. Copilot's
+  instructions from `setup integrations` don't ask for a source, so a Copilot backup that leaves it out is saved as
+  `mcp` and pairs only by its exact text. Of several, the session's own comes first, then the one with the same
+  answer, then the one saved nearest the turn's end. One chat stands for one request at most: within a part by the
+  run's taken set, and for an AI tool's chat across parts and imports by a row in `import_match` (V44: the chat's id,
+  this import's source and the session id; the chat itself never changes, and the row goes with the chat). A chat with
+  a request's exact text that `backup` finds is claimed the same way.
 - Workspace: the storage folder's project; a session imported before keeps the workspace it went to, wherever its
   file is now (a moved chat, a folder saved as a workspace).
 - Not finished: a request waiting for input is always left for the next import; one still being answered, or

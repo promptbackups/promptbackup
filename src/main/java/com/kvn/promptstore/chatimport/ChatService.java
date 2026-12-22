@@ -10,10 +10,12 @@ import java.util.List;
  */
 public enum ChatService {
 
-    CHATGPT("ChatGPT", "chatgpt-export"),
-    CLAUDE("Claude", "claude-export"),
-    CLAUDE_CODE("Claude Code", "claude-code-import"),
-    COPILOT("GitHub Copilot", "copilot-import");
+    CHATGPT("ChatGPT", "chatgpt-export", null),
+    CLAUDE("Claude", "claude-export", null),
+    /** Its own: claude-code-mcp (integrations/claude-code/CLAUDE.md asks for it), claude-code-hook (the old Stop hook). */
+    CLAUDE_CODE("Claude Code", "claude-code-import", "claude-code-"),
+    /** Its own: copilot-mcp (backup_prompt's source and integrations/copilot/README.md name it). */
+    COPILOT("GitHub Copilot", "copilot-import", "copilot-");
 
     /**
      * The source of every chat an import or export saved: never a chat an AI tool saved itself while an exchange ran,
@@ -23,10 +25,12 @@ public enum ChatService {
 
     private final String label;
     private final String source;
+    private final String tools;
 
-    ChatService(String label, String source) {
+    ChatService(String label, String source, String tools) {
         this.label = label;
         this.source = source;
+        this.tools = tools;
     }
 
     public String label() {
@@ -35,5 +39,14 @@ public enum ChatService {
 
     public String source() {
         return source;
+    }
+
+    /**
+     * How the sources of this AI tool's own chats begin, the ones it saves itself while it works (over MCP, by a hook);
+     * null for an export. Only such a chat can stand for one of its imported exchanges: another tool's answer to the
+     * same question, or a chat without a source (backup_prompt's "mcp", the API's "manual"), never does.
+     */
+    public String tools() {
+        return tools;
     }
 }

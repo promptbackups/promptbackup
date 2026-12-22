@@ -203,15 +203,6 @@ public class PromptService {
     }
 
     /**
-     * Whether a question is long enough to tell one asking of it from another: at least {@link #SAME_QUESTION_MIN}
-     * characters besides white space ("continue" isn't).
-     */
-    public static boolean tellsApart(String prompt) {
-        return prompt != null
-                && prompt.codePoints().filter(c -> !Character.isWhitespace(c)).count() >= SAME_QUESTION_MIN;
-    }
-
-    /**
      * A chat that may be the exchange an import is saving; {@code ours}: this import's conversation's already (saved
      * by it, or an AI tool's chat it took before), else an AI tool's chat to {@link #claim} first.
      */
@@ -220,23 +211,24 @@ public class PromptService {
 
     /**
      * The chats of the workspace asking this question, saved from {@code from} up to (not including) {@code until}: an
-     * import's way to see an exchange it is saving already there. That is a chat an AI tool saved itself while the
-     * exchange ran (any source but one of the {@code imports}) and no other imported request took, looked for when
-     * {@code byTools}, when its source is like {@code family} (the importing tool's own ways to save a chat, such as
-     * {@code claude-code-%}; null for none) or when it names the same {@code conversation}; or one this import
-     * ({@code source}) saved or took before for the same {@code conversation}, whatever the question's length. A chat
-     * another import or export saved is never one, so neither takes the other's chats. Best first: the conversation's
-     * own, then the one with the same {@code response}, then the one saved nearest the exchange's {@code end}.
+     * import's way to see an exchange it is saving already there. That is a chat the importing AI tool saved itself
+     * while the exchange ran, its source starting with {@code tools} (see
+     * {@link com.kvn.promptstore.chatimport.ChatService#tools}; never one of the {@code imports}), that no other
+     * imported request took; or one this import ({@code source}) saved or took before for the same
+     * {@code conversation}; whatever the question's length. Another AI tool's answer to the same question, a chat
+     * without a source and a chat another import or export saved are never one: a second copy is better than an answer
+     * lost. Best first: the conversation's own, then the one with the same {@code response}, then the one saved nearest
+     * the exchange's {@code end}.
      */
     public List<SavedChat> savedDuring(String workspace, String prompt, String response, java.time.Instant from,
             java.time.Instant until, java.time.Instant end, java.util.Collection<String> imports, String source,
-            String conversation, boolean byTools, String family) {
+            String conversation, String tools) {
         if (workspace == null || prompt == null || !until.isAfter(from)) {
             return List.of();
         }
         String name = workspace.strip(); // as resolve() names it
         return readOnly.execute(status -> repository.savedDuring(name, prompt, response, from, until, end, imports,
-                source, conversation, byTools, family));
+                source, conversation, tools));
     }
 
     /**

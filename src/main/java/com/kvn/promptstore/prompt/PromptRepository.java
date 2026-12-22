@@ -239,19 +239,17 @@ class PromptRepository {
 
     /**
      * The chats of the workspace (its name, any case) asking this question saved from {@code from} up to, not
-     * including, {@code until}, that may be the exchange an import is saving: one an AI tool saved (any source but the
-     * {@code imports}) that no other request of an import stands for (import_match, V44), when {@code byTools}, when
-     * its source is like {@code family} (null: none is) or when it names the same {@code conversation}; or one this
-     * import ({@code source}) saved before for the same {@code conversation}, or took for it (whatever the question's
-     * length: one taken by its exact text stays taken when the answer reads otherwise later). Another import's chat
-     * never is. Best first: this conversation's own (saved by it, or an AI tool's it took before), then the one with
-     * the same {@code response}, then the one saved nearest the exchange's {@code end}. The same question: the same
-     * characters besides white space, whatever their case, found through idx_prompt_entry_question (V15), whose
-     * expression the where clause repeats word for word.
+     * including, {@code until}, that may be the exchange an import is saving: one the importing AI tool saved itself
+     * (its source starts with {@code tools}, null: none; never one of the {@code imports}) that no other request of an
+     * import stands for (import_match, V44), whatever the question's length; or one this import ({@code source}) saved
+     * before for the same {@code conversation}, or took for it (one taken by its exact text stays taken when the answer
+     * reads otherwise later). Another tool's or import's chat never is. Best first: this conversation's own (saved by
+     * it, or an AI tool's it took before), then the one with the same {@code response}, then the one saved nearest the
+     * exchange's {@code end}. The same question: the same characters besides white space, whatever their case, found
+     * through idx_prompt_entry_question (V15), whose expression the where clause repeats word for word.
      */
     List<PromptService.SavedChat> savedDuring(String workspace, String prompt, String response, Instant from,
-            Instant until, Instant end, Collection<String> imports, String source, String conversation,
-            boolean byTools, String family) {
+            Instant until, Instant end, Collection<String> imports, String source, String conversation, String tools) {
         return jdbc.sql("""
                 select p.id, coalesce(p.source = cast(:source as text)
                                       and p.conversation_id = cast(:conversation as text), false)
@@ -263,9 +261,7 @@ class PromptRepository {
                   and md5(lower(regexp_replace(p.prompt, '\\s+', '', 'g')))
                       = md5(lower(regexp_replace(cast(:prompt as text), '\\s+', '', 'g')))
                   and p.created_at >= :from and p.created_at < :until
-                  and (((cast(:byTools as boolean) or p.source like cast(:family as text)
-                         or p.conversation_id = cast(:conversation as text))
-                        and (p.source is null or p.source not in (:imports))
+                  and ((starts_with(p.source, cast(:tools as text)) and p.source not in (:imports)
                         and not exists (select 1 from import_match m where m.prompt_id = p.id
                             and (m.source, m.conversation_id)
                                 is distinct from (cast(:source as text), cast(:conversation as text))))
@@ -279,7 +275,7 @@ class PromptRepository {
                 .param("from", from.atOffset(ZoneOffset.UTC)).param("until", until.atOffset(ZoneOffset.UTC))
                 .param("end", end.atOffset(ZoneOffset.UTC))
                 .param("imports", imports).param("source", source).param("conversation", conversation)
-                .param("byTools", byTools).param("family", family)
+                .param("tools", tools)
                 .query((rs, n) -> new PromptService.SavedChat(rs.getLong("id"), rs.getBoolean("ours"))).list();
     }
 

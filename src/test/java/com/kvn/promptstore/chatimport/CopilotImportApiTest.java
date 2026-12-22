@@ -288,18 +288,44 @@ class CopilotImportApiTest extends ApiTestSupport {
     }
 
     @Test
-    void aShortQuestionCountsAsThereOnlyWithTheSameAnswer() {
-        // "continue" means something else in every chat: one an AI tool saved meanwhile is not this one
+    void aShortQuestionCopilotSavedCountsAsThereButNotOneAnotherToolSaved() {
+        // Copilot's own "continue", saved while it ran, worded otherwise; Claude Code's "go on" in another window
         assertThat(postJson("/api/prompts", Map.of("workspace", "shop-api", "prompt", "continue", "response",
-                "Another tool's answer", "source", "copilot-mcp", "capturedAt", T0.plusSeconds(10)))).hasStatus(201);
+                "Saved by Copilot", "source", "copilot-mcp", "capturedAt", T0.plusSeconds(10)))).hasStatus(201);
+        assertThat(postJson("/api/prompts", Map.of("workspace", "shop-api", "prompt", "go on", "response",
+                "Saved by Claude Code", "source", "claude-code-mcp", "capturedAt", T0.plusSeconds(65)))).hasStatus(201);
         String session = snapshot("s-short", null,
-                request("r1", "continue", text("Carrying on with the cart."), T0, T0.plusSeconds(20), ""));
+                request("r1", "continue", text("Carrying on with the cart."), T0, T0.plusSeconds(20), ""),
+                request("r2", "go on", text("Going on."), T0.plusSeconds(60), T0.plusSeconds(70), ""));
         byte[] part = part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-short.json", session, OLD)));
 
-        assertThat(readLong(upload(part), "$.added")).isEqualTo(1);
+        MvcTestResult first = upload(part);
+        assertThat(readLong(first, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(first, "$.added")).isEqualTo(1);
         MvcTestResult again = upload(part);
         assertThat(readLong(again, "$.added")).isZero();
-        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(2);
+        assertThat(jdbc.sql("select response from prompt_entry where source = 'copilot-import'").query(String.class)
+                .list()).containsExactly("Going on.");
+    }
+
+    @Test
+    void anotherToolsChatOfTheSameQuestionNeverHidesCopilotsAnswer() {
+        String question = "Why does checkout fail on an empty cart?";
+        // asked of Claude Code side by side (over MCP, and by the old Stop hook), and added by hand, while Copilot ran
+        for (String source : List.of("claude-code-mcp", "claude-code-hook", "manual")) {
+            assertThat(postJson("/api/prompts", Map.of("workspace", "shop-api", "prompt", question, "response",
+                    source + "'s answer", "source", source, "capturedAt", T0.plusSeconds(3)))).hasStatus(201);
+        }
+        byte[] part = part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-1.json", snapshot("s-1", null,
+                request("r1", question, text("Copilot's answer."), T0, T0.plusSeconds(10), "")), OLD)));
+
+        MvcTestResult result = upload(part);
+
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(readLong(result, "$.alreadyThere")).isZero();
+        assertThat(jdbc.sql("select response from prompt_entry where source = 'copilot-import'").query(String.class)
+                .list()).containsExactly("Copilot's answer.");
     }
 
     @Test
@@ -405,7 +431,9 @@ class CopilotImportApiTest extends ApiTestSupport {
 
     @Test
     void aShortQuestionsChatTakenOnceStaysItsChatWhenTheAnswerReadsOtherwiseLater() {
-        savedByCopilot("continue", "Carrying on.", T0.plusSeconds(3)); // word for word: taken by its text
+        // added by hand word for word: no AI tool's chat of Copilot's, so taken by its exact text only
+        assertThat(postJson("/api/prompts", Map.of("workspace", "shop-api", "prompt", "continue", "response",
+                "Carrying on.", "capturedAt", T0.plusSeconds(3)))).hasStatus(201);
         java.util.function.Function<String, byte[]> session = answer -> part(Map.of(SHOP, SHOP_META), List.of(Sent.of(
                 SHOP, "s-s.json", snapshot("s-s", null, request("r1", "continue", text(answer), T0, T0.plusSeconds(5),
                         "")), OLD)));

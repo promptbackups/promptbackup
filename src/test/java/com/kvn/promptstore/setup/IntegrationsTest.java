@@ -452,4 +452,11 @@ class IntegrationsTest {
                 }
                 """);
     }
+
+    @Test
+    void theSourceClaudeCodeIsToldToSaveWithIsOneItsImportPairsWith() {
+        // the Claude Code import takes only Claude Code's own chats for its exchanges: those whose source starts so
+        assertThat(Integrations.claudeInstructions()).contains("`claude-code-mcp`");
+        assertThat("claude-code-mcp").startsWith(com.kvn.promptstore.chatimport.ChatService.CLAUDE_CODE.tools());
+    }
 }

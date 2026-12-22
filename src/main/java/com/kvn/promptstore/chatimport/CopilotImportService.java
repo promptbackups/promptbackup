@@ -433,20 +433,19 @@ public class CopilotImportService {
 
     /**
      * Whether a chat already saved is this request: the same question in the workspace, saved while it ran (see
-     * {@link #until}) by an AI tool (any source but an import or export), or by an earlier import of this session;
-     * another import's chat never is. A question shorter than {@link PromptService#SAME_QUESTION_MIN} characters
-     * ("continue") can't tell one asking from another, so an AI tool's chat counts for it only with the same answer
-     * ({@link PromptService#backup}'s check); this session's own earlier import still does, whatever its answer.
-     * Of several, the session's own comes first, then the one with the same answer, then the one saved nearest the
-     * request's end. One chat stands for one request at most: in this part ({@code tally.taken}), and for an AI
-     * tool's chat in every part and import after ({@link PromptService#claim}).
+     * {@link #until}) by Copilot itself ({@link ChatService#tools}: copilot-mcp), or by an earlier import of this
+     * session, whatever the question's length. Another AI tool's answer to the same question (asked of Claude Code
+     * side by side), a chat without a source and another import's chat never are. Of several, the session's own comes
+     * first, then the one with the same answer, then the one saved nearest the request's end. One chat stands for one
+     * request at most: in this part ({@code tally.taken}), and for an AI tool's chat in every part and import after
+     * ({@link PromptService#claim}).
      */
     private boolean savedWhileItRan(String workspace, String conversation, CopilotSession.Turn turn, Instant next,
             Tally tally) {
         Instant end = turn.end() != null && !turn.end().isBefore(turn.at()) ? turn.end() : turn.at();
         for (PromptService.SavedChat chat : prompts.savedDuring(workspace, turn.prompt(), turn.response(), turn.at(),
                 until(turn, next), end, ChatService.SOURCES, ChatService.COPILOT.source(), conversation,
-                PromptService.tellsApart(turn.prompt()), null)) {
+                ChatService.COPILOT.tools())) {
             if (!tally.taken.contains(chat.id()) && (chat.ours()
                     || prompts.claim(chat.id(), ChatService.SOURCES, ChatService.COPILOT.source(), conversation))) {
                 tally.taken.add(chat.id());
