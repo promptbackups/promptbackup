@@ -372,6 +372,24 @@ class CopilotImportApiTest extends ApiTestSupport {
     }
 
     @Test
+    void copilotsOwnChatIsThereWhateverTheCaseOfItsSource() {
+        String question = "Why does checkout fail on an empty cart?";
+        for (String[] chat : List.of(new String[] {question, "Copilot-MCP", "3"}, new String[] {"continue", "MCP", "63"})) {
+            assertThat(postJson("/api/prompts", Map.of("workspace", "shop-api", "prompt", chat[0], "response",
+                    "As Copilot passed it, saved as " + chat[1] + ".", "source", chat[1], "capturedAt",
+                    T0.plusSeconds(Long.parseLong(chat[2]))))).hasStatus(201);
+        }
+        byte[] part = part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-1.json", snapshot("s-1", null,
+                request("r1", question, text("Null cart id."), T0, T0.plusSeconds(10), ""),
+                request("r2", "continue", text("Carrying on."), T0.plusSeconds(60), T0.plusSeconds(70), "")), OLD)));
+
+        MvcTestResult result = upload(part);
+
+        assertThat(readLong(result, "$.alreadyThere")).isEqualTo(2);
+        assertThat(readLong(result, "$.added")).isZero();
+    }
+
+    @Test
     void anotherToolsChatOfTheSameQuestionNeverHidesCopilotsAnswer() {
         String question = "Why does checkout fail on an empty cart?";
         // asked of Claude Code side by side (over MCP, and by the old Stop hook), and added by hand, while Copilot ran

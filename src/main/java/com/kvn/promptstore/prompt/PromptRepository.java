@@ -240,14 +240,14 @@ class PromptRepository {
     /**
      * The chats of the workspace (its name, any case) asking this question saved from {@code from} up to, not
      * including, {@code until}, that may be the exchange an import is saving: one the importing AI tool saved itself
-     * (its source starts with {@code tools} or is {@code unnamed}, null: none; never one of the {@code imports}) that
-     * no other request of an import stands for (import_match, V44), whatever the question's length; or one this import
-     * ({@code source}) saved before for the same {@code conversation}, or took for it (one taken by its exact text
-     * stays taken when the answer reads otherwise later). Another tool's or import's chat never is. Best first: this
-     * conversation's own (saved by it, or an AI tool's it took before), then the one with the same {@code response},
-     * then the one saved nearest the exchange's {@code end}. The same question: the same characters besides white
-     * space, whatever their case, found through idx_prompt_entry_question (V15), whose expression the where clause
-     * repeats word for word.
+     * (its source, in lower case, starts with {@code tools} or is {@code unnamed}, null: none; never one of the
+     * {@code imports}) that no other request of an import stands for (import_match, V44), whatever the question's
+     * length; or one this import ({@code source}) saved before for the same {@code conversation}, or took for it (one
+     * taken by its exact text stays taken when the answer reads otherwise later). Another tool's or import's chat never
+     * is. Best first: this conversation's own (saved by it, or an AI tool's it took before), then the one with the same
+     * {@code response}, then the one saved nearest the exchange's {@code end}. The same question: the same characters
+     * besides white space, whatever their case, found through idx_prompt_entry_question (V15), whose expression the
+     * where clause repeats word for word.
      */
     List<PromptService.SavedChat> savedDuring(String workspace, String prompt, String response, Instant from,
             Instant until, Instant end, Collection<String> imports, String source, String conversation, String tools,
@@ -264,8 +264,8 @@ class PromptRepository {
                   and md5(lower(regexp_replace(p.prompt, '\\s+', '', 'g')))
                       = md5(lower(regexp_replace(cast(:prompt as text), '\\s+', '', 'g')))
                   and p.created_at >= :from and p.created_at < :until
-                  and (((starts_with(p.source, cast(:tools as text)) or p.source = cast(:unnamed as text))
-                        and p.source not in (:imports)
+                  and (((starts_with(lower(p.source), cast(:tools as text)) or lower(p.source) = cast(:unnamed as text))
+                        and lower(p.source) not in (:imports)
                         and not exists (select 1 from import_match m where m.prompt_id = p.id
                             and (m.source, m.conversation_id)
                                 is distinct from (cast(:source as text), cast(:conversation as text))))
@@ -284,7 +284,7 @@ class PromptRepository {
     }
 
     /**
-     * Records that a chat (any source but the {@code imports}, and none matching {@code others} in lower case)
+     * Records that a chat (its source in lower case none of the {@code imports} and not matching {@code others})
      * stands for a request of this import's {@code conversation}; whether it does now (false: another request's
      * already, an import's chat or another AI tool's).
      */
@@ -292,7 +292,7 @@ class PromptRepository {
         return jdbc.sql("""
                 insert into import_match (prompt_id, source, conversation_id)
                 select p.id, :source, :conversation from prompt_entry p
-                where p.id = :id and (p.source is null or (p.source not in (:imports)
+                where p.id = :id and (p.source is null or (lower(p.source) not in (:imports)
                       and not coalesce(lower(p.source) ~ cast(:others as text), false)))
                 on conflict (prompt_id) do update set matched_at = import_match.matched_at
                     where import_match.source = excluded.source

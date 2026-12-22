@@ -168,20 +168,23 @@ class ClaudeCodeImportApiTest extends ApiTestSupport {
     @Test
     void aShortQuestionCountsAsThereWhenClaudeCodeSavedIt() {
         Instant start = Instant.parse("2026-03-04T10:00:00Z");
-        // Claude Code's own, worded otherwise: over MCP, and by the old Stop hook; Copilot's "ok" isn't this one
+        // Claude Code's own, worded otherwise: over MCP (its source in any case), and by the old Stop hook; Copilot's
+        // "ok" isn't this one
         saved("go on", "Saved by Claude Code", "claude-code-mcp", null, start.plusSeconds(3));
         saved("do it", "Saved by the Stop hook", "claude-code-hook", "s-1", start.plusSeconds(23));
         saved("ok", "Saved by Copilot", "copilot-mcp", null, start.plusSeconds(43));
+        saved("carry on", "Saved by Claude Code, its source in capitals", "Claude-Code-MCP", null, start.plusSeconds(63));
         byte[] session = String.join("\n",
                 prompt(start, "go on"), text(start.plusSeconds(1), "Going on."), turnEnd(start.plusSeconds(2)),
                 prompt(start.plusSeconds(20), "do it"), text(start.plusSeconds(21), "Done."),
                 turnEnd(start.plusSeconds(22)),
-                prompt(start.plusSeconds(40), "ok"), text(start.plusSeconds(41), "Fine."), turnEnd(start.plusSeconds(42)))
-                .getBytes(StandardCharsets.UTF_8);
+                prompt(start.plusSeconds(40), "ok"), text(start.plusSeconds(41), "Fine."), turnEnd(start.plusSeconds(42)),
+                prompt(start.plusSeconds(60), "carry on"), text(start.plusSeconds(61), "Carrying on."),
+                turnEnd(start.plusSeconds(62))).getBytes(StandardCharsets.UTF_8);
 
         MvcTestResult result = upload(null, session);
 
-        assertThat(readLong(result, "$.alreadyThere")).isEqualTo(2);
+        assertThat(readLong(result, "$.alreadyThere")).isEqualTo(3);
         assertThat(readLong(result, "$.added")).isEqualTo(1);
         assertThat(jdbc.sql("select prompt from prompt_entry where source = 'claude-code-import'").query(String.class)
                 .list()).containsExactly("ok");

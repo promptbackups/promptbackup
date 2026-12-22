@@ -44,10 +44,10 @@ files by their relative path, reads the session files and `workspace.json` files
   windows without a folder the newest file. The first one that reads is used. A copy that is too large or could not
   be read stops there (it is what VS Code shows); a damaged or unknown one falls back to the next.
 - Already there: the content hash of `PromptService.backup`, plus `savedDuring`: the same question saved by Copilot
-  itself (a source starting with `copilot-`, `ChatService.tools()`: its MCP backups, `copilot-mcp`; or `mcp`,
-  `ChatService.unnamed()`: a backup naming no source, as every Copilot backup was before its instructions asked for
-  `copilot-mcp`) or by an earlier import of the same session (this import's source and the session's conversation id,
-  or a chat it took), whatever the question's length, from the turn's start to 30 seconds after it ended, or 10
+  itself (its source, in any case, starting with `copilot-`, `ChatService.tools()`: its MCP backups, `copilot-mcp`; or
+  `mcp`, `ChatService.unnamed()`: a backup naming no source, as every Copilot backup was before its instructions asked
+  for `copilot-mcp`) or by an earlier import of the same session (this import's source and the session's conversation
+  id, or a chat it took), whatever the question's length, from the turn's start to 30 seconds after it ended, or 10
   minutes when VS Code doesn't say, never past the next turn's start. Another AI tool's answer to the same question
   never counts (the question asked of Claude Code side by side: a second copy is better than an answer lost), nor does
   a chat added by hand (`manual`) or another import's or an export's chat. The Claude Code import uses the same rule
