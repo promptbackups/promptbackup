@@ -11,6 +11,8 @@ import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
 import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -435,6 +437,33 @@ class BackupCopiesApiTest extends ApiTestSupport {
         assertThat(value(now, "$.problem")).isNull();
         assertThat((String) read(now, "$.lastCopyName")).isEqualTo(waits);
         assertThat(names(copiesDir)).containsExactly(waits);
+    }
+
+    @Test
+    void aFolderPromptBackupMayNotWriteToIsCheckedWithATestFileAndTriedLessOftenEachTime() throws IOException {
+        Path copiesDir = Files.createDirectories(tmp.resolve("read-only"));
+        readOnly(copiesDir);
+        BackupCopies copies = copies();
+        copies.retryEvery(Duration.ofMinutes(1));
+        AtomicInteger reads = new AtomicInteger();
+        copies.useCopier(new BackupCopier(path -> {
+            reads.incrementAndGet();
+            return Files.newInputStream(path);
+        }));
+
+        assertThat((String) read(choose(copiesDir.toString(), null), "$.problem")).isEqualTo("denied");
+        backUpNow();
+        catchUp();
+        MvcTestResult twice = get("/api/backup/copies");
+        assertThat((String) read(twice, "$.problem")).isEqualTo("denied");
+        assertThat(Instant.parse(read(twice, "$.nextTryAt"))).as("like copies that failed in a row: twice the time")
+                .isEqualTo(Instant.parse(read(twice, "$.triedAt")).plus(Duration.ofMinutes(2)));
+        String tried = read(twice, "$.triedAt");
+        catchUp();
+        assertThat((String) read(get("/api/backup/copies"), "$.triedAt")).as("not tried again yet").isEqualTo(tried);
+        assertThat(reads).as("the backup is never read for a folder that can't be written to").hasValue(0);
+        assertThat(names(copiesDir)).isEmpty();
+        assertThat(temporaryRows()).isZero();
     }
 
     @Test
@@ -925,6 +954,39 @@ class BackupCopiesApiTest extends ApiTestSupport {
             assumeThat(System.getProperty("user.name")).as("root may see anything").isNotEqualTo("root");
             Set<PosixFilePermission> before = Files.getPosixFilePermissions(dir);
             Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("---------"));
+            undo.add(() -> {
+                try {
+                    Files.setPosixFilePermissions(dir, before);
+                } catch (IOException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+        }
+    }
+
+    /** PromptBackup may see the folder and read it, but not write to it (Windows: an access list that says so). */
+    private void readOnly(Path dir) throws IOException {
+        AclFileAttributeView acl = Files.getFileAttributeView(dir, AclFileAttributeView.class);
+        if (acl != null) {
+            List<AclEntry> before = acl.getAcl();
+            var me = dir.getFileSystem().getUserPrincipalLookupService()
+                    .lookupPrincipalByName(System.getProperty("user.name"));
+            acl.setAcl(List.of(AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(me)
+                    .setPermissions(AclEntryPermission.READ_DATA, AclEntryPermission.READ_NAMED_ATTRS,
+                            AclEntryPermission.EXECUTE, AclEntryPermission.READ_ATTRIBUTES,
+                            AclEntryPermission.READ_ACL, AclEntryPermission.SYNCHRONIZE)
+                    .build()));
+            undo.add(() -> {
+                try {
+                    acl.setAcl(before);
+                } catch (IOException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+        } else {
+            assumeThat(System.getProperty("user.name")).as("root may write anywhere").isNotEqualTo("root");
+            Set<PosixFilePermission> before = Files.getPosixFilePermissions(dir);
+            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("r-xr-xr-x"));
             undo.add(() -> {
                 try {
                     Files.setPosixFilePermissions(dir, before);

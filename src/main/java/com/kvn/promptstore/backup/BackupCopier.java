@@ -21,7 +21,8 @@ import java.util.regex.Pattern;
 
 /**
  * Copies one backup file into another folder and checks the copy: it is written under a temporary name of its own
- * ({@code promptbackup-copy-<random>.tmp}, made new, never an existing file or a link), flushed to the disk, given the
+ * ({@code promptbackup-copy-<random>.tmp}, made new, never an existing file or a link; made before the backup is read,
+ * so a folder PromptBackup may not write to costs no reading), flushed to the disk, given the
  * backup's own last-modified time, read back, and renamed to the backup's name only when what was read back has the
  * backup's size and SHA-256. A copy that fails or doesn't match is removed, so it never takes the place of a good one,
  * and no file there is ever replaced: when the folder has a file of that name with other contents (another PC backing
@@ -90,24 +91,29 @@ final class BackupCopier {
         if (!parts.matches()) {
             throw new IllegalArgumentException("not a backup's name: " + name);
         }
-        Digest expected = digest(backup);
-        FileTime modified = Files.getLastModifiedTime(backup);
-        int number = parts.group(2) == null ? 0 : Integer.parseInt(parts.group(2));
-        Path target = folder.resolve(name);
-        while (Files.exists(target, NOFOLLOW)) {
-            if (same(target, expected)) {
-                return new Copied(target.getFileName().toString(), expected.size(), expected.sha256(), true);
-            }
-            target = folder.resolve(numbered(name, ++number));
-        }
         Path tmp = folder.resolve(tempName);
         boolean made = false;
+        boolean moved = false;
         try {
-            try (InputStream in = source.open(backup);
-                    FileChannel out = FileChannel.open(tmp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
-                            NOFOLLOW)) {
+            Digest expected;
+            FileTime modified;
+            int number = parts.group(2) == null ? 0 : Integer.parseInt(parts.group(2));
+            Path target = folder.resolve(name);
+            // the temporary file first: a folder PromptBackup may not write to is found before the backup is read
+            try (FileChannel out = FileChannel.open(tmp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
+                    NOFOLLOW)) {
                 made = true;
-                in.transferTo(Channels.newOutputStream(out));
+                expected = digest(backup);
+                modified = Files.getLastModifiedTime(backup);
+                while (Files.exists(target, NOFOLLOW)) {
+                    if (same(target, expected)) {
+                        return new Copied(target.getFileName().toString(), expected.size(), expected.sha256(), true);
+                    }
+                    target = folder.resolve(numbered(name, ++number));
+                }
+                try (InputStream in = source.open(backup)) {
+                    in.transferTo(Channels.newOutputStream(out));
+                }
                 out.force(true); // on the disk (or the USB drive) before it is read back
             }
             Files.setLastModifiedTime(tmp, modified); // the list and the restore show the backup's own time
@@ -117,25 +123,24 @@ final class BackupCopier {
             while (true) {
                 try {
                     Files.move(tmp, target); // a rename that fails rather than replace a file of that name
+                    moved = true;
                     return new Copied(target.getFileName().toString(), expected.size(), expected.sha256(), false);
                 } catch (FileAlreadyExistsException e) {
                     // a file of that name turned up while the copy was written: it stays
                     if (same(target, expected)) {
-                        Files.deleteIfExists(tmp);
                         return new Copied(target.getFileName().toString(), expected.size(), expected.sha256(), true);
                     }
                     target = folder.resolve(numbered(name, ++number));
                 }
             }
-        } catch (IOException | RuntimeException e) {
-            if (made) { // never a file of that name that was there before
+        } finally {
+            if (made && !moved) { // only the file this copy made: never one that was there before
                 try {
                     Files.deleteIfExists(tmp);
-                } catch (IOException gone) {
-                    e.addSuppressed(gone);
+                } catch (IOException e) {
+                    // left for now: the caller wrote its name down and removes it before the next copy
                 }
             }
-            throw e;
         }
     }
 

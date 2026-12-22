@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -84,6 +85,10 @@ public class BackupCopies implements DisposableBean {
     private static final byte[] TEST_FILE = "PromptBackup checks that it may write here. This file is deleted at once.\n"
             .getBytes(StandardCharsets.UTF_8);
     private static final LinkOption NOFOLLOW = LinkOption.NOFOLLOW_LINKS;
+    /** The last try found the folder not there or not allowed: the next one starts with a small test file. */
+    private static final Set<String> NOT_REACHED = Set.of("unplugged", "missing", "denied");
+    /** Tried less often after tries in a row that failed: a copy that failed, or a folder PromptBackup may not use. */
+    private static final Set<String> BACKS_OFF = Set.of("failed", "denied");
     private static final String ANOTHER_FOLDER = "choose a folder on another drive, a USB drive, or a folder that "
             + "OneDrive or Google Drive syncs";
     private static final String NETWORK = "PromptBackup can't use network drives or folders: " + ANOTHER_FOLDER;
@@ -454,11 +459,16 @@ public class BackupCopies implements DisposableBean {
             return status();
         }
         Optional<Path> waiting = waiting(settings);
-        if (waiting.isEmpty()) {
+        if (waiting.isEmpty() || in(NOT_REACHED, settings.problem())) {
+            // nothing to copy, or the folder wasn't there or allowed last time: a small test file says whether it is
+            // now, before the backup is read
+            Problem now = settings.problem() == null ? null : probe(folder);
             if (settings.problem() != null) {
-                note(probe(folder), settings);
+                note(now, settings);
             }
-            return status();
+            if (waiting.isEmpty() || now != null) {
+                return status();
+            }
         }
         BackupCopier.Copied copied;
         String temp = BackupCopier.tempName();
@@ -468,12 +478,10 @@ public class BackupCopies implements DisposableBean {
                     .param("folder", key).param("name", temp).update();
             try {
                 copied = copier.copy(waiting.get(), folder, temp);
-                forget(key, temp);
-            } catch (IOException | RuntimeException e) {
+            } finally {
                 if (Files.notExists(folder.resolve(temp), NOFOLLOW)) {
                     forget(key, temp); // otherwise removed before the next copy (a drive pulled out half way)
                 }
-                throw e;
             }
         } catch (IOException | UncheckedIOException e) {
             note(problem(folder, e instanceof UncheckedIOException u ? u.getCause() : e), settings);
@@ -866,27 +874,27 @@ public class BackupCopies implements DisposableBean {
     }
 
     /**
-     * Whether the background check tries now: when the newest backup waits, or the folder wasn't there or allowed
-     * (only a look and a test file, at every check), or after a copy that failed once; after copies that failed in a
-     * row, once {@link #nextTryAt} has come (within half a check).
+     * Whether the background check tries now: when the newest backup waits, or the folder wasn't there (only a look
+     * and a test file, at every check), or after a copy that failed, or a folder not allowed, once; after tries like
+     * these in a row, once {@link #nextTryAt} has come (within half a check).
      */
     private boolean due(Settings s) throws IOException {
         if (s.problem() == null) {
             return waiting(s).isPresent();
         }
-        if (!"failed".equals(s.problem()) || s.failures() <= 1) {
+        if (!in(BACKS_OFF, s.problem()) || s.failures() <= 1) {
             return true;
         }
         return !Instant.now().plus(retry.dividedBy(2)).isBefore(nextTryAt(s));
     }
 
     /**
-     * When the background check tries again: a few minutes after the last try; after copies that failed in a row,
-     * twice as long for each failure after the first, at most {@link #MAX_BACKOFF}.
+     * When the background check tries again: a few minutes after the last try; after copies that failed (or found
+     * the folder not allowed) in a row, twice as long for each such try after the first, at most {@link #MAX_BACKOFF}.
      */
     private Instant nextTryAt(Settings s) {
         Instant tried = s.triedAt() == null ? Instant.EPOCH : s.triedAt();
-        if (!"failed".equals(s.problem()) || s.failures() <= 1) {
+        if (!in(BACKS_OFF, s.problem()) || s.failures() <= 1) {
             return tried.plus(retry);
         }
         Duration backoff = retry.multipliedBy(1L << Math.min(s.failures() - 1, 20));
@@ -915,8 +923,12 @@ public class BackupCopies implements DisposableBean {
         jdbc.sql("""
                 update backup_copies set problem = cast(:kind as text), problem_detail = cast(:detail as text),
                     tried_at = now(),
-                    failures = case when cast(:kind as text) = 'failed' then failures + 1 else 0 end""")
+                    failures = case when cast(:kind as text) in ('failed', 'denied') then failures + 1 else 0 end""")
                 .param("kind", kind).param("detail", detail).update();
+    }
+
+    private static boolean in(Set<String> kinds, String problem) {
+        return problem != null && kinds.contains(problem);
     }
 
     /** "1 copy", "10 copies": for the log. */

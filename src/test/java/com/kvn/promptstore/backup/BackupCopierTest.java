@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
@@ -240,6 +241,24 @@ class BackupCopierTest {
         assertThatThrownBy(() -> new BackupCopier().copy(source, gone)).isInstanceOf(IOException.class);
 
         assertThat(tmp.resolve("unplugged")).doesNotExist();
+    }
+
+    @Test
+    void theTemporaryFileIsMadeBeforeTheBackupIsRead() throws IOException {
+        // a folder that can't be written to is found out first: a big backup isn't read for nothing every few minutes
+        Path notThere = tmp.resolve("backups").resolve("promptbackup-20261219-023000.json.gz");
+        Path gone = tmp.resolve("unplugged").resolve("PromptBackup");
+        String temp = BackupCopier.tempName();
+
+        assertThatThrownBy(() -> new BackupCopier().copy(notThere, gone, temp))
+                .isInstanceOf(NoSuchFileException.class)
+                .satisfies(e -> assertThat(((NoSuchFileException) e).getFile()).as("the temporary file, not the backup")
+                        .isEqualTo(gone.resolve(temp).toString()));
+
+        Path copies = folder();
+        assertThatThrownBy(() -> new BackupCopier().copy(notThere, copies, temp))
+                .isInstanceOf(NoSuchFileException.class);
+        assertThat(names(copies)).as("the temporary file made first is removed again").isEmpty();
     }
 
     @Test
