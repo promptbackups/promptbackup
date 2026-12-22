@@ -353,7 +353,7 @@ public class ChatImportService {
             ChatImportResult.Pictures pictures = new ChatImportResult.Pictures(m == null ? 0 : m.kept,
                     m == null ? 0 : m.missing, m == null ? 0 : m.voiceClips, m == null ? 0 : m.tooLarge,
                     m == null ? 0 : m.unreadable, filledIn, attachments.maxBytes(), m == null ? 0 : m.tooPacked,
-                    m == null ? 0 : m.overLimit);
+                    m == null ? 0 : m.overLimit, m == null ? 0 : m.keptNew, m == null ? 0 : m.voiceClipsNew);
             return new ChatImportResult(service, workspace, chats, exchanges, added, alreadyThere, skipped,
                     List.copyOf(problems), savedByTool, inProgress, pictures);
         }

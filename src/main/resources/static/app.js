@@ -12932,6 +12932,17 @@ function chatImportSummary(r) {
 const MISSING_PICTURE = '[image not imported]';
 
 /**
+ * How many pictures (or voice clips) an import kept, and how many of them were new: "3 pictures kept", "3 pictures
+ * kept, 1 of them new", "All 4 pictures were already kept" (an import of the same download again).
+ */
+function keptSummary(kept, fresh, word) {
+    if (!kept) return `No ${word}s kept`;
+    if (fresh === undefined || fresh >= kept) return `${plural(kept, word)} kept`;
+    if (fresh === 0) return kept === 1 ? `The ${word} was already kept` : `All ${plural(kept, word)} were already kept`;
+    return `${plural(kept, word)} kept, ${fresh.toLocaleString('en-US')} of them new`;
+}
+
+/**
  * What became of a ChatGPT download's pictures (ChatImportResult.Pictures): "1,556 pictures kept; 132 are named in the
  * chats but missing from this download." and the rest that happened; '' when there were none.
  */
@@ -12940,11 +12951,11 @@ function pictureSummary(p) {
     const lines = [];
     const n = count => count.toLocaleString('en-US');
     if (p.kept || p.missing) {
-        const kept = p.kept ? `${plural(p.kept, 'picture')} kept` : 'No pictures kept';
+        const kept = keptSummary(p.kept, p.keptNew, 'picture');
         lines.push(p.missing ? `${kept}; ${n(p.missing)} ${p.missing === 1 ? 'is' : 'are'} named in the chats but `
             + 'missing from this download.' : `${kept}.`);
     }
-    if (p.voiceClips) lines.push(`${plural(p.voiceClips, 'voice clip')} kept.`);
+    if (p.voiceClips) lines.push(`${keptSummary(p.voiceClips, p.voiceClipsNew, 'voice clip')}.`);
     if (p.filledIn) lines.push(`Pictures added to ${plural(p.filledIn, 'chat')} imported before.`);
     if (p.tooLarge) {
         const limit = `${Math.floor(p.limitBytes / (1024 * 1024)).toLocaleString('en-US')} MB`;

@@ -2058,6 +2058,14 @@ test('Import from ChatGPT: what became of the download\'s pictures, and where th
         + 'most one import keeps.');
     assert.equal(pictureSummary({ ...none, tooPacked: 2, overLimit: 1 }), '2 files unpack to far more than a picture or '
         + 'a sound does and weren\u2019t kept. 1 file wasn\u2019t kept: it was past the most one import keeps.');
+    // an import of a download kept before: what is new, and what was kept already
+    assert.equal(pictureSummary({ ...none, kept: 3, keptNew: 1 }), '3 pictures kept, 1 of them new.');
+    assert.equal(pictureSummary({ ...none, kept: 4, keptNew: 0, missing: 2 }), 'All 4 pictures were already kept; 2 '
+        + 'are named in the chats but missing from this download.');
+    assert.equal(pictureSummary({ ...none, kept: 1, keptNew: 0, voiceClips: 2, voiceClipsNew: 0 }),
+        'The picture was already kept. All 2 voice clips were already kept.');
+    assert.equal(pictureSummary({ ...none, kept: 2, keptNew: 2, voiceClips: 3, voiceClipsNew: 1 }),
+        '2 pictures kept. 3 voice clips kept, 1 of them new.');
     assert.equal(pictureSummary(none), '');
     assert.equal(pictureSummary(undefined), '', 'a Claude download says nothing of pictures');
     // the list it opens: the chats ChatGPT imports left a marker in, as a saved search would show them

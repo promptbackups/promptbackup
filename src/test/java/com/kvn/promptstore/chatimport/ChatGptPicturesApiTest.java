@@ -210,8 +210,10 @@ class ChatGptPicturesApiTest extends ApiTestSupport {
         assertThat(result).hasStatusOk();
         assertThat(readLong(result, "$.added")).isEqualTo(4);
         assertThat(readLong(result, "$.pictures.kept")).isEqualTo(2);
+        assertThat(readLong(result, "$.pictures.keptNew")).isEqualTo(2);
         assertThat(readLong(result, "$.pictures.missing")).isEqualTo(2);
         assertThat(readLong(result, "$.pictures.voiceClips")).isEqualTo(1);
+        assertThat(readLong(result, "$.pictures.voiceClipsNew")).isEqualTo(1);
         assertThat(readLong(result, "$.pictures.tooLarge")).isZero();
         assertThat(readLong(result, "$.pictures.filledIn")).isZero();
 
@@ -243,7 +245,10 @@ class ChatGptPicturesApiTest extends ApiTestSupport {
 
         assertThat(readLong(again, "$.added")).isZero();
         assertThat(readLong(again, "$.alreadyThere")).isEqualTo(4);
-        assertThat(readLong(again, "$.pictures.kept")).isEqualTo(2);
+        assertThat(readLong(again, "$.pictures.kept")).isEqualTo(2); // read again, and found kept already
+        assertThat(readLong(again, "$.pictures.keptNew")).isZero();
+        assertThat(readLong(again, "$.pictures.voiceClips")).isEqualTo(1);
+        assertThat(readLong(again, "$.pictures.voiceClipsNew")).isZero();
         assertThat(readLong(again, "$.pictures.filledIn")).isZero();
         assertThat(rows()).isEqualTo(before);
         assertThat(jdbc.sql("select count(*) from attachment").query(Long.class).single()).isEqualTo(3);

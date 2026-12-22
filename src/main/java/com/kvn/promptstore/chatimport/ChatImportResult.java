@@ -20,9 +20,10 @@ public record ChatImportResult(String service, String workspace, int chats, int 
      * size limit for stored files ({@code limitBytes}) and {@code unreadable} the ones that aren't an image or a sound
      * the app can show, neither stored; {@code filledIn} the chats imported before that got their pictures now;
      * {@code tooPacked} the files that unpack to far more than a picture or a sound does and {@code overLimit} the
-     * ones past the most one import keeps, neither stored. All 0 for other imports.
+     * ones past the most one import keeps, neither stored; {@code keptNew} and {@code voiceClipsNew} how many of the
+     * kept ones weren't kept already (by an import before, or with a note). All 0 for other imports.
      */
     public record Pictures(int kept, int missing, int voiceClips, int tooLarge, int unreadable, int filledIn,
-            long limitBytes, int tooPacked, int overLimit) {
+            long limitBytes, int tooPacked, int overLimit, int keptNew, int voiceClipsNew) {
     }
 }

@@ -56,7 +56,12 @@ final class ChatGptMedia {
 
     private enum Outcome { KEPT, MISSING, TOO_LARGE, UNREADABLE, TOO_PACKED, OVER_LIMIT }
 
-    private record Result(Outcome outcome, String url) {
+    /** {@code fresh}: kept now, not found kept already. */
+    private record Result(Outcome outcome, String url, boolean fresh) {
+
+        Result(Outcome outcome, String url) {
+            this(outcome, url, false);
+        }
     }
 
     private final ChatGptFiles files;
@@ -68,8 +73,10 @@ final class ChatGptMedia {
     private boolean saidBytes;
     private boolean saidFiles;
     int kept;
+    int keptNew;
     int missing;
     int voiceClips;
+    int voiceClipsNew;
     int tooLarge;
     int unreadable;
     int tooPacked;
@@ -110,8 +117,10 @@ final class ChatGptMedia {
                 case KEPT -> {
                     if (picture) {
                         kept++;
+                        keptNew += result.fresh() ? 1 : 0;
                     } else {
                         voiceClips++;
+                        voiceClipsNew += result.fresh() ? 1 : 0;
                     }
                 }
                 case MISSING -> missing += picture ? 1 : 0; // a voice clip often isn't in the download: no news
@@ -158,7 +167,7 @@ final class ChatGptMedia {
             read = in;
             Optional<AttachmentService.Stored> stored = attachments.keepFound(in, filename, m.type(),
                     files.indexName(m.id()), m.name(), entry.getName());
-            return stored.map(s -> new Result(Outcome.KEPT, s.attachment().url()))
+            return stored.map(s -> new Result(Outcome.KEPT, s.attachment().url(), s.created()))
                     .orElseGet(() -> new Result(Outcome.UNREADABLE, null));
         } catch (ResponseStatusException e) {
             if (e.getStatusCode().value() != HttpStatus.CONTENT_TOO_LARGE.value()) {
