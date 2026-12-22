@@ -450,8 +450,8 @@ try {
     # ------------------------------------------------------------------ Start menu: "PromptBackup - Allow backup copies"
     # Backup copies (PBACKUP-14): the service runs as LocalService, which can't write to a person's own folders. This
     # Start-menu item gives the service's own SID (NT SERVICE\PromptBackup) "Modify" on the one folder chosen in Backup
-    # & restore, after Windows asks (UAC). Here a service that is on every Windows PC stands in for PromptBackup's
-    # (icacls takes only a SID that belongs to something on this PC); everything happens in throwaway folders.
+    # & restore, after Windows asks (UAC). Here a service that is on every Windows PC stands in for PromptBackup's (its
+    # SID is one Windows knows, as icacls and Get-Acl need); everything happens in throwaway folders.
     . (Join-Path $scripts 'allow-backup-copies.ps1')
     $allow = Join-Path $tmp 'allow'
     $noRules = @{ Protected = @(); ProfilesDir = 'Q:\NoProfiles'; PathFolders = @() }
@@ -794,11 +794,36 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
             Assert (-not (Test-FileTag (& $hex $other))) "0x${other}: a link (symbolic link, junction) or another special file"
         }
     }
-    Check 'allow: icacls gets the folder, /grant, the service''s SID with (OI)(CI)M and /L, nothing more' {
-        $a = @(Get-GrantArguments 'E:\PromptBackup copies' 'S-1-5-80-1-2-3-4-5')
-        Assert (($a -join '|') -eq 'E:\PromptBackup copies|/grant|*S-1-5-80-1-2-3-4-5:(OI)(CI)M|/L') "arguments: $($a -join ' ')"
-        $r = @(Get-RemoveArguments 'E:\PromptBackup copies' 'S-1-5-80-1-2-3-4-5')
-        Assert (($r -join '|') -eq 'E:\PromptBackup copies|/remove:g|*S-1-5-80-1-2-3-4-5|/L') "taken away: $($r -join ' ')"
+    Check 'allow: one entry is added, where Windows puts it, and nothing else; none when it is there already' {
+        $sid = 'S-1-5-80-1-2-3-4-5'
+        $bytes = {
+            param([string]$Sddl)
+            $d = New-Object Security.AccessControl.RawSecurityDescriptor $Sddl
+            $b = New-Object byte[] $d.BinaryLength
+            $d.GetBinaryForm($b, 0)
+            ,$b
+        }
+        $sddl = { param([byte[]]$Sd) (New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList $Sd, 0).GetSddlForm('Access') }
+        # the folder: after its own entries (a deny, then an allow passed on to files), before what it inherits
+        $folder = & $bytes 'D:(D;;0x2;;;WD)(A;OICI;0x1200a9;;;BU)(A;OICIID;FA;;;SY)'
+        $added = Add-ServiceEntry $folder $sid $true
+        Assert ((& $sddl $added) -eq "D:(D;;DC;;;WD)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1301bf;;;$sid)(A;OICIID;FA;;;SY)") "folder: $(& $sddl $added)"
+        Assert ($null -eq (Add-ServiceEntry $added $sid $true)) 'added twice'
+        Assert (((Get-AccessMap (Get-Dacl $added) $sid) -join '|') -eq ((Get-AccessMap (Get-Dacl $folder) $sid) -join '|')) 'others changed'
+        Assert (Test-ServiceAllowed (Get-Dacl $added) $sid $true) 'not allowed after'
+        # a file: as passed on from the folder, after the entries the folder's own entries passed on (one: Users)
+        Assert ((Get-PassedOnCount $added) -eq 2) "passed on: $(Get-PassedOnCount $added)"
+        $file = & $bytes 'D:(A;ID;0x1200a9;;;BU)(A;ID;FA;;;SY)'
+        $added = Add-ServiceEntry $file $sid $false (Get-PassedOnCount $folder)
+        Assert ((& $sddl $added) -eq "D:(A;ID;0x1200a9;;;BU)(A;ID;0x1301bf;;;$sid)(A;ID;FA;;;SY)") "file: $(& $sddl $added)"
+        Assert ($null -eq (Add-ServiceEntry $added $sid $false 1)) 'added twice to the file'
+        # the access map reads entries, not their shape: one entry split in two reads the same; other rights don't
+        $one = Get-AccessMap (Get-Dacl (& $bytes 'D:(A;OICI;GA;;;AU)')) $sid
+        $two = Get-AccessMap (Get-Dacl (& $bytes 'D:(A;;FA;;;AU)(A;OICIIO;GA;;;AU)')) $sid
+        Assert (($one -join '|') -eq ($two -join '|')) "split: $($one -join '; ') / $($two -join '; ')"
+        $more = Get-AccessMap (Get-Dacl (& $bytes 'D:(A;OICI;GA;;;AU)(A;OI;0x1;;;WD)')) $sid
+        Assert (($more -join '|') -ne ($one -join '|')) 'a new entry for Everyone was not seen'
+        Assert ((Get-AccessMap $null $sid) -eq 'everyone may do anything (it has no permissions)') 'no DACL'
     }
     Check 'allow: the service''s SID may change that one folder and what is in it; LocalService and others get nothing' {
         $parent = Join-Path $allow 'grant'
@@ -871,29 +896,110 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         Assert ($r.Code -eq 0 -and -not (Test-Path (Join-Path $folder 'promptbackup-20261219-023000.json.gz'))) "code $($r.Code): $($r.Text)"
         Assert ((Get-AnySidRules $outside $serviceSid).Count -eq 0) 'the file outside got access'
 
-        # a folder can still be made in it meanwhile, and a hard link in that one: the check after icacls takes it all back
-        $folder = New-AllowFolder 'late-folder'
-        $r = Grant-CopyFolder -Folder $folder -ServiceSid $serviceSid @noRules -BeforeGrant {
-            param($checked)
-            New-Item -ItemType Directory -Path "$checked\sub" | Out-Null
-            & cmd.exe /c mklink /H "$checked\sub\private.txt" "$outside" | Out-Null
-        }
-        Assert (Test-Path (Join-Path $folder 'sub\private.txt')) 'the stand-in could not put the hard link in a new folder'
-        Assert ($r.Code -eq 2 -and $r.Text -eq 'it has a folder in it (sub): make a new, empty folder for the copies; ' +
-            'the access was taken away again') "code $($r.Code): $($r.Text)"
-        foreach ($place in $folder, (Join-Path $folder 'sub'), $outside) {
-            Assert ((Get-AnySidRules $place $serviceSid).Count -eq 0) "$place kept the access"
+        # a folder can still be made in it meanwhile, and a hard link in that one: before the entries are written,
+        # nothing is given; after, the check that follows takes it all back
+        foreach ($when in 'BeforeGrant', 'AfterGrant') {
+            $folder = New-AllowFolder "late-folder-$when"
+            $hook = @{ $when = {
+                    param($checked)
+                    New-Item -ItemType Directory -Path "$checked\sub" | Out-Null
+                    & cmd.exe /c mklink /H "$checked\sub\private.txt" "$outside" | Out-Null
+                } }
+            $r = Grant-CopyFolder -Folder $folder -ServiceSid $serviceSid @noRules @hook
+            Assert (Test-Path (Join-Path $folder 'sub\private.txt')) "the stand-in could not put the hard link in a new folder ($when)"
+            $said = if ($when -eq 'BeforeGrant') { 'something was put in it meanwhile (sub): make a new, empty folder for the copies' } else {
+                'it has a folder in it (sub): make a new, empty folder for the copies; the access was taken away again' }
+            Assert ($r.Code -eq 2 -and $r.Text -eq $said) "${when}: code $($r.Code): $($r.Text)"
+            foreach ($place in $folder, (Join-Path $folder 'sub'), $outside) {
+                Assert ((Get-AnySidRules $place $serviceSid).Count -eq 0) "$place kept the access ($when)"
+            }
         }
     }
-    Check 'allow: icacls that says "Failed processing" failed, whatever its exit code; an error after it takes the access away' {
-        Assert (Test-IcaclsWorked @{ Code = 0; Output = 'processed file: E:\x Successfully processed 1 files; Failed processing 0 files' }) 'all done'
-        Assert (-not (Test-IcaclsWorked @{ Code = 0; Output = 'E:\x: Access is denied. Successfully processed 0 files; Failed processing 1 files' })) 'exit 0, one failed'
-        Assert (-not (Test-IcaclsWorked @{ Code = 1332; Output = 'No mapping between account names and security IDs was done.' })) 'exit 1332'
+    Check 'allow: an error once the entries are in puts every permission back exactly; one that can''t be put back is said (code 5)' {
         $folder = New-AllowFolder 'breaks-after'
+        $file = Join-Path $folder 'promptbackup-20261219-023000.json.gz'
+        [IO.File]::WriteAllText($file, 'an earlier copy')
+        $sddl = @((Get-Acl -LiteralPath $folder).Sddl, (Get-Acl -LiteralPath $file).Sddl)
         $r = Grant-CopyFolder -Folder $folder -ServiceSid $serviceSid @noRules -AfterGrant { param($f) throw 'the disk went away' }
         Assert ($r.Code -eq 2 -and $r.Text -eq 'something went wrong while it was allowed (the disk went away); the access was taken away again') `
             "code $($r.Code): $($r.Text)"
-        Assert ((Get-AnySidRules $folder $serviceSid).Count -eq 0) 'the access stayed after an error'
+        Assert ((Get-Acl -LiteralPath $folder).Sddl -eq $sddl[0] -and (Get-Acl -LiteralPath $file).Sddl -eq $sddl[1]) 'the permissions are not as they were'
+        Assert ((Format-GrantRefusal $folder $r.Code) -like '*Nothing was changed*') 'the message without a reason'
+
+        # the permissions can't be written back: the person is told the access is still there, and where
+        $real = $script:WritePermissions
+        $script:writes = 0
+        $script:WritePermissions = {
+            param($Handle, [byte[]]$Sd)
+            $script:writes++
+            if ($script:writes -gt 2) { throw 'the drive went away' }
+            Write-PermissionsExactly $Handle $Sd
+        }
+        try {
+            $r = Grant-CopyFolder -Folder $folder -ServiceSid $serviceSid @noRules -AfterGrant { param($f) throw 'the disk went away' }
+        } finally { $script:WritePermissions = $real }
+        Assert ($r.Code -eq 5) "code $($r.Code): $($r.Text)"
+        Assert ($r.Text -like ('something went wrong while it was allowed (the disk went away); the access couldn''t be taken away ' +
+            "again from $folder (*), promptbackup-20261219-023000.json.gz (*): open the folder's Properties, then Security, " +
+            'and remove NT SERVICE\PromptBackup there')) "text: $($r.Text)"
+        Assert (Test-ServiceMayWrite $folder $serviceSid) 'the stand-in did not leave the access in place'
+        $told = Format-GrantRefusal $folder 5
+        Assert ($told -like 'Something went wrong while PromptBackup was being allowed to write to*couldn''t be taken away again*' -and
+            $told -notlike '*Nothing was changed*') "the message without a reason: $told"
+        Assert ((Format-GrantRefusal $folder 5 'the reason') -like '*: the reason. Check the folder*') 'the message with the reason'
+        & icacls.exe $folder /remove:g "*$serviceSid" /T /Q | Out-Null
+    }
+    Check 'allow: a folder moved in from elsewhere: the grant and its undo leave what everyone else may do there as it was' {
+        # the review's repro: made under a private parent, moved on the same drive under one that gives Authenticated
+        # Users Modify; Windows keeps the folder's entries on a move, and icacls would work them out again
+        $base = New-AllowFolder 'moved'
+        New-Item -ItemType Directory -Force -Path "$base\private", "$base\shared" | Out-Null
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        & icacls.exe "$base\private" /inheritance:r /grant:r "*${me}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' /Q | Out-Null
+        & icacls.exe "$base\shared" /grant '*S-1-5-11:(OI)(CI)M' /Q | Out-Null
+        foreach ($name in 'granted', 'undone', 'icacls') {
+            New-Item -ItemType Directory -Path "$base\private\$name" | Out-Null
+            [IO.File]::WriteAllText("$base\private\$name\promptbackup-20261219-023000.json.gz", 'an earlier copy')
+            Move-Item -LiteralPath "$base\private\$name" -Destination "$base\shared\$name"
+        }
+        $copy = 'promptbackup-20261219-023000.json.gz'
+        # what icacls does to such a folder, here: so this check would see it
+        & icacls.exe "$base\shared\icacls" /grant "*${serviceSid}:(OI)(CI)M" /L /Q | Out-Null
+        Assert (@(@(Get-OtherAccess "$base\shared\icacls\$copy") -match '^S-1-5-11 ').Count -gt 0) 'icacls left the moved folder as it was here: the check proves nothing'
+
+        $folder = "$base\shared\granted"
+        $before = @((Get-OtherAccess $folder) -join '; ', (Get-OtherAccess "$folder\$copy") -join '; ')
+        Assert (-not ($before[0] -match 'S-1-5-11 ')) "the moved folder had its new parent's entries already: $($before[0])"
+        $r = Grant-CopyFolder -Folder $folder -ServiceSid $serviceSid @noRules
+        Assert ($r.Code -eq 0) "code $($r.Code): $($r.Text)"
+        $after = @((Get-OtherAccess $folder) -join '; ', (Get-OtherAccess "$folder\$copy") -join '; ')
+        Assert ($after[0] -eq $before[0]) "the folder: before $($before[0]) / after $($after[0]) / entries $((Get-OtherRules $folder) -join '; ')"
+        Assert ($after[1] -eq $before[1]) "the copy: before $($before[1]) / after $($after[1]) / entries $((Get-OtherRules "$folder\$copy") -join '; ')"
+        Assert (Test-ServiceMayWrite $folder $serviceSid) 'no Modify for the service on the folder'
+        Assert ((Get-SidRules "$folder\$copy" $serviceSid $true).Count -eq 1) 'the copy did not get the entry'
+
+        $folder = "$base\shared\undone"
+        $sddl = @((Get-Acl -LiteralPath $folder).Sddl, (Get-Acl -LiteralPath "$folder\$copy").Sddl)
+        $r = Grant-CopyFolder -Folder $folder -ServiceSid $serviceSid @noRules -AfterGrant { param($f) throw 'the disk went away' }
+        Assert ($r.Code -eq 2 -and $r.Text -like '*; the access was taken away again') "code $($r.Code): $($r.Text)"
+        Assert ((Get-Acl -LiteralPath $folder).Sddl -eq $sddl[0]) "the folder: $((Get-Acl -LiteralPath $folder).Sddl), was $($sddl[0])"
+        Assert ((Get-Acl -LiteralPath "$folder\$copy").Sddl -eq $sddl[1]) "the copy: $((Get-Acl -LiteralPath "$folder\$copy").Sddl), was $($sddl[1])"
+        Assert ((Format-GrantRefusal $folder $r.Code) -like '*Nothing was changed*') 'the message without a reason'
+    }
+    Check 'allow: a folder without permissions (everyone may use it) gets nothing' {
+        $folder = New-AllowFolder 'no-dacl'
+        $handle = [PromptBackupAllow.Native]::OpenPermissions($folder)
+        try {
+            $flags = [Security.AccessControl.ControlFlags]::DiscretionaryAclPresent -bor [Security.AccessControl.ControlFlags]::SelfRelative
+            $none = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList $flags, $null, $null, $null, $null
+            $b = New-Object byte[] $none.BinaryLength
+            $none.GetBinaryForm($b, 0)
+            [PromptBackupAllow.Native]::WritePermissions($handle, $b)
+        } finally { $handle.Dispose() }
+        $r = Grant-CopyFolder -Folder $folder -ServiceSid $serviceSid @noRules
+        Assert ($r.Code -eq 2 -and $r.Text -like 'it has no permissions set (*), so everyone may use it already') "code $($r.Code): $($r.Text)"
+        $handle = [PromptBackupAllow.Native]::OpenPermissions($folder)
+        try { Assert ($null -eq (Get-Dacl ([PromptBackupAllow.Native]::ReadPermissions($handle)))) 'it got permissions' } finally { $handle.Dispose() }
     }
     Check 'allow: a folder a program is using right now gets nothing (code 3); one with other files in it neither (code 2)' {
         $folder = New-AllowFolder 'busy'
@@ -917,7 +1023,19 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         $expected = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ' +
             '"C:\Program Files\PromptBackup\scripts\allow-backup-copies.ps1" -Grant -FolderBase64 '
         Assert (($a -join ' ').StartsWith($expected)) "arguments: $($a -join ' ')"
-        Assert ($a[-1] -match '^[A-Za-z0-9+/]+={0,2}$') "the folder argument: $($a[-1])"
+        $at = [Array]::IndexOf($a, '-FolderBase64')
+        Assert ($a[$at + 1] -match '^[A-Za-z0-9+/]+={0,2}$') "the folder argument: $($a[$at + 1])"
+        Assert ((ConvertFrom-FolderArgument $a[$at + 1]) -ceq $odd) 'not the same folder'
+        # the person's known folders and PATH go with it (the run with administrator rights may be another user's)
+        $known = @('D:\Docs', $odd.TrimEnd('\'))
+        $a = @(Get-ElevatedArguments -Script 'C:\x.ps1' -Folder 'E:\PromptBackup' -KnownFolders $known -PathFolders @())
+        $at = [Array]::IndexOf($a, '-KnownFoldersBase64')
+        Assert ($at -gt 0 -and (@(ConvertFrom-FolderListArgument $a[$at + 1]) -join '|') -ceq ($known -join '|')) "known: $($a -join ' ')"
+        $at = [Array]::IndexOf($a, '-PathFoldersBase64')
+        Assert ($at -gt 0 -and $a[$at + 1] -eq 'none' -and @(ConvertFrom-FolderListArgument $a[$at + 1]).Count -eq 0) "PATH: $($a -join ' ')"
+        $odds = ConvertTo-FolderArgument "E:\ok`n\\server\share`nrelative\x`nF:\also\"
+        Assert ((@(ConvertFrom-FolderListArgument $odds) -join '|') -eq 'E:\ok|F:\also') 'only full paths with a drive letter'
+        Assert (@(ConvertFrom-FolderListArgument 'not base64!').Count -eq 0) 'a damaged list'
     }
     Check 'allow: the run with administrator rights checks the folder again: one that fails gets nothing' {
         # a throwaway folder the rules protect: icacls would work there without administrator rights, only the check stops it
@@ -944,6 +1062,16 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
             Assert ($code -eq 2) "exit $code for $argument"
             Assert ($reason -ceq $why[$argument]) "the run's own reason for ${argument}: $reason"
         }
+        # the person's own known folder, which the run with administrator rights doesn't have, is refused there too
+        $theirs = New-AllowFolder 'Their Documents'
+        $open = Open-ReasonPipe
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scripts 'allow-backup-copies.ps1') `
+            -Grant -FolderBase64 (ConvertTo-FolderArgument $theirs) -KnownFoldersBase64 (ConvertTo-FolderListArgument @($theirs)) `
+            -PathFoldersBase64 'none' -ReasonPipe $open.Name | Out-Null
+        $code = $LASTEXITCODE
+        $reason = Read-ReasonPipe $open
+        Assert ($code -eq 2 -and $reason -ceq "it is your whole Their Documents folder: choose a folder inside it, for example $theirs\PromptBackup") `
+            "exit ${code}: $reason"
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scripts 'allow-backup-copies.ps1') `
             -Grant -FolderBase64 (ConvertTo-FolderArgument 'C:\') -ReasonPipe '\\evil\pipe\x' | Out-Null
         Assert ($LASTEXITCODE -eq 2) 'a pipe that isn''t this step''s own is not used, and the run still ends'
