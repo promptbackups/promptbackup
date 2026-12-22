@@ -18,10 +18,15 @@ const render = await import(pathToFileURL(resolve(STATIC, 'app.js')).href);
 const { escapeHtml, snippetHtml, highlightPattern, plural } = render;
 
 let passed = 0;
+const running = []; // tests that wait on something (a promise): counted when they are done
 function test(name, fn) {
-    fn();
-    passed++;
-    console.log(`ok - ${name}`);
+    const done = () => {
+        passed++;
+        console.log(`ok - ${name}`);
+    };
+    const result = fn();
+    if (result instanceof Promise) running.push(result.then(done));
+    else done();
 }
 
 test('escapeHtml escapes all five characters', () => {
@@ -8515,10 +8520,10 @@ test('Prompt library: the page, its way in from the sidebar and Quick actions, a
     // an answer's prompt goes to the library
     assert.match(app, /title="Keep this prompt in your prompt library to reuse, with \{\{fields\}\} for the parts that change">Save to library<\/button>/);
     assert.ok(!app.includes('>Save as template<'));
-    // Copy in the page and Use's copy each count a use; a count that fails never stops the copy
+    // Copy in the page and Use's copy each copy, then count (how copyAndCount and withUses behave: tested below)
     const library = functionSource(app, 'async function openLibrary(');
-    assert.match(library, /await navigator\.clipboard\.writeText\(t\.body\);[\s\S]*?await countUse\(t\);/);
-    assert.match(functionSource(app, 'function openTemplate('), /await navigator\.clipboard\.writeText\(fillTemplate\(t\.body, values\)\);[\s\S]*?await countUse\(t\);/);
+    assert.match(library, /if \(!await copyAndCount\(t\.body, t\)\) \{/);
+    assert.match(functionSource(app, 'function openTemplate('), /if \(!await copyAndCount\(fillTemplate\(t\.body, values\), t\)\) \{/);
     assert.match(functionSource(app, 'async function countUse('), /try \{\s*state\.templates = withUses\(state\.templates, t\.id, await api\.templateUsed\(t\.id\)\);\s*\} catch \{/);
     assert.ok(!functionSource(app, 'function openTemplate(').includes("navigator.clipboard.writeText(slashCommand(t)).then(() => { countUse"),
         'copying the command alone is no use: running it is, and the server counts that');
@@ -8529,7 +8534,8 @@ test('Prompt library: the page, its way in from the sidebar and Quick actions, a
     assert.match(library, /<ul class="lib-list" aria-label="Prompts" aria-describedby="lib-keys"><\/ul>/);
     assert.match(library, /<span id="lib-keys">Up and Down move to the prompt above or below\.<\/span>/);
     assert.match(library, /ArrowDown: item\.nextElementSibling, ArrowUp: item\.previousElementSibling,\s+Home: list\.firstElementChild, End: list\.lastElementChild/);
-    assert.match(library, /openTemplate\(t, \{ back: \(\) => openLibrary\(\{ focus: \{ id: t\.id, act: 'use' \} \}\) \}\)/);
+    assert.match(library, /openTemplate\(t, \{ back: \(\) => openLibrary\(\{ focus: \{ id: t\.id, act: 'use' \}, load: false \}\) \}\)/);
+    assert.equal((library.match(/load: false \}\)/g) ?? []).length, 3, 'Use, Edit and New prompt come back without a second load');
     assert.match(library, /if \(count\.textContent !== line\) count\.textContent = line;/, 'said once, when it changes');
     assert.match(library, /for \(const part of tools\) part\.hidden = !state\.templates\.length;/,
         'no prompts at all: only the way to add the first');
@@ -8538,7 +8544,8 @@ test('Prompt library: the page, its way in from the sidebar and Quick actions, a
         'closed, the keys go back to the sidebar entry, drawn anew meanwhile');
     // the form: a description and tags besides the name and the text
     const form = functionSource(app, 'function openTemplateForm(');
-    assert.match(form, /about\.maxLength = LIBRARY_DESCRIPTION_MAX;/);
+    assert.ok(!form.includes('maxLength'), 'maxlength counts an emoji as two characters');
+    assert.match(form, /const most = LIBRARY_DESCRIPTION_MAX;\s+about\.addEventListener\('input', \(\) => \{\s+if \(charCount\(about\.value\) > most\) about\.value = firstChars\(about\.value, most\);/);
     assert.match(form, /description: about\.value,\s*tags: parseTags\(tags\.value\)/);
     assert.match(form, /formRow\('Description \(optional\)', about\), tagsRow, formRow\('Prompt', text\)/);
     assert.match(form, /title: template \? 'Edit prompt' : body \? 'Save to library' : 'New prompt',/);
@@ -8569,6 +8576,19 @@ test('Prompt library: its look uses the theme\'s colours only, with a clear focu
     assert.match(STYLES, /\.lib-list \{ flex: 1; min-height: 0; overflow-y: auto;/);
 });
 
+test('Prompt library: a use is counted only when the copy worked, the count after the copy', async () => {
+    const { copyAndCount } = render;
+    const done = [];
+    const count = async t => { done.push(`count ${t.id}`); };
+    const write = async text => { done.push(`copy ${text}`); };
+    assert.equal(await copyAndCount('Review A.java', { id: 1 }, { write, count }), true);
+    assert.deepEqual(done, ['copy Review A.java', 'count 1']);
+    done.length = 0;
+    const refused = async () => { throw new Error('the clipboard is not allowed'); };
+    assert.equal(await copyAndCount('x', { id: 2 }, { write: refused, count }), false);
+    assert.deepEqual(done, [], 'not copied: not a use');
+});
+
 test('Prompt library: a use changes that prompt\'s count and time only', () => {
     const { withUses } = render;
     const before = LIBRARY.slice(0, 3);
@@ -8580,4 +8600,84 @@ test('Prompt library: a use changes that prompt\'s count and time only', () => {
     assert.deepEqual(withUses(before, 99, { useCount: 1, lastUsedAt: null }), before, 'a prompt deleted meanwhile');
 });
 
+test('Prompt library: a second click on a star while the first is on its way is let go', async () => {
+    const { onePerKey } = render;
+    const calls = [];
+    const finish = new Map(); // each call's own way to end
+    const star = onePerKey(async (id, index) => {
+        calls.push([id, index]);
+        await new Promise(resolve => finish.set(id, resolve));
+        return `starred ${id}`;
+    });
+    const first = star(1, 0);
+    assert.equal(await star(1, 0), undefined, 'the same prompt again while on its way: let go');
+    const other = star(2, 1); // another prompt is its own
+    assert.deepEqual(calls, [[1, 0], [2, 1]]);
+    finish.get(1)();
+    assert.equal(await first, 'starred 1');
+    const again = star(1, 0); // done: a new click goes through
+    assert.deepEqual(calls, [[1, 0], [2, 1], [1, 0]]);
+    finish.get(1)();
+    finish.get(2)();
+    assert.equal(await again, 'starred 1');
+    assert.equal(await other, 'starred 2');
+    // a click that failed lets the next one through
+    const failing = onePerKey(async () => { throw new Error('offline'); });
+    await assert.rejects(failing(3), /offline/);
+    await assert.rejects(failing(3), /offline/);
+});
+
+test('Prompt library: characters counted as people count them, an emoji as one, never cut in two', () => {
+    const { charCount, firstChars } = render;
+    const smile = '\u{1F600}';
+    assert.equal(charCount(smile.repeat(251)), 251);
+    assert.equal(charCount('Résumé'), 6);
+    assert.equal(charCount(''), 0);
+    assert.equal(firstChars(smile.repeat(3) + 'abc', 4), smile.repeat(3) + 'a');
+    assert.equal(firstChars('ab', 5), 'ab');
+    assert.equal(firstChars(`a${smile}`, 1), 'a');
+});
+
+test('Prompt library: how a prompt starts is its first line with words, cut to 200 characters', () => {
+    const { libraryStart, LIBRARY_START_MAX } = render;
+    assert.equal(LIBRARY_START_MAX, 200);
+    assert.equal(libraryStart('\r\n  \t\r\n  Review   {{file}}\r\nSecond'), 'Review {{file}}');
+    const long = `${'word '.repeat(100)}end`;
+    const start = libraryStart(long);
+    assert.equal([...start].length, 200);
+    assert.ok(start.endsWith('…'));
+    assert.ok(start.startsWith('word word'));
+    assert.equal(libraryStart('\u{1F600}'.repeat(300)), `${'\u{1F600}'.repeat(199)}…`);
+    assert.equal(libraryStart(''), '');
+    assert.equal(libraryStart('   \n\t\n'), '');
+    assert.equal(libraryStart(null), '');
+    // a line of 50,000 spaces before the words: read once, line by line
+    assert.equal(libraryStart(`${' '.repeat(50_000)}\nHello`), 'Hello');
+});
+
+test('Prompt library: each prompt\'s text is read once per load, not at every key typed', () => {
+    const { libraryShown, libraryItemHtml, libraryFacts } = render;
+    let reads = 0;
+    const counted = LIBRARY.map(t => new Proxy({ ...t, description: '' }, {
+        get(target, key) {
+            if (key === 'body') reads++;
+            return target[key];
+        },
+    }));
+    for (const q of ['b', 'bu', 'bug', 'bug r', 'review']) {
+        for (const t of libraryShown(counted, { q, tags: ['java'] })) libraryItemHtml(t);
+        libraryShown(counted, { q });
+    }
+    for (const t of counted) libraryItemHtml(t);
+    assert.equal(reads, counted.length, 'once per prompt');
+    assert.equal(libraryFacts(counted[1]).start, 'Review {{file}} for bugs.');
+    assert.ok(libraryFacts(counted[1]).tagKeys.has('java'));
+    // its tags: once per list of prompts; a new list (a load, a save, a use) works them out again
+    const { libraryTags } = render;
+    assert.equal(libraryTags(counted), libraryTags(counted));
+    assert.notEqual(libraryTags([...counted]), libraryTags(counted));
+    assert.deepEqual(libraryTags([...counted]), libraryTags(counted));
+});
+
+await Promise.all(running);
 console.log(`\n${passed} passed`);

@@ -3257,12 +3257,9 @@ function openTemplate(t, { back = null } = {}) {
     show();
     body.querySelector('.template-command code').textContent = slashCommand(t);
     const copy = async () => {
-        try {
-            await navigator.clipboard.writeText(fillTemplate(t.body, values));
-        } catch {
+        if (!await copyAndCount(fillTemplate(t.body, values), t)) {
             return toast("Couldn't copy: select the prompt and press Ctrl+C", 'error');
         }
-        await countUse(t);
         if (back) back();
         else closeModal();
         const empty = t.fields.filter(f => !values[f.id]).length;
@@ -3316,8 +3313,12 @@ function openTemplateForm(template = null, { body = '', back = null } = {}) {
         placeholder: 'e.g. Security review' });
     const about = fieldBox(); // one line that grows with what is typed
     about.value = template?.description ?? '';
-    about.maxLength = LIBRARY_DESCRIPTION_MAX;
     about.placeholder = 'What it is for, in a few words';
+    // at most 500 characters, an emoji counting as one (maxlength would count it as two)
+    const most = LIBRARY_DESCRIPTION_MAX;
+    about.addEventListener('input', () => {
+        if (charCount(about.value) > most) about.value = firstChars(about.value, most);
+    });
     const tags = input((template?.tags ?? []).join(', '), { placeholder: 'comma separated, e.g. review, java' });
     const tagsRow = formRow('Tags (optional)', tags);
     const offered = libraryTagOffer(state.templates);
@@ -3432,6 +3433,10 @@ const LIBRARY_DESCRIPTION_MAX = 500;
 const LIBRARY_TAGS_OFFERED = 12;
 /** How many tags the page shows before "More tags" (the most used, and any picked): the list stays in sight. */
 const LIBRARY_TAGS_SHOWN = 16;
+/** How much of its first line a prompt without a description shows (the rest would only be clipped). */
+const LIBRARY_START_MAX = 200;
+/** Names compared as people read them: without case or accents. */
+const LIBRARY_COLLATOR = new Intl.Collator('en', { sensitivity: 'base' });
 
 /**
  * The page as it was left, while the app is open: the words searched, the tags picked, Starred, the sort, and
@@ -3468,23 +3473,50 @@ function foldText(text) {
     return String(text ?? '').normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase();
 }
 
-/** Each prompt's words for the search, folded once per prompt as the server sent it. */
-const librarySearchText = new WeakMap();
+/** How many characters a text has, an emoji counting as one (as the server counts them). */
+function charCount(text) {
+    let count = 0;
+    for (let i = 0; i < text.length; count++) i += text.codePointAt(i) > 0xffff ? 2 : 1;
+    return count;
+}
 
-function searchTextOf(t) {
-    let text = librarySearchText.get(t);
-    if (text === undefined) {
-        text = foldText([t.name, t.command, t.description, t.body, ...(t.tags ?? [])].join('\n'));
-        librarySearchText.set(t, text);
-    }
-    return text;
+/** The first {@code most} characters of a text, an emoji counting as one and never cut in two. */
+function firstChars(text, most) {
+    let end = 0;
+    for (let n = 0; n < most && end < text.length; n++) end += text.codePointAt(end) > 0xffff ? 2 : 1;
+    return text.slice(0, end);
 }
 
 /**
+ * What the page reads of a prompt, worked out once per prompt as the server sent it (each load or save sends new
+ * ones), not at every key typed in the search: its words for the search, folded; its tags as compared; and how it
+ * starts when it has no description.
+ */
+const libraryFactsOf = new WeakMap();
+
+function libraryFacts(t) {
+    let facts = libraryFactsOf.get(t);
+    if (!facts) {
+        const { name, command, description, body } = t;
+        const tags = t.tags ?? [];
+        facts = { text: foldText([name, command, description, body, ...tags].join('\n')),
+            tagKeys: new Set(tags.map(tagKey)), start: description ? '' : libraryStart(body) };
+        libraryFactsOf.set(t, facts);
+    }
+    return facts;
+}
+
+/** The tags of each list of prompts (each load or change makes a new list): worked out once per list. */
+const libraryTagsOf = new WeakMap();
+
+/**
  * Every tag of the library once, whatever its case, as it was first typed (the spelling of the oldest prompt that has
- * it), with how many prompts have it: the most used first, then A to Z.
+ * it), with how many prompts have it: the most used first, then A to Z. The same list each time for the same prompts:
+ * not to be changed.
  */
 function libraryTags(templates) {
+    let found = libraryTagsOf.get(templates);
+    if (found) return found;
     const tags = new Map();
     for (const t of [...templates].sort((a, b) => a.id - b.id)) {
         const own = new Set();
@@ -3497,8 +3529,9 @@ function libraryTags(templates) {
             else tags.set(key, { key, label: String(tag).trim(), count: 1 });
         }
     }
-    return [...tags.values()].sort((a, b) => b.count - a.count
-        || a.label.localeCompare(b.label, 'en', { sensitivity: 'base' }));
+    found = [...tags.values()].sort((a, b) => b.count - a.count || LIBRARY_COLLATOR.compare(a.label, b.label));
+    libraryTagsOf.set(templates, found);
+    return found;
 }
 
 /** The tags the prompt form offers to add with one click: the most used, as first typed. */
@@ -3529,17 +3562,13 @@ function libraryFiltered(ui) {
  */
 function libraryMatches(t, { words = [], tags = [], starred = false }) {
     if (starred && !t.starredAt) return false;
-    if (tags.length) {
-        const own = new Set((t.tags ?? []).map(tagKey));
-        if (!tags.every(tag => own.has(tag))) return false;
-    }
-    if (!words.length) return true;
-    const text = searchTextOf(t);
-    return words.every(word => text.includes(word));
+    if (!tags.length && !words.length) return true;
+    const facts = libraryFacts(t);
+    return tags.every(tag => facts.tagKeys.has(tag)) && words.every(word => facts.text.includes(word));
 }
 
 const libraryTime = iso => (iso ? Date.parse(iso) || 0 : 0);
-const libraryByName = (a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.id - b.id;
+const libraryByName = (a, b) => LIBRARY_COLLATOR.compare(a.name, b.name) || a.id - b.id;
 
 /**
  * The order of a sort: by name with the starred prompts first; the most used first (then the last used); the last
@@ -3581,9 +3610,23 @@ function libraryUsesText(t, now = Date.now()) {
     return t.lastUsedAt ? `${times} · last used ${agoText(Math.max(0, now - libraryTime(t.lastUsedAt)))}` : times;
 }
 
-/** The first line of a prompt with words, on one line: what a prompt without a description shows instead. */
-function libraryStart(body) {
-    return oneLine(String(body ?? '').split(/\r?\n/).find(line => line.trim()) ?? '');
+/**
+ * The first line of a prompt with words, on one line and cut to {@code most} characters: what a prompt without a
+ * description shows instead. Reads no further into the text than that line.
+ */
+function libraryStart(body, most = LIBRARY_START_MAX) {
+    const text = String(body ?? '');
+    for (let from = 0; from < text.length;) {
+        const end = text.indexOf('\n', from) < 0 ? text.length : text.indexOf('\n', from);
+        const line = text.slice(from, end);
+        if (line.trim()) {
+            const words = oneLine(line);
+            return firstChars(words, most).length === words.length ? words
+                : `${firstChars(words, most - 1).trimEnd()}…`;
+        }
+        from = end + 1;
+    }
+    return '';
 }
 
 /**
@@ -3603,7 +3646,7 @@ function libraryItemHtml(t, now = Date.now()) {
         <div class="lib-main">
             <h3 class="lib-name">${name}</h3> <code class="lib-command">${escapeHtml(slashCommand(t))}</code>
             ${t.description ? `<p class="lib-about">${escapeHtml(t.description)}</p>`
-                : `<p class="lib-about lib-start">${escapeHtml(libraryStart(t.body))}</p>`}
+                : `<p class="lib-about lib-start">${escapeHtml(libraryFacts(t).start)}</p>`}
             ${tags}
             <p class="lib-uses">${escapeHtml(libraryUsesText(t, now))}${fields}</p>
         </div>
@@ -3624,7 +3667,7 @@ function libraryItemHtml(t, now = Date.now()) {
  */
 function libraryFiltersHtml(templates, ui, most = LIBRARY_TAGS_SHOWN) {
     const starred = templates.filter(t => t.starredAt).length;
-    const all = libraryTags(templates);
+    const all = [...libraryTags(templates)];
     for (const key of ui.tags) {
         if (!all.some(tag => tag.key === key)) all.push({ key, label: key, count: 0 });
     }
@@ -3670,6 +3713,34 @@ function withUses(templates, id, { useCount, lastUsedAt }) {
     return templates.map(t => (t.id === id ? { ...t, useCount, lastUsedAt } : t));
 }
 
+/**
+ * Copies {@code text} (by {@code write}: the clipboard) and then counts a use of {@code t}: only a copy that worked
+ * is a use. True when it was copied.
+ */
+async function copyAndCount(text, t, { write = s => navigator.clipboard.writeText(s), count = countUse } = {}) {
+    try {
+        await write(text);
+    } catch {
+        return false;
+    }
+    await count(t);
+    return true;
+}
+
+/** {@code run} for one key at a time: a call while the last one for that key still runs is let go (a double click). */
+function onePerKey(run) {
+    const running = new Set();
+    return async (key, ...rest) => {
+        if (running.has(key)) return undefined;
+        running.add(key);
+        try {
+            return await run(key, ...rest);
+        } finally {
+            running.delete(key);
+        }
+    };
+}
+
 function replaceTemplate(updated) {
     if (updated) state.templates = state.templates.map(t => (t.id === updated.id ? updated : t));
 }
@@ -3684,14 +3755,17 @@ function librarySideItem() {
  * The prompt library: every prompt to search, pick by tag or Starred, sort, and use, copy, edit, star or delete; the
  * search, tags, Starred and sort stay as left while the app is open (the sort on this PC). {@code focus}: the button
  * that gets the keys ({ id, act }, coming back from Use or Edit), else the search box. {@code show}: a prompt just
- * saved, which the filters must not hide.
+ * saved, which the filters must not hide. {@code load}: false coming back from Use, Edit or New prompt, which leave the
+ * prompts as the server has them (a save loads them, a use or a delete changes them here): no second load.
  */
-async function openLibrary({ focus = null, show = null } = {}) {
+async function openLibrary({ focus = null, show = null, load = true } = {}) {
     const fromSidebar = !el.modal.open && Boolean(document.activeElement?.closest?.('#templates-list'));
-    try {
-        state.templates = await api.templates();
-    } catch (e) {
-        return toast(e.message, 'error');
+    if (load) {
+        try {
+            state.templates = await api.templates();
+        } catch (e) {
+            return toast(e.message, 'error');
+        }
     }
     renderSidebar();
     libraryUi.sort ??= storedLibrarySort();
@@ -3763,29 +3837,28 @@ async function openLibrary({ focus = null, show = null } = {}) {
         q.focus();
     };
     const newPrompt = () => openTemplateForm(null, { back: saved => openLibrary({
-        focus: saved ? { id: saved.id, act: 'use' } : { act: 'new' }, show: saved }) });
+        focus: saved ? { id: saved.id, act: 'use' } : { act: 'new' }, show: saved, load: false }) });
     const byId = id => state.templates.find(t => t.id === id);
 
-    const star = async (t, index) => {
-        const on = !t.starredAt;
+    // a second click while the first is on its way is let go: the star ends as the person sees it
+    const star = onePerKey(async (id, index) => {
+        const t = byId(id);
+        if (!t) return;
         try {
-            if (on) replaceTemplate(await api.starTemplate(t.id));
+            if (!t.starredAt) replaceTemplate(await api.starTemplate(id));
             else {
-                await api.unstarTemplate(t.id);
+                await api.unstarTemplate(id);
                 replaceTemplate({ ...t, starredAt: null });
             }
         } catch (e) {
             return toast(e.message, 'error');
         }
-        draw({ focus: { id: t.id, act: 'star', index } });
-    };
+        draw({ focus: { id, act: 'star', index } });
+    });
     const copy = async t => {
-        try {
-            await navigator.clipboard.writeText(t.body);
-        } catch {
+        if (!await copyAndCount(t.body, t)) {
             return toast("Couldn't copy: choose Use, select the prompt and press Ctrl+C", 'error');
         }
-        await countUse(t);
         draw({ focus: { id: t.id, act: 'copy' } });
         toast(t.fields.length ? `Copied “${t.name}”: fill in its {{fields}} before you send it`
             : `Copied “${t.name}”: paste it into your AI chat`);
@@ -3847,12 +3920,14 @@ async function openLibrary({ focus = null, show = null } = {}) {
         const t = item && byId(Number(item.dataset.id));
         if (!t || !act) return;
         const index = shown.indexOf(t);
-        if (act === 'star') return star(t, index);
+        if (act === 'star') return star(t.id, index);
         if (act === 'copy') return copy(t);
-        if (act === 'use') return openTemplate(t, { back: () => openLibrary({ focus: { id: t.id, act: 'use' } }) });
+        if (act === 'use') {
+            return openTemplate(t, { back: () => openLibrary({ focus: { id: t.id, act: 'use' }, load: false }) });
+        }
         if (act === 'edit') {
             return openTemplateForm(t, { back: saved => openLibrary({ focus: { id: (saved ?? t).id, act: 'edit' },
-                show: saved }) });
+                show: saved, load: false }) });
         }
         if (act === 'delete') return remove(t, index);
     });
@@ -3867,10 +3942,10 @@ async function openLibrary({ focus = null, show = null } = {}) {
 }
 
 // Pure helpers of the prompt library for scripts/test-markdown.js (the browser ignores these exports).
-export { addTagText, foldText, LIBRARY_SORT_KEY, LIBRARY_SORTS,
-    libraryCompare, libraryCountText, libraryEmptyHtml, libraryFiltered, libraryFiltersHtml, libraryItemHtml,
-    libraryMatches, libraryShown, libraryStart, libraryTagOffer, libraryTags, libraryUsesText, libraryWords,
-    storedLibrarySort, storeLibrarySort, tagKey, withUses };
+export { addTagText, charCount, copyAndCount, firstChars, foldText, LIBRARY_SORT_KEY, LIBRARY_SORTS,
+    LIBRARY_START_MAX, libraryCompare, libraryCountText, libraryEmptyHtml, libraryFacts, libraryFiltered,
+    libraryFiltersHtml, libraryItemHtml, libraryMatches, libraryShown, libraryStart, libraryTagOffer, libraryTags,
+    libraryUsesText, libraryWords, onePerKey, storedLibrarySort, storeLibrarySort, tagKey, withUses };
 
 // ---------------------------------------------------------------- AI tools
 
