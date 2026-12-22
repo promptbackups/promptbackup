@@ -70,10 +70,15 @@ the held folder's final path with the checked one, and checks the contents again
 meanwhile (a folder made in it, a hard link in that, and the entry they took on from the folder), a block that doesn't
 read back as written, or any error has the access taken away again. The entry something made meanwhile took on is
 recognised by what it is (the SID, Modify, passed on as from the folder), not by Windows' "inherited" flag: in a folder
-whose permissions aren't marked "inherited automatically" (set by older tools) Windows doesn't set it. Only that kind of
-entry is taken away (nothing but this step gives it to the service: the setup gives the data folder to Local Service),
-also from hard links and from a link itself, which isn't followed; every change is read back before the person is told
-the access was taken away. When the elevated run gives nothing, it says why through a named pipe the
+whose permissions aren't marked "inherited automatically" (set by older tools) Windows doesn't set it. Only an entry of
+exactly that shape is taken away, but from everything that arrived during the window, whatever gave it: the same shape
+comes from an administrator's "Modify" for NT SERVICE\PromptBackup in Explorer, and from earlier runs of this step on
+other folders. That includes a file that arrived through a hard link: NTFS keeps one set of permissions per file, so
+the entry goes from that file everywhere it is. A link loses it too, but isn't followed. What was there before is known
+by its file ID (not its name, which something new may have taken), and a folder whose contents can't be read is said
+(exit 5), as is anything that couldn't be changed; every change is read back before the person is told the access was
+taken away. Something made in the folder and moved out of it before the undo keeps the entry: the undo can't find it.
+When the elevated run gives nothing, it says why through a named pipe the
 person's run opened (text only, at most 1000 characters; it connects for identification only), and the person reads
 that reason.
 

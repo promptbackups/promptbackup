@@ -517,6 +517,28 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         New-Item -ItemType Directory -Force -Path $folder | Out-Null
         return (Get-LongPath $folder)
     }
+    # the permissions of the thing itself (a link's own, not those of what it leads to), their flags and its owner
+    function Get-OwnSddl([string]$Path) {
+        $h = [PromptBackupAllow.Native]::OpenPermissions($Path)
+        try {
+            $d = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList ([PromptBackupAllow.Native]::ReadPermissions($h)), 0
+            return "$($d.ControlFlags) $($d.GetSddlForm('Access')) (owner $((Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value))"
+        } finally { $h.Dispose() }
+    }
+    # the folder's entries as they are, marked "inherited automatically" or not (permissions set by older tools aren't)
+    function Set-FolderMark([string]$Folder, [bool]$Marked) {
+        $mark = [Security.AccessControl.ControlFlags]::DiscretionaryAclAutoInherited
+        $handle = [PromptBackupAllow.Native]::OpenPermissions($Folder)
+        try {
+            $d = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList ([PromptBackupAllow.Native]::ReadPermissions($handle)), 0
+            $d.SetFlags($(if ($Marked) { $d.ControlFlags -bor $mark } else { $d.ControlFlags -band -bnot $mark }))
+            $bytes = New-Object byte[] $d.BinaryLength
+            $d.GetBinaryForm($bytes, 0)
+            Write-PermissionsExactly $handle $bytes
+            $now = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList ([PromptBackupAllow.Native]::ReadPermissions($handle)), 0
+        } finally { $handle.Dispose() }
+        Assert ((($now.ControlFlags -band $mark) -eq $mark) -eq $Marked) "the folder's mark couldn't be set to ${Marked}: $($now.ControlFlags)"
+    }
     # a stand-in for PromptBackup on 127.0.0.1: answers each request with the next "status body" and notes what it got
     function Start-FakeApp([string[]]$Replies, [string]$Notes) {
         $port = Get-FreePort
@@ -906,26 +928,11 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         & icacls.exe $theirs /grant "*${serviceSid}:(R)" /Q | Out-Null
         $elsewhere = New-AllowFolder 'late-link-elsewhere'
         $behindDoor = Split-Path $outside
-        # the permissions of the thing itself (a link's own, not those of what it leads to), and its owner
-        $sddl = { param($p) $h = [PromptBackupAllow.Native]::OpenPermissions($p); try {
-                $d = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList ([PromptBackupAllow.Native]::ReadPermissions($h)), 0
-                "$($d.ControlFlags) $($d.GetSddlForm('Access')) (owner $((Get-Acl -LiteralPath $p).GetOwner([Security.Principal.SecurityIdentifier]).Value))"
-            } finally { $h.Dispose() } }
+        $sddl = { param($p) Get-OwnSddl $p }
         foreach ($marked in $true, $false) {
             foreach ($when in 'BeforeGrant', 'AfterGrant') {
                 $folder = New-AllowFolder "late-folder-$when-$marked"
-                # the same entries, with or without the mark (whatever this PC's temporary folder has)
-                $mark = [Security.AccessControl.ControlFlags]::DiscretionaryAclAutoInherited
-                $handle = [PromptBackupAllow.Native]::OpenPermissions($folder)
-                try {
-                    $d = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList ([PromptBackupAllow.Native]::ReadPermissions($handle)), 0
-                    $d.SetFlags($(if ($marked) { $d.ControlFlags -bor $mark } else { $d.ControlFlags -band -bnot $mark }))
-                    $bytes = New-Object byte[] $d.BinaryLength
-                    $d.GetBinaryForm($bytes, 0)
-                    Write-PermissionsExactly $handle $bytes
-                    $now = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList ([PromptBackupAllow.Native]::ReadPermissions($handle)), 0
-                } finally { $handle.Dispose() }
-                Assert ((($now.ControlFlags -band $mark) -eq $mark) -eq $marked) "the folder's mark couldn't be set to ${marked}: $($now.ControlFlags)"
+                Set-FolderMark $folder $marked # (whatever this PC's temporary folder has)
                 $script:events = @("folder: $(& $sddl $folder)")
                 $hook = @{ $when = {
                         param($checked)
@@ -952,6 +959,69 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
                     Assert (-not (& $sddl $place).Contains($serviceSid)) "$place kept the access: $(& $sddl $place) ($story)"
                 }
                 Assert ((Get-SidRules $theirs $serviceSid $false).Count -eq 1) "a file with its own entry for the service lost it: $(& $sddl $theirs) ($story)"
+            }
+        }
+    }
+    Check 'allow: something put meanwhile under the name of a file that was there loses the access again (known by file ID, not name)' {
+        foreach ($marked in $true, $false) {
+            $folder = New-AllowFolder "same-name-$marked"
+            $earlier = Join-Path $folder 'promptbackup-20261219-023000.json.gz'
+            [IO.File]::WriteAllText($earlier, 'an earlier copy')
+            Set-FolderMark $folder $marked
+            $r = Grant-CopyFolder -Folder $folder -ServiceSid $serviceSid @noRules -AfterGrant {
+                param($checked)
+                $n = "$checked\promptbackup-20261219-023000.json.gz"
+                Remove-Item -LiteralPath $n -Force
+                New-Item -ItemType Directory -Path "$n\deeper" | Out-Null
+                [IO.File]::WriteAllText("$n\inside.txt", 'made meanwhile')
+            }
+            $story = "marked ${marked}: code $($r.Code): $($r.Text)"
+            Assert ($r.Code -eq 2 -and $r.Text -eq ('it has a folder in it (promptbackup-20261219-023000.json.gz): make a new, ' +
+                'empty folder for the copies; the access was taken away again')) $story
+            foreach ($place in $folder, $earlier, "$earlier\deeper", "$earlier\inside.txt") {
+                Assert (-not (Get-OwnSddl $place).Contains($serviceSid)) "$place kept the access: $(Get-OwnSddl $place) ($story)"
+            }
+        }
+    }
+    Check 'allow: a folder made meanwhile whose contents can''t be read is said, not passed over (code 5)' {
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        foreach ($marked in $true, $false) {
+            $folder = New-AllowFolder "closed-$marked"
+            Set-FolderMark $folder $marked
+            $closed = "$folder\sub\closed"
+            # its maker takes away the listing of its contents (and keeps everything else)
+            $listing = { param([bool]$Deny)
+                $h = [PromptBackupAllow.Native]::OpenPermissions($closed)
+                try {
+                    $d = New-Object Security.AccessControl.RawSecurityDescriptor -ArgumentList ([PromptBackupAllow.Native]::ReadPermissions($h)), 0
+                    if ($Deny) {
+                        $d.DiscretionaryAcl.InsertAce(0, (New-Object Security.AccessControl.CommonAce(0, 'AccessDenied', 0x1,
+                            (New-Object Security.Principal.SecurityIdentifier $me), $false, $null)))
+                    } else { $d.DiscretionaryAcl.RemoveAce(0) }
+                    $b = New-Object byte[] $d.BinaryLength
+                    $d.GetBinaryForm($b, 0)
+                    [PromptBackupAllow.Native]::WritePermissions($h, $b)
+                } finally { $h.Dispose() }
+            }
+            try {
+                $r = Grant-CopyFolder -Folder $folder -ServiceSid $serviceSid @noRules -AfterGrant {
+                    param($checked)
+                    New-Item -ItemType Directory -Path $closed | Out-Null
+                    [IO.File]::WriteAllText("$closed\inside.txt", 'made meanwhile')
+                    & $listing $true
+                }.GetNewClosure()
+                $story = "marked ${marked}: code $($r.Code): $($r.Text)"
+                Assert ($r.Code -eq 5 -and $r.Text -eq ('it has a folder in it (sub): make a new, empty folder for the copies; ' +
+                    "the access couldn't be taken away again from sub\closed (what is in it couldn't be read): open the " +
+                    "folder's Properties, then Security, and remove NT SERVICE\PromptBackup there")) $story
+                foreach ($place in $folder, "$folder\sub", $closed) {
+                    Assert (-not (Get-OwnSddl $place).Contains($serviceSid)) "$place kept the access: $(Get-OwnSddl $place) ($story)"
+                }
+                $told = Format-GrantRefusal $folder 5 $r.Text
+                Assert ($told -like "*couldn't be taken away again from sub\closed (what is in it couldn't be read)*") "the message: $told"
+            } finally {
+                if (Test-Path -LiteralPath $closed) { & $listing $false }
+                & icacls.exe $folder /remove:g "*$serviceSid" /T /Q | Out-Null
             }
         }
     }
