@@ -1,6 +1,6 @@
 # 1. Where "Also keep a copy in…" lives, and what the allow step grants
 
-- Status: proposed (PBACKUP-14)
+- Status: accepted (PBACKUP-14)
 - Date: 2026-12-19; revised 2026-12-22 after the code and security reviews
 
 ## Context
@@ -34,29 +34,33 @@ It follows `claude_code_keeping` (V42), the same kind of per-PC switch.
 The Start-menu item "PromptBackup - Allow backup copies" (`installer/scripts/allow-backup-copies.ps1`) asks the running
 app which folder was chosen, checks it, asks the person, and runs itself elevated (UAC) to run
 `icacls "<folder>" /grant *<NT SERVICE\PromptBackup's SID>:(OI)(CI)M /L`: Modify on that folder and what is in it for
-the app's service alone, nothing else. `setup-services.ps1` runs `sc sidtype PromptBackup unrestricted` on every
+the app's service alone, nothing else. `setup-services.ps1` runs `sc.exe sidtype PromptBackup unrestricted` on every
 install and update, so that SID is in the service's token; the service still runs as LocalService, and the data
 folder's grants are unchanged.
 
 The checks, in the person's run and again in the elevated one:
 
-- The folder: on a drive of this PC (its drive letter stands for a disk volume: no network drive, no subst), not a
-  whole drive, no link on the way, no invisible format characters in its name, and not in a folder Windows, programs
-  or other accounts depend on (Windows, Program Files* and the like on any drive, ProgramData, the profiles folder,
-  whole user folders and whole known folders such as Documents or OneDrive, AppData, dot-folders, Public, Default,
-  folders on the PATH).
+- The folder: on a drive of this PC (its drive letter stands for a disk volume: no network drive, no subst, not
+  Google Drive's own drive), not a whole drive, no link on the way, no invisible format characters in its name as
+  typed or in its real name, and not in a folder Windows, programs or other accounts depend on (Windows, Program
+  Files* and the like on any drive, ProgramData, the profiles folder, whole user folders and whole known folders such
+  as Documents or OneDrive wherever they were moved, AppData, dot-folders, Public, Default, folders on the PATH).
 - What is in it (an allow list): nothing, or only PromptBackup's own files (its backups, the copy being written, the
-  write test), none a link or a hard link, no folders.
+  write test) and the files File Explorer adds by itself (desktop.ini, Thumbs.db), none a link or a hard link, no
+  folders.
 
 The elevated run holds every folder on the way open, from the drive root down, shared for reading only, until icacls
 and the check after it are done, so none can be renamed or swapped for a junction meanwhile (the handles ask for
 `FILE_LIST_DIRECTORY`: Windows doesn't apply the share mode of a handle with `FILE_READ_ATTRIBUTES` alone). It compares
 the held folder's final path with the checked one, and checks the contents again after icacls: anything that turned up
-meanwhile (a folder made in it, a hard link in that) has the access taken away again.
+meanwhile (a folder made in it, a hard link in that), an icacls run that says "Failed processing", or any error after
+icacls ran has the access taken away again. When the elevated run gives nothing, it says why through a named pipe the
+person's run opened (text only, at most 1000 characters; it connects for identification only), and the person reads
+that reason.
 
 | Option | For | Against |
 | --- | --- | --- |
-| **Per-service SID (chosen)** | Only PromptBackup's service may write there | `sc sidtype` on every install and update (one line in the setup) |
+| **Per-service SID (chosen)** | Only PromptBackup's service may write there | `sc.exe sidtype` on every install and update (one line in the setup) |
 | LocalService SID | The account the service already runs as; no change to the service | Any other service running as LocalService may write there too |
 | Run the service as the person | Writes anywhere they can | Needs their password; a much larger change of trust |
 
@@ -65,7 +69,10 @@ meanwhile (a folder made in it, a hard link in that) has the access taken away a
 - An update keeps the folder, its state and the records (`UpgradeKeepsDataTest`); a restore never brings another PC's
   folder.
 - The uninstaller doesn't take the grant back; the folder and the copies stay the person's.
-- A folder with anything but PromptBackup's backups in it can't be allowed (a desktop.ini that File Explorer adds
-  counts too): the person makes a new folder for the copies.
-- The setup sets the program folder's permissions (Administrators and SYSTEM change it, everyone else reads and runs
-  it) wherever it is installed.
+- A folder with anything but PromptBackup's backups (and File Explorer's desktop.ini or Thumbs.db) in it can't be
+  allowed: the person makes a new folder for the copies.
+- Google Drive's "Stream files" drive (G:) exists only for the person signed in, never for the service: it is refused
+  by name, and the page says to use Mirror files and a folder inside My Drive.
+- The setup sets the program folder's permissions wherever it is installed: it refuses a program folder with a link in
+  it, makes Administrators the owner of all of it, replaces the folder's own entries (Administrators and SYSTEM change
+  it; users, LocalService and app packages read and run it), and lets everything in it take only those.
