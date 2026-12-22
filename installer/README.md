@@ -7,7 +7,7 @@ no database, no Node.js. The person installing needs administrator rights (one U
 
 | Part | Where | Notes |
 |------|-------|-------|
-| The app (`prompt-store.war`) and its own Java runtime (Eclipse Temurin 21) | `C:\Program Files\PromptBackup` | service **PromptBackup**, http://localhost:18080, starts with Windows, restarts on failure |
+| The app (`prompt-store.war`) and its own Java runtime (Eclipse Temurin 21) | `C:\Program Files\PromptBackup` | service **PromptBackup**, http://localhost:18080, starts with Windows, restarts on failure (running out of memory included) |
 | Its own PostgreSQL 17 | `C:\Program Files\PromptBackup\pgsql`, data in `%ProgramData%\PromptBackup\pgdata` | service **PromptBackupDB**, listens on `127.0.0.1:18432` only, password logins only (random passwords made at install) |
 | Claude Code + GitHub Copilot connection (optional checkbox) | the installing user's settings | MCP server `prompt-backup` and the backup instructions for Claude Code (`~/.claude`), Copilot in VS Code and in IntelliJ — only for the tools that are installed; result in `%LOCALAPPDATA%\PromptBackup\setup-integrations.log` |
 | Chrome extension | `C:\Program Files\PromptBackup\chrome-extension` | Chrome does not let installers add extensions: `chrome://extensions` → Developer mode → **Load unpacked** → that folder (the finish page says so) |
@@ -94,7 +94,11 @@ whose checksum differs): Temurin JRE 21, PostgreSQL 17 server binaries (`io.zonk
 EnterpriseDB build, from Maven Central). PostgreSQL gets the Visual C++ runtime DLLs it needs from the JRE. The app runs
 as a service through `service\PromptBackup.exe`, a small host compiled from [`service`](service) by the build (with the
 C# compiler that comes with Windows): it starts Java, keeps its output in size-rolled logs, stops it with Ctrl+C so the
-app shuts down cleanly, and lets Windows restart the service when the app exits on its own.
+app shuts down cleanly, and lets Windows restart the service when the app exits on its own. Java runs with
+`-Xms64m -Xmx512m -XX:+ExitOnOutOfMemoryError` (`scripts/setup-services.ps1`): an app that runs out of memory ends at
+once (exit code 3) instead of running on half broken, the host writes "The app stopped on its own (exit code 3)" to
+`logs\PromptBackup.wrapper.log`, and Windows starts the service again after 10 s, 30 s, then 60 s, counting afresh
+after an hour (`sc.exe failure` and `sc.exe failureflag`, set on every install and update).
 Licenses: [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt) and the `licenses` folder, both installed next to the
 app. `licenses\texts` and `licenses\components` come from [`installer/licenses`](licenses) (texts from the SPDX
 license list and each project's own license file at the bundled version); `licenses\java` is made by the build: the
