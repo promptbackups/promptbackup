@@ -3,6 +3,7 @@ package com.kvn.promptstore.chatimport;
 import com.kvn.promptstore.prompt.BackupResult;
 import com.kvn.promptstore.prompt.PromptInput;
 import com.kvn.promptstore.prompt.PromptService;
+import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.web.BadRequestException;
 import com.kvn.promptstore.workspace.WorkspaceService;
 import java.io.BufferedReader;
@@ -129,18 +130,50 @@ public class ChatImportService {
                     + " left out (the file may be cut short)");
         }
         for (ClaudeCodeSession.Exchange exchange : contents.exchanges()) {
-            String folder = ClaudeCodeSession.workspaceName(exchange.cwd());
+            // PostgreSQL text keeps no U+0000: a folder holding one counts as none (the chats go where a session's
+            // without one do), so does a session id, title or model (the exchange is saved without it)
+            String cwd = hasNul(exchange.cwd()) ? null : exchange.cwd();
+            String folder = ClaudeCodeSession.workspaceName(cwd);
             String workspace = chosen != null ? chosen : Objects.requireNonNullElse(folder, service.label());
             tally.workspaces.add(workspace);
-            ChatExchange chat = exchange.chat();
-            if (chat.at() != null && exchange.until() != null && prompts.askedDuring(workspace, chat.prompt(),
-                    chat.at().minus(BEFORE), exchange.until().plus(AFTER))) {
+            ChatExchange chat = withoutNulDetails(exchange.chat());
+            if (chat.at() != null && exchange.until() != null && savedMeanwhile(workspace, chat, exchange.until())) {
                 tally.exchanges++; // saved while it happened, by a hook or another way: already there
                 tally.alreadyThere++;
                 continue;
             }
-            saveExchange(service, chat, workspace, chosen == null && folder != null ? exchange.cwd() : null, tally);
+            saveExchange(service, chat, workspace, chosen == null && folder != null ? cwd : null, tally);
         }
+    }
+
+    /**
+     * Whether this exchange was saved while it happened: by Claude Code itself (over MCP, or by the old Stop hook:
+     * {@link ChatService#tools}), or by an earlier import of this session. Another AI tool's answer to the same
+     * question (asked of Copilot side by side), a chat without a source and another import's chat are never this one.
+     */
+    private boolean savedMeanwhile(String workspace, ChatExchange chat, Instant until) {
+        if (hasNul(chat.prompt()) || hasNul(chat.response())) {
+            return false; // never sent to the database: saveExchange skips it, saying why
+        }
+        return !prompts.savedDuring(workspace, chat.prompt(), chat.response(), chat.at().minus(BEFORE),
+                until.plus(AFTER), until, ChatService.SOURCES, ChatService.CLAUDE_CODE.source(),
+                Text.meta(chat.conversationId(), PromptService.MAX_CONVERSATION), ChatService.CLAUDE_CODE.tools(),
+                ChatService.CLAUDE_CODE.unnamed()).isEmpty();
+    }
+
+    /**
+     * The exchange with its session id, title and model each left out when it holds U+0000; its messages stay as they
+     * are (saveExchange skips an exchange whose message holds one, saying why).
+     */
+    private static ChatExchange withoutNulDetails(ChatExchange chat) {
+        return new ChatExchange(hasNul(chat.conversationId()) ? null : chat.conversationId(),
+                hasNul(chat.title()) ? null : chat.title(), chat.prompt(), chat.response(),
+                hasNul(chat.model()) ? null : chat.model(), chat.at());
+    }
+
+    /** PostgreSQL text can't hold U+0000: such text is never sent to the database. */
+    private static boolean hasNul(String text) {
+        return text != null && text.indexOf('\0') >= 0;
     }
 
     /** {@code path}: the project folder, for a workspace that has none yet; null to leave it. */
@@ -148,8 +181,7 @@ public class ChatImportService {
         tally.exchanges++;
         String chat = exchange.title() == null || exchange.title().isBlank() ? "An untitled chat"
                 : "Chat \"" + exchange.title() + "\"";
-        if (exchange.prompt().indexOf('\0') >= 0
-                || exchange.response() != null && exchange.response().indexOf('\0') >= 0) {
+        if (hasNul(exchange.prompt()) || hasNul(exchange.response())) {
             tally.skip(chat + ": a message contains a NUL character (U+0000), which can't be stored, so that "
                     + "exchange was left out");
             return;

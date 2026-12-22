@@ -452,4 +452,51 @@ class IntegrationsTest {
                 }
                 """);
     }
+
+    @Test
+    void copilotIsToldItsSourceAndAnUpdateRewritesOnlyOurSectionOfItsInstructions() throws IOException {
+        // the user's own Copilot instructions around the section an older PromptBackup wrote, which asked for no source
+        String mine = "# My Copilot rules\n\nAnswer in British English.\n\n";
+        String theirsAfter = "\n\n- Never commit secrets.\n";
+        write("AppData/Roaming/Code/User/mcp.json", "{\"servers\": {}}");
+        write(".copilot/copilot-instructions.md", mine + Integrations.MARK + "\n# Prompt Backup (MCP server `prompt-backup`)"
+                + "\n\nCall `backup_prompt` with `workspace`, `prompt`, `response` and `model`.\n" + Integrations.MARK
+                + theirsAfter);
+
+        integrations().install();
+
+        String file = read(".copilot/copilot-instructions.md");
+        assertThat(file).startsWith(mine + Integrations.MARK + "\n").endsWith(Integrations.MARK + theirsAfter)
+                .doesNotContain("`response` and `model`.").contains(Integrations.copilotInstructions().strip());
+        assertThat(file.split(java.util.regex.Pattern.quote(Integrations.MARK), -1)).hasSize(3); // still one section
+        // so that the Copilot import knows its own chats from other tools' (ChatService.COPILOT)
+        assertThat(Integrations.copilotInstructions()).contains("- `source`: `copilot-mcp`");
+        assertThat("copilot-mcp").startsWith(com.kvn.promptstore.chatimport.ChatService.COPILOT.tools());
+        assertThat(Files.readString(Path.of("integrations/copilot/.github/copilot-instructions.md")))
+                .contains("- `source`: `copilot-mcp`");
+        // the generic template is for Cursor, Gemini and AGENTS.md as well: it never says it is Copilot
+        try (var in = Integrations.class.getResourceAsStream("/integrations/mcp/copilot-instructions-template.md")) {
+            assertThat(new String(in.readAllBytes(), StandardCharsets.UTF_8)).doesNotContain("copilot-mcp");
+        }
+    }
+
+    @Test
+    void theCopilotInstructionsPeopleCopyByHandSayWhatTheSetupWrites() throws IOException {
+        // integrations/copilot/.github/copilot-instructions.md: the same as the setup writes for Copilot, but its heading
+        assertThat(body(Files.readString(Path.of("integrations/copilot/.github/copilot-instructions.md"))))
+                .isEqualTo(body(Integrations.copilotInstructions()));
+    }
+
+    /** Instructions without their heading (the first line), whatever their line ends. */
+    private static String body(String instructions) {
+        String text = instructions.replace("\r\n", "\n");
+        return text.substring(text.indexOf('\n') + 1).strip();
+    }
+
+    @Test
+    void theSourceClaudeCodeIsToldToSaveWithIsOneItsImportPairsWith() {
+        // the Claude Code import takes only Claude Code's own chats for its exchanges: those whose source starts so
+        assertThat(Integrations.claudeInstructions()).contains("`claude-code-mcp`");
+        assertThat("claude-code-mcp").startsWith(com.kvn.promptstore.chatimport.ChatService.CLAUDE_CODE.tools());
+    }
 }

@@ -6,6 +6,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -237,21 +238,84 @@ class PromptRepository {
     }
 
     /**
-     * Whether the workspace (its name, any case) has a chat with this question, saved between {@code from} and
-     * {@code until}: the same characters besides white space, whatever their case, found through
-     * idx_prompt_entry_question (V15), whose expression the where clause repeats word for word.
+     * The chats of the workspace (its name, any case) asking this question saved from {@code from} up to, not
+     * including, {@code until}, that may be the exchange an import is saving: one the importing AI tool saved itself
+     * (its source, in lower case, starts with {@code tools} or is {@code unnamed}, null: none; never one of the
+     * {@code imports}) that no other request of an import stands for (import_match, V44), whatever the question's
+     * length; or one this import ({@code source}) saved before for the same {@code conversation}, or took for it (one
+     * taken by its exact text stays taken when the answer reads otherwise later). Another tool's or import's chat never
+     * is. Best first: this conversation's own (saved by it, or an AI tool's it took before), then the one with the same
+     * {@code response}, then the one saved nearest the exchange's {@code end}. The same question: the same characters
+     * besides white space, whatever their case, found through idx_prompt_entry_question (V15), whose expression the
+     * where clause repeats word for word.
      */
-    boolean askedDuring(String workspace, String prompt, Instant from, Instant until) {
+    List<PromptService.SavedChat> savedDuring(String workspace, String prompt, String response, Instant from,
+            Instant until, Instant end, Collection<String> imports, String source, String conversation, String tools,
+            String unnamed) {
         return jdbc.sql("""
-                select exists (select 1 from prompt_entry p join workspace w on w.id = p.workspace_id
-                    where lower(w.name) = lower(:workspace)
-                      and md5(lower(regexp_replace(p.prompt, '\\s+', '', 'g')))
-                          = md5(lower(regexp_replace(cast(:prompt as text), '\\s+', '', 'g')))
-                      and p.created_at between :from and :until)""")
-                .param("workspace", workspace).param("prompt", prompt)
-                .param("from", from.atOffset(java.time.ZoneOffset.UTC))
-                .param("until", until.atOffset(java.time.ZoneOffset.UTC))
-                .query(Boolean.class).single();
+                select p.id, coalesce(p.source = cast(:source as text)
+                                      and p.conversation_id = cast(:conversation as text), false)
+                             or exists (select 1 from import_match m where m.prompt_id = p.id
+                                 and m.source = cast(:source as text)
+                                 and m.conversation_id = cast(:conversation as text)) as ours,
+                       coalesce(p.response = cast(:response as text), false) as same
+                from prompt_entry p join workspace w on w.id = p.workspace_id
+                where lower(w.name) = lower(:workspace)
+                  and md5(lower(regexp_replace(p.prompt, '\\s+', '', 'g')))
+                      = md5(lower(regexp_replace(cast(:prompt as text), '\\s+', '', 'g')))
+                  and p.created_at >= :from and p.created_at < :until
+                  and (((starts_with(lower(p.source), cast(:tools as text)) or lower(p.source) = cast(:unnamed as text))
+                        and lower(p.source) not in (:imports)
+                        and not exists (select 1 from import_match m where m.prompt_id = p.id
+                            and (m.source, m.conversation_id)
+                                is distinct from (cast(:source as text), cast(:conversation as text))))
+                       or (p.source = cast(:source as text) and p.conversation_id = cast(:conversation as text))
+                       or exists (select 1 from import_match m where m.prompt_id = p.id
+                           and m.source = cast(:source as text) and m.conversation_id = cast(:conversation as text)))
+                order by ours desc, same desc, abs(extract(epoch from p.created_at - cast(:end as timestamptz))), p.id
+                limit 50""")
+                .param("workspace", workspace).param("prompt", prompt).param("response", response)
+                .param("from", from.atOffset(ZoneOffset.UTC)).param("until", until.atOffset(ZoneOffset.UTC))
+                .param("end", end.atOffset(ZoneOffset.UTC))
+                .param("imports", imports).param("source", source).param("conversation", conversation)
+                .param("tools", tools).param("unnamed", unnamed)
+                .query((rs, n) -> new PromptService.SavedChat(rs.getLong("id"), rs.getBoolean("ours"),
+                        rs.getBoolean("same"))).list();
+    }
+
+    /**
+     * Records that a chat (its source in lower case none of the {@code imports} and not matching {@code others})
+     * stands for a request of this import's {@code conversation}; whether it does now (false: another request's
+     * already, an import's chat or another AI tool's).
+     */
+    boolean claim(long id, Collection<String> imports, String others, String source, String conversation) {
+        return jdbc.sql("""
+                insert into import_match (prompt_id, source, conversation_id)
+                select p.id, :source, :conversation from prompt_entry p
+                where p.id = :id and (p.source is null or (lower(p.source) not in (:imports)
+                      and not coalesce(lower(p.source) ~ cast(:others as text), false)))
+                on conflict (prompt_id) do update set matched_at = import_match.matched_at
+                    where import_match.source = excluded.source
+                      and import_match.conversation_id = excluded.conversation_id
+                returning prompt_id""")
+                .param("id", id).param("imports", imports).param("others", others).param("source", source)
+                .param("conversation", conversation).query(Long.class).optional().isPresent();
+    }
+
+    /**
+     * The workspace holding the most chats an import ({@code source}) saved of this conversation, if any: one look
+     * per workspace, so the conversation index serves it.
+     */
+    Optional<String> conversationWorkspace(String source, String conversation) {
+        return jdbc.sql("""
+                select w.name from workspace w
+                cross join lateral (select count(*) as chats, min(p.created_at) as first from prompt_entry p
+                    where p.workspace_id = w.id and p.conversation_id = :conversation and p.source = :source) c
+                where c.chats > 0
+                order by c.chats desc, c.first, w.id
+                limit 1""")
+                .param("conversation", conversation).param("source", source)
+                .query(String.class).optional();
     }
 
     /** Every answer to the same question as chat id, oldest first (see {@link SameQuestion}). */

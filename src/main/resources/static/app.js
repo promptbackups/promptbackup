@@ -810,6 +810,8 @@ const api = {
     backupCopyFiles: () => request('GET', '/api/backup/copies/files'),
     restoreBackupCopy: (name, fromElsewhere = false) => request('POST',
         `/api/backup/copies/files/${encodeURIComponent(name)}/restore${fromElsewhere ? '?fromElsewhere=true' : ''}`),
+    copilotFolders: folders => request('POST', '/api/import/copilot/folders', { folders }),
+    importCopilot: part => upload('/api/import/copilot', part),
     claudeCodeKeeping: () => request('GET', '/api/claude-code/keeping'),
     setClaudeCodeKeeping: turnedOff => request('PUT', '/api/claude-code/keeping', { turnedOff }),
 };
@@ -3382,7 +3384,7 @@ async function deleteTemplate(t) {
 
 /** Ids that PromptBackup's own connections and imports save as a chat's AI tool (its source), by their names. */
 const TOOL_NAMES = {
-    'copilot-mcp': 'GitHub Copilot', 'manual-ui': 'Added by hand', manual: 'Unnamed tool', mcp: 'Unnamed AI tool (MCP)',
+    'copilot-mcp': 'GitHub Copilot', 'copilot-import': 'GitHub Copilot (imported)', 'manual-ui': 'Added by hand', manual: 'Unnamed tool', mcp: 'Unnamed AI tool (MCP)',
 };
 /** How an id ends says how the chat or note came in. */
 const TOOL_ENDINGS = [['-export', ' (imported)'], ['-import', ' (imported)'], ['-web', ' (web)'],
@@ -13169,6 +13171,362 @@ function wireClaudeCodeImport(body) {
     });
 }
 
+// ---------------------------------------------------------------- import from VS Code (GitHub Copilot)
+
+/** Where VS Code keeps its settings and Copilot chats, written the way this system's folder window takes it. */
+function copilotFolder(userAgent) {
+    const agent = userAgent ?? '';
+    if (/Windows/.test(agent)) return '%APPDATA%\\Code\\User';
+    if (/Macintosh|Mac OS X/.test(agent)) return '~/Library/Application Support/Code/User';
+    return '~/.config/Code/User';
+}
+
+/**
+ * The only files Import from VS Code opens, by where they are in the chosen folder (which can be Code, Code\User,
+ * workspaceStorage or a copy of them): a chat session of a storage folder, the folder's workspace.json, its obsolete
+ * mark (only seen, never opened), a chat of a window without a folder, a chat VS Code copied while moving it.
+ */
+const COPILOT_SESSION = /^((?:.*\/)?workspaceStorage\/([^/]+))\/chatSessions\/([^/]+)\.(?:jsonl|json)$/i;
+const COPILOT_META = /^((?:.*\/)?workspaceStorage\/[^/]+)\/workspace\.json$/i;
+const COPILOT_OBSOLETE = /^((?:.*\/)?workspaceStorage\/[^/]+)\/obsolete$/i;
+const COPILOT_NO_FOLDER = /^(?:.*\/)?emptyWindowChatSessions\/([^/]+)\.(?:jsonl|json)$/i;
+const COPILOT_TRANSFERRED = /^(?:.*\/)?transferredChatSessions\/([^/]+)\.(?:jsonl|json)$/i;
+/** One part of an import: at most this many sessions and (but for one large session) this many bytes. */
+const COPILOT_PART_SESSIONS = 20;
+const COPILOT_PART_BYTES = 8 * 1024 * 1024;
+
+/**
+ * The chat sessions in a chosen folder, by their id (the file name): each with every copy of it (a storage folder's
+ * key, or null for a window without a folder), the oldest first; the storage folders that hold any, with their
+ * workspace.json (not read yet) and obsolete mark; how many sessions only windows without a folder hold, and how many
+ * other files there were. Nothing is read here: the files are only sorted by their paths.
+ */
+function copilotFiles(files) {
+    const sessions = new Map();
+    const folders = new Map();
+    let other = 0;
+    const folder = key => {
+        if (!folders.has(key)) folders.set(key, { key, meta: null, obsolete: false, ids: new Set() });
+        return folders.get(key);
+    };
+    const add = (id, copy) => {
+        if (!sessions.has(id)) sessions.set(id, []);
+        sessions.get(id).push(copy);
+    };
+    for (const file of files) {
+        const path = file.webkitRelativePath || file.name;
+        let m;
+        if ((m = COPILOT_SESSION.exec(path))) {
+            // workspaceStorage\no-workspace: where VS Code 1.99 kept the chats of windows without a folder
+            const noFolder = m[2].toLowerCase() === 'no-workspace';
+            if (!noFolder) folder(m[1]).ids.add(m[3]);
+            add(m[3], { file, folder: noFolder ? null : m[1], transferred: false });
+        } else if ((m = COPILOT_META.exec(path))) {
+            folder(m[1]).meta = file;
+        } else if ((m = COPILOT_OBSOLETE.exec(path))) {
+            folder(m[1]).obsolete = true;
+        } else if ((m = COPILOT_NO_FOLDER.exec(path))) {
+            add(m[1], { file, folder: null, transferred: false });
+        } else if ((m = COPILOT_TRANSFERRED.exec(path))) {
+            add(m[1], { file, folder: null, transferred: true });
+        } else {
+            other++;
+        }
+    }
+    const list = [...sessions].map(([id, copies]) => ({ id, copies,
+        newest: Math.max(...copies.map(c => c.file.lastModified ?? 0)) }))
+        .sort((a, b) => a.newest - b.newest || a.id.localeCompare(b.id));
+    const withChats = [...folders.values()].filter(f => f.ids.size).sort((a, b) => a.key.localeCompare(b.key))
+        .map(({ key, meta, obsolete }) => ({ key, meta, obsolete }));
+    return { sessions: list, folders: withChats, noFolder: list.filter(s => s.copies.every(c => !c.folder)).length,
+        other };
+}
+
+/** The storage folders as the server looks at them: each one's workspace.json read (the only other file opened). */
+async function copilotFolderList(folders) {
+    const list = [];
+    for (const f of folders) {
+        let meta = null;
+        if (f.meta) {
+            try {
+                meta = await f.meta.text();
+            } catch {
+                meta = null; // gone or locked: the folder is one VS Code no longer names
+            }
+        }
+        list.push({ key: f.key, meta, modified: f.meta ? f.meta.lastModified : null, obsolete: f.obsolete });
+    }
+    return list;
+}
+
+/** The sessions in parts of at most {@code most} sessions and about {@code bytes} bytes (a larger session alone). */
+function copilotBatches(sessions, mostBytes, most = COPILOT_PART_SESSIONS, bytes = COPILOT_PART_BYTES) {
+    const parts = [];
+    let part = [];
+    let size = 0;
+    for (const session of sessions) {
+        const sent = session.copies.reduce((n, c) => n + (c.file.size <= mostBytes ? c.file.size : 0), 0);
+        if (part.length && (part.length >= most || size + sent > bytes)) {
+            parts.push(part);
+            part = [];
+            size = 0;
+        }
+        part.push(session);
+        size += sent;
+    }
+    if (part.length) parts.push(part);
+    return parts;
+}
+
+/**
+ * One part as the server takes it: a line naming each file (and each storage folder's workspace.json, as read), then
+ * the files' bytes. A file over {@code mostBytes} isn't read ("too-large"); one that can't be read, which VS Code may
+ * be writing, is sent without its bytes ("unreadable").
+ */
+async function copilotPart(part, metas, mostBytes) {
+    const folders = {};
+    const files = [];
+    const bytes = [];
+    for (const session of part) {
+        for (const copy of session.copies) {
+            const entry = { folder: copy.folder, name: copy.file.name, size: copy.file.size,
+                modified: copy.file.lastModified, transferred: copy.transferred };
+            if (copy.file.size > mostBytes) {
+                entry.skip = 'too-large';
+            } else {
+                try {
+                    const read = await copy.file.arrayBuffer();
+                    entry.size = read.byteLength;
+                    bytes.push(read);
+                } catch {
+                    entry.skip = 'unreadable';
+                }
+            }
+            if (copy.folder) folders[copy.folder] = metas.get(copy.folder) ?? null;
+            files.push(entry);
+        }
+    }
+    return new Blob([`${JSON.stringify({ folders, files })}\n`, ...bytes]);
+}
+
+/** " (VS Code no longer shows 3 of them)" after a number of folders; "" when it shows them all. */
+function copilotNotShown(folders, notShown) {
+    if (!notShown) return '';
+    if (folders === 1) return ' (VS Code no longer shows it)';
+    if (notShown === folders) return ' (VS Code no longer shows any of them)';
+    return ` (VS Code no longer shows ${notShown.toLocaleString('en-US')} of them)`;
+}
+
+/** "Found 1,216 chat sessions: 1,204 in 14 folders (VS Code no longer shows 3 of them) and 12 from windows …" */
+function copilotFoundText(picked, plan) {
+    const total = picked.sessions.length;
+    if (!total) return 'No Copilot chats in this folder. Choose the folder named below.';
+    const inFolders = total - picked.noFolder;
+    const folders = `${plural(plan.count, 'folder')}${copilotNotShown(plan.count, plan.notShown)}`;
+    if (!picked.noFolder) return `Found ${plural(total, 'chat session')} in ${folders}.`;
+    if (!inFolders) return `Found ${plural(total, 'chat session')} from windows without a folder.`;
+    return `Found ${plural(total, 'chat session')}: ${inFolders.toLocaleString('en-US')} in ${folders} and ${
+        picked.noFolder.toLocaleString('en-US')} from windows without a folder.`;
+}
+
+/** The counts of one import from VS Code, added up over its parts. */
+function copilotTotals(planned) {
+    return { planned, sessions: 0, stopped: false, failure: null, chats: 0, added: 0, alreadyThere: 0, skipped: 0,
+        inProgress: 0,
+        workspaces: [], unknownFormat: 0, damaged: 0, tooLarge: 0, empty: 0, unreadable: 0, refused: 0, cutShort: 0,
+        truncated: 0, problems: [] };
+}
+
+const COPILOT_COUNTS = ['sessions', 'chats', 'added', 'alreadyThere', 'skipped', 'inProgress', 'unknownFormat',
+    'damaged', 'tooLarge', 'empty', 'unreadable', 'cutShort', 'truncated'];
+
+function copilotProblem(totals, problem) {
+    if (totals.problems.length < 5 && !totals.problems.includes(problem)) totals.problems.push(problem);
+}
+
+function addCopilotImport(totals, r) {
+    for (const key of COPILOT_COUNTS) totals[key] += r[key] ?? 0;
+    for (const name of r.workspaces ?? []) {
+        if (!totals.workspaces.includes(name)) totals.workspaces.push(name);
+    }
+    for (const problem of r.problems ?? []) copilotProblem(totals, problem);
+    return totals;
+}
+
+/**
+ * Whether the service turned a part down for something in it (a 4xx), so the next part may well go in. Not a 403:
+ * that is the guard letting only PromptBackup's own page in, and it would turn every part down; nor PromptBackup
+ * out of reach (0) or failing (5xx).
+ */
+function copilotTurnedDown(status) {
+    return status >= 400 && status < 500 && status !== 403;
+}
+
+/** A part the service turned down (a 4xx, with its reason): its sessions aren't imported, and the others go on. */
+function addCopilotRefusal(totals, part, reason) {
+    totals.sessions += part.length;
+    totals.refused += part.length;
+    copilotProblem(totals, reason);
+    return totals;
+}
+
+/** The lines under the summary: sessions VS Code was still writing, texts it had shortened, then the service's own. */
+function copilotProblems(t) {
+    const lines = [];
+    if (t.cutShort) lines.push(`${plural(t.cutShort, 'session')} ended in a line VS Code hadn\u2019t finished writing: ${
+        t.cutShort === 1 ? 'it was' : 'they were'} imported up to that line.`);
+    if (t.truncated) lines.push(`VS Code had already shortened a long text in ${plural(t.truncated, 'chat')} (it says `
+        + `\u201cvalue truncated for persistence\u201d): imported as VS Code left ${t.truncated === 1 ? 'it' : 'them'}.`);
+    return [...lines, ...t.problems];
+}
+
+/**
+ * "312 chats from 14 folders (VS Code no longer shows 3 of them): 280 added, 32 already there." with where they went
+ * and the sessions skipped, by why; "Stopped after 20 of 1,216 sessions." first, with why when it wasn't Stop ({@code
+ * failure}). {@code found}: the folders found ({@code count}, {@code notShown}) and whether any chat came from a window
+ * without a folder ({@code noFolder}).
+ */
+function copilotSummary(t, found) {
+    const n = count => count.toLocaleString('en-US');
+    const sentences = [];
+    if (t.stopped) sentences.push(`Stopped after ${n(t.sessions)} of ${plural(t.planned, 'session')}.`);
+    if (t.failure) sentences.push(/[.!?\u2026]$/.test(t.failure) ? t.failure : `${t.failure}.`);
+    if (t.chats || t.inProgress) {
+        let from = '';
+        if (!t.stopped && found.count) from = ` from ${plural(found.count, 'folder')}${copilotNotShown(found.count, found.notShown)}`;
+        if (!t.stopped && found.noFolder) from += `${from ? ' and' : ''} from windows without a folder`;
+        const counts = [`${n(t.added)} added`];
+        if (t.alreadyThere) counts.push(`${n(t.alreadyThere)} already there`);
+        if (t.skipped) counts.push(`${n(t.skipped)} skipped`);
+        if (t.inProgress) counts.push(stillInProgress(t.inProgress));
+        sentences.push(`${plural(t.chats, 'chat')}${from}: ${counts.join(', ')}.`);
+    } else {
+        sentences.push('No Copilot chats were imported.');
+    }
+    if (t.workspaces.length) sentences.push(`Workspaces: ${nameList(t.workspaces)}.`);
+    const why = [];
+    if (t.unknownFormat) why.push(`${n(t.unknownFormat)} in a format PromptBackup doesn\u2019t know yet`);
+    if (t.damaged) why.push(`${n(t.damaged)} damaged`);
+    if (t.tooLarge) why.push(`${n(t.tooLarge)} too large to import for now`);
+    if (t.empty) why.push(`${n(t.empty)} empty`);
+    if (t.unreadable) why.push(`${n(t.unreadable)} that couldn\u2019t be read (VS Code may have been writing ${
+        t.unreadable === 1 ? 'it' : 'them'}: import again)`);
+    if (t.refused) why.push(`${n(t.refused)} that PromptBackup turned down (why is below)`);
+    const skipped = t.unknownFormat + t.damaged + t.tooLarge + t.empty + t.unreadable + t.refused;
+    if (skipped) sentences.push(`Skipped ${plural(skipped, 'session')}: ${why.join(', ')}.`);
+    return sentences.join(' ');
+}
+
+/**
+ * Backup & restore › Import from VS Code (GitHub Copilot): choose the folder; the server names each storage folder's
+ * workspace; then the sessions go to it a part at a time, so a long history shows how far it got and can stop
+ * between two parts.
+ */
+function wireCopilotImport(body) {
+    const box = body.querySelector('.copilot-import');
+    const input = box.querySelector('[data-copilot-folder]');
+    const choose = box.querySelector('[data-choose-copilot]');
+    const found = box.querySelector('.copilot-found');
+    const start = box.querySelector('[data-import-copilot]');
+    const progress = box.querySelector('.copilot-progress');
+    const bar = progress.querySelector('progress');
+    const count = progress.querySelector('.copilot-count');
+    const stop = box.querySelector('[data-stop-copilot]');
+    const result = box.querySelector('.copilot-result');
+    const folder = copilotFolder(navigator.userAgent);
+    box.querySelector('.copilot-folder-path').textContent = folder;
+    box.querySelector('[data-copy-copilot-folder]').addEventListener('click', () => navigator.clipboard
+        .writeText(folder).then(() => toast('Folder copied'), () => toast(`Copy it by hand: ${folder}`, 'error')));
+
+    let picked = copilotFiles([]);
+    let plan = null;
+    let metas = new Map();
+    let stopping = false;
+    choose.addEventListener('click', () => input.click());
+    input.addEventListener('change', async () => {
+        picked = copilotFiles([...input.files]);
+        plan = null;
+        start.hidden = true;
+        result.hidden = true;
+        if (!picked.sessions.length) {
+            found.textContent = copilotFoundText(picked, null);
+            return;
+        }
+        found.textContent = 'Looking at the folders\u2026';
+        choose.disabled = true;
+        try {
+            const folders = await copilotFolderList(picked.folders);
+            metas = new Map(folders.map(f => [f.key, f.meta]));
+            plan = await api.copilotFolders(folders);
+            found.textContent = copilotFoundText(picked, plan);
+            start.textContent = `Import ${plural(picked.sessions.length, 'session')}`;
+            start.hidden = false;
+        } catch (e) {
+            found.textContent = `The folders couldn\u2019t be looked at. ${e.message}`;
+        } finally {
+            choose.disabled = false;
+        }
+    });
+    stop.addEventListener('click', () => {
+        stopping = true;
+        stop.disabled = true;
+        stop.textContent = 'Stopping\u2026';
+    });
+    start.addEventListener('click', async () => {
+        if (!plan) return;
+        const totals = copilotTotals(picked.sessions.length);
+        const shown = () => {
+            bar.value = totals.sessions / totals.planned;
+            count.textContent = `${totals.sessions.toLocaleString('en-US')} of ${plural(totals.planned, 'session')}`;
+        };
+        let failure = null;
+        stopping = false;
+        start.disabled = choose.disabled = true;
+        stop.disabled = false;
+        stop.textContent = 'Stop';
+        progress.hidden = false;
+        result.replaceChildren(); // an empty live region on the page now, so what is written into it at the end is heard
+        result.hidden = false;
+        progress.scrollIntoView({ block: 'nearest' });
+        stop.focus(); // the Import button is out of reach while it runs: the keyboard goes on from Stop
+        for (const part of copilotBatches(picked.sessions, plan.mostBytes)) {
+            if (stopping) break;
+            shown();
+            try {
+                addCopilotImport(totals, await api.importCopilot(await copilotPart(part, metas, plan.mostBytes)));
+            } catch (e) {
+                if (copilotTurnedDown(e.status)) {
+                    addCopilotRefusal(totals, part, e.message); // this part only: the next one may well go in
+                    continue;
+                }
+                failure = e.message; // unreachable, failing or not letting this page in: the next parts would fail too
+                break;
+            }
+        }
+        totals.stopped = (stopping || failure !== null) && totals.sessions < totals.planned;
+        totals.failure = failure;
+        const focusHere = progress.contains(document.activeElement) || document.activeElement === document.body;
+        progress.hidden = true;
+        result.hidden = false;
+        result.textContent = copilotSummary(totals, { count: plan.count, notShown: plan.notShown,
+            noFolder: picked.noFolder > 0 });
+        const problems = copilotProblems(totals);
+        if (problems.length) {
+            const list = document.createElement('ul');
+            for (const problem of problems) {
+                list.append(Object.assign(document.createElement('li'), { textContent: problem }));
+            }
+            result.append(list);
+        }
+        result.scrollIntoView({ block: 'nearest' });
+        start.disabled = choose.disabled = false;
+        if (focusHere) start.focus({ preventScroll: true }); // Stop goes away: back on Import, unless it went elsewhere
+        toast(failure ?? (totals.added ? `Added ${plural(totals.added, 'chat')} from VS Code`
+            : 'Nothing new from VS Code'), failure ? 'error' : 'info');
+        if (totals.added) await refreshAll();
+    });
+}
+
 /** Space used, in all: the chats, the notes, the files and Recently deleted. */
 function spaceInAll(s) {
     return s.chats.bytes + s.notes.bytes + s.files.bytes + s.recentlyDeleted.bytes;
@@ -13663,9 +14021,45 @@ async function openBackupDialog(typed = null, keyboard = null) {
                 and importing again adds only what is new. Once Claude Code is connected to PromptBackup, each
                 session is also kept by itself when it ends (see above).</p>
             <p>Folder: <code class="code-folder"></code>
-                <button type="button" class="text-btn" data-copy-code-folder>Copy</button><br>
+                <button type="button" class="text-btn" data-copy-code-folder
+                    aria-label="Copy the Claude Code folder path">Copy</button><br>
                 Paste it into the folder box of the window that opens. Your browser asks before this page may read the
                 folder; nothing leaves this PC.</p>
+        </div>
+        <div class="copilot-import">
+            <div class="section-label">Import from VS Code (GitHub Copilot)</div>
+            <div class="file-row">
+                <input type="file" name="copilot-folder" webkitdirectory multiple hidden tabindex="-1" data-copilot-folder>
+                <button type="button" class="btn btn-outline" data-choose-copilot>Keep the Copilot chats still on this PC\u2026</button>
+                <span class="code-found copilot-found" role="status"></span>
+                <button type="button" class="btn btn-outline" data-import-copilot hidden>Import</button>
+            </div>
+            <div class="code-progress copilot-progress" hidden>
+                <progress max="1" value="0" aria-label="Copilot chat sessions imported"></progress>
+                <span class="code-count copilot-count" aria-hidden="true"></span>
+                <button type="button" class="text-btn" data-stop-copilot>Stop</button>
+            </div>
+            <p class="chats-result copilot-result" role="status" hidden></p>
+            <div class="note-box code-note">
+                <p>VS Code lists only your latest Copilot chats, and none from a folder you renamed, moved or cloned
+                    again, yet it keeps their files. Import them to keep them here: each request and Copilot's answer
+                    become a chat with its original date and model, in a workspace named after the project folder
+                    (chats from windows without a folder go to GitHub Copilot (no folder)). Tool calls and file
+                    contents stay out, chats Copilot already saved through PromptBackup aren't added twice, and
+                    importing again adds only what is new.</p>
+                <p>Folder: <code class="copilot-folder-path"></code>
+                    <button type="button" class="text-btn" data-copy-copilot-folder
+                        aria-label="Copy the VS Code folder path">Copy</button>
+                    (for VS Code Insiders, <code>Code - Insiders</code> in place of <code>Code</code>)</p>
+                <p>In the window that opens, paste it into the address box at the top and press Enter. Then click
+                    Upload with no subfolder selected (a selected subfolder would be picked instead). Stay on this tab
+                    while the browser lists the files; with many VS Code folders this can take a minute. When it asks
+                    to upload the files to this site, click Upload (Enter cancels): they go only to PromptBackup on
+                    this PC, and nothing leaves it. Only the chat files and each folder's workspace.json are read.</p>
+                <p>If your browser won't open that folder, copy its <code>workspaceStorage</code> folder, and the
+                    <code>emptyWindowChatSessions</code> folder inside <code>globalStorage</code>, into a new folder in
+                    Documents and choose that one.</p>
+            </div>
         </div>`);
     body.querySelector('.backup-meta b').textContent = describeSchedule(info.schedule);
     body.querySelector('.backup-dir').textContent = info.directory;
@@ -13778,6 +14172,7 @@ async function openBackupDialog(typed = null, keyboard = null) {
     wireBackupCopies(body, { typed, caret: keyboard?.caret });
     wireClaudeCodeKeeping(body);
     wireClaudeCodeImport(body);
+    wireCopilotImport(body);
 
     const exportLink = document.createElement('a');
     exportLink.className = 'btn btn-outline';
@@ -15682,6 +16077,8 @@ function finderEntries(s) {
     add('Backup and import', 'Import a ChatGPT or Claude export', { open: 'import-chats' },
         { words: 'zip json conversations file' });
     add('Backup and import', 'Import from Claude Code', { open: 'claude-code' }, { words: 'sessions jsonl folder kept automatically hook' });
+    add('Backup and import', 'Import from VS Code (GitHub Copilot)', { open: 'copilot' },
+        { words: 'copilot vscode chats sessions folder workspace' });
     add('Appearance', s.theme === 'dark' ? 'Light theme' : 'Dark theme', { theme: 'switch' },
         { words: 'dark mode light mode night day theme colours colors look', icon: 'moon' });
     add('Appearance', s.sidebar ? 'Hide the sidebar' : 'Show the sidebar', { sidebar: 'switch' }, {
@@ -15886,7 +16283,8 @@ function finderAction(a) {
     }
     const opens = { recap: () => openRecap(), secrets: () => openSecrets(), backup: () => openBackupDialog(),
         tags: () => openTags(),
-        'claude-code': () => openBackupAt('[data-choose-code]'), 'import-chats': () => openBackupAt('[data-chats-file]') };
+        'claude-code': () => openBackupAt('[data-choose-code]'), 'import-chats': () => openBackupAt('[data-chats-file]'),
+        copilot: () => openBackupAt('[data-choose-copilot]') };
     if (a.open) return opens[a.open]?.();
     const creates = { chat: () => openPromptForm(), note: () => openNoteForm(), workspace: () => openWorkspaceForm(),
         template: () => openTemplateForm() };
@@ -16714,7 +17112,8 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     readerAsideLine, asideTitle, asideMessage,
     keptMessage,
     claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, backupFailedText, backUpNow, keyboardIn, copiesLine, copiesTyped, copyFilesList, COPYING_RECHECK_MS, wireBackupCopies,
-    calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
+    addCopilotImport, addCopilotRefusal, copilotTurnedDown, copilotBatches, copilotFiles, copilotFolder, copilotFolderList, copilotFoundText, copilotPart, copilotProblems,
+    copilotSummary, copilotTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate, savedFileText, webPageDocument,
     findHighlight, firstDayOfWeek, formatBytes, handoffSize, handoffText, heatLevel, highlightAnchor, highlightPattern,

@@ -203,11 +203,53 @@ public class PromptService {
     }
 
     /**
-     * Whether the workspace already holds this question (the same characters besides white space, any case), saved
-     * between {@code from} and {@code until}: an import's way to see an exchange some other tool saved already.
+     * A chat that may be the exchange an import is saving; {@code ours}: this import's conversation's already (saved
+     * by it, or an AI tool's chat it took before), else an AI tool's chat to {@link #claim} first; {@code sameAnswer}:
+     * it holds the exchange's answer word for word.
      */
-    public boolean askedDuring(String workspace, String prompt, java.time.Instant from, java.time.Instant until) {
-        return readOnly.execute(status -> repository.askedDuring(workspace, prompt, from, until));
+    public record SavedChat(long id, boolean ours, boolean sameAnswer) {
+    }
+
+    /**
+     * The chats of the workspace asking this question, saved from {@code from} up to (not including) {@code until}: an
+     * import's way to see an exchange it is saving already there. That is a chat the importing AI tool saved itself
+     * while the exchange ran, its source starting with {@code tools} or being {@code unnamed} (see
+     * {@link com.kvn.promptstore.chatimport.ChatService#tools}; never one of the {@code imports}), that no other
+     * imported request took; or one this import ({@code source}) saved or took before for the same
+     * {@code conversation}; whatever the question's length. Another AI tool's answer to the same question, a chat added
+     * by hand and a chat another import or export saved are never one: a second copy is better than an answer lost.
+     * Best first: the conversation's own, then the one with the same {@code response}, then the one saved nearest the
+     * exchange's {@code end}.
+     */
+    public List<SavedChat> savedDuring(String workspace, String prompt, String response, java.time.Instant from,
+            java.time.Instant until, java.time.Instant end, java.util.Collection<String> imports, String source,
+            String conversation, String tools, String unnamed) {
+        if (workspace == null || prompt == null || !until.isAfter(from)) {
+            return List.of();
+        }
+        String name = workspace.strip(); // as resolve() names it
+        return readOnly.execute(status -> repository.savedDuring(name, prompt, response, from, until, end, imports,
+                source, conversation, tools, unnamed));
+    }
+
+    /**
+     * Makes a chat stand for a request of this import's {@code conversation}, so no request of another session takes it
+     * too, in a later part or import: whether it does now (false when another request's already, or the chat is one
+     * an import saved, one of the {@code imports}, or another AI tool's own, its source matching {@code others} in
+     * lower case (see {@link com.kvn.promptstore.chatimport.ChatService#otherTools}), which that tool's import must
+     * still find). The chat itself doesn't change.
+     */
+    public boolean claim(long id, java.util.Collection<String> imports, String others, String source,
+            String conversation) {
+        return conversation != null && repository.claim(id, imports, others, source, conversation);
+    }
+
+    /** The workspace an import ({@code source}) put this conversation's chats in, if it did. */
+    public Optional<String> conversationWorkspace(String source, String conversation) {
+        if (source == null || conversation == null) {
+            return Optional.empty();
+        }
+        return readOnly.execute(status -> repository.conversationWorkspace(source, conversation));
     }
 
     /** The tags someone chose for a prompt, without the ones added automatically. */

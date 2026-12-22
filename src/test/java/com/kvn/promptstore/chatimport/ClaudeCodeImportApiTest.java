@@ -124,6 +124,159 @@ class ClaudeCodeImportApiTest extends ApiTestSupport {
                 .list()).containsExactly("Add a test");
     }
 
+    private void saved(String prompt, String response, String source, String conversation, Instant at) {
+        Map<String, Object> chat = new java.util.HashMap<>(Map.of("workspace", "shop-api", "prompt", prompt,
+                "response", response, "source", source, "capturedAt", at));
+        if (conversation != null) {
+            chat.put("conversationId", conversation);
+        }
+        assertThat(postJson("/api/prompts", chat)).hasStatus(201);
+    }
+
+    @Test
+    void onlyClaudeCodesOwnChatOrThisSessionsEarlierImportCountsAsThere() {
+        Instant start = Instant.parse("2026-03-04T09:00:00Z");
+        String question = "Why does the checkout fail on Mondays?";
+        // while the exchanges ran: Copilot's import of its own "yes" and Copilot's "yes" over MCP; the same question
+        // asked of Copilot side by side (with and without a source), added by hand, in two exports and in another
+        // session's import
+        saved("yes", "Copilot carried on.", "copilot-import", "s-y", start.minusSeconds(30));
+        saved("yes", "Saved by Copilot", "copilot-mcp", null, start.plusSeconds(3));
+        saved(question, "Copilot's answer", "copilot-mcp", null, start.plusSeconds(61));
+        saved(question, "Saved without a source", "mcp", null, start.plusSeconds(61));
+        saved(question, "Added by hand", "manual", null, start.plusSeconds(61));
+        saved(question, "ChatGPT's answer", "chatgpt-export", null, start.plusSeconds(62));
+        saved(question, "Claude's answer", "claude-export", null, start.plusSeconds(63));
+        saved(question, "Another session's answer", "claude-code-import", "s-other", start.plusSeconds(64));
+        java.util.function.Function<String, byte[]> session = answer -> String.join("\n",
+                prompt(start, "yes"), text(start.plusSeconds(5), "Claude carried on."), turnEnd(start.plusSeconds(6)),
+                prompt(start.plusSeconds(60), question), text(start.plusSeconds(70), answer),
+                turnEnd(start.plusSeconds(71))).getBytes(StandardCharsets.UTF_8);
+
+        MvcTestResult first = upload(null, session.apply("Only on Mondays the cache is cold."));
+
+        assertThat(readLong(first, "$.added")).isEqualTo(2);
+        assertThat(readLong(first, "$.alreadyThere")).isZero();
+        // imported again with the answer worded otherwise: this session's own chat is still the one
+        MvcTestResult again = upload(null, session.apply("On Mondays the cache starts cold."));
+        assertThat(readLong(again, "$.added")).isZero();
+        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(2);
+        assertThat(jdbc.sql("select response from prompt_entry where conversation_id = 's-1' order by created_at")
+                .query(String.class).list()).containsExactly("Claude carried on.", "Only on Mondays the cache is cold.");
+    }
+
+    @Test
+    void aShortQuestionCountsAsThereWhenClaudeCodeSavedIt() {
+        Instant start = Instant.parse("2026-03-04T10:00:00Z");
+        // Claude Code's own, worded otherwise: over MCP (its source in any case), and by the old Stop hook; Copilot's
+        // "ok" isn't this one
+        saved("go on", "Saved by Claude Code", "claude-code-mcp", null, start.plusSeconds(3));
+        saved("do it", "Saved by the Stop hook", "claude-code-hook", "s-1", start.plusSeconds(23));
+        saved("ok", "Saved by Copilot", "copilot-mcp", null, start.plusSeconds(43));
+        saved("carry on", "Saved by Claude Code, its source in capitals", "Claude-Code-MCP", null, start.plusSeconds(63));
+        byte[] session = String.join("\n",
+                prompt(start, "go on"), text(start.plusSeconds(1), "Going on."), turnEnd(start.plusSeconds(2)),
+                prompt(start.plusSeconds(20), "do it"), text(start.plusSeconds(21), "Done."),
+                turnEnd(start.plusSeconds(22)),
+                prompt(start.plusSeconds(40), "ok"), text(start.plusSeconds(41), "Fine."), turnEnd(start.plusSeconds(42)),
+                prompt(start.plusSeconds(60), "carry on"), text(start.plusSeconds(61), "Carrying on."),
+                turnEnd(start.plusSeconds(62))).getBytes(StandardCharsets.UTF_8);
+
+        MvcTestResult result = upload(null, session);
+
+        assertThat(readLong(result, "$.alreadyThere")).isEqualTo(3);
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(jdbc.sql("select prompt from prompt_entry where source = 'claude-code-import'").query(String.class)
+                .list()).containsExactly("ok");
+    }
+
+    @Test
+    void anAnswerHoldingANullCharacterIsLeftOutAndTheNextExchangeSaved() {
+        Instant start = Instant.parse("2026-03-05T09:00:00Z");
+        // U+0000 as the session file holds it: the JSON escape
+        byte[] session = String.join("\n", prompt(start, "Why does checkout fail on Mondays?"),
+                text(start.plusSeconds(5), "Because@NUL of a cold cache.").replace("@NUL", "\\u0000"),
+                turnEnd(start.plusSeconds(6)),
+                prompt(start.plusSeconds(60), "And on Tuesdays?"), text(start.plusSeconds(65), "It works."),
+                turnEnd(start.plusSeconds(66))).getBytes(StandardCharsets.UTF_8);
+
+        MvcTestResult result = upload(null, session);
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.skipped")).isEqualTo(1);
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(jdbc.sql("select prompt from prompt_entry").query(String.class).list())
+                .containsExactly("And on Tuesdays?");
+    }
+
+    @Test
+    void anExchangeOfASessionIdHoldingANullCharacterIsSavedWithoutOneAndOnlyOnce() {
+        Instant start = Instant.parse("2026-03-06T10:00:00Z");
+        byte[] session = String.join("\n", prompt(start, "Why does checkout fail on Mondays?"),
+                text(start.plusSeconds(5), "A cold cache."), turnEnd(start.plusSeconds(6)))
+                .replace("\"sessionId\":\"s-1\"", "\"sessionId\":\"s-@NUL1\"").replace("@NUL", "\\u0000")
+                .getBytes(StandardCharsets.UTF_8);
+
+        MvcTestResult result = upload(null, session);
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(jdbc.sql("select w.name || ' ' || coalesce(p.conversation_id, '-') from prompt_entry p "
+                + "join workspace w on w.id = p.workspace_id").query(String.class).list()).containsExactly("shop-api -");
+        assertThat(readLong(upload(null, session), "$.added")).isZero();
+    }
+
+    @Test
+    void aTitleOrModelHoldingANullCharacterIsLeftOutAndTheExchangeSaved() {
+        Instant start = Instant.parse("2026-03-06T12:00:00Z");
+        byte[] session = String.join("\n",
+                "{\"type\":\"custom-title\",\"customTitle\":\"Check@NULout\",\"sessionId\":\"s-1\"}",
+                prompt(start, "Why does checkout fail on Mondays?"), text(start.plusSeconds(5), "A cold cache."),
+                turnEnd(start.plusSeconds(6))).replace("claude-opus-5-5", "claude@NULopus").replace("@NUL", "\\u0000")
+                .getBytes(StandardCharsets.UTF_8);
+
+        MvcTestResult result = upload(null, session);
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(jdbc.sql("select conversation_id || ' ' || coalesce(conversation_title, '-') || ' '"
+                + " || coalesce(model, '-') from prompt_entry").query(String.class).list()).containsExactly("s-1 - -");
+    }
+
+    @Test
+    void aSessionWhoseFolderHoldsANullCharacterGoesWhereOneWithoutAFolderDoes() {
+        Instant start = Instant.parse("2026-03-06T11:00:00Z");
+        String session = String.join("\n", prompt(start, "Why does checkout fail on Mondays?"),
+                text(start.plusSeconds(5), "A cold cache."), turnEnd(start.plusSeconds(6)));
+        // in the folder's name, and in a folder above it
+        for (String folder : List.of("shop@NUL-api", "work@NUL\\\\shop-api")) {
+            MvcTestResult result = upload(null, session.replace("work\\\\shop-api", folder).replace("@NUL", "\\u0000")
+                    .getBytes(StandardCharsets.UTF_8));
+
+            assertThat(result).hasStatusOk();
+            assertThat((String) read(result, "$.workspace")).isEqualTo("Claude Code");
+        }
+        assertThat(jdbc.sql("select w.name || ' ' || coalesce(w.path, '-') from prompt_entry p "
+                + "join workspace w on w.id = p.workspace_id").query(String.class).list())
+                .containsExactly("Claude Code -");
+    }
+
+    @Test
+    void aSessionIdHoldingANullCharacterStillFindsTheChatClaudeCodeSaved() {
+        Instant start = Instant.parse("2026-03-06T09:00:00Z");
+        String question = "Why does checkout fail on Mondays?";
+        saved(question, "Saved by Claude Code", "claude-code-mcp", null, start.plusSeconds(3));
+        byte[] session = String.join("\n", prompt(start, question), text(start.plusSeconds(5), "A cold cache."),
+                turnEnd(start.plusSeconds(6))).replace("\"sessionId\":\"s-1\"", "\"sessionId\":\"s-\\u00001\"")
+                .getBytes(StandardCharsets.UTF_8);
+
+        MvcTestResult result = upload(null, session);
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(result, "$.added")).isZero();
+    }
+
     @Test
     void aChosenWorkspaceWins() {
         MvcTestResult result = upload(" Archive ", session(Instant.parse("2026-03-02T10:00:00Z")));
