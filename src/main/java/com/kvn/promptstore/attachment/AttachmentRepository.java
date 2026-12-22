@@ -56,6 +56,13 @@ class AttachmentRepository {
                 .query(AttachmentRepository::map).optional();
     }
 
+    /** {@code length} bytes of the file from {@code offset} (0-based); null when it is no longer stored. */
+    byte[] chunk(String sha256, long offset, int length) {
+        // a bytea holds at most 1 GB: its offsets are integers
+        return jdbc.sql("select substring(data from ? for ?) from attachment where sha256 = ?")
+                .params(Math.toIntExact(offset + 1), length, sha256).query(byte[].class).optional().orElse(null);
+    }
+
     Optional<Attachment.Content> load(String sha256) {
         return jdbc.sql("select " + META + ", data from attachment where sha256 = ?").param(sha256)
                 .query((rs, n) -> new Attachment.Content(map(rs, n), rs.getBytes("data"))).optional();

@@ -182,4 +182,31 @@ class AttachmentApiTest extends ApiTestSupport {
         assertThat(attachments.keepFound(new ByteArrayInputStream(svg), svg.length, "drawing", "image/png"))
                 .map(stored -> stored.attachment().contentType()).contains("image/svg+xml");
     }
+
+    @Test
+    void aLargeFileIsServedWholeAndInRangesAcrossItsChunks() throws Exception {
+        byte[] video = new byte[2 * StoredFile.CHUNK + 777];
+        new java.util.Random(5).nextBytes(video);
+        System.arraycopy(MP4, 0, video, 0, MP4.length);
+        String url = "/api/attachments/" + getBean(AttachmentService.class)
+                .keepFound(new ByteArrayInputStream(video), video.length, "clip").orElseThrow().attachment().id()
+                + "/clip.mp4";
+
+        MvcTestResult whole = get(url);
+        assertThat(whole).hasStatusOk();
+        assertThat(whole.getResponse().getContentAsByteArray()).isEqualTo(video);
+        assertThat(whole.getResponse().getContentLengthLong()).isEqualTo(video.length);
+        assertThat(whole.getResponse().getHeader("Content-Security-Policy")).contains("sandbox");
+        assertThat(whole.getResponse().getHeader("X-Content-Type-Options")).isEqualTo("nosniff");
+        assertThat(whole.getResponse().getHeader("Content-Disposition")).isEqualTo("inline; filename=\"clip.mp4\"");
+
+        int from = StoredFile.CHUNK - 5;
+        MvcTestResult part = mvc.get().uri(url).header("Range", "bytes=" + from + "-" + (from + 20)).exchange();
+        assertThat(part).hasStatus(206);
+        assertThat(part.getResponse().getContentAsByteArray()).isEqualTo(Arrays.copyOfRange(video, from, from + 21));
+        MvcTestResult tail = mvc.get().uri(url).header("Range", "bytes=-100").exchange();
+        assertThat(tail).hasStatus(206);
+        assertThat(tail.getResponse().getContentAsByteArray())
+                .isEqualTo(Arrays.copyOfRange(video, video.length - 100, video.length));
+    }
 }
