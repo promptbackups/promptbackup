@@ -72,10 +72,11 @@ public record BackupDocument(String format, Integer version, Instant exportedAt,
     /**
      * A prompt template, its text verbatim, with what the prompt library keeps of it: its description, tags, when it
      * was starred and how often and when last it was used (all absent in files from before the library, which restore
-     * with none).
+     * with none). The count is read as a long so that a file with a count too big for this version still restores
+     * (with the most it counts).
      */
     public record TemplateRow(long id, String name, String body, Instant createdAt, Instant updatedAt,
-            String description, List<String> tags, Instant starredAt, Integer useCount, Instant lastUsedAt) {
+            String description, List<String> tags, Instant starredAt, Long useCount, Instant lastUsedAt) {
     }
 
     /**
@@ -90,11 +91,13 @@ public record BackupDocument(String format, Integer version, Instant exportedAt,
 
     /**
      * What an import added and what it found already present (a saved search: one with the same name; a template: one
-     * with the same slash command).
+     * with the same slash command). Prompts of the library it left out are counted apart: those that found the library
+     * full ({@code templatesLibraryFull}) and those that are not prompts (no name or text, or too long:
+     * {@code templatesInvalid}).
      */
     public record ImportResult(int workspacesCreated, int notebooksCreated, int promptsImported, int promptsSkipped,
             int notesImported, int notesSkipped, int attachmentsImported, int attachmentsSkipped,
             int savedSearchesImported, int savedSearchesSkipped, int templatesImported, int templatesSkipped,
-            int highlightsImported, int highlightsSkipped) {
+            int templatesLibraryFull, int templatesInvalid, int highlightsImported, int highlightsSkipped) {
     }
 }

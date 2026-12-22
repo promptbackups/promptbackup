@@ -2,12 +2,18 @@ package com.kvn.promptstore.template;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import com.kvn.promptstore.ApiTestSupport;
@@ -18,6 +24,9 @@ import com.kvn.promptstore.ApiTestSupport;
  * uses travel with backups, and a backup made before the library restores with no tags, no star and no uses.
  */
 class PromptLibraryApiTest extends ApiTestSupport {
+
+    @LocalServerPort
+    int port;
 
     private MvcTestResult create(Map<String, Object> body) {
         return postJson("/api/templates", body);
@@ -144,6 +153,62 @@ class PromptLibraryApiTest extends ApiTestSupport {
     }
 
     @Test
+    void noBreakAndOtherUnicodeSpacesInATagAreSpacesToo() {
+        // a no-break space (U+00A0), an ideographic space (U+3000), a thin space (U+2009), a line separator (U+2028)
+        MvcTestResult created = create(Map.of("name", "Unicode spaces", "body", "x",
+                "tags", List.of("\u00a0java\u00a0", "deep\u2009\u2009dive", "\u3000spring\u2028boot\u3000", "\u00a0")));
+
+        assertThat(created).hasStatus(201);
+        assertThat(list(created, "$.tags")).containsExactly("java", "deep dive", "spring boot");
+    }
+
+    @Test
+    void noTagsAtAllIsNoTags() {
+        Map<String, Object> request = new HashMap<>(Map.of("name", "Null tags", "body", "x"));
+        request.put("tags", null);
+        request.put("description", null);
+
+        MvcTestResult created = create(request);
+
+        assertThat(created).hasStatus(201);
+        assertThat(list(created, "$.tags")).isEmpty();
+        assertThat((String) read(created, "$.description")).isEmpty();
+    }
+
+    @Test
+    void aListOfMoreThan100TagsIsRefusedBeforeItIsRead() {
+        List<String> many = IntStream.rangeClosed(1, 101).mapToObj(i -> "same").toList();
+
+        refused(create(Map.of("name", "Many", "body", "x", "tags", many)), 400, "10", "101");
+        // 100 copies of one tag are one tag
+        assertThat(list(create(Map.of("name", "Hundred", "body", "x", "tags", many.subList(0, 100))), "$.tags"))
+                .containsExactly("same");
+    }
+
+    @Test
+    void theDescriptionIsCountedInCharactersNotInUtf16Units() {
+        String smile = "\uD83D\uDE00"; // one character, two UTF-16 units
+
+        MvcTestResult fits = create(Map.of("name", "Fits", "body", "x", "description", smile.repeat(500)));
+        assertThat(fits).hasStatus(201);
+        assertThat((String) read(fits, "$.description")).isEqualTo(smile.repeat(500));
+        refused(create(Map.of("name", "Over", "body", "x", "description", smile.repeat(501))), 400,
+                "(501 characters)", "500");
+    }
+
+    @Test
+    void anEmptyValueInTheDatabaseTagsIsLeftOut() {
+        // only SQL typed by hand can put one there; the list and the slash commands still load
+        jdbc.sql("insert into prompt_template(name, command, body, tags) values ('Odd', 'odd', 'x', '{a,NULL,b}')")
+                .update();
+
+        MvcTestResult all = get("/api/templates");
+
+        assertThat(all).hasStatusOk();
+        assertThat(list(all, "$[0].tags")).containsExactly("a", "b");
+    }
+
+    @Test
     void aStarIsSetOnceAndTakenOff() {
         long id = createId("Explain", "Explain {{topic}}", null, null);
 
@@ -180,6 +245,38 @@ class PromptLibraryApiTest extends ApiTestSupport {
         assertThat(readLong(now, "$.useCount")).isEqualTo(2);
         assertThat((String) read(now, "$.updatedAt")).as("a use is not an edit").isEqualTo(updatedAt);
         refused(used(999), 404, "#999");
+    }
+
+    @Test
+    void usesCountedAtTheSameTimeAreEachCounted() {
+        // 50 copies at once (several tabs, AI tools running the slash command): none is lost
+        long id = createId("Explain", "Explain {{topic}}", null, null);
+        int uses = 50;
+        URI uri = URI.create("http://localhost:" + port + "/api/templates/" + id + "/used");
+        HttpRequest use = HttpRequest.newBuilder(uri).POST(HttpRequest.BodyPublishers.noBody()).build();
+
+        try (HttpClient http = HttpClient.newHttpClient()) {
+            List<Integer> statuses = IntStream.range(0, uses)
+                    .mapToObj(i -> http.sendAsync(use, HttpResponse.BodyHandlers.discarding())
+                            .thenApply(HttpResponse::statusCode))
+                    .toList().stream().map(CompletableFuture::join).toList();
+            assertThat(statuses).containsOnly(200);
+        }
+
+        assertThat(readLong(get("/api/templates/{id}", id), "$.useCount")).isEqualTo(uses);
+    }
+
+    @Test
+    void aUseAnswersWithTheNewCountOnly() {
+        long id = createId("Explain", "Explain {{topic}}", "Plain words", List.of("teach"));
+
+        MvcTestResult used = used(id);
+
+        assertThat(used).hasStatusOk();
+        assertThat(readLong(used, "$.useCount")).isEqualTo(1);
+        assertThat((String) read(used, "$.lastUsedAt")).isEqualTo(read(get("/api/templates/{id}", id), "$.lastUsedAt"));
+        Map<String, Object> answer = read(used, "$");
+        assertThat(answer).containsOnlyKeys("useCount", "lastUsedAt");
     }
 
     @Test

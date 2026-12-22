@@ -50,6 +50,12 @@ New columns, a popup page, uses counted on the server.
   with no description, no tags, no star and no uses. Apps since 1.8.0 read backups with unknown fields ignored, so an
   older app restores a newer file's prompts with their names and text, without the new fields. A prompt whose slash
   command already exists is skipped on restore, as before: its tags, star and uses are not merged.
+- A restore is lenient where the API is strict: one odd prompt (a file edited by hand, or from a version with other
+  limits) must never fail the whole restore, which is one transaction with the chats. Its first 10 tags that can be tags
+  are kept, its description is cut to 500 characters, its uses kept between 0 and 1,000,000,000 (the count of a use
+  stops there too, so it never overflows), and a time in the future becomes the time of the restore. A prompt that is
+  still not one (no name or text, or too long) is left out, and so is one the database refuses all the same: each
+  prompt is restored in a savepoint. The result counts them apart: already there, library full, not a prompt.
 - The page keeps its search, tags, Starred and sort while the app is open, and the sort on this PC (localStorage).
   Starred prompts come first when sorted by name; Starred is also a filter. Picked tags must all match.
 - The MCP prompt's description is the first line of the prompt's description, else of its text, cut to 120 characters

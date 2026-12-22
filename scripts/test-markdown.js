@@ -538,6 +538,14 @@ test('import summary names saved searches only when some were added', () => {
     assert.equal(render.importSummary({ promptsImported: 0, notesImported: 0, savedSearchesImported: 0, promptsSkipped: 0,
         notesSkipped: 0, savedSearchesSkipped: 0, templatesImported: 3, templatesSkipped: 2 }),
         '0 prompts, 0 notes and 3 library prompts added, 2 already present');
+    // prompts of the library left out apart from those already there: the library full, or not a prompt
+    assert.equal(render.importSummary({ promptsImported: 4, notesImported: 0, promptsSkipped: 0, notesSkipped: 0,
+        templatesImported: 1, templatesSkipped: 2, templatesLibraryFull: 3, templatesInvalid: 1 }),
+        '4 prompts, 0 notes and 1 library prompt added, 2 already present; 3 library prompts not added: the prompt '
+        + 'library is full (200 prompts); 1 library prompt not added: no name or text, or too long');
+    assert.equal(render.importSummary({ promptsImported: 0, notesImported: 0, promptsSkipped: 0, notesSkipped: 0,
+        templatesLibraryFull: 1 }), '0 prompts and 0 notes added; 1 library prompt not added: the prompt library is '
+        + 'full (200 prompts)');
 });
 
 test('sidebar: "Code" shows the code of every workspace', () => {
@@ -8511,7 +8519,7 @@ test('Prompt library: the page, its way in from the sidebar and Quick actions, a
     const library = functionSource(app, 'async function openLibrary(');
     assert.match(library, /await navigator\.clipboard\.writeText\(t\.body\);[\s\S]*?await countUse\(t\);/);
     assert.match(functionSource(app, 'function openTemplate('), /await navigator\.clipboard\.writeText\(fillTemplate\(t\.body, values\)\);[\s\S]*?await countUse\(t\);/);
-    assert.match(functionSource(app, 'async function countUse('), /try \{\s*replaceTemplate\(await api\.templateUsed\(t\.id\)\);\s*\} catch \{/);
+    assert.match(functionSource(app, 'async function countUse('), /try \{\s*state\.templates = withUses\(state\.templates, t\.id, await api\.templateUsed\(t\.id\)\);\s*\} catch \{/);
     assert.ok(!functionSource(app, 'function openTemplate(').includes("navigator.clipboard.writeText(slashCommand(t)).then(() => { countUse"),
         'copying the command alone is no use: running it is, and the server counts that');
     // the page: a named search box, a labelled sort, counts read out politely, and the way back from Use and Edit
@@ -8559,6 +8567,17 @@ test('Prompt library: its look uses the theme\'s colours only, with a clear focu
     }
     assert.match(STYLES, /dialog\.modal:has\(\.library\) \.modal-body \{ flex: 1; min-height: 0; overflow: hidden; \}/);
     assert.match(STYLES, /\.lib-list \{ flex: 1; min-height: 0; overflow-y: auto;/);
+});
+
+test('Prompt library: a use changes that prompt\'s count and time only', () => {
+    const { withUses } = render;
+    const before = LIBRARY.slice(0, 3);
+    const after = withUses(before, 1, { useCount: 8, lastUsedAt: '2026-12-22T10:00:00Z' });
+    assert.notEqual(after, before, 'a new list: the page works its tags out again');
+    assert.deepEqual(after[1], { ...LIBRARY[1], useCount: 8, lastUsedAt: '2026-12-22T10:00:00Z' });
+    assert.equal(after[0], before[0], 'the others are the very same prompts');
+    assert.equal(after[2], before[2]);
+    assert.deepEqual(withUses(before, 99, { useCount: 1, lastUsedAt: null }), before, 'a prompt deleted meanwhile');
 });
 
 console.log(`\n${passed} passed`);

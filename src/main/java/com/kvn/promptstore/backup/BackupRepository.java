@@ -9,6 +9,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -261,7 +262,7 @@ class BackupRepository {
                 + "last_used_at from prompt_template order by id")
                 .query((rs, n) -> new TemplateRow(rs.getLong("id"), rs.getString("name"), rs.getString("body"),
                         instant(rs, "created_at"), instant(rs, "updated_at"), rs.getString("description"),
-                        strings(rs, "tags"), instant(rs, "starred_at"), rs.getInt("use_count"),
+                        strings(rs, "tags"), instant(rs, "starred_at"), rs.getLong("use_count"),
                         instant(rs, "last_used_at")))
                 .list();
     }
@@ -308,9 +309,11 @@ class BackupRepository {
         return ts == null ? null : ts.toInstant();
     }
 
+    /** A text array; an empty value in it (SQL NULL, which only SQL typed by hand puts there) is left out. */
     private static List<String> strings(ResultSet rs, String column) throws SQLException {
         Array array = rs.getArray(column);
-        return array == null ? List.of() : List.of((String[]) array.getArray());
+        return array == null ? List.of()
+                : Arrays.stream((String[]) array.getArray()).filter(Objects::nonNull).toList();
     }
 
     private static List<String> tags(ResultSet rs) throws SQLException {

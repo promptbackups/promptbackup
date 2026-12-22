@@ -65,9 +65,12 @@ class TemplateController {
         service.unstar(id);
     }
 
-    /** It was used (copied, or filled in and copied) in the page: one more use, counted on this PC only. */
+    /**
+     * It was used (copied, or filled in and copied) in the page: one more use, counted on this PC only. Answers with
+     * the new count and time, not the whole prompt.
+     */
     @PostMapping("/{id}/used")
-    PromptTemplate used(@PathVariable long id) {
+    TemplateUses used(@PathVariable long id) {
         return service.used(id);
     }
 }

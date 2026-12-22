@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -363,12 +364,22 @@ public class BackupService {
         }
         int templatesImported = 0;
         int templatesSkipped = 0;
+        int templatesLibraryFull = 0;
+        int templatesInvalid = 0;
         for (TemplateRow t : nullSafe(doc.templates())) {
-            if (templates.restore(new TemplateRequest(t.name(), t.body(), t.description(), t.tags()), t.createdAt(),
-                    t.updatedAt(), t.starredAt(), t.useCount(), t.lastUsedAt())) {
-                templatesImported++;
-            } else {
-                templatesSkipped++;
+            TemplateService.Restored restored;
+            try {
+                restored = templates.restore(new TemplateRequest(t.name(), t.body(), t.description(), t.tags()),
+                        t.createdAt(), t.updatedAt(), t.starredAt(), t.useCount(), t.lastUsedAt());
+            } catch (DataIntegrityViolationException e) {
+                // the database refused it (a NUL in its text); its savepoint is undone and the rest restores
+                restored = TemplateService.Restored.INVALID;
+            }
+            switch (restored) {
+                case ADDED -> templatesImported++;
+                case ALREADY_THERE -> templatesSkipped++;
+                case LIBRARY_FULL -> templatesLibraryFull++;
+                case INVALID -> templatesInvalid++;
             }
         }
         int highlightsImported = 0;
@@ -388,7 +399,8 @@ public class BackupService {
         }
         return new ImportResult(workspacesCreated, notebooksCreated, promptsImported, promptsSkipped, notesImported,
                 notesSkipped, attachmentsImported, attachmentsSkipped, savedSearchesImported, savedSearchesSkipped,
-                templatesImported, templatesSkipped, highlightsImported, highlightsSkipped);
+                templatesImported, templatesSkipped, templatesLibraryFull, templatesInvalid, highlightsImported,
+                highlightsSkipped);
     }
 
     private static Workspace workspace(Map<Long, Workspace> wsById, long id, String what) {

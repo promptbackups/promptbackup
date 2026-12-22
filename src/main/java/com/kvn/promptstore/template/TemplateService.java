@@ -11,6 +11,7 @@ import java.util.regex.Pattern;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.web.BadRequestException;
@@ -23,6 +24,7 @@ import com.kvn.promptstore.web.NotFoundException;
  * so two templates can't share one. In the library each one also has a description (trimmed, at most 500 characters),
  * up to 10 tags (each trimmed, its spaces made single, at most 40 characters, none alike but for case: the first
  * spelling stays), a star, and how often it was used on this PC: copied in the app or run as a slash command.
+ * Characters are counted as people count them: an emoji is one, though Java strings hold it as two units.
  */
 @Service
 public class TemplateService {
@@ -35,10 +37,17 @@ public class TemplateService {
     public static final int MAX_DESCRIPTION = 500;
     public static final int MAX_TAGS = 10;
     public static final int MAX_TAG = 40;
+    /** A longer list of tags is refused before it is read: no one types that many, and reading it costs. */
+    static final int MAX_TAG_ENTRIES = 100;
+    /** Where the count of uses stops: far more than anyone uses a prompt, and never past what the column holds. */
+    public static final int MAX_USES = 1_000_000_000;
     static final int MAX_COMMAND = 64;
 
     private static final Pattern NOT_WORD = Pattern.compile("[^\\p{L}\\p{M}\\p{N}]+");
-    private static final Pattern SPACES = Pattern.compile("\\s+");
+    /** Any space, a no-break or ideographic one too, and line breaks. */
+    private static final Pattern SPACES = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
+    /** What a restore makes of times after it (or before 1970, which no prompt of the library can have). */
+    private static final Instant EARLIEST = Instant.EPOCH;
 
     private final TemplateRepository repository;
     private final ApplicationEventPublisher events;
@@ -119,33 +128,93 @@ public class TemplateService {
 
     /**
      * Counts a use on this PC: copied in the app or run as a slash command. Only the count and when changes; the slash
-     * command stays as it is.
+     * command stays as it is. The count stops at {@link #MAX_USES}.
      */
     @Transactional
-    public PromptTemplate used(long id) {
-        if (repository.used(id) == 0) {
-            throw notFound(id);
-        }
-        return get(id);
+    public TemplateUses used(long id) {
+        return repository.used(id, MAX_USES).orElseThrow(() -> notFound(id));
+    }
+
+    /** What became of a prompt of a backup that was restored. */
+    public enum Restored {
+        ADDED,
+        /** One with its slash command is in the library already. */
+        ALREADY_THERE,
+        /** The library has {@link #MAX_TEMPLATES} prompts. */
+        LIBRARY_FULL,
+        /** It has no name or no text, or they are beyond what a prompt can be. */
+        INVALID
     }
 
     /**
      * Restoring a backup: adds the template, with its description, tags, star and uses, unless one already has its
-     * command (or the library is full). Returns whether it was added. Null values (a backup from before the library)
-     * mean none: no description, no tags, no star, no uses.
+     * command or the library is full. Null values (a backup from before the library) mean none: no description, no
+     * tags, no star, no uses. A file edited by hand, or from a version with other limits, never fails the restore:
+     * the tags are tidied and the first 10 that can be tags kept, the description is cut to 500 characters, the uses
+     * kept between 0 and {@link #MAX_USES}, and a time after now (or before 1970) becomes now. A template that is
+     * still not one (no name or text, or too long) is left out: {@link Restored#INVALID}. Run in a savepoint, so that
+     * one the database refuses all the same throws without spoiling the rest of the restore, which goes on.
      */
-    @Transactional
-    public boolean restore(TemplateRequest request, Instant createdAt, Instant updatedAt, Instant starredAt,
-            Integer useCount, Instant lastUsedAt) {
-        Checked t = check(request);
-        boolean added = repository.count() < MAX_TEMPLATES
-                && repository.insert(t.name, t.command, t.body, new TemplateRepository.Extras(
-                        t.description == null ? "" : t.description, t.tags == null ? List.of() : t.tags, createdAt,
-                        updatedAt, starredAt, useCount == null ? 0 : Math.max(0, useCount), lastUsedAt)).isPresent();
-        if (added) {
-            events.publishEvent(new TemplatesChanged());
+    @Transactional(propagation = Propagation.NESTED)
+    public Restored restore(TemplateRequest request, Instant createdAt, Instant updatedAt, Instant starredAt,
+            Long useCount, Instant lastUsedAt) {
+        Checked t;
+        try {
+            t = check(new TemplateRequest(request.name(), request.body(), restoredDescription(request.description()),
+                    restoredTags(request.tags())));
+        } catch (BadRequestException e) {
+            return Restored.INVALID;
         }
-        return added;
+        if (repository.findByCommand(t.command).isPresent()) {
+            return Restored.ALREADY_THERE;
+        }
+        if (repository.count() >= MAX_TEMPLATES) {
+            return Restored.LIBRARY_FULL;
+        }
+        Instant now = Instant.now();
+        boolean added = repository.insert(t.name, t.command, t.body, new TemplateRepository.Extras(
+                t.description == null ? "" : t.description, t.tags == null ? List.of() : t.tags,
+                restoredTime(createdAt, now), restoredTime(updatedAt, now), restoredTime(starredAt, now),
+                useCount == null ? 0 : Math.clamp(useCount, 0, MAX_USES), restoredTime(lastUsedAt, now)))
+                .isPresent();
+        if (!added) {
+            return Restored.ALREADY_THERE; // another one took the command meanwhile
+        }
+        events.publishEvent(new TemplatesChanged());
+        return Restored.ADDED;
+    }
+
+    /** A restored description: without NUL characters, which can't be stored, and at most 500 characters. */
+    private static String restoredDescription(String given) {
+        if (given == null) {
+            return null;
+        }
+        String description = given.replace("\u0000", "").strip();
+        return description.codePointCount(0, description.length()) <= MAX_DESCRIPTION ? description
+                : description.substring(0, description.offsetByCodePoints(0, MAX_DESCRIPTION)).strip();
+    }
+
+    /**
+     * A restored prompt's tags: the first 10 that are tags today, tidied as {@link #tags} does; one alike but for case,
+     * too long, or with a comma or a NUL character in it is left out. Reads no further than it needs.
+     */
+    private static List<String> restoredTags(List<String> given) {
+        if (given == null) {
+            return null;
+        }
+        Map<String, String> kept = new LinkedHashMap<>();
+        for (int i = 0; i < given.size() && kept.size() < MAX_TAGS; i++) {
+            String clean = cleanTag(given.get(i));
+            if (clean != null && clean.indexOf(',') < 0 && clean.indexOf('\u0000') < 0 && length(clean) <= MAX_TAG) {
+                kept.putIfAbsent(clean.toLowerCase(Locale.ROOT), clean);
+            }
+        }
+        return List.copyOf(kept.values());
+    }
+
+    /** A restored time: after {@code now}, or before 1970, it is {@code now} (a star stays a star). */
+    private static Instant restoredTime(Instant given, Instant now) {
+        return given == null ? null : given.isAfter(now) || given.isBefore(EARLIEST) ? now : given;
     }
 
     /**
@@ -228,33 +297,51 @@ public class TemplateService {
         }
         Text.requireNoNul(given, "The description");
         String description = given.strip();
-        if (description.length() > MAX_DESCRIPTION) {
-            throw new BadRequestException("The description is too long (" + description.length()
-                    + " characters): use at most " + MAX_DESCRIPTION);
+        int length = length(description);
+        if (length > MAX_DESCRIPTION) {
+            throw new BadRequestException("The description is too long (" + length + " characters): use at most "
+                    + MAX_DESCRIPTION);
         }
         return description;
     }
 
+    /** Characters as people count them: an emoji is one. */
+    private static int length(String text) {
+        return text.codePointCount(0, text.length());
+    }
+
+    /** A tag trimmed, its spaces (of any kind, line breaks too) made single; null when nothing is left. */
+    private static String cleanTag(String tag) {
+        if (tag == null) {
+            return null;
+        }
+        String clean = SPACES.matcher(tag).replaceAll(" ").strip();
+        return clean.isEmpty() ? null : clean;
+    }
+
     /**
      * Each tag trimmed with its spaces made single, blanks left out, and one of each whatever its case (the first
-     * spelling stays); null when not given.
+     * spelling stays); null when not given. A list of more than 100 is refused before it is read.
      */
     static List<String> tags(List<String> given) {
         if (given == null) {
             return null;
         }
+        if (given.size() > MAX_TAG_ENTRIES) {
+            throw new BadRequestException("Use at most " + MAX_TAGS + " tags: this list has " + given.size());
+        }
         Map<String, String> kept = new LinkedHashMap<>();
         for (String tag : given) {
-            if (tag == null || tag.isBlank()) {
+            String clean = cleanTag(tag);
+            if (clean == null) {
                 continue;
             }
-            Text.requireNoNul(tag, "A tag");
-            String clean = SPACES.matcher(tag.strip()).replaceAll(" ");
+            Text.requireNoNul(clean, "A tag");
             if (clean.indexOf(',') >= 0) {
                 throw new BadRequestException("A tag can't have a comma in it: commas separate tags (\"" + clean
                         + "\")");
             }
-            if (clean.length() > MAX_TAG) {
+            if (length(clean) > MAX_TAG) {
                 throw new BadRequestException("The tag \"" + clean + "\" is too long: use at most " + MAX_TAG
                         + " characters");
             }

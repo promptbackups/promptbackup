@@ -3425,6 +3425,8 @@ const LIBRARY_SORTS = [['name', 'Name'], ['used', 'Most used'], ['recent', 'Rece
     ['added', 'Recently added']];
 /** Where this browser keeps the sort picked last (on this PC, like the theme). */
 const LIBRARY_SORT_KEY = 'promptbackup.librarySort';
+/** The most prompts the library keeps (TemplateService.MAX_TEMPLATES). */
+const LIBRARY_MAX = 200;
 const LIBRARY_DESCRIPTION_MAX = 500;
 /** How many of the tags in use the prompt form offers to add with one click: the most used. */
 const LIBRARY_TAGS_OFFERED = 12;
@@ -3657,10 +3659,15 @@ function libraryEmptyHtml(anyPrompts) {
 /** One more use of a prompt (copied, or filled in and copied), counted on this PC; a count that fails is let go. */
 async function countUse(t) {
     try {
-        replaceTemplate(await api.templateUsed(t.id));
+        state.templates = withUses(state.templates, t.id, await api.templateUsed(t.id));
     } catch {
         // not counted: the copy worked all the same
     }
+}
+
+/** The prompts with one of them used: its new count and time ({ useCount, lastUsedAt }, as the server answers). */
+function withUses(templates, id, { useCount, lastUsedAt }) {
+    return templates.map(t => (t.id === id ? { ...t, useCount, lastUsedAt } : t));
 }
 
 function replaceTemplate(updated) {
@@ -3863,7 +3870,7 @@ async function openLibrary({ focus = null, show = null } = {}) {
 export { addTagText, foldText, LIBRARY_SORT_KEY, LIBRARY_SORTS,
     libraryCompare, libraryCountText, libraryEmptyHtml, libraryFiltered, libraryFiltersHtml, libraryItemHtml,
     libraryMatches, libraryShown, libraryStart, libraryTagOffer, libraryTags, libraryUsesText, libraryWords,
-    storedLibrarySort, storeLibrarySort, tagKey };
+    storedLibrarySort, storeLibrarySort, tagKey, withUses };
 
 // ---------------------------------------------------------------- AI tools
 
@@ -13408,7 +13415,15 @@ function importSummary(r) {
     const added = `${counts.slice(0, -1).join(', ')} and ${counts.at(-1)} added`;
     const skipped = r.promptsSkipped + r.notesSkipped + (r.attachmentsSkipped ?? 0) + (r.savedSearchesSkipped ?? 0)
         + (r.templatesSkipped ?? 0) + (r.highlightsSkipped ?? 0);
-    return skipped ? `${added}, ${skipped} already present` : added;
+    const notAdded = []; // prompts of the library left out for another reason than being there already
+    if (r.templatesLibraryFull) {
+        notAdded.push(`${plural(r.templatesLibraryFull, 'library prompt')} not added: the prompt library is full (${
+            LIBRARY_MAX} prompts)`);
+    }
+    if (r.templatesInvalid) {
+        notAdded.push(`${plural(r.templatesInvalid, 'library prompt')} not added: no name or text, or too long`);
+    }
+    return [skipped ? `${added}, ${skipped} already present` : added, ...notAdded].join('; ');
 }
 
 /** "Imported from ChatGPT into ChatGPT: 4,210 exchanges added from 812 chats, 37 already there." */

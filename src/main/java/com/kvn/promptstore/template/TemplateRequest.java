@@ -8,8 +8,4 @@ import java.util.List;
  * for a new prompt, so a client that knows only the name and the text changes nothing else.
  */
 public record TemplateRequest(String name, String body, String description, List<String> tags) {
-
-    public TemplateRequest(String name, String body) {
-        this(name, body, null, null);
-    }
 }
