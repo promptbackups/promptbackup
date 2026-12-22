@@ -40,6 +40,14 @@ public final class TagExtractor {
     /** Letters and digits, plus "+" and "#" inside a word (c++, c#). Everything else separates words. */
     private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N}+#]*");
     private static final Pattern NUMBERISH = Pattern.compile("[\\p{N}+#]+|\\p{N}+[a-z]{0,2}");
+    /**
+     * A picture, video or sound stored here as markdown.js shows it ({@code ![words](/api/attachments/<sha256>/name)},
+     * in angle brackets or not, with a title or not), or its bare address: a file name and an address, not a topic.
+     */
+    private static final Pattern STORED_FILE = Pattern.compile("!\\[(?:[^\\[\\]\\n]|\\[[^\\[\\]\\n]*\\])*\\]\\(\\s*"
+            + "(?:<[ \\t]*/api/attachments/[0-9a-fA-F]{64}(?:/[\\w.-]*)?[ \\t]*>|/api/attachments/[0-9a-fA-F]{64}"
+            + "(?:/[\\w.-]*)?)(?:\\s+(?:\"[^\"\\n]*\"|'[^'\\n]*'))?\\s*\\)|/api/attachments/[0-9a-fA-F]{64}(?:/[\\w.-]*)?");
+    private static final String STORED_MARK = "/api/attachments/";
 
     private final Map<String, String> aliases = new HashMap<>();          // lower-case words joined by " " -> tag
     private final Map<String, String> exactAliases = new HashMap<>();     // case-sensitive words joined by " " -> tag
@@ -221,11 +229,13 @@ public final class TagExtractor {
         return all;
     }
 
+    /** The text up to {@link #MAX_CHARS}, without the pictures, video and sound stored here (their Markdown). */
     private static String clip(String text) {
         if (text == null) {
             return "";
         }
-        return text.length() <= MAX_CHARS ? text : text.substring(0, MAX_CHARS);
+        String clipped = text.length() <= MAX_CHARS ? text : text.substring(0, MAX_CHARS);
+        return clipped.contains(STORED_MARK) ? STORED_FILE.matcher(clipped).replaceAll(" ") : clipped;
     }
 
     static List<String> words(String text) {

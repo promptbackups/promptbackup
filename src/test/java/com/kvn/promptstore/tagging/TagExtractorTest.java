@@ -42,6 +42,16 @@ class TagExtractorTest {
     }
 
     @Test
+    void picturesStoredHereAreNotWords() {
+        String sha = "0123456789abcdef".repeat(4);
+        String twoPictures = "![IMG_7897.JPG](/api/attachments/" + sha + "/IMG_7897.png)\n![IMG_7898.JPG]("
+                + "/api/attachments/" + sha.replace('0', '1') + "/IMG_7898.png)\nWhich Kafka topics are these?";
+        assertThat(extractor.extract(twoPictures, "Two kites. ![kite](/api/attachments/" + sha + ") ![kite]("
+                + "</api/attachments/" + sha + "/k.webp> \"Kite\")", 4)).doesNotContain("img", "attachments", "jpg", "png",
+                "api", "kite.webp").contains("kafka");
+    }
+
+    @Test
     void theAnswerAloneMustMentionATagTwice() {
         assertThat(extractor.extract("How do I cache this lookup?", "You could use Redis.", 4))
                 .containsExactly("caching");
