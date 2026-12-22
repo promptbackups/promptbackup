@@ -89,7 +89,7 @@ public class BackupCopies implements DisposableBean {
     private static final int TOLD = 1;
     private static final int LEFT = 2;
     static final String NOT_MADE_HERE = "This backup wasn't made by this PC: restore it only if you know where it came "
-            + "from, such as your previous PC";
+            + "from, such as your previous PC, or this PC before Windows was reinstalled";
     private static final Logger log = LoggerFactory.getLogger(BackupCopies.class);
     private static final byte[] TEST_FILE = "PromptBackup checks that it may write here. This file is deleted at once.\n"
             .getBytes(StandardCharsets.UTF_8);

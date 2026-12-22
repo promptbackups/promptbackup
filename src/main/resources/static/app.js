@@ -13240,7 +13240,7 @@ const COPY_OVERDUE_DAYS = 7;
 const ALLOW_COPIES = 'open PromptBackup - Allow backup copies from the Start menu';
 /** Asked before a backup in the folder of the copies that this PC didn't make is restored (BackupCopies.NOT_MADE_HERE). */
 const COPY_NOT_MADE_HERE = 'This backup wasn\u2019t made by this PC: restore it only if you know where it came from, '
-    + 'such as your previous PC.';
+    + 'such as your previous PC, or this PC before Windows was reinstalled.';
 /** How often the line is asked again while a copy is being made, as long as the dialog is open. */
 const COPYING_RECHECK_MS = 3000;
 
@@ -13489,7 +13489,7 @@ function drawCopyFiles(box, listing, error) {
         const row = table.tBodies[0].insertRow();
         row.insertCell().textContent = formatDate(f.createdAt);
         row.insertCell().textContent = formatBytes(f.size);
-        row.insertCell().textContent = f.madeHere ? 'This PC' : 'Not this PC';
+        row.insertCell().textContent = f.madeHere ? 'This PC' : 'Another PC or an earlier install';
         const actions = row.insertCell();
         actions.className = 'actions';
         if (f.tooLarge) { // another PC's, larger than the service reads from a shared folder: Import reads it

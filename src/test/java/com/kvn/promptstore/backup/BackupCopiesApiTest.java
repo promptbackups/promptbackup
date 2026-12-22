@@ -1024,7 +1024,8 @@ class BackupCopiesApiTest extends ApiTestSupport {
 
         MvcTestResult asked = mvc.post().uri("/api/backup/copies/files/{name}/restore", theirs).exchange();
         assertThat(asked).hasStatus(409);
-        assertThat((String) read(asked, "$.detail")).startsWith("This backup wasn't made by this PC");
+        assertThat((String) read(asked, "$.detail")).isEqualTo("This backup wasn't made by this PC: restore it only if "
+                + "you know where it came from, such as your previous PC, or this PC before Windows was reinstalled");
         assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isZero();
 
         MvcTestResult confirmed = mvc.post().uri("/api/backup/copies/files/{name}/restore?fromElsewhere=true", theirs)

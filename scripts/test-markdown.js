@@ -8491,7 +8491,8 @@ test('Copies: the switches work from the keyboard and nothing is deleted from th
     assert.match(files, /<caption class="copies-sub"><\/caption><thead><tr><th>Created<\/th><th>Size<\/th><th>Made by<\/th>/,
         'the table has a caption (its name for screen readers) and says which copies this PC made');
     assert.match(files, /table\.caption\.textContent = heading;/);
-    assert.match(files, /row\.insertCell\(\)\.textContent = f\.madeHere \? 'This PC' : 'Not this PC';/);
+    assert.match(files, /row\.insertCell\(\)\.textContent = f\.madeHere \? 'This PC' : 'Another PC or an earlier install';/,
+        'a reinstalled Windows is a new PC to PromptBackup: its earlier copies are not "not this PC"');
     assert.match(files, /It merges `\s*\+ 'into the current data; nothing is deleted\.';/);
     assert.match(files, /confirmDialog\(f\.madeHere \? question : `\$\{COPY_NOT_MADE_HERE\} \$\{question\}`, 'Restore'\)/,
         'a backup this PC didn\'t make is restored only once the person confirms it');
