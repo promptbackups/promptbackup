@@ -44,9 +44,12 @@ files by their relative path, reads the session files and `workspace.json` files
   windows without a folder the newest file. The first one that reads is used. A copy that is too large or could not
   be read stops there (it is what VS Code shows); a damaged or unknown one falls back to the next.
 - Already there: the content hash of `PromptService.backup`, plus `savedDuring`: the same question saved by an AI tool
-  (any source but this import) or by an earlier import of the same session (its conversation id), from the turn's
-  start to 30 seconds after it ended, or 10 minutes when VS Code doesn't say, never past the next turn's start. A
-  question under 16 characters ("continue") counts only by the hash, and one chat stands for one request at most.
+  (any source but an import or export, `ChatService.SOURCES`: MCP backups such as `copilot-mcp` and untagged ones
+  count) or by an earlier import of the same session (this import's source and the session's conversation id), from
+  the turn's start to 30 seconds after it ended, or 10 minutes when VS Code doesn't say, never past the next turn's
+  start. Another import's or an export's chat never counts, so the Claude Code import (which uses the same rule) and
+  this one never take each other's chats. A question under 16 characters ("continue") counts only by the hash, and
+  one chat stands for one request at most.
 - Workspace: the storage folder's project; a session imported before keeps the workspace it went to, wherever its
   file is now (a moved chat, a folder saved as a workspace).
 - Not finished: a request waiting for input is always left for the next import; one still being answered, or

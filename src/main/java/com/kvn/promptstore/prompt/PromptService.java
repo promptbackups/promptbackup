@@ -203,27 +203,29 @@ public class PromptService {
     }
 
     /**
-     * Whether the workspace already holds this question (the same characters besides white space, any case), saved
-     * between {@code from} and {@code until}: an import's way to see an exchange some other tool saved already.
+     * Whether a question is long enough to tell one asking of it from another: at least {@link #SAME_QUESTION_MIN}
+     * characters besides white space ("continue" isn't).
      */
-    public boolean askedDuring(String workspace, String prompt, java.time.Instant from, java.time.Instant until) {
-        String name = workspace == null ? null : workspace.strip(); // as resolve() names it
-        return readOnly.execute(status -> repository.askedDuring(name, prompt, from, until));
+    public static boolean tellsApart(String prompt) {
+        return prompt != null
+                && prompt.codePoints().filter(c -> !Character.isWhitespace(c)).count() >= SAME_QUESTION_MIN;
     }
 
     /**
      * The chats of the workspace asking this question, saved from {@code from} up to (not including) {@code until},
-     * oldest first: an import's way to see a chat an AI tool saved itself while the request ran. Chats an import saved
-     * ({@code importSource}) count only when they are of the same {@code conversation}, so a question asked again in
-     * another conversation is never taken for this one.
+     * oldest first: an import's way to see an exchange it is saving already there. That is a chat an AI tool saved
+     * itself while the exchange ran (any source but one of the {@code imports}), looked for only when {@code byTools};
+     * or one this import ({@code source}) saved before for the same {@code conversation}. A chat another import or
+     * export saved is never one, so neither takes the other's chats.
      */
     public List<Long> savedDuring(String workspace, String prompt, java.time.Instant from, java.time.Instant until,
-            String importSource, String conversation) {
+            java.util.Collection<String> imports, String source, String conversation, boolean byTools) {
         if (workspace == null || prompt == null || !until.isAfter(from)) {
             return List.of();
         }
-        return readOnly.execute(status -> repository.savedDuring(workspace.strip(), prompt, from, until, importSource,
-                conversation));
+        String name = workspace.strip(); // as resolve() names it
+        return readOnly.execute(status -> repository.savedDuring(name, prompt, from, until, imports, source,
+                conversation, byTools));
     }
 
     /** The workspace an import ({@code source}) put this conversation's chats in, if it did. */

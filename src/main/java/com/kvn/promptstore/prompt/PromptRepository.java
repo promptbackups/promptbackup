@@ -6,6 +6,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -237,44 +238,30 @@ class PromptRepository {
     }
 
     /**
-     * Whether the workspace (its name, any case) has a chat with this question, saved between {@code from} and
-     * {@code until}: the same characters besides white space, whatever their case, found through
-     * idx_prompt_entry_question (V15), whose expression the where clause repeats word for word.
+     * The chats of the workspace (its name, any case) asking this question saved from {@code from} up to, not
+     * including, {@code until}, oldest first, that may be the exchange an import is saving: one an AI tool saved (any
+     * source but the {@code imports}), when {@code byTools}; or one this import ({@code source}) saved before for the
+     * same {@code conversation}. Another import's chat never is. The same question: the same characters besides white
+     * space, whatever their case, found through idx_prompt_entry_question (V15), whose expression the where clause
+     * repeats word for word.
      */
-    boolean askedDuring(String workspace, String prompt, Instant from, Instant until) {
-        return jdbc.sql("""
-                select exists (select 1 from prompt_entry p join workspace w on w.id = p.workspace_id
-                    where lower(w.name) = lower(:workspace)
-                      and md5(lower(regexp_replace(p.prompt, '\\s+', '', 'g')))
-                          = md5(lower(regexp_replace(cast(:prompt as text), '\\s+', '', 'g')))
-                      and p.created_at between :from and :until)""")
-                .param("workspace", workspace).param("prompt", prompt)
-                .param("from", from.atOffset(java.time.ZoneOffset.UTC))
-                .param("until", until.atOffset(java.time.ZoneOffset.UTC))
-                .query(Boolean.class).single();
-    }
-
-    /**
-     * The chats of the workspace asking this question (the same characters besides white space, any case) saved from
-     * {@code from} up to, not including, {@code until}, oldest first; of the chats an import saved ({@code
-     * importSource}), only those of the same {@code conversation}.
-     */
-    List<Long> savedDuring(String workspace, String prompt, Instant from, Instant until, String importSource,
-            String conversation) {
+    List<Long> savedDuring(String workspace, String prompt, Instant from, Instant until, Collection<String> imports,
+            String source, String conversation, boolean byTools) {
         return jdbc.sql("""
                 select p.id from prompt_entry p join workspace w on w.id = p.workspace_id
                 where lower(w.name) = lower(:workspace)
                   and md5(lower(regexp_replace(p.prompt, '\\s+', '', 'g')))
                       = md5(lower(regexp_replace(cast(:prompt as text), '\\s+', '', 'g')))
                   and p.created_at >= :from and p.created_at < :until
-                  and (p.source is distinct from cast(:source as text)
-                       or p.conversation_id = cast(:conversation as text))
+                  and ((cast(:byTools as boolean) and (p.source is null or p.source not in (:imports)))
+                       or (p.source = cast(:source as text) and p.conversation_id = cast(:conversation as text)))
                 order by p.created_at, p.id
                 limit 50""")
                 .param("workspace", workspace).param("prompt", prompt)
                 .param("from", from.atOffset(java.time.ZoneOffset.UTC))
                 .param("until", until.atOffset(java.time.ZoneOffset.UTC))
-                .param("source", importSource).param("conversation", conversation)
+                .param("imports", imports).param("source", source).param("conversation", conversation)
+                .param("byTools", byTools)
                 .query(Long.class).list();
     }
 

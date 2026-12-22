@@ -124,6 +124,43 @@ class ClaudeCodeImportApiTest extends ApiTestSupport {
                 .list()).containsExactly("Add a test");
     }
 
+    private void saved(String prompt, String response, String source, String conversation, Instant at) {
+        Map<String, Object> chat = new java.util.HashMap<>(Map.of("workspace", "shop-api", "prompt", prompt,
+                "response", response, "source", source, "capturedAt", at));
+        if (conversation != null) {
+            chat.put("conversationId", conversation);
+        }
+        assertThat(postJson("/api/prompts", chat)).hasStatus(201);
+    }
+
+    @Test
+    void onlyAChatAnAiToolSavedOrThisSessionsEarlierImportCountsAsThere() {
+        Instant start = Instant.parse("2026-03-04T09:00:00Z");
+        String question = "Why does the checkout fail on Mondays?";
+        // while the exchanges ran: Copilot's import of its own "yes", an export and another session's import of the
+        // same long question, and an AI tool's "yes" (too short to tell one asking from another)
+        saved("yes", "Copilot carried on.", "copilot-import", "s-y", start.minusSeconds(30));
+        saved("yes", "Saved by Claude Code", "claude-code-mcp", null, start.plusSeconds(3));
+        saved(question, "ChatGPT's answer", "chatgpt-export", null, start.plusSeconds(62));
+        saved(question, "Claude's answer", "claude-export", null, start.plusSeconds(63));
+        saved(question, "Another session's answer", "claude-code-import", "s-other", start.plusSeconds(64));
+        java.util.function.Function<String, byte[]> session = answer -> String.join("\n",
+                prompt(start, "yes"), text(start.plusSeconds(5), "Claude carried on."), turnEnd(start.plusSeconds(6)),
+                prompt(start.plusSeconds(60), question), text(start.plusSeconds(70), answer),
+                turnEnd(start.plusSeconds(71))).getBytes(StandardCharsets.UTF_8);
+
+        MvcTestResult first = upload(null, session.apply("Only on Mondays the cache is cold."));
+
+        assertThat(readLong(first, "$.added")).isEqualTo(2);
+        assertThat(readLong(first, "$.alreadyThere")).isZero();
+        // imported again with the answer worded otherwise: this session's own chat is still the one
+        MvcTestResult again = upload(null, session.apply("On Mondays the cache starts cold."));
+        assertThat(readLong(again, "$.added")).isZero();
+        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(2);
+        assertThat(jdbc.sql("select response from prompt_entry where conversation_id = 's-1' order by created_at")
+                .query(String.class).list()).containsExactly("Claude carried on.", "Only on Mondays the cache is cold.");
+    }
+
     @Test
     void aChosenWorkspaceWins() {
         MvcTestResult result = upload(" Archive ", session(Instant.parse("2026-03-02T10:00:00Z")));

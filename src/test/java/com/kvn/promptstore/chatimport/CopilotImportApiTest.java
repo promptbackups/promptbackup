@@ -217,6 +217,59 @@ class CopilotImportApiTest extends ApiTestSupport {
                 .single()).isEqualTo(3);
     }
 
+    /** A Claude Code session asking {@code prompt} at {@code at}, answered with {@code answer}, in shop-api. */
+    private MvcTestResult claudeCode(String session, String prompt, String answer, Instant at) {
+        java.util.function.BiFunction<String, Instant, String> line = (type, when) -> "{\"parentUuid\":null,"
+                + "\"isSidechain\":false,\"userType\":\"external\",\"cwd\":\"C:\\\\work\\\\shop-api\",\"sessionId\":\""
+                + session + "\",\"version\":\"2.1.0\",\"type\":\"" + type + "\",\"uuid\":\"u-" + when
+                + "\",\"timestamp\":\"" + when + "\"";
+        String body = String.join("\n",
+                line.apply("user", at) + ",\"message\":{\"role\":\"user\",\"content\":" + quote(prompt) + "}}",
+                line.apply("assistant", at.plusSeconds(5)) + ",\"message\":{\"id\":\"m\",\"role\":\"assistant\","
+                        + "\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"text\",\"text\":" + quote(answer) + "}]}}",
+                line.apply("system", at.plusSeconds(6)) + ",\"subtype\":\"turn_duration\",\"durationMs\":900}");
+        return mvc.post().uri("/api/import/chats").contentType(MediaType.parseMediaType("application/x-ndjson"))
+                .content(body.getBytes(StandardCharsets.UTF_8)).exchange();
+    }
+
+    @Test
+    void theTwoImportsNeverTakeEachOthersChats() {
+        String question = "Explain why the checkout test is flaky";
+        // Copilot first, then Claude Code asking the same in its own session half a minute later
+        assertThat(readLong(upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-y.json", snapshot("s-y", null,
+                request("r1", "yes", text("Copilot carried on."), T0, T0.plusSeconds(5), "")), OLD)))), "$.added"))
+                .isEqualTo(1);
+        MvcTestResult claude = claudeCode("cc-1", "yes", "Claude carried on.", T0.plusSeconds(30));
+        assertThat(readLong(claude, "$.added")).isEqualTo(1);
+        assertThat(readLong(claude, "$.alreadyThere")).isZero();
+        // Claude Code first, three seconds into a Copilot request asking the same
+        assertThat(readLong(claudeCode("cc-2", question, "Claude's answer", T0.plusSeconds(603)), "$.added"))
+                .isEqualTo(1);
+        MvcTestResult copilot = upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-c.json", snapshot("s-c",
+                null, request("r1", question, text("Copilot's own answer"), T0.plusSeconds(600), T0.plusSeconds(620),
+                        "")), OLD))));
+        assertThat(readLong(copilot, "$.added")).isEqualTo(1);
+        assertThat(readLong(copilot, "$.alreadyThere")).isZero();
+        assertThat(jdbc.sql("select source || ': ' || response from prompt_entry order by id").query(String.class)
+                .list()).containsExactly("copilot-import: Copilot carried on.", "claude-code-import: Claude carried on.",
+                        "claude-code-import: Claude's answer", "copilot-import: Copilot's own answer");
+    }
+
+    @Test
+    void aChatAnExportSavedIsNeverTakenForACopilotRequest() {
+        String question = "Explain why the checkout test is flaky";
+        for (String source : List.of("chatgpt-export", "claude-export")) {
+            assertThat(postJson("/api/prompts", Map.of("workspace", "shop-api", "prompt", question, "response",
+                    source + "'s answer", "source", source, "capturedAt", T0.plusSeconds(3)))).hasStatus(201);
+        }
+
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-e.json", snapshot("s-e",
+                null, request("r1", question, text("Copilot's own answer"), T0, T0.plusSeconds(20), "")), OLD))));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(readLong(result, "$.alreadyThere")).isZero();
+    }
+
     @Test
     void aQuestionAskedTwiceInASessionWithoutTimesIsTwoChats() {
         // no time for the turns: both take the session's creation date

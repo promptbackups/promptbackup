@@ -3,6 +3,7 @@ package com.kvn.promptstore.chatimport;
 import com.kvn.promptstore.prompt.BackupResult;
 import com.kvn.promptstore.prompt.PromptInput;
 import com.kvn.promptstore.prompt.PromptService;
+import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.web.BadRequestException;
 import com.kvn.promptstore.workspace.WorkspaceService;
 import java.io.BufferedReader;
@@ -133,14 +134,28 @@ public class ChatImportService {
             String workspace = chosen != null ? chosen : Objects.requireNonNullElse(folder, service.label());
             tally.workspaces.add(workspace);
             ChatExchange chat = exchange.chat();
-            if (chat.at() != null && exchange.until() != null && prompts.askedDuring(workspace, chat.prompt(),
-                    chat.at().minus(BEFORE), exchange.until().plus(AFTER))) {
+            if (chat.at() != null && exchange.until() != null && savedMeanwhile(workspace, chat, exchange.until())) {
                 tally.exchanges++; // saved while it happened, by a hook or another way: already there
                 tally.alreadyThere++;
                 continue;
             }
             saveExchange(service, chat, workspace, chosen == null && folder != null ? exchange.cwd() : null, tally);
         }
+    }
+
+    /**
+     * Whether this exchange was saved while it happened: by an AI tool or a hook (any source but an import or export;
+     * only for a question long enough to tell one asking from another, see {@link PromptService#tellsApart}), or by an
+     * earlier import of this session. Another import's chat ("yes" in Copilot) is never this one.
+     */
+    private boolean savedMeanwhile(String workspace, ChatExchange chat, Instant until) {
+        if (chat.prompt().indexOf('\0') >= 0) {
+            return false; // never sent to the database: saveExchange skips it, saying why
+        }
+        return !prompts.savedDuring(workspace, chat.prompt(), chat.at().minus(BEFORE), until.plus(AFTER),
+                ChatService.SOURCES, ChatService.CLAUDE_CODE.source(),
+                Text.meta(chat.conversationId(), PromptService.MAX_CONVERSATION), PromptService.tellsApart(chat.prompt()))
+                .isEmpty();
     }
 
     /** {@code path}: the project folder, for a workspace that has none yet; null to leave it. */
