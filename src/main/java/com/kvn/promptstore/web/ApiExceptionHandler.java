@@ -86,6 +86,9 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
                     : "A value could not be stored: " + firstLine(e.getMostSpecificCause().getMessage());
             return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, detail);
         }
+        if (ErrorText.outOfMemory(e)) {
+            return outOfMemory(e);
+        }
         if (ErrorText.databaseUnreachable(e)) {
             return databaseDown(e);
         }
@@ -100,6 +103,9 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     /** A transaction that can't start (no connection) or can't commit: the database, not the request. */
     @ExceptionHandler(TransactionException.class)
     ProblemDetail transaction(TransactionException e) {
+        if (ErrorText.outOfMemory(e)) {
+            return outOfMemory(e);
+        }
         if (ErrorText.databaseUnreachable(e)) {
             return databaseDown(e);
         }
@@ -108,6 +114,14 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
                 "PromptBackup's database could not complete this request. Try again; if it keeps happening, "
                         + "the app's log has the details.");
         problem.setTitle("Database error");
+        return problem;
+    }
+
+    /** The app ran out of memory (an installed one restarts by itself): never "the database". */
+    private static ProblemDetail outOfMemory(Throwable e) {
+        log.error("Out of memory", e);
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, ErrorText.OUT_OF_MEMORY);
+        problem.setTitle("Out of memory");
         return problem;
     }
 
@@ -128,6 +142,9 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         if (clientGone(e)) {
             log.debug("The client went away during {} {}", request.getMethod(), request.getRequestURI());
             return null; // nobody is listening for an answer
+        }
+        if (ErrorText.outOfMemory(e)) {
+            return outOfMemory(e);
         }
         if (ErrorText.databaseUnreachable(e)) {
             return databaseDown(e);

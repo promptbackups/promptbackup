@@ -34,14 +34,20 @@ function Assert([bool]$Condition, [string]$Message) {
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "pb-service-host-tests-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $tmp | Out-Null
 
+# The -XX options the setup gives the app's service (setup-services.ps1), for the stand-in app too
+$setupText = [IO.File]::ReadAllText((Join-Path (Split-Path $here -Parent) 'scripts\setup-services.ps1'))
+$serviceArguments = [regex]::Match($setupText, '<arguments>([^<]*?) -jar ').Groups[1].Value
+$serviceOptions = @([regex]::Matches($serviceArguments, '-XX:\S+') | ForEach-Object { $_.Value }) -join ' '
+
 # One scenario in a hidden PowerShell of its own (see service-host-harness.ps1); returns its JSON outcome.
-function Start-Scenario([string]$Scenario) {
+function Start-Scenario([string]$Scenario, [string]$JavaOptions = '') {
     $work = Join-Path $tmp $Scenario
     New-Item -ItemType Directory -Path $work | Out-Null
     $result = Join-Path $work 'result.json'
-    $process = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList @(
-        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$harness`"", '-Source', "`"$source`"", '-Work', "`"$work`"",
-        '-Java', "`"$java`"", '-Child', "`"$child`"", '-Scenario', $Scenario, '-Result', "`"$result`"")
+    $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$harness`"", '-Source', "`"$source`"",
+        '-Work', "`"$work`"", '-Java', "`"$java`"", '-Child', "`"$child`"", '-Scenario', $Scenario, '-Result', "`"$result`"")
+    if ($JavaOptions) { $arguments += @('-JavaOptions', "`"$JavaOptions`"") }
+    $process = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList $arguments
     return @{ Process = $process; Result = $result; Work = $work }
 }
 function Get-Outcome($Run, [int]$Seconds = 150) {
@@ -107,6 +113,8 @@ try {
     # ------------------------------------------------------------------ the app under the host (stand-in Java app)
     $runs = @{}
     foreach ($scenario in 'graceful', 'crash', 'stubborn', 'rolling', 'bytes', 'orphan') { $runs[$scenario] = Start-Scenario $scenario }
+    # a small heap, so it runs out soon; and the service's own -XX options
+    $runs['oom'] = Start-Scenario 'oom' "-Xmx64m $serviceOptions"
 
     Check 'run: the app gets its arguments, working folder and environment; stdout and stderr go to their logs' {
         $o = Get-Outcome $runs['graceful']
@@ -127,6 +135,14 @@ try {
         Assert ($o.exitedOnItsOwn) 'no unexpected exit was signalled'
         Assert ($o.exitCode -eq 7) "exit code $($o.exitCode)"
         Assert ($o.wrapper -match 'The app stopped on its own \(exit code 7\)') "wrapper: $($o.wrapper)"
+    }
+    Check 'out of memory: with the service''s Java options the app ends at once and is reported like a crash, so Windows starts it again' {
+        Assert ($serviceArguments -match '(^| )-Xmx\d+m( |$)') "the service's arguments weren't found in setup-services.ps1: $serviceArguments"
+        $o = Get-Outcome $runs['oom']
+        Assert ($o.exitedOnItsOwn) "the app kept running after it ran out of memory (options: $serviceOptions); out: $($o.out) err: $($o.err)"
+        Assert ($o.exitCode -eq 3) "exit code $($o.exitCode)"
+        Assert ($o.wrapper -match 'The app stopped on its own \(exit code 3\)') "wrapper: $($o.wrapper)"
+        Assert (($o.out + $o.err) -match 'Terminating due to java\.lang\.OutOfMemoryError') "out: $($o.out) err: $($o.err)"
     }
     Check 'stop: an app that ignores Ctrl+C is ended after the stop timeout' {
         $o = Get-Outcome $runs['stubborn']

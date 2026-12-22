@@ -28,4 +28,5 @@ WORKDIR /data
 USER promptbackup
 EXPOSE 18080
 VOLUME ["/data/backups"]
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "/app/prompt-store.war"]
+# out of memory: the app ends at once and the container is started again (restart policy), not left half broken
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-XX:+ExitOnOutOfMemoryError", "-jar", "/app/prompt-store.war"]

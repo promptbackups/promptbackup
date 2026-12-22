@@ -38,6 +38,15 @@ class ToolErrorsTest {
     }
 
     @Test
+    void runningOutOfMemoryIsSaidAsSuchNeverAsTheDatabase() {
+        assertThatThrownBy(() -> ToolErrors.plain("t", () -> {
+            throw new org.springframework.dao.DataAccessResourceFailureException("PreparedStatementCallback",
+                    new java.sql.SQLException("Ran out of memory retrieving query results.", "53200",
+                            new OutOfMemoryError("Java heap space")));
+        })).hasMessage(ErrorText.OUT_OF_MEMORY);
+    }
+
+    @Test
     void aBugIsSaidPlainlyWithoutInternals() {
         assertThatThrownBy(() -> ToolErrors.plain("t", () -> {
             throw new NullPointerException("Cannot invoke \"String.length()\" because \"s\" is null");

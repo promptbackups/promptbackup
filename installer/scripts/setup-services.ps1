@@ -359,12 +359,14 @@ try {
     # The service host reads what to run and where to log from the XML file next to it (installer\service). How
     # Windows runs it is set here: it starts with Windows after the database service, and when it stops with an error
     # (the app exited on its own) Windows starts it again after 10 s, 30 s, then 60 s, counting afresh after an hour.
+    # An app that runs out of memory ends at once (-XX:+ExitOnOutOfMemoryError), so that is how it gets restarted
+    # instead of running on half broken.
     Assert-PortFree $Port 'PromptBackup'
     $xml = @"
 <service>
   <id>$AppService</id>
   <executable>$([Security.SecurityElement]::Escape($java))</executable>
-  <arguments>-Xms64m -Xmx512m -jar "$([Security.SecurityElement]::Escape($war))"</arguments>
+  <arguments>-Xms64m -Xmx512m -XX:+ExitOnOutOfMemoryError -jar "$([Security.SecurityElement]::Escape($war))"</arguments>
   <workingdirectory>$([Security.SecurityElement]::Escape($DataDir))</workingdirectory>
   <env name="PORT" value="$Port"/>
   <env name="UI_DIR" value="classpath:/static/"/>

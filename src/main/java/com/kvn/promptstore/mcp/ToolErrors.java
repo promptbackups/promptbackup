@@ -41,6 +41,10 @@ final class ToolErrors {
         } catch (BadRequestException | NotFoundException | ConflictException | DatabaseUnavailableException e) {
             throw e; // already written for people
         } catch (RuntimeException e) {
+            if (ErrorText.outOfMemory(e)) {
+                log.error("MCP {}: out of memory", tool, e);
+                throw new ToolFailure(ErrorText.OUT_OF_MEMORY);
+            }
             if (ErrorText.databaseUnreachable(e)) {
                 log.warn("MCP {}: database unavailable: {}", tool, rootMessage(e));
                 throw new ToolFailure(ErrorText.DATABASE_DOWN);

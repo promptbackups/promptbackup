@@ -5,6 +5,8 @@
 //   java ServiceChild.java chatty <n>   prints n numbered lines of about 110 bytes, then waits
 //   java ServiceChild.java bytes        writes the UTF-8 bytes of "héllo ✓" and a CR LF, then waits
 //   java ServiceChild.java stubborn     hangs on Ctrl+C, so the host has to end it after the stop timeout
+//   java ServiceChild.java oom          runs out of memory on a worker thread while the main one waits, as a server
+//                                       would: without -XX:+ExitOnOutOfMemoryError it keeps running, half broken
 import java.nio.charset.StandardCharsets;
 
 public class ServiceChild {
@@ -22,6 +24,15 @@ public class ServiceChild {
                     System.out.println("line " + i + " " + "x".repeat(100));
                 }
                 System.out.flush();
+            }
+            case "oom" -> {
+                Thread worker = new Thread(() -> {
+                    java.util.List<byte[]> held = new java.util.ArrayList<>();
+                    while (true) {
+                        held.add(new byte[1 << 20]);
+                    }
+                }, "worker");
+                worker.start();
             }
             case "bytes" -> {
                 System.out.write("héllo ✓\r\n".getBytes(StandardCharsets.UTF_8));
