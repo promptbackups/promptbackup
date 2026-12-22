@@ -2261,7 +2261,9 @@ test('VS Code: the import in Backup & restore, after Import from Claude Code, wi
     assert.match(dialog, /<progress max="1" value="0" aria-label="Copilot chat sessions imported"><\/progress>/);
     // the result is said through its live region; it never takes the focus (heard twice, and a ring on plain text)
     assert.match(dialog, /<p class="chats-result copilot-result" role="status" hidden><\/p>/);
-    assert.match(dialog, /data-copy-copilot-folder>Copy<\/button>/);
+    // two Copy buttons in one dialog: each named for what it copies, its visible word first (label in name)
+    assert.match(dialog, /data-copy-copilot-folder\s+aria-label="Copy the VS Code folder path">Copy<\/button>/);
+    assert.match(dialog, /data-copy-code-folder\s+aria-label="Copy the Claude Code folder path">Copy<\/button>/);
     assert.match(dialog, /If your browser won't open that folder, copy its <code>workspaceStorage<\/code> folder/);
     // the steps as Chrome and Edge take them: the address box, Upload with nothing selected, a wait, Upload again
     const help = functionSource(app, 'async function openBackupDialog(').replace(/\s+/g, ' ');

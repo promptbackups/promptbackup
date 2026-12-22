@@ -13649,7 +13649,8 @@ async function openBackupDialog() {
                 and importing again adds only what is new. Once Claude Code is connected to PromptBackup, each
                 session is also kept by itself when it ends (see above).</p>
             <p>Folder: <code class="code-folder"></code>
-                <button type="button" class="text-btn" data-copy-code-folder>Copy</button><br>
+                <button type="button" class="text-btn" data-copy-code-folder
+                    aria-label="Copy the Claude Code folder path">Copy</button><br>
                 Paste it into the folder box of the window that opens. Your browser asks before this page may read the
                 folder; nothing leaves this PC.</p>
         </div>
@@ -13675,7 +13676,8 @@ async function openBackupDialog() {
                     contents stay out, chats Copilot already saved through PromptBackup aren't added twice, and
                     importing again adds only what is new.</p>
                 <p>Folder: <code class="copilot-folder-path"></code>
-                    <button type="button" class="text-btn" data-copy-copilot-folder>Copy</button>
+                    <button type="button" class="text-btn" data-copy-copilot-folder
+                        aria-label="Copy the VS Code folder path">Copy</button>
                     (for VS Code Insiders, <code>Code - Insiders</code> in place of <code>Code</code>)</p>
                 <p>In the window that opens, paste it into the address box at the top and press Enter. Then click
                     Upload with no subfolder selected (a selected subfolder would be picked instead). Stay on this tab
