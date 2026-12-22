@@ -113,6 +113,7 @@ public class PromptService {
     private final ChecklistService checklists;
     private final TrashService trash;
     private final TransactionTemplate readOnly;
+    private final TransactionTemplate writes;
     private final ApplicationEventPublisher events;
 
     PromptService(PromptRepository repository, WorkspaceService workspaces, AdvisoryLocks locks,
@@ -128,6 +129,7 @@ public class PromptService {
         this.trash = trash;
         this.readOnly = new TransactionTemplate(transactionManager);
         this.readOnly.setReadOnly(true);
+        this.writes = new TransactionTemplate(transactionManager);
         this.events = events;
     }
 
@@ -822,34 +824,61 @@ public class PromptService {
         return get(id);
     }
 
-    /** The chat of the workspace (by name) that holds exactly this question and answer, if there is one. */
-    public Optional<Long> findExact(String workspace, String prompt, String response) {
-        return workspaces.findByName(workspace).flatMap(ws -> repository.findIdByHash(ws.id(),
-                Text.sha256(prompt, response == null ? "" : response)));
+    /** A chat as an import saved it: from {@code source}, of conversation {@code conversationId}, with this text. */
+    public record Imported(String source, String conversationId, String prompt, String response) {
+
+        String hash() {
+            return Text.sha256(prompt, response == null ? "" : response);
+        }
+    }
+
+    /**
+     * The chat of the workspace (by name) that an import from the same source saved for the same conversation, with
+     * exactly this question and answer; never one another tool saved or one of another conversation.
+     */
+    public Optional<Long> findImported(String workspace, Imported chat) {
+        if (chat.source() == null || chat.conversationId() == null) {
+            return Optional.empty();
+        }
+        return workspaces.findByName(workspace).flatMap(ws -> repository.findImported(ws.id(), chat.hash(),
+                chat.source(), chat.conversationId()));
     }
 
     /**
      * Puts what an import found into a chat it saved before (the pictures where its marker lines were): the question
      * and answer become this text, and what is read from the text (code, keys and passwords, checklists) is read
-     * again; tags, dates, the star and the rest stay as they are. False when another chat of the workspace already
-     * holds this text.
+     * again; tags, dates, the star and the rest stay as they are. Only while chat {@code id} is still {@code before}
+     * (same source, conversation and text): false, changing nothing, when it was edited, moved to the bin or isn't
+     * one, or when another chat of the workspace already holds this text.
      */
-    @Transactional
-    public boolean fillInImported(long id, String prompt, String response) {
-        PromptEntry current = get(id);
+    public boolean fillInImported(long id, Imported before, String prompt, String response) {
         Text.requireNoNul(prompt, "prompt");
         Text.requireNoNul(response, "response");
-        String answer = response == null ? "" : response;
-        String hash = Text.sha256(prompt, answer);
-        locks.lock("prompt:" + current.workspaceId() + ":" + hash);
-        if (repository.findIdByHash(current.workspaceId(), hash).filter(other -> other != id).isPresent()) {
+        if (before.source() == null || before.conversationId() == null) {
             return false;
         }
-        repository.replaceText(id, prompt, answer, hash);
-        code.index(id, answer);
-        secrets.index(id, prompt, answer);
-        checklists.index(id, answer);
-        return true;
+        String answer = response == null ? "" : response;
+        String hash = Text.sha256(prompt, answer);
+        try {
+            return Boolean.TRUE.equals(writes.execute(status -> {
+                Optional<Long> workspace = repository.workspaceOf(id);
+                if (workspace.isEmpty()) {
+                    return false;
+                }
+                locks.lock("prompt:" + workspace.get() + ":" + hash);
+                if (repository.findIdByHash(workspace.get(), hash).filter(other -> other != id).isPresent()
+                        || repository.replaceImportedText(id, before.hash(), before.source(), before.conversationId(),
+                                prompt, answer, hash) == 0) {
+                    return false;
+                }
+                code.index(id, answer);
+                secrets.index(id, prompt, answer);
+                checklists.index(id, answer);
+                return true;
+            }));
+        } catch (DuplicateKeyException e) { // rolled back: another chat took this text meanwhile
+            return false;
+        }
     }
 
     /** Moves the chat to Recently deleted, where it waits {@value TrashService#KEEP_DAYS} days to be brought back. */

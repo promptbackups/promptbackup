@@ -49,7 +49,10 @@ Option 2.
   FULL, unless the workspace holds FILLED_IN already (nothing to do) or EARLIER: then that chat's question and answer
   become FILLED_IN through `PromptService.fillInImported`, which leaves tags, dates (`updated_at` too), the star and
   everything else alone (highlights are found by their words, so they stay) and reads code, keys and checklists
-  again. **This rewrites the text of chats imported before, only where their marker lines were (and the line breaks
+  again. Only a chat an import saved (`source = 'chatgpt-export'`) for the same conversation is looked at, and the
+  update holds only while it still is that (`where id, content_hash, source and conversation_id` match): a chat
+  another tool saved with the same words, one of another conversation, or one edited or deleted since it was found is
+  left alone, and the exchange is saved as any other. **This rewrites the text of chats imported before, only where their marker lines were (and the line breaks
   around them), where a voice clip was and at the end of an answer for a picture ChatGPT made; file names are not
   added to them.** A second import of the same download finds FULL or FILLED_IN and changes nothing. Turn boundaries
   follow EARLIER, so a message that holds only a file or a voice clip without words starts no exchange, as before.

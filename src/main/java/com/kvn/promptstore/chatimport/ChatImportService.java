@@ -182,12 +182,11 @@ public class ChatImportService {
             ChatExchange filled = exchange.render(ChatGptExport.Version.FILLED_IN, media::shown);
             ChatExchange earlier = exchange.render(ChatGptExport.Version.EARLIER, media::shown);
             Optional<Long> before;
-            if (!sameText(filled, full) && prompts.findExact(workspace, filled.prompt(), filled.response())
-                    .isPresent()) {
+            PromptService.Imported was = imported(earlier);
+            if (!sameText(filled, full) && prompts.findImported(workspace, imported(filled)).isPresent()) {
                 save = filled; // filled in by an import before this one
-            } else if (!sameText(earlier, full) && (before = prompts.findExact(workspace, earlier.prompt(),
-                    earlier.response())).isPresent()) {
-                if (!sameText(earlier, filled) && prompts.fillInImported(before.get(), filled.prompt(),
+            } else if (!sameText(earlier, full) && (before = prompts.findImported(workspace, was)).isPresent()) {
+                if (!sameText(earlier, filled) && prompts.fillInImported(before.get(), was, filled.prompt(),
                         filled.response())) {
                     tally.filledIn++;
                 }
@@ -195,6 +194,12 @@ public class ChatImportService {
             }
         }
         saveExchange(ChatService.CHATGPT, save, workspace, null, tally);
+    }
+
+    /** The chat an import of this ChatGPT exchange saved, as the import would have saved it. */
+    private static PromptService.Imported imported(ChatExchange exchange) {
+        return new PromptService.Imported(ChatService.CHATGPT.source(), exchange.conversationId(), exchange.prompt(),
+                exchange.response());
     }
 
     private static boolean sameText(ChatExchange a, ChatExchange b) {

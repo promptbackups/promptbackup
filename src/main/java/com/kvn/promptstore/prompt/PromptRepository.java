@@ -89,10 +89,28 @@ class PromptRepository {
                 .update();
     }
 
-    /** Only the question and answer (an import putting pictures in): tags, dates and the rest stay. */
-    int replaceText(long id, String prompt, String response, String hash) {
-        return jdbc.sql("update prompt_entry set prompt = ?, response = ?, content_hash = ? where id = ?")
-                .params(prompt, response, hash, id).update();
+    /** The chat {@code source} saved for this conversation with this text, in this workspace. */
+    Optional<Long> findImported(long workspaceId, String hash, String source, String conversationId) {
+        return jdbc.sql("""
+                select id from prompt_entry
+                where workspace_id = ? and content_hash = ? and source = ? and conversation_id = ?""")
+                .params(workspaceId, hash, source, conversationId).query(Long.class).optional();
+    }
+
+    Optional<Long> workspaceOf(long id) {
+        return jdbc.sql("select workspace_id from prompt_entry where id = ?").param(id).query(Long.class).optional();
+    }
+
+    /**
+     * Only the question and answer (an import putting pictures in), and only while the chat still is what that
+     * import's source saved for that conversation with that text: tags, dates and the rest stay. 0 when it isn't.
+     */
+    int replaceImportedText(long id, String oldHash, String source, String conversationId, String prompt,
+            String response, String hash) {
+        return jdbc.sql("""
+                update prompt_entry set prompt = ?, response = ?, content_hash = ?
+                where id = ? and content_hash = ? and source = ? and conversation_id = ?""")
+                .params(prompt, response, hash, id, oldHash, source, conversationId).update();
     }
 
     /** What the row says about its tags: all of them, the automatic part, and who set them. */

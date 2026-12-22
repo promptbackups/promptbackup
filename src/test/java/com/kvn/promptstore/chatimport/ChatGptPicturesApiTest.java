@@ -294,6 +294,73 @@ class ChatGptPicturesApiTest extends ApiTestSupport {
         assertThat(rows()).isEqualTo(after);
     }
 
+    @Test
+    void anImportFillsInOnlyAChatAnImportOfTheSameConversationSaved() throws IOException {
+        PromptService prompts = getBean(PromptService.class);
+        java.time.Instant at = java.time.Instant.parse("2026-01-01T00:00:00Z");
+        // the words the import before pictures were kept would have written: saved by another tool for this
+        // conversation, and by an import of another conversation
+        prompts.backup(new com.kvn.promptstore.prompt.PromptInput("ChatGPT", null, "Hello",
+                "Hi! How can I help you today?", "x", "claude-code-mcp", List.of(), "v1", at, null, null),
+                "claude-code-mcp");
+        prompts.backup(new com.kvn.promptstore.prompt.PromptInput("Other", null, "Hello",
+                "Hi! How can I help you today?", "x", "chatgpt-export", List.of(), "another", at, null, null),
+                "chatgpt-export");
+        List<Map<String, Object>> before = rows();
+        Chat voice = new Chat("v1", "Voice");
+        voice.ask("q", said("Hello"), recording("sediment://" + VOICE)).answer("a", "Hi! How can I help you today?");
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        entries.put("conversations.json", utf8(json.writeValueAsString(List.of(voice.conversation))));
+        entries.put(VOICE + ".dat", WAV);
+
+        MvcTestResult chatGpt = upload(zip(entries));
+        MvcTestResult other = mvc.post().uri("/api/import/chats?workspace=Other").contentType(ZIP)
+                .content(zip(entries)).exchange();
+
+        for (MvcTestResult result : List.of(chatGpt, other)) {
+            assertThat(readLong(result, "$.pictures.filledIn")).isZero();
+            assertThat(readLong(result, "$.added")).isEqualTo(1); // saved as a chat of its own
+        }
+        List<Map<String, Object>> after = rows();
+        assertThat(after).hasSize(4);
+        assertThat(after).filteredOn(r -> before.stream().anyMatch(b -> b.get("id").equals(r.get("id"))))
+                .isEqualTo(before); // the other tool's chat and the other conversation's are as they were
+    }
+
+    @Test
+    void aChatEditedOrDeletedSinceItWasFoundIsNotFilledIn() {
+        PromptService prompts = getBean(PromptService.class);
+        java.time.Instant at = java.time.Instant.parse("2026-01-01T00:00:00Z");
+        for (String conversation : List.of("c-edited", "c-deleted")) {
+            prompts.backup(new com.kvn.promptstore.prompt.PromptInput("ChatGPT", null, "[image not imported]\n"
+                    + conversation, "This.", "gpt-4o", "chatgpt-export", List.of(), conversation, at, null, null),
+                    "chatgpt-export");
+        }
+        PromptService.Imported edited = new PromptService.Imported("chatgpt-export", "c-edited",
+                "[image not imported]\nc-edited", "This.");
+        PromptService.Imported deleted = new PromptService.Imported("chatgpt-export", "c-deleted",
+                "[image not imported]\nc-deleted", "This.");
+        long editedId = prompts.findImported("ChatGPT", edited).orElseThrow();
+        long deletedId = prompts.findImported("ChatGPT", deleted).orElseThrow();
+        assertThat(prompts.findImported("ChatGPT", new PromptService.Imported("chatgpt-export", "c-other",
+                edited.prompt(), edited.response()))).isEmpty();
+        assertThat(prompts.findImported("ChatGPT", new PromptService.Imported("claude-code-mcp", "c-edited",
+                edited.prompt(), edited.response()))).isEmpty();
+        assertThat(prompts.findImported("ChatGPT", new PromptService.Imported("chatgpt-export", null,
+                edited.prompt(), edited.response()))).isEmpty();
+
+        // edited and deleted between finding them and filling them in
+        jdbc.sql("update prompt_entry set prompt = 'Edited', content_hash = ? where id = ?")
+                .params(com.kvn.promptstore.support.Text.sha256("Edited", "This."), editedId).update();
+        prompts.delete(deletedId);
+
+        assertThat(prompts.fillInImported(editedId, edited, "A picture\n\nc-edited", "This.")).isFalse();
+        assertThat(prompts.fillInImported(deletedId, deleted, "A picture\n\nc-deleted", "This.")).isFalse();
+        assertThat(prompts.fillInImported(editedId, new PromptService.Imported("chatgpt-export", "c-edited",
+                "Edited", "This."), "A picture\n\nEdited", "This.")).isTrue(); // as it is now: filled in
+        assertThat(rows()).extracting(r -> r.get("prompt")).containsExactly("A picture\n\nEdited");
+    }
+
     // ---------------------------------------------------------------- an older download
 
     @Test
