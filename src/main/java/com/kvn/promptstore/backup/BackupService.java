@@ -2,7 +2,6 @@ package com.kvn.promptstore.backup;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -32,6 +31,7 @@ import com.kvn.promptstore.backup.BackupDocument.SavedSearchRow;
 import com.kvn.promptstore.backup.BackupDocument.HighlightRow;
 import com.kvn.promptstore.backup.BackupDocument.TemplateRow;
 import com.kvn.promptstore.backup.BackupDocument.WorkspaceRow;
+import com.kvn.promptstore.backup.BackupRepository.AttachmentFile;
 import com.kvn.promptstore.notebook.NoteOrder;
 import com.kvn.promptstore.notebook.Notebook;
 import com.kvn.promptstore.notebook.NotebookService;
@@ -49,6 +49,7 @@ import com.kvn.promptstore.web.BadRequestException;
 import com.kvn.promptstore.workspace.Workspace;
 import com.kvn.promptstore.workspace.WorkspaceService;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonGenerator;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -93,28 +94,53 @@ public class BackupService {
         this.snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
     }
 
-    public BackupDocument export() {
-        return snapshot.execute(status -> new BackupDocument(BackupDocument.FORMAT, BackupDocument.VERSION,
-                Instant.now(), repository.workspaces(), repository.notebooks(), repository.prompts(),
-                repository.notes(), repository.attachments(), repository.savedSearches(), repository.templates(),
-                repository.highlights()));
-    }
-
+    /**
+     * Writes a backup, gzip-compressed, from one consistent snapshot, and closes {@code out}. It is written as it is
+     * read: a stored file's bytes are read {@link AttachmentService#read a piece at a time} and written out at once,
+     * so no picture, nor the backup, is ever whole in memory. The file is the {@link BackupDocument} the whole
+     * document would make, byte for byte (earlier versions read it).
+     */
     public void writeGzip(OutputStream out) throws IOException {
-        BackupDocument doc = export();
-        try (GZIPOutputStream gz = new GZIPOutputStream(out)) {
-            json.writeValue(gz, doc);
-        }
-    }
-
-    public byte[] exportGzip() {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try {
-            writeGzip(bytes);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+            snapshot.executeWithoutResult(status -> {
+                try (GZIPOutputStream gz = new GZIPOutputStream(out, 1 << 16);
+                        JsonGenerator gen = json.createGenerator(gz)) {
+                    gen.writeStartObject();
+                    gen.writeStringProperty("format", BackupDocument.FORMAT);
+                    gen.writeNumberProperty("version", BackupDocument.VERSION);
+                    gen.writePOJOProperty("exportedAt", Instant.now());
+                    gen.writePOJOProperty("workspaces", repository.workspaces());
+                    gen.writePOJOProperty("notebooks", repository.notebooks());
+                    gen.writePOJOProperty("prompts", repository.prompts());
+                    gen.writePOJOProperty("notes", repository.notes());
+                    gen.writeName("attachments");
+                    gen.writeStartArray();
+                    for (AttachmentFile a : repository.attachmentFiles()) {
+                        // the fields of AttachmentRow, in its order
+                        gen.writeStartObject();
+                        gen.writeStringProperty("id", a.id());
+                        gen.writeStringProperty("contentType", a.contentType());
+                        gen.writeStringProperty("filename", a.filename());
+                        gen.writeStringProperty("sourceUrl", a.sourceUrl());
+                        gen.writePOJOProperty("createdAt", a.createdAt());
+                        gen.writeName("data");
+                        try (InputStream bytes = attachments.read(a.id(), a.size())) {
+                            gen.writeBinary(bytes, Math.toIntExact(a.size()));
+                        }
+                        gen.writeEndObject();
+                    }
+                    gen.writeEndArray();
+                    gen.writePOJOProperty("savedSearches", repository.savedSearches());
+                    gen.writePOJOProperty("templates", repository.templates());
+                    gen.writePOJOProperty("highlights", repository.highlights());
+                    gen.writeEndObject();
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            });
+        } catch (UncheckedIOException e) {
+            throw e.getCause();
         }
-        return bytes.toByteArray();
     }
 
     /**

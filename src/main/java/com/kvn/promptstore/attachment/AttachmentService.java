@@ -104,6 +104,14 @@ public class AttachmentService {
                 (offset, length) -> repository.chunk(key, offset, length))) : Optional.empty();
     }
 
+    /**
+     * The {@code size} bytes of stored file {@code id} as they are read, {@value StoredFile#CHUNK} bytes at a time,
+     * never whole in memory; read in the caller's transaction (a backup reads every file from one snapshot).
+     */
+    public InputStream read(String id, long size) {
+        return StoredFile.stream(id, size, (offset, length) -> repository.chunk(id, offset, length));
+    }
+
     /** The file whole, in memory: for small files only (a page serves files with {@link #open}). */
     public Optional<Attachment.Content> load(String id) {
         String key = id == null ? "" : id.toLowerCase(Locale.ROOT);

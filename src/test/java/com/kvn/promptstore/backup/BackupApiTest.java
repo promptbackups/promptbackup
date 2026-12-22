@@ -172,6 +172,51 @@ class BackupApiTest extends ApiTestSupport {
         assertThat(count(again, "attachmentsSkipped")).isEqualTo(1);
     }
 
+    /** A picture of {@code size} bytes: a PNG signature, then random bytes. */
+    static byte[] picture(int size, long seed) {
+        byte[] data = new byte[size];
+        new java.util.Random(seed).nextBytes(data);
+        System.arraycopy(new byte[] {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10}, 0, data, 0, 8);
+        return data;
+    }
+
+    private String upload(byte[] data, String name) {
+        var stored = mvc.post().uri("/api/attachments?filename=" + name).contentType("image/png").content(data).exchange();
+        assertThat(stored).hasStatus(201);
+        return read(stored, "$.id");
+    }
+
+    private static String unzip(byte[] gz) throws IOException {
+        try (var in = new GZIPInputStream(new ByteArrayInputStream(gz))) {
+            return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
+    @Test
+    void theExportReadsPicturesAPieceAtATimeAndIsTheFormatEarlierVersionsWriteAndRead() throws Exception {
+        byte[] large = picture(3 * (1 << 20) + 7, 1); // more than three of the pieces a stored file is read in
+        byte[] small = picture(40, 2);
+        String largeId = upload(large, "large");
+        String smallId = upload(small, "small");
+        postJson("/api/notes", Map.of("workspace", "alpha", "title", "Pictures", "content",
+                "![a](/api/attachments/" + largeId + "/large.png) ![b](/api/attachments/" + smallId + "/small.png)"));
+
+        String text = unzip(export());
+        // read the way 1.25.0 reads a backup: the whole document at once, pictures and all
+        BackupDocument doc = json.readValue(text, BackupDocument.class);
+        assertThat(doc.format()).isEqualTo(BackupDocument.FORMAT);
+        assertThat(doc.version()).isEqualTo(2);
+        Map<String, byte[]> bytes = new HashMap<>();
+        doc.attachments().forEach(a -> bytes.put(a.id(), a.data()));
+        assertThat(bytes).containsOnlyKeys(largeId, smallId);
+        assertThat(bytes.get(largeId)).isEqualTo(large);
+        assertThat(bytes.get(smallId)).isEqualTo(small);
+        assertThat(doc.attachments()).extracting(BackupDocument.AttachmentRow::filename)
+                .containsExactlyInAnyOrder("large.png", "small.png");
+        // and written exactly as the whole document would be: same fields, order, nulls, dates and base64
+        assertThat(text).isEqualTo(json.writeValueAsString(doc));
+    }
+
     @Test
     void damagedAttachmentsAndUnknownVersionsAreRejectedButVersion1IsRead() {
         String v1 = """
@@ -250,6 +295,10 @@ class BackupApiTest extends ApiTestSupport {
         var download = get("/api/backup/files/{name}", name);
         assertThat(download).hasStatusOk();
         assertThat(download.getResponse().getContentAsByteArray()).isEqualTo(Files.readAllBytes(DIR.resolve(name)));
+        assertThat(download.getResponse().getContentType()).isEqualTo("application/gzip");
+        assertThat(download.getResponse().getHeader("Content-Disposition"))
+                .isEqualTo("attachment; filename=\"" + name + "\"");
+        assertThat(download.getResponse().getContentLengthLong()).isEqualTo(Files.size(DIR.resolve(name)));
 
         jdbc.sql("TRUNCATE workspace CASCADE").update();
         var restored = mvc.post().uri("/api/backup/files/{name}/restore", name).exchange();

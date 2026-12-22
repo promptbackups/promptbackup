@@ -6,6 +6,8 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -22,6 +24,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.kvn.promptstore.backup.BackupDocument.ImportResult;
 import com.kvn.promptstore.backup.BackupFiles.BackupFile;
 import com.kvn.promptstore.web.NotFoundException;
+import jakarta.servlet.http.HttpServletResponse;
 
 /** Export / import (merge restore) and the backup files on disk. */
 @RestController
@@ -47,10 +50,13 @@ class BackupController {
     record Written(String name, long size, Instant createdAt, BackupCopies.Status copies) {
     }
 
+    /** A backup made now, written to the browser as it is made (never whole in memory). */
     @GetMapping("/export")
-    ResponseEntity<byte[]> export() {
+    void export(HttpServletResponse response) throws IOException {
         String name = "promptbackup-" + LocalDateTime.now().format(BackupFiles.STAMP) + ".json.gz";
-        return download(name, service.exportGzip());
+        response.setContentType(GZIP.toString());
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, disposition(name));
+        service.writeGzip(response.getOutputStream());
     }
 
     @PostMapping("/import")
@@ -80,10 +86,14 @@ class BackupController {
         }
     }
 
+    /** A backup file as it is on disk, read as it is sent. */
     @GetMapping("/files/{name}")
-    ResponseEntity<byte[]> file(@PathVariable String name) throws IOException {
+    ResponseEntity<Resource> file(@PathVariable String name) {
         Path path = files.find(name).orElseThrow(() -> notFound(name));
-        return download(name, Files.readAllBytes(path));
+        return ResponseEntity.ok()
+                .contentType(GZIP)
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition(name))
+                .body(new FileSystemResource(path));
     }
 
     @PostMapping("/files/{name}/restore")
@@ -96,10 +106,7 @@ class BackupController {
         return new NotFoundException("No backup file named \"" + name + "\"");
     }
 
-    private static ResponseEntity<byte[]> download(String name, byte[] bytes) {
-        return ResponseEntity.ok()
-                .contentType(GZIP)
-                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(name).build().toString())
-                .body(bytes);
+    private static String disposition(String name) {
+        return ContentDisposition.attachment().filename(name).build().toString();
     }
 }

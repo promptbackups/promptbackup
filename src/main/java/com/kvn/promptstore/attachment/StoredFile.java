@@ -53,6 +53,14 @@ final class StoredFile extends AbstractResource {
 
     @Override
     public InputStream getInputStream() {
+        return stream(attachment.id(), attachment.size(), chunks);
+    }
+
+    /**
+     * The {@code size} bytes of stored file {@code id}, read {@value #CHUNK} bytes at a time as they are read (a
+     * backup reads every file this way: never one whole).
+     */
+    static InputStream stream(String id, long size, Chunks chunks) {
         return new InputStream() {
 
             private long position;
@@ -70,7 +78,6 @@ final class StoredFile extends AbstractResource {
                 if (len == 0) {
                     return 0;
                 }
-                long size = attachment.size();
                 if (position >= size) {
                     return -1;
                 }
@@ -79,7 +86,7 @@ final class StoredFile extends AbstractResource {
                     chunk = chunks.read(position, (int) Math.min(CHUNK, size - position));
                     if (chunk == null || chunk.length == 0) {
                         chunk = null;
-                        throw new IOException("The file " + attachment.id() + " is no longer stored");
+                        throw new IOException("The file " + id + " is no longer stored");
                     }
                 }
                 int at = (int) (position - chunkStart);
@@ -91,7 +98,7 @@ final class StoredFile extends AbstractResource {
 
             @Override
             public long skip(long n) {
-                long skipped = Math.max(0, Math.min(n, attachment.size() - position));
+                long skipped = Math.max(0, Math.min(n, size - position));
                 position += skipped;
                 return skipped;
             }
