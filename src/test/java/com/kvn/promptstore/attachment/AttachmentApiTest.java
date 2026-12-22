@@ -166,4 +166,20 @@ class AttachmentApiTest extends ApiTestSupport {
                 .isInstanceOf(ResponseStatusException.class).hasMessageContaining("413");
         assertThat(attachments.keepFound(new ByteArrayInputStream(new byte[0]), 0, "empty")).isEmpty();
     }
+
+    @Test
+    void aFileFoundInADownloadIsAnSvgOnlyWhenItsBytesAreOne() throws Exception {
+        AttachmentService attachments = getBean(AttachmentService.class);
+        byte[] page = "<html><script>alert(1)</script></html>".getBytes(StandardCharsets.UTF_8);
+        assertThat(attachments.keepFound(new ByteArrayInputStream(page), page.length, "x", "image/svg+xml"))
+                .isEmpty();
+        assertThat(attachments.keepFound(new ByteArrayInputStream(page), page.length, "x", null, "drawing.svg"))
+                .isEmpty();
+        assertThat(attachments.keepFound(new ByteArrayInputStream(page), page.length, "x", "image/svg+xml",
+                "drawing.svg", "image/png")).map(stored -> stored.attachment().contentType()).contains("image/png");
+
+        byte[] svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".getBytes(StandardCharsets.UTF_8);
+        assertThat(attachments.keepFound(new ByteArrayInputStream(svg), svg.length, "drawing", "image/png"))
+                .map(stored -> stored.attachment().contentType()).contains("image/svg+xml");
+    }
 }
