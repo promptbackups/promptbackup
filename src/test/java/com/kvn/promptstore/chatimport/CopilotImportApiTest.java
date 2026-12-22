@@ -470,6 +470,38 @@ class CopilotImportApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aTakenChatDeletedIsFreeAgainAndRestoredIsPairedAgain() {
+        String question = "Why does checkout fail on an empty cart?";
+        savedByCopilot(question, "Saved by Copilot", T0.plusSeconds(15)); // in both sessions' times
+        long id = jdbc.sql("select id from prompt_entry").query(Long.class).single();
+        byte[] s1 = part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-1.json", snapshot("s-1", null,
+                request("r1", question, text("Null cart id."), T0, T0.plusSeconds(20), "")), OLD)));
+        byte[] s2 = part(Map.of(SHOP, SHOP_META), List.of(Sent.of(SHOP, "s-2.json", snapshot("s-2", null,
+                request("r1", question, text("An empty list."), T0.plusSeconds(1), T0.plusSeconds(25), "")), OLD)));
+        java.util.function.Supplier<List<String>> matches = () -> jdbc.sql("select p.source || ' ' || m.conversation_id "
+                + "from import_match m join prompt_entry p on p.id = m.prompt_id").query(String.class).list();
+
+        assertThat(readLong(upload(s1), "$.alreadyThere")).isEqualTo(1);
+        assertThat(matches.get()).containsExactly("copilot-mcp s-1");
+
+        // deleted, it stands for no request any more; while it is in Recently deleted s-2 saves its own answer
+        assertThat(mvc.delete().uri("/api/prompts/" + id).exchange()).hasStatus(204);
+        assertThat(matches.get()).isEmpty();
+        assertThat(readLong(upload(s2), "$.added")).isEqualTo(1);
+
+        // restored, s-1 imported again takes it again, and adds nothing
+        long trashed = jdbc.sql("select id from deleted_chat").query(Long.class).single();
+        assertThat(postJson("/api/trash/restore", Map.of("ids", List.of(trashed)))).hasStatusOk();
+        MvcTestResult again = upload(s1);
+        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(again, "$.added")).isZero();
+        assertThat(matches.get()).containsExactly("copilot-mcp s-1");
+        assertThat(jdbc.sql("select coalesce(conversation_id, '-') || ' ' || source || ': ' || response "
+                + "from prompt_entry order by source").query(String.class).list())
+                .containsExactly("s-2 copilot-import: An empty list.", "- copilot-mcp: Saved by Copilot");
+    }
+
+    @Test
     void aChatHoldingARequestsOwnTextStandsForThatRequestOnly() {
         String question = "Refactor the payment retry loop to use exponential backoff with jitter";
         // word for word z1's request, but saved after z1's time, while z2 ran
