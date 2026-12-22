@@ -8451,6 +8451,7 @@ test('Copies: the switches work from the keyboard and nothing is deleted from th
         'the page asks in the words the server uses');
     assert.ok(!/delete|remove/i.test(files.replace(/nothing is deleted/g, '')), 'the copies there are only listed and restored');
     assert.match(STYLES, /\.copies-table caption \{ caption-side: top; text-align: left; margin: 4px 0 2px; \}/);
+    assert.match(STYLES, /#confirm-body \{ overflow-wrap: anywhere; \}/, 'a long folder path in a question wraps in the box');
     assert.ok(!/innerHTML = `/.test(files), 'names and folders go in as text');
 });
 

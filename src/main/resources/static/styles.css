@@ -673,6 +673,8 @@ dialog.modal {
 }
 dialog.modal[open] { display: flex; flex-direction: column; }
 dialog.modal.narrow { width: min(520px, 94vw); }
+/* a long folder path in a question wraps inside the box ("Restore the backup ... in C:\Users\...?") */
+#confirm-body { overflow-wrap: anywhere; }
 dialog.modal::backdrop { background: var(--backdrop); }
 .modal-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px; background: var(--bar); color: var(--on-fill); }
 .modal-head h2 { margin: 0; flex: 1; min-width: 0; font-size: 16px; font-weight: 600; }
