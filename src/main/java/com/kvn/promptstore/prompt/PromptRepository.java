@@ -242,11 +242,12 @@ class PromptRepository {
      * including, {@code until}, that may be the exchange an import is saving: one an AI tool saved (any source but the
      * {@code imports}) that no other request of an import stands for (import_match, V44), when {@code byTools}, when
      * its source is like {@code family} (null: none is) or when it names the same {@code conversation}; or one this
-     * import ({@code source}) saved before for the same {@code conversation}. Another import's chat never is.
-     * Best first: this conversation's own (saved by it, or an AI tool's it took before), then the one with the same
-     * {@code response}, then the one saved nearest the exchange's {@code end}. The same question: the same characters
-     * besides white space, whatever their case, found through idx_prompt_entry_question (V15), whose expression the
-     * where clause repeats word for word.
+     * import ({@code source}) saved before for the same {@code conversation}, or took for it (whatever the question's
+     * length: one taken by its exact text stays taken when the answer reads otherwise later). Another import's chat
+     * never is. Best first: this conversation's own (saved by it, or an AI tool's it took before), then the one with
+     * the same {@code response}, then the one saved nearest the exchange's {@code end}. The same question: the same
+     * characters besides white space, whatever their case, found through idx_prompt_entry_question (V15), whose
+     * expression the where clause repeats word for word.
      */
     List<PromptService.SavedChat> savedDuring(String workspace, String prompt, String response, Instant from,
             Instant until, Instant end, Collection<String> imports, String source, String conversation,
@@ -266,7 +267,9 @@ class PromptRepository {
                         and not exists (select 1 from import_match m where m.prompt_id = p.id
                             and (m.source, m.conversation_id)
                                 is distinct from (cast(:source as text), cast(:conversation as text))))
-                       or (p.source = cast(:source as text) and p.conversation_id = cast(:conversation as text)))
+                       or (p.source = cast(:source as text) and p.conversation_id = cast(:conversation as text))
+                       or exists (select 1 from import_match m where m.prompt_id = p.id
+                           and m.source = cast(:source as text) and m.conversation_id = cast(:conversation as text)))
                 order by ours desc, coalesce(p.response = cast(:response as text), false) desc,
                          abs(extract(epoch from p.created_at - cast(:end as timestamptz))), p.id
                 limit 50""")

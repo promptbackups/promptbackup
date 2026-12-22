@@ -404,6 +404,22 @@ class CopilotImportApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aShortQuestionsChatTakenOnceStaysItsChatWhenTheAnswerReadsOtherwiseLater() {
+        savedByCopilot("continue", "Carrying on.", T0.plusSeconds(3)); // word for word: taken by its text
+        java.util.function.Function<String, byte[]> session = answer -> part(Map.of(SHOP, SHOP_META), List.of(Sent.of(
+                SHOP, "s-s.json", snapshot("s-s", null, request("r1", "continue", text(answer), T0, T0.plusSeconds(5),
+                        "")), OLD)));
+
+        MvcTestResult first = upload(session.apply("Carrying on."));
+        MvcTestResult again = upload(session.apply("Carrying on, read another way.")); // as a later VS Code shows it
+
+        assertThat(readLong(first, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(again, "$.added")).isZero();
+        assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isEqualTo(1);
+    }
+
+    @Test
     void aChatHoldingARequestsOwnTextStandsForThatRequestOnly() {
         String question = "Refactor the payment retry loop to use exponential backoff with jitter";
         // word for word z1's request, but saved after z1's time, while z2 ran
