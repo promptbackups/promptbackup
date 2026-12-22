@@ -30,7 +30,9 @@ param(
     # the run with administrator rights that gives the access (started by this script, never by the Start menu)
     [switch]$Grant,
     # with -Grant: the folder, as UTF-16 in base64, so no quoting can change it on the way
-    [string]$FolderBase64 = ''
+    [string]$FolderBase64 = '',
+    # with -Grant: the pipe the Start-menu run reads why nothing was given from (Open-ReasonPipe)
+    [string]$ReasonPipe = ''
 )
 
 # The app's service (setup-services.ps1): Windows gives it a SID of its own, and only that SID is allowed in the folder.
@@ -572,9 +574,50 @@ function ConvertFrom-FolderArgument([string]$Value) {
 }
 
 # The arguments of the run with administrator rights (Start-Process joins them with spaces).
-function Get-ElevatedArguments([string]$Script, [string]$Folder) {
-    return @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File',
+function Get-ElevatedArguments([string]$Script, [string]$Folder, [string]$ReasonPipe = '') {
+    $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File',
         ('"' + $Script + '"'), '-Grant', '-FolderBase64', (ConvertTo-FolderArgument $Folder))
+    if ($ReasonPipe) { $arguments += '-ReasonPipe', $ReasonPipe }
+    return $arguments
+}
+
+<#
+    Why the run with administrator rights gave nothing comes back through a named pipe the Start-menu run opens (its
+    exit code alone can't say which file was in the way). Only text goes through it, and the run with administrator
+    rights connects for identification only, so whatever holds the pipe can't act as it. @{ Name; Pipe; Waiting }.
+#>
+function Open-ReasonPipe {
+    $name = "PromptBackupAllow-$([guid]::NewGuid().ToString('N'))"
+    # room for the whole reason (1000 characters, at most 3000 bytes): the run writes it and ends without waiting for
+    # it to be read, as it is read only once the run has ended
+    $pipe = New-Object IO.Pipes.NamedPipeServerStream($name, [IO.Pipes.PipeDirection]::In, 1,
+        [IO.Pipes.PipeTransmissionMode]::Byte, [IO.Pipes.PipeOptions]::Asynchronous, 4096, 0)
+    return @{ Name = $name; Pipe = $pipe; Waiting = $pipe.BeginWaitForConnection($null, $null) }
+}
+
+# What came through the pipe once the run ended ('' when nothing did), at most 1000 characters; then it is closed.
+function Read-ReasonPipe([hashtable]$Open) {
+    try {
+        if (-not $Open.Waiting.AsyncWaitHandle.WaitOne(2000)) { return '' }
+        $Open.Pipe.EndWaitForConnection($Open.Waiting)
+        $reader = New-Object IO.StreamReader($Open.Pipe, [Text.Encoding]::UTF8)
+        $text = $reader.ReadToEnd()
+        return $text.Substring(0, [Math]::Min(1000, $text.Length))
+    } catch { return '' } finally { $Open.Pipe.Dispose() }
+}
+
+# The run with administrator rights: says why through the pipe, if the Start-menu run opened one; never fails for it.
+function Send-GrantReason([string]$Pipe, [string]$Text) {
+    if ($Pipe -notmatch '^PromptBackupAllow-[0-9a-f]{32}$' -or -not $Text) { return }
+    try {
+        $client = New-Object IO.Pipes.NamedPipeClientStream('.', $Pipe, [IO.Pipes.PipeDirection]::Out,
+            [IO.Pipes.PipeOptions]::Asynchronous, [Security.Principal.TokenImpersonationLevel]::Identification)
+        try {
+            $client.Connect(2000)
+            $bytes = [Text.Encoding]::UTF8.GetBytes($Text.Substring(0, [Math]::Min(1000, $Text.Length)))
+            [void]$client.WriteAsync($bytes, 0, $bytes.Length).Wait(2000) # never stuck on a pipe nobody reads
+        } finally { $client.Dispose() }
+    } catch { }
 }
 
 function Get-AllowQuestion([string]$Folder) {
@@ -601,8 +644,12 @@ function Format-CopyAfterAllow([hashtable]$Answer) {
     return 'The first copy is made after the next backup.'
 }
 
-# Why the run with administrator rights gave nothing, by its exit code.
-function Format-GrantRefusal([string]$Folder, [int]$Code) {
+# Why the run with administrator rights gave nothing: in its own words when it sent them ($Reason), else by its exit code.
+function Format-GrantRefusal([string]$Folder, [int]$Code, [string]$Reason = '') {
+    if ($Reason -and ($Code -eq $script:Refused -or $Code -eq $script:IcaclsFailed)) {
+        return "PromptBackup can't be allowed to write to $Folder`: $Reason. Check the folder, then open PromptBackup - " +
+            'Allow backup copies again.'
+    }
     if ($Code -eq $script:Busy) {
         return "A program is using $Folder right now (such as OneDrive syncing it). Nothing was changed: try again in " +
             'a moment.'
@@ -652,25 +699,31 @@ function Invoke-AllowCopies([string]$Server, [scriptblock]$Confirm, [scriptblock
             'in PromptBackup > Backup & restore.'; Icon = 'Warning' }
     }
     if (-not (& $Confirm (Get-AllowQuestion $check.Folder))) { return @{ Text = 'Nothing was changed.'; Icon = 'Information' } }
-    $code = & $Elevate $check.Folder
+    $code = & $Elevate $check.Folder # its exit code, or @{ Code; Reason } with the run's own words
     if ($null -eq $code) {
         return @{ Text = 'Nothing was changed: Windows didn''t get your permission.'; Icon = 'Information' }
     }
-    if ($code -ne 0) { return @{ Text = (Format-GrantRefusal $check.Folder $code); Icon = 'Error' } }
+    $reason = ''
+    if ($code -is [hashtable]) { $reason = $code.Reason; $code = $code.Code }
+    if ($code -ne 0) { return @{ Text = (Format-GrantRefusal $check.Folder $code $reason); Icon = 'Error' } }
     $copy = Format-CopyAfterAllow (Invoke-AppRequest 'POST' "$app/api/backup/copies/sync")
     return @{ Text = "Done: PromptBackup may now write to $($check.Folder), and only there.`n`n$copy"; Icon = 'Information' }
 }
 
-# Starts this script again with administrator rights (Windows asks): its exit code, $null when the person said no.
+# Starts this script again with administrator rights (Windows asks): @{ Code (its exit code); Reason (its own words
+# when it gave nothing) }, $null when the person said no.
 function Start-ElevatedGrant([string]$Script, [string]$Folder) {
     $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $open = Open-ReasonPipe
     try {
-        $process = Start-Process -FilePath $powershell -ArgumentList (Get-ElevatedArguments $Script $Folder) -Verb RunAs `
-            -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
-        return $process.ExitCode
+        $process = Start-Process -FilePath $powershell -ArgumentList (Get-ElevatedArguments $Script $Folder $open.Name) `
+            -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
     } catch {
+        $open.Pipe.Dispose()
         return $null
     }
+    $reason = if ($process.ExitCode -ne 0) { Read-ReasonPipe $open } else { $open.Pipe.Dispose(); '' }
+    return @{ Code = $process.ExitCode; Reason = $reason }
 }
 
 function Show-AllowMessage([string]$Text, [string]$Icon, [string]$Buttons = 'OK') {
@@ -685,8 +738,13 @@ function Show-AllowMessage([string]$Text, [string]$Icon, [string]$Buttons = 'OK'
 if ($MyInvocation.InvocationName -eq '.') { return } # dot-sourced by the installer checks: the functions only
 
 if ($Grant) {
-    try { $folder = ConvertFrom-FolderArgument $FolderBase64 } catch { exit $script:Refused }
-    exit (Grant-CopyFolder -Folder $folder -ServiceSid (Get-ServiceSid)).Code
+    try { $folder = ConvertFrom-FolderArgument $FolderBase64 } catch {
+        Send-GrantReason $ReasonPipe 'the folder didn''t reach the run with administrator rights intact'
+        exit $script:Refused
+    }
+    $granted = Grant-CopyFolder -Folder $folder -ServiceSid (Get-ServiceSid)
+    if ($granted.Code -ne $script:Given) { Send-GrantReason $ReasonPipe $granted.Text }
+    exit $granted.Code
 }
 
 $self = $PSCommandPath

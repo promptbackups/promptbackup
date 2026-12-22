@@ -893,12 +893,26 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         Assert ((Get-Acl -LiteralPath $kept).Sddl -eq $before) 'the protected folder changed'
         $r = Grant-CopyFolder -Folder $copiesDir -ServiceSid $null @noRules
         Assert ($r.Code -eq 4) "no service: code $($r.Code): $($r.Text)"
-        # the script's own -Grant run: a whole drive, a folder that isn't there and a damaged argument end with exit 2
-        foreach ($argument in (ConvertTo-FolderArgument 'C:\'), (ConvertTo-FolderArgument "$allow\not-there"), 'not base64!') {
+        # the script's own -Grant run: a whole drive, a folder that isn't there and a damaged argument end with exit 2,
+        # and say why through the pipe the Start-menu run opened
+        $why = @{ (ConvertTo-FolderArgument 'C:\') = 'it is a whole drive: choose a folder on it, for example E:\PromptBackup'
+            # under %TEMP%, so this PC's own rules (AppData) speak first: the run's reason is the one Test-CopyFolder gives
+            (ConvertTo-FolderArgument "$allow\not-there") = (Test-CopyFolder -Folder "$allow\not-there").Reason
+            'not base64!' = 'the folder didn''t reach the run with administrator rights intact' }
+        foreach ($argument in $why.Keys) {
+            $open = Open-ReasonPipe
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scripts 'allow-backup-copies.ps1') `
-                -Grant -FolderBase64 $argument | Out-Null
-            Assert ($LASTEXITCODE -eq 2) "exit $LASTEXITCODE for $argument"
+                -Grant -FolderBase64 $argument -ReasonPipe $open.Name | Out-Null
+            $code = $LASTEXITCODE
+            $reason = Read-ReasonPipe $open
+            Assert ($code -eq 2) "exit $code for $argument"
+            Assert ($reason -ceq $why[$argument]) "the run's own reason for ${argument}: $reason"
         }
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scripts 'allow-backup-copies.ps1') `
+            -Grant -FolderBase64 (ConvertTo-FolderArgument 'C:\') -ReasonPipe '\\evil\pipe\x' | Out-Null
+        Assert ($LASTEXITCODE -eq 2) 'a pipe that isn''t this step''s own is not used, and the run still ends'
+        $a = @(Get-ElevatedArguments -Script 'C:\x.ps1' -Folder 'E:\PromptBackup' -ReasonPipe 'PromptBackupAllow-0123456789abcdef0123456789abcdef')
+        Assert (($a[-2..-1] -join ' ') -eq '-ReasonPipe PromptBackupAllow-0123456789abcdef0123456789abcdef') "arguments: $($a -join ' ')"
     }
     Check 'allow: the Start-menu run asks PromptBackup for the folder, the person, then Windows, then copies' {
         $no = { param($q) $false }
@@ -917,7 +931,7 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         $notes = Join-Path $tmp 'allow-1.txt'
         $fake = Start-FakeApp @('200 {"folder":null}', '200 {"folder":"C:\\"}', "200 $notThere", "200 $crowdedJson",
             "200 $json", "200 $json", "200 $json", '200 {"problem":null,"lastCopyAt":"2026-12-19T09:00:00Z"}',
-            "200 $json", "200 $json", "200 $json") $notes
+            "200 $json", "200 $json", "200 $json", "200 $json") $notes
         try {
             $none = Invoke-AllowCopies -Server $fake.Server -Confirm $no -Elevate $neverElevate -Rules $noRules -ServiceSid $serviceSid
             Assert ($none.Text -like 'Choose a folder first*Backup & restore*') "no folder: $($none.Text)"
@@ -940,6 +954,11 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
             Assert ($done.Text -eq "Done: PromptBackup may now write to $realCopies, and only there.`n`nThe newest backup was copied there and checked.") "done: $($done.Text)"
             $failed = Invoke-AllowCopies -Server $fake.Server -Confirm $yes -Elevate { param($f) 1 } -Rules $noRules -ServiceSid $serviceSid
             Assert ($failed.Icon -eq 'Error' -and $failed.Text -like "Windows didn't give PromptBackup access to*(code 1)*") "failed: $($failed.Text)"
+            $said = Invoke-AllowCopies -Server $fake.Server -Confirm $yes -Rules $noRules -ServiceSid $serviceSid `
+                -Elevate { param($f) @{ Code = 2; Reason = 'it has another file in it (taxes.pdf): make a new, empty folder for the copies' } }
+            Assert ($said.Icon -eq 'Error' -and $said.Text -ceq "PromptBackup can't be allowed to write to $realCopies`: it has " +
+                'another file in it (taxes.pdf): make a new, empty folder for the copies. Check the folder, then open ' +
+                'PromptBackup - Allow backup copies again.') "the run's own reason: $($said.Text)"
             $busy = Invoke-AllowCopies -Server $fake.Server -Confirm $yes -Elevate { param($f) 3 } -Rules $noRules -ServiceSid $serviceSid
             Assert ($busy.Text -like "A program is using $realCopies right now (such as OneDrive syncing it)*try again in a moment.") "busy: $($busy.Text)"
             $noService = Invoke-AllowCopies -Server $fake.Server -Confirm $no -Elevate $neverElevate -Rules $noRules -ServiceSid ''
@@ -947,7 +966,7 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         } finally { $fake.Job | Wait-Job -Timeout 30 | Out-Null; $fake.Job | Remove-Job -Force }
         $requests = @(Get-Content $notes | Where-Object { $_ -ne 'ready' })
         $expected = @('GET /api/backup/copies HTTP/1.1') * 7 + @('POST /api/backup/copies/sync HTTP/1.1') +
-            @('GET /api/backup/copies HTTP/1.1') * 3
+            @('GET /api/backup/copies HTTP/1.1') * 4
         Assert (($requests -join '|') -eq ($expected -join '|')) "requests: $($requests -join '; ')"
     }
     Check 'allow: what the copy did once the folder is allowed, in plain words' {
