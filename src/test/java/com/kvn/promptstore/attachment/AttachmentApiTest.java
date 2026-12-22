@@ -202,9 +202,13 @@ class AttachmentApiTest extends ApiTestSupport {
 
         byte[] svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".getBytes(StandardCharsets.UTF_8);
         byte[] tiff = bytes('I', 'I', '*', 0, 8, 0, 0, 0, 1, 2, 3, 4);
+        byte[] bigEndianTiff = bytes('M', 'M', 0, '*', 0, 0, 0, 8, 1, 2, 3, 4); // as Macs and many scanners write it
         byte[] header = Arrays.copyOf(PNG, 8); // only a PNG's first bytes: a damaged picture, still one
         assertThat(type(attachments, svg)).isEqualTo("image/svg+xml");
         assertThat(type(attachments, tiff)).isEqualTo("image/tiff");
+        assertThat(type(attachments, bigEndianTiff)).isEqualTo("image/tiff");
+        byte[] mixedUp = bytes('M', 'M', '*', 0, 0, 0, 0, 8, 1, 2, 3, 4); // a little-endian mark in big-endian order
+        assertThat(attachments.keepFound(new ByteArrayInputStream(mixedUp), mixedUp.length, "scan.tif")).isEmpty();
         assertThat(type(attachments, header)).isEqualTo("image/png");
         assertThat(type(attachments, MP4)).isEqualTo("video/mp4");
     }
