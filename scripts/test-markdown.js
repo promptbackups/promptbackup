@@ -162,13 +162,14 @@ test('md: stored attachments show inline as image, video or audio; other images 
 });
 
 test('md: a ChatGPT import\'s pictures and voice clips show in their place with their text alternative', () => {
-    // as ChatImportService writes them: one line each, square brackets in a prompt turned round
+    // as ChatImportService writes them: a paragraph each, square brackets in a prompt turned round
     const picture = `/api/attachments/${SHA}/kite.webp`;
-    const question = `What is this?\n![A red kite over (green) hills at dusk](${picture})\n[file not imported: report.pdf]`;
-    assert.equal(renderMarkdown(question), `<p>What is this?\n<a href="${picture}" ${LINK_ATTRS}><img src="${picture}" `
-        + `alt="A red kite over (green) hills at dusk" loading="lazy"></a>\n[file not imported: report.pdf]</p>`);
-    assert.equal(renderMarkdown(`Draw one\n![Your voice message](/api/attachments/${SHA}/voice.wav)`),
-        `<p>Draw one\n<audio controls preload="metadata" src="/api/attachments/${SHA}/voice.wav" `
+    const question = `![A red kite over (green) hills at dusk](${picture})\n\nWhat is this?\n[file not imported: report.pdf]`;
+    assert.equal(renderMarkdown(question), `<p><a href="${picture}" ${LINK_ATTRS}><img src="${picture}" `
+        + `alt="A red kite over (green) hills at dusk" loading="lazy"></a></p>\n<p>What is this?\n`
+        + '[file not imported: report.pdf]</p>');
+    assert.equal(renderMarkdown(`Draw one\n\n![Your voice message](/api/attachments/${SHA}/voice.wav)`),
+        `<p>Draw one</p>\n<p><audio controls preload="metadata" src="/api/attachments/${SHA}/voice.wav" `
         + 'aria-label="Your voice message"></audio></p>');
 });
 

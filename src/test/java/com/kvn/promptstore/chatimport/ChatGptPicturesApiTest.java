@@ -217,13 +217,13 @@ class ChatGptPicturesApiTest extends ApiTestSupport {
 
         String upload = "/api/attachments/" + sha(PNG) + "/IMG_7897.png"; // its type is what its bytes are
         assertThat(text("c1", 0, "prompt"))
-                .isEqualTo("![IMG_7897.JPG](" + upload + ")\nWhat is this?\n[file not imported: report.pdf]");
+                .isEqualTo("![IMG_7897.JPG](" + upload + ")\n\nWhat is this?\n[file not imported: report.pdf]");
         assertThat(text("c1", 1, "prompt"))
-                .isEqualTo("Draw one\n![Your voice message](/api/attachments/" + sha(WAV) + "/voice.wav)");
+                .isEqualTo("Draw one\n\n![Your voice message](/api/attachments/" + sha(WAV) + "/voice.wav)");
         assertThat(text("c1", 1, "response"))
                 .isEqualTo("Here it is.\n\n![Red kite.webp](/api/attachments/" + sha(WEBP) + "/Red-kite.webp)");
         assertThat(text("c1", 2, "prompt")).isEqualTo("[image not imported]\nAnd this one?");
-        assertThat(text("c2", 0, "prompt")).isEqualTo("![IMG_7897.JPG](" + upload + ")\nAgain?"); // one copy
+        assertThat(text("c2", 0, "prompt")).isEqualTo("![IMG_7897.JPG](" + upload + ")\n\nAgain?"); // one copy
         assertThat(text("c2", 0, "response")).isEqualTo("Yes.\n\n[image not imported]");
 
         assertThat(jdbc.sql("select sha256 from attachment").query(String.class).list())
@@ -275,10 +275,10 @@ class ChatGptPicturesApiTest extends ApiTestSupport {
         List<Map<String, Object>> after = rows();
         String upload = "![IMG_7897.JPG](/api/attachments/" + sha(PNG) + "/IMG_7897.png)";
         assertThat(after).extracting(r -> r.get("prompt")).containsExactly(
-                upload + "\nWhat is this?", // the marker line became the picture; no file list was added
-                "Draw one\n![Your voice message](/api/attachments/" + sha(WAV) + "/voice.wav)",
+                upload + "\n\nWhat is this?", // the marker line became the picture; no file list was added
+                "Draw one\n\n![Your voice message](/api/attachments/" + sha(WAV) + "/voice.wav)",
                 "[image not imported]\nAnd this one?",
-                upload + "\nAgain?");
+                upload + "\n\nAgain?");
         assertThat(after).extracting(r -> r.get("response")).containsExactly("A kite.",
                 "Here it is.\n\n![Red kite.webp](/api/attachments/" + sha(WEBP) + "/Red-kite.webp)",
                 "I can't see it.", "Yes.");

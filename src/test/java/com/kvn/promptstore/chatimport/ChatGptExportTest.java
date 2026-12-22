@@ -290,9 +290,9 @@ class ChatGptExportTest {
         assertThat(e.pointsAtFiles()).isTrue();
         String id = "file_00000000aad871f49969859f2bccd6cb";
         assertThat(e.render(ChatGptExport.Version.FULL, ALL).prompt())
-                .isEqualTo("{PICTURE " + id + " IMG_7897.JPG}\nwhat is this?\n[file not imported: report.pdf]");
+                .isEqualTo("{PICTURE " + id + " IMG_7897.JPG}\n\nwhat is this?\n[file not imported: report.pdf]");
         assertThat(e.render(ChatGptExport.Version.FILLED_IN, ALL).prompt())
-                .isEqualTo("{PICTURE " + id + " IMG_7897.JPG}\nwhat is this?");
+                .isEqualTo("{PICTURE " + id + " IMG_7897.JPG}\n\nwhat is this?");
         assertThat(e.render(ChatGptExport.Version.EARLIER, ALL).prompt())
                 .isEqualTo("[image not imported]\nwhat is this?");
         assertThat(e.render(ChatGptExport.Version.FULL, NONE).prompt())
@@ -357,8 +357,8 @@ class ChatGptExportTest {
                 org.assertj.core.groups.Tuple.tuple(ChatGptExport.Kind.VOICE, "file_v1"),
                 org.assertj.core.groups.Tuple.tuple(ChatGptExport.Kind.VOICE, "file_v2"));
         ChatExchange full = e.render(ChatGptExport.Version.FULL, ALL);
-        assertThat(full.prompt()).isEqualTo("hello there\n{VOICE file_v1 Your voice message}");
-        assertThat(full.response()).isEqualTo("hi\n{VOICE file_v2 ChatGPT's spoken answer}");
+        assertThat(full.prompt()).isEqualTo("hello there\n\n{VOICE file_v1 Your voice message}");
+        assertThat(full.response()).isEqualTo("hi\n\n{VOICE file_v2 ChatGPT's spoken answer}");
         assertThat(e.render(ChatGptExport.Version.FILLED_IN, ALL).prompt()).isEqualTo(full.prompt());
         ChatExchange earlier = e.render(ChatGptExport.Version.EARLIER, ALL);
         assertThat(earlier.prompt()).isEqualTo("hello there");
@@ -434,7 +434,7 @@ class ChatGptExportTest {
         assertThat(exchanges.get(1).render(ChatGptExport.Version.FULL, ids).response())
                 .isEqualTo("A cat.\n\n{file_gen2 Picture made by ChatGPT}");
         assertThat(exchanges.get(1).render(ChatGptExport.Version.FULL, ids).prompt())
-                .isEqualTo("{file_upload Picture you added}\nAnd this one?"); // listed in the library too: once
+                .isEqualTo("{file_upload Picture you added}\n\nAnd this one?"); // listed in the library too: once
         assertThat(exchanges.get(0).render(ChatGptExport.Version.EARLIER, ids).response()).isEqualTo("Here is a fox.");
         assertThat(exchanges.get(1).render(ChatGptExport.Version.FULL, NONE).response())
                 .isEqualTo("A cat.\n\n[image not imported]");

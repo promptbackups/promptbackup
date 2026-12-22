@@ -35,18 +35,21 @@ Option 2.
   generation, a chart from code) in the answer; a picture only `library_files.json` lists (`image_gen_generation_id`
   set, not deleted or trashed) after the message that made it when that message is on the path shown, else with the
   exchange asked last at or before its date, else the first. A file id any message of the conversation points at is
-  never added twice. Other attachments are listed by name: `[file not imported: report.pdf]`.
+  never added twice. A picture or voice clip kept is a paragraph of its own (a blank line around it), so the page
+  draws it above or below the words of its message, not beside them. Other attachments are listed by name: `[file not imported: report.pdf]`.
 - Text alternative: the prompt (`metadata.dalle.prompt`, `metadata.generation.prompt`, the prompt sent to the
   picture tool), else the attachment's name, the library's `file_name`, or the list's name when it isn't a bare UUID
   or id; else "Picture you added" or "Picture made by ChatGPT". Voice clips: "Your voice message", "ChatGPT's spoken
   answer". On one line, `[` `]` as `(` `)`, at most 500 characters.
 - Three versions of each exchange (`ChatGptExport.Version`): EARLIER, exactly what imports wrote before; FILLED_IN,
-  EARLIER with each marker line of a kept picture replaced by it, plus the kept voice clips and library pictures;
+  EARLIER with each marker line of a kept picture replaced by it (and a blank line around it), plus the kept voice
+  clips and library pictures;
   FULL, also a marker for every picture not kept and the file names. An import saves FULL, unless the workspace holds
   FILLED_IN already (nothing to do) or EARLIER: then that chat's question and answer become FILLED_IN through
   `PromptService.fillInImported`, which leaves tags, dates (`updated_at` too), the star and everything else alone
   (highlights are found by their words, so they stay) and reads code, keys and checklists again. **This rewrites the text of chats imported before, only where their marker lines
-  were and at the end of an answer for a picture ChatGPT made; file names are not added to them.** A second import of
+  were (and the line breaks around them), where a voice clip was and at the end of an answer for a picture ChatGPT
+  made; file names are not added to them.** A second import of
   the same download finds FULL or FILLED_IN and changes nothing. Turn boundaries follow EARLIER, so a message that
   holds only a file or a voice clip without words starts no exchange, as before.
 - Missing pictures stay `[image not imported]`, so "Show the chats with missing pictures" is the search a saved search

@@ -244,24 +244,36 @@ final class ChatGptExport {
     private record Listed(String name) implements Piece {
     }
 
-    /** A message's pieces, joined by line breaks; {@code side}: commentary, shown only when there's nothing else. */
+    /**
+     * A message's pieces, joined by line breaks, and by a blank line around a picture or voice clip kept, so that it
+     * is a paragraph of its own, drawn above or below the words and not beside them (a marker line stays where
+     * imports have always written it); {@code side}: commentary, shown only when there's nothing else.
+     */
     private record Message(List<Piece> pieces, boolean side) {
 
         /** The text, or null when there's nothing to show. */
         String render(Version version, Function<Media, String> shown) {
-            List<String> texts = new ArrayList<>();
+            StringBuilder joined = new StringBuilder();
+            boolean any = false;
+            boolean lastKept = false;
             for (Piece piece : pieces) {
                 String text = switch (piece) {
                     case Words w -> w.text();
                     case Listed l -> version == Version.FULL ? ChatExchange.file(l.name()) : null;
                     case Shown s -> shown(s, version, shown);
                 };
-                if (text != null) {
-                    texts.add(text);
+                if (text == null) {
+                    continue;
                 }
+                boolean kept = piece instanceof Shown && !ChatExchange.IMAGE.equals(text);
+                if (any) {
+                    joined.append(kept || lastKept ? "\n\n" : "\n");
+                }
+                joined.append(text);
+                any = true;
+                lastKept = kept;
             }
-            String joined = String.join("\n", texts);
-            return joined.isBlank() ? null : joined;
+            return joined.toString().isBlank() ? null : joined.toString();
         }
 
         private static String shown(Shown s, Version version, Function<Media, String> shown) {

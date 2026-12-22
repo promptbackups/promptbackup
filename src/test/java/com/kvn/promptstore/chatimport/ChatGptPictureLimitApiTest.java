@@ -46,6 +46,6 @@ class ChatGptPictureLimitApiTest extends ApiTestSupport {
         assertThat(jdbc.sql("select sha256 from attachment").query(String.class).list())
                 .containsExactly(com.kvn.promptstore.attachment.AttachmentService.sha256(ChatGptPicturesApiTest.PNG));
         assertThat(jdbc.sql("select prompt from prompt_entry").query(String.class).single())
-                .startsWith("[image not imported]\n![").endsWith(")\nHuge picture");
+                .startsWith("[image not imported]\n\n![").endsWith(")\n\nHuge picture");
     }
 }
