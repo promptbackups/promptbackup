@@ -404,6 +404,9 @@ public class BackupCopies implements DisposableBean {
     @EventListener
     void backupWritten(BackupWritten event) {
         lastWritten = event.name();
+        if (event.digest() != null) {
+            remember(files.directory().resolve(event.name()), event.digest());
+        }
         try {
             if (load().isPresent()) {
                 copyOf.values().removeIf(Future::isDone);
@@ -771,7 +774,7 @@ public class BackupCopies implements DisposableBean {
             jdbc.sql("insert into backup_copy_file (folder, name, temporary) values (:folder, :name, true)")
                     .param("folder", key).param("name", temp).update();
             try {
-                copied = copier.copy(waiting.get(), folder, temp);
+                copied = copier.copy(waiting.get(), folder, temp, digestOf(waiting.get()));
             } finally {
                 if (Files.notExists(folder.resolve(temp), NOFOLLOW)) {
                     forget(key, temp); // otherwise removed before the next copy (a drive pulled out half way)
@@ -1423,10 +1426,13 @@ public class BackupCopies implements DisposableBean {
         return files.newest();
     }
 
-    /** The size and SHA-256 of a backup, read once while it stays the same (the page asks every few seconds). */
+    /**
+     * The size and SHA-256 of a backup, read once while it stays the same (the page asks every few seconds); those of
+     * a backup just written are known already (see {@link #remember}).
+     */
     private BackupCopier.Digest digestOf(Path backup) throws IOException {
         BasicFileAttributes a = Files.readAttributes(backup, BasicFileAttributes.class, NOFOLLOW);
-        String key = backup + "|" + a.size() + "|" + a.lastModifiedTime().toMillis();
+        String key = key(backup, a);
         Digested known = digested;
         if (known != null && known.key().equals(key)) {
             return known.digest();
@@ -1434,6 +1440,33 @@ public class BackupCopies implements DisposableBean {
         BackupCopier.Digest digest = BackupCopier.digest(backup);
         digested = new Digested(key, digest);
         return digest;
+    }
+
+    private static String key(Path backup, BasicFileAttributes a) {
+        return backup.toAbsolutePath().normalize() + "|" + a.size() + "|" + a.lastModifiedTime().toMillis();
+    }
+
+    /** The size and SHA-256 worked out while the backup was written, for as long as it stays as it was then. */
+    private void remember(Path backup, BackupCopier.Digest digest) {
+        try {
+            BasicFileAttributes a = Files.readAttributes(backup, BasicFileAttributes.class, NOFOLLOW);
+            if (a.size() == digest.size()) {
+                digested = new Digested(key(backup, a), digest);
+            }
+        } catch (IOException | RuntimeException e) {
+            // gone already: nothing to remember
+        }
+    }
+
+    /** What is known of the backup's size and SHA-256 without reading it; empty once it changed. */
+    Optional<BackupCopier.Digest> knownDigest(Path backup) {
+        Digested known = digested;
+        try {
+            BasicFileAttributes a = Files.readAttributes(backup, BasicFileAttributes.class, NOFOLLOW);
+            return known != null && known.key().equals(key(backup, a)) ? Optional.of(known.digest()) : Optional.empty();
+        } catch (IOException e) {
+            return Optional.empty();
+        }
     }
 
     /**

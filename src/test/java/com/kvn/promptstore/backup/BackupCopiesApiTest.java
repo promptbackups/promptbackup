@@ -822,7 +822,7 @@ class BackupCopiesApiTest extends ApiTestSupport {
         }));
         copies.waitFor(Duration.ofMillis(300));
         try {
-            copies.backupWritten(new BackupWritten(after));
+            copies.backupWritten(new BackupWritten(after, null));
             BackupCopies.Status meanwhile = copies.afterBackup(after);
             assertThat(meanwhile.waiting()).as("its copy isn't made yet, whatever the names say").isTrue();
         } finally {
@@ -1490,6 +1490,17 @@ class BackupCopiesApiTest extends ApiTestSupport {
         assertThat(restored).hasStatus(400);
         assertThat((String) read(restored, "$.detail")).isEqualTo(why);
         assertThat(tmp.resolve("not-there")).as("nothing was made where it leads").doesNotExist();
+    }
+
+    @Test
+    void afterBackUpNowTheCopiesKnowTheBackupsSizeAndSha256WithoutReadingItAgain() throws IOException {
+        // worked out while it was written: the page's status (asked every few seconds) doesn't read the backup
+        MvcTestResult written = mvc.post().uri("/api/backup/run").exchange();
+        assertThat(written).hasStatus(201);
+        Path file = DIR.resolve((String) read(written, "$.name"));
+        assertThat(copies().knownDigest(file)).contains(BackupCopier.digest(file));
+        Files.setLastModifiedTime(file, FileTime.from(Instant.parse("2026-01-01T00:00:00Z")));
+        assertThat(copies().knownDigest(file)).as("not once the file changed").isEmpty();
     }
 
     @Test

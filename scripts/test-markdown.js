@@ -8561,6 +8561,20 @@ await testAsync('Copies: Back up now draws the dialog again with the keyboard wh
     assert.match(app, /openModal\(\{\s+title: 'Backup & restore',[\s\S]*?\}\);\s+\/\/ [^\n]*\n\s+if \(keyboard\?\.caret\) putCaret\(folderBox, keyboard\.caret\);\s+else if \(keyboard\) backUp\.focus\(\);/);
 });
 
+test('Backup & restore says why the last backup failed, in plain words, until one is written again (PBACKUP-30)', () => {
+    const failure = { at: '2026-12-22T02:30:05Z', reason: 'stopped', detail: 'PromptBackup stopped while writing it: '
+        + 'it may have run out of memory, or the computer was turned off. Choose Back up now to try again.' };
+    assert.equal(render.backupFailedText(failure),
+        `The backup on ${new Date(failure.at).toLocaleString('en-US')} failed. ${failure.detail}`);
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const dialog = functionSource(app, 'async function openBackupDialog(');
+    assert.match(dialog, /automatically\.<br>Folder: <code class="backup-dir"><\/code><\/p>\s*<p class="backup-failed" role="alert" hidden><\/p>\s*<div class="section-label">Backups<\/div>/,
+        'under the folder, above the backups; read out when the dialog opens');
+    assert.match(dialog, /const failed = body\.querySelector\('\.backup-failed'\);\s*if \(info\.failure\) \{\s*failed\.textContent = backupFailedText\(info\.failure\);\s*failed\.hidden = false;\s*\}/);
+    const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
+    assert.match(css, /\.backup-failed \{[^}]*color: var\(--danger\);[^}]*background: var\(--danger-soft\);[^}]*\}/);
+});
+
 test('Copies: the section in Backup & restore, labelled for screen readers, with the words about synced folders', () => {
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
     assert.match(app, /backupCopies: \(\) => request\('GET', '\/api\/backup\/copies'\),/);

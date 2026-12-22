@@ -1,17 +1,27 @@
 package com.kvn.promptstore.backup;
 
+import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.DirectoryStream;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -19,16 +29,21 @@ import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import com.kvn.promptstore.database.DatabaseStatus;
+import com.kvn.promptstore.web.ErrorText;
 
 /**
  * Backup files in {@code promptstore.backup.dir}: written nightly ({@code promptstore.backup.cron}, default 02:30) or on
  * demand, named {@code promptbackup-YYYYMMDD-HHMMSS.json.gz}. Nothing is ever deleted automatically: a backup stays
  * until the user deletes it. Other files in the folder are never touched. Each new backup is announced
- * ({@link BackupWritten}), so {@link BackupCopies} can copy it to a second folder.
+ * ({@link BackupWritten}), so {@link BackupCopies} can copy it to a second folder. A backup that fails is said on
+ * Backup &amp; restore until one is written again ({@link #failure}), also after a restart: it is written down in the
+ * folder ({@value #FAILURE_FILE}).
  */
 @Component
 public class BackupFiles {
@@ -56,6 +71,36 @@ public class BackupFiles {
 
     public record BackupFile(String name, long size, Instant createdAt) {
     }
+
+    /**
+     * Why the last backup failed: {@code reason} is {@code memory}, {@code stopped} (PromptBackup stopped while
+     * writing it), {@code disk_full}, {@code database} or {@code failed}; {@code detail} says it in plain words, with
+     * what to do.
+     */
+    public record Failure(Instant at, String reason, String detail) {
+    }
+
+    /** Where the last failure is written down until a backup is written again (it is not a backup's name). */
+    static final String FAILURE_FILE = "last-backup-failed.txt";
+
+    /** A backup being written ({@code .tmp}): one still there when PromptBackup starts was cut off. */
+    private static final Pattern HALF_WRITTEN = Pattern.compile("promptbackup-\\d{8}-\\d{6}(-\\d{1,6})?\\.json\\.gz\\.tmp");
+
+    /** What a restore reads through the disk (an upload, a picture, a copy): left only by one that was cut off. */
+    private static final Pattern LEFT_BY_A_RESTORE = Pattern.compile("promptbackup-(import|picture|restore)-[^/\\\\]+\\.tmp");
+
+    /** What writes a backup's content into the file (a test may make it fail): the export, gzip-compressed. */
+    @FunctionalInterface
+    interface Content {
+        void write(OutputStream out) throws IOException;
+    }
+
+    /** A backup just written, its size and SHA-256 worked out while it was written. */
+    private record Written(BackupFile file, BackupCopier.Digest digest) {
+    }
+
+    private volatile Content content;
+    private volatile Failure failure;
 
     public Path directory() {
         return dir;
@@ -85,13 +130,15 @@ public class BackupFiles {
     void nightly() {
         if (!database.ready()) {
             log.warn("Nightly backup skipped: {}", database.describe());
+            failed(new Failure(Instant.now(), "database", detail("database", null)));
             return;
         }
         try {
-            BackupFile file = write();
-            log.info("Nightly backup written: {} ({} bytes)", dir.resolve(file.name()), file.size());
-            events.publishEvent(new BackupWritten(file.name())); // its copy is made on a thread of its own
-        } catch (Exception e) {
+            Written written = write();
+            log.info("Nightly backup written: {} ({} bytes)", dir.resolve(written.file().name()), written.file().size());
+            // its copy is made on a thread of its own
+            events.publishEvent(new BackupWritten(written.file().name(), written.digest()));
+        } catch (Exception | Error e) {
             log.error("Nightly backup failed", e);
         }
     }
@@ -101,28 +148,182 @@ public class BackupFiles {
      * its own ({@link BackupCopies}), when a folder for copies was chosen. Older backups are left alone.
      */
     public BackupFile run() throws IOException {
-        BackupFile file = write();
-        events.publishEvent(new BackupWritten(file.name()));
-        return file;
+        Written written = write();
+        events.publishEvent(new BackupWritten(written.file().name(), written.digest()));
+        return written.file();
     }
 
-    private synchronized BackupFile write() throws IOException {
-        Files.createDirectories(dir);
-        String stamp = LocalDateTime.now().format(STAMP);
-        String name = "promptbackup-" + stamp + ".json.gz";
-        for (int i = 1; Files.exists(dir.resolve(name)); i++) {
-            name = "promptbackup-" + stamp + "-" + i + ".json.gz";
-        }
-        Path tmp = dir.resolve(name + ".tmp");
-        try (OutputStream out = Files.newOutputStream(tmp)) {
-            service.writeGzip(out);
-        } catch (IOException | RuntimeException e) {
-            Files.deleteIfExists(tmp);
+    /** Why the last backup failed, until one is written again; {@code null} when it didn't. */
+    public Failure failure() {
+        return failure;
+    }
+
+    void contentFrom(Content content) {
+        this.content = content;
+    }
+
+    private synchronized Written write() throws IOException {
+        try {
+            Files.createDirectories(dir);
+            String stamp = LocalDateTime.now().format(STAMP);
+            String name = "promptbackup-" + stamp + ".json.gz";
+            for (int i = 1; Files.exists(dir.resolve(name)); i++) {
+                name = "promptbackup-" + stamp + "-" + i + ".json.gz";
+            }
+            Path tmp = dir.resolve(name + ".tmp");
+            Path target = dir.resolve(name);
+            MessageDigest sha = sha256();
+            try {
+                try (OutputStream out = new DigestOutputStream(
+                        new BufferedOutputStream(Files.newOutputStream(tmp), 1 << 16), sha)) {
+                    Content writer = content;
+                    if (writer == null) {
+                        service.writeGzip(out);
+                    } else {
+                        writer.write(out);
+                    }
+                }
+                Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException | RuntimeException | Error e) {
+                try {
+                    Files.deleteIfExists(tmp);
+                } catch (IOException | RuntimeException gone) {
+                    e.addSuppressed(gone);
+                }
+                throw e;
+            }
+            BackupFile file = info(target);
+            failure = null;
+            try {
+                Files.deleteIfExists(dir.resolve(FAILURE_FILE));
+            } catch (IOException e) {
+                log.warn("{} can't be deleted: {}", dir.resolve(FAILURE_FILE), e.getMessage());
+            }
+            return new Written(file, new BackupCopier.Digest(file.size(), HexFormat.of().formatHex(sha.digest())));
+        } catch (IOException | RuntimeException | Error e) {
+            String reason = reason(e);
+            failed(new Failure(Instant.now(), reason, detail(reason, e)));
             throw e;
         }
-        Path target = dir.resolve(name);
-        Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE);
-        return info(target);
+    }
+
+    /** Said until a backup is written; written down in the folder, so it is said after a restart too. */
+    private void failed(Failure failed) {
+        failure = failed;
+        try {
+            Files.createDirectories(dir);
+            Files.writeString(dir.resolve(FAILURE_FILE), failed.at() + "\n" + failed.reason() + "\n" + failed.detail(),
+                    StandardCharsets.UTF_8);
+        } catch (IOException | RuntimeException e) {
+            log.warn("Why the backup failed couldn't be written down in {}: {}", dir, e.getMessage());
+        }
+    }
+
+    /**
+     * When PromptBackup starts: what failed before is said again, and what a backup or a restore that was cut off
+     * left in the folder is deleted. A backup left half written is said: PromptBackup stopped while writing it (it
+     * ran out of memory and ended, or the computer was turned off).
+     */
+    @EventListener(ApplicationReadyEvent.class)
+    void recover() {
+        Failure saved = null;
+        Path written = dir.resolve(FAILURE_FILE);
+        try {
+            if (Files.isRegularFile(written)) {
+                List<String> lines = Files.readAllLines(written, StandardCharsets.UTF_8);
+                if (lines.size() >= 3) {
+                    saved = new Failure(Instant.parse(lines.get(0)), lines.get(1),
+                            String.join("\n", lines.subList(2, lines.size())));
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            log.warn("Why the last backup failed can't be read from {}: {}", written, e.getMessage());
+        }
+        failure = saved;
+        if (!Files.isDirectory(dir)) {
+            return;
+        }
+        Instant cutOff = null;
+        try (DirectoryStream<Path> all = Files.newDirectoryStream(dir)) {
+            for (Path p : all) {
+                String name = p.getFileName().toString();
+                boolean half = HALF_WRITTEN.matcher(name).matches();
+                if (!half && !LEFT_BY_A_RESTORE.matcher(name).matches()) {
+                    continue;
+                }
+                try {
+                    if (half) {
+                        Instant at = Files.getLastModifiedTime(p).toInstant();
+                        cutOff = cutOff == null || at.isAfter(cutOff) ? at : cutOff;
+                    }
+                    Files.deleteIfExists(p);
+                } catch (IOException e) {
+                    log.warn("{} was left by a backup or a restore that was cut off, and can't be deleted: {}", p,
+                            e.getMessage());
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            log.warn("What a backup or a restore that was cut off left in {} can't be listed: {}", dir, e.getMessage());
+        }
+        if (cutOff != null && (saved == null || saved.at().isBefore(cutOff))) {
+            failed(new Failure(cutOff, "stopped", detail("stopped", null)));
+        }
+    }
+
+    /** What kind of failure it was (see {@link Failure}). */
+    static String reason(Throwable e) {
+        if (ErrorText.outOfMemory(e)) {
+            return "memory";
+        }
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            String message = t.getMessage() == null ? "" : t.getMessage().toLowerCase(Locale.ROOT);
+            if (t instanceof IOException && (message.contains("not enough space") || message.contains("no space left"))) {
+                return "disk_full";
+            }
+        }
+        return ErrorText.databaseUnreachable(e) ? "database" : "failed";
+    }
+
+    /** The plain words for a failure, with what to do. */
+    private String detail(String reason, Throwable e) {
+        return switch (reason) {
+            case "memory" -> "PromptBackup ran out of memory while writing it. Choose Back up now to try again; if it "
+                    + "keeps happening, the app's log has the details.";
+            case "stopped" -> "PromptBackup stopped while writing it: it may have run out of memory, or the computer "
+                    + "was turned off. Choose Back up now to try again.";
+            case "disk_full" -> "The drive of the backups folder (" + dir + ") is full. Free some space on it, then "
+                    + "choose Back up now.";
+            case "database" -> "PromptBackup's database couldn't be reached. Once it runs again, choose Back up now.";
+            default -> {
+                String why = fileProblem(e);
+                yield "Something went wrong while writing it" + (why == null ? "" : " (" + why + ")")
+                        + ". Choose Back up now to try again; if it keeps happening, the app's log has the details.";
+            }
+        };
+    }
+
+    /** What the file system said, in its words; {@code null} for anything else (its words are for the log). */
+    private static String fileProblem(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof AccessDeniedException) {
+                return "PromptBackup may not write to the backups folder";
+            }
+            String said = t instanceof FileSystemException fs ? fs.getReason()
+                    : t instanceof IOException ? t.getMessage() : null;
+            if (said != null && !said.isBlank()) {
+                int nl = said.indexOf('\n');
+                return (nl < 0 ? said : said.substring(0, nl)).strip();
+            }
+        }
+        return null;
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** The backups, newest first; none when the folder isn't there yet. */

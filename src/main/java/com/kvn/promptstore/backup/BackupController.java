@@ -43,7 +43,8 @@ class BackupController {
         this.copies = copies;
     }
 
-    record FilesView(String directory, String schedule, List<BackupFile> files) {
+    /** {@code failure}: why the last backup failed, until one is written again; {@code null} when it didn't. */
+    record FilesView(String directory, String schedule, List<BackupFile> files, BackupFiles.Failure failure) {
     }
 
     /** A backup written by Back up now, and how its copy went ({@code copies}: null when no folder was chosen). */
@@ -83,7 +84,7 @@ class BackupController {
 
     @GetMapping("/files")
     FilesView list() throws IOException {
-        return new FilesView(files.directory().toString(), files.schedule(), files.list());
+        return new FilesView(files.directory().toString(), files.schedule(), files.list(), files.failure());
     }
 
     /** Only the user deletes backups (nothing is deleted automatically); only backup files can be deleted. */
