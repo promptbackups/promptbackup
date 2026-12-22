@@ -434,6 +434,27 @@ class ChatGptPicturesApiTest extends ApiTestSupport {
         assertThat(text("c-exe", 0, "prompt")).startsWith("[image not imported]");
     }
 
+    @Test
+    void aListOfTheDownloadThatCantBeReadIsSaidOnceNotPassedOverInSilence() throws IOException {
+        for (String list : List.of("library_files.json", "conversation_asset_file_names.json")) {
+            Chat one = new Chat("c-l1-" + list, "One").ask("q", "Hello " + list).answer("a", "Hi.");
+            Chat two = new Chat("c-l2-" + list, "Two").ask("q", "Again " + list).answer("a", "Hi again.");
+            Map<String, byte[]> entries = new LinkedHashMap<>();
+            entries.put("conversations.json", utf8(json.writeValueAsString(List.of(one.conversation, two.conversation))));
+            entries.put(list, utf8("[{\"file_id\": "));
+
+            MvcTestResult result = upload(zip(entries));
+
+            assertThat(readLong(result, "$.added")).as(list).isEqualTo(2);
+            assertThat(ApiTestSupport.<String>list(result, "$.problems")).as(list).containsExactly(
+                    "The list of pictures in this download couldn't be read, so some pictures may be missing.");
+        }
+        Chat fine = new Chat("c-fine", "Fine").ask("q", "Hello").answer("a", "Hi.");
+        MvcTestResult result = upload(zip(Map.of("conversations.json",
+                utf8(json.writeValueAsString(List.of(fine.conversation))), "library_files.json", utf8("[]"))));
+        assertThat(ApiTestSupport.<String>list(result, "$.problems")).isEmpty();
+    }
+
     /** The .zip with the packed bytes of {@code name} spoilt, so reading it fails. */
     private static byte[] broken(byte[] zip, String name) {
         byte[] wanted = name.getBytes(StandardCharsets.UTF_8);

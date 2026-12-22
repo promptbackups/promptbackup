@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -150,6 +151,22 @@ class ChatGptFilesTest {
             assertThat(files.generated("c")).isEmpty();
             assertThat(files.name("file-A1")).isNull();
             assertThat(read(files, "file-A1")).isEqualTo("a");
+            assertThat(files.listUnreadable()).isTrue();
+        }
+        for (Map<String, String> lists : List.of(Map.of("library_files.json", "{\"something\": []}"),
+                Map.of("conversation_asset_file_names.json", "[\"a\"]"), Map.of("library_files.json", "\"x\""))) {
+            Map<String, String> entries = new LinkedHashMap<>(lists);
+            entries.put("conversations.json", "[]");
+            try (ZipFile zip = zip(entries)) {
+                assertThat(ChatGptFiles.of(zip, JSON).listUnreadable()).as(lists.toString()).isTrue();
+            }
+        }
+        try (ZipFile zip = zip(Map.of("conversations.json", "[]", "library_files.json", "{\"files\": []}",
+                "conversation_asset_file_names.json", "{}"))) {
+            assertThat(ChatGptFiles.of(zip, JSON).listUnreadable()).isFalse();
+        }
+        try (ZipFile zip = zip(Map.of("conversations.json", "[]"))) {
+            assertThat(ChatGptFiles.of(zip, JSON).listUnreadable()).isFalse();
         }
     }
 

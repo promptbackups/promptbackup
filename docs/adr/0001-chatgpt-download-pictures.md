@@ -43,6 +43,9 @@ Option 2.
   never added twice. A picture or voice clip kept is a paragraph of its own (a blank line around it), so the page
   draws it above or below the words of its message, not beside them. Other attachments are listed by name:
   `[file not imported: report.pdf]`.
+- Lists that can't be read: when `conversation_asset_file_names.json` or `library_files.json` is broken or isn't the
+  shape described above, the chats are imported without it and the import says once "The list of pictures in this
+  download couldn't be read, so some pictures may be missing."
 - Text alternative: the prompt (`metadata.dalle.prompt`, `metadata.generation.prompt`, the prompt sent to the
   picture tool), else the attachment's name, the library's `file_name`, or the list's name when it isn't a bare UUID
   or id; else "Picture you added" or "Picture made by ChatGPT". Voice clips: "Your voice message", "ChatGPT's spoken

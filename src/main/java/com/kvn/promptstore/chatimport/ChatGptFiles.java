@@ -40,7 +40,7 @@ final class ChatGptFiles {
 
     /** No download at hand (a conversations.json chosen on its own): nothing can be found. */
     static final ChatGptFiles NONE = new ChatGptFiles(null, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
-            Map.of());
+            Map.of(), false);
 
     /**
      * A picture ChatGPT made, as {@code library_files.json} lists it: the conversation it was made in, the message
@@ -86,10 +86,11 @@ final class ChatGptFiles {
     private final Map<String, String> libraryNames;
     private final Map<String, List<Generated>> generated;
     private final Map<String, Integer> leftOut;
+    private final boolean listUnreadable;
 
     private ChatGptFiles(ZipFile zip, Map<String, ZipEntry> exact, Map<String, ZipEntry> loose,
             Map<String, String> indexNames, Map<String, String> libraryNames, Map<String, List<Generated>> generated,
-            Map<String, Integer> leftOut) {
+            Map<String, Integer> leftOut, boolean listUnreadable) {
         this.zip = zip;
         this.exact = exact;
         this.loose = loose;
@@ -97,6 +98,7 @@ final class ChatGptFiles {
         this.libraryNames = libraryNames;
         this.generated = generated;
         this.leftOut = leftOut;
+        this.listUnreadable = listUnreadable;
     }
 
     /** No .zip, only lists: for tests of where pictures go. */
@@ -104,7 +106,7 @@ final class ChatGptFiles {
         Map<String, List<Generated>> byConversation = new HashMap<>();
         made.forEach(g -> byConversation.computeIfAbsent(g.conversationId(), c -> new ArrayList<>()).add(g));
         return new ChatGptFiles(null, Map.of(), Map.of(), Map.copyOf(indexNames), Map.copyOf(libraryNames),
-                byConversation, Map.of());
+                byConversation, Map.of(), false);
     }
 
     /** Reads the .zip's directory and its two lists (never its other files). */
@@ -159,8 +161,9 @@ final class ChatGptFiles {
             }
         }
         Map<String, String> indexNames = new HashMap<>();
+        boolean unreadable = false;
         if (index != null) {
-            readNames(zip, index, json, (key, value) -> {
+            unreadable = !readNames(zip, index, json, (key, value) -> {
                 if (key.endsWith(DAT) && key.length() <= MAX_NAME && value.length() <= MAX_LISTED
                         && indexNames.size() < limits.entries()) {
                     indexNames.put(key.substring(0, key.length() - DAT.length()), value);
@@ -169,9 +172,9 @@ final class ChatGptFiles {
         }
         Library lists = new Library(limits);
         if (library != null) {
-            readList(zip, library, json, lists::add);
+            unreadable |= !readList(zip, library, json, lists::add);
         }
-        return new ChatGptFiles(zip, exact, loose, indexNames, lists.names, lists.made, lists.leftOut);
+        return new ChatGptFiles(zip, exact, loose, indexNames, lists.names, lists.made, lists.leftOut, unreadable);
     }
 
     /** The file with this id: {@code <id>.dat}, else a name that is the id or starts with it and - _ or . */
@@ -233,6 +236,14 @@ final class ChatGptFiles {
         return shown.length() > MAX_LOGGED ? shown.substring(0, MAX_LOGGED) + "\u2026" : shown;
     }
 
+    /**
+     * Whether a list of the download's files (their names, the pictures ChatGPT made) couldn't be read, or only in
+     * part: some pictures may then be missing or nameless.
+     */
+    boolean listUnreadable() {
+        return listUnreadable;
+    }
+
     /** How many pictures ChatGPT made in this conversation were left out, past the limits. */
     int leftOut(String conversationId) {
         return conversationId == null ? 0 : leftOut.getOrDefault(conversationId, 0);
@@ -292,11 +303,13 @@ final class ChatGptFiles {
     }
 
     /** Reads {@code "<name>": "<value>"} pairs of a list that is one object, a pair at a time. */
-    private static void readNames(ZipFile zip, ZipEntry entry, JsonMapper json, BiConsumer<String, String> each) {
+    private static boolean readNames(ZipFile zip, ZipEntry entry, JsonMapper json, BiConsumer<String, String> each) {
         try (InputStream in = new SurrogatePairsInput(zip.getInputStream(entry));
                 JsonParser parser = json.createParser(in)) {
             if (parser.nextToken() != JsonToken.START_OBJECT) {
-                return;
+                log.warn("Left out {} of the ChatGPT download: not the list of names it should be",
+                        forLog(entry.getName()));
+                return false;
             }
             while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
                 String key = parser.currentName();
@@ -309,14 +322,16 @@ final class ChatGptFiles {
         } catch (IOException | JacksonException e) {
             log.warn("Left out {} of the ChatGPT download, which can't be read: {}", forLog(entry.getName()),
                     forLog(e.getMessage()));
+            return false;
         }
+        return true;
     }
 
     /**
      * Reads a list from the .zip: an array, or an object holding one under "files" or "library_files", whose elements
      * are handed over one at a time.
      */
-    private static void readList(ZipFile zip, ZipEntry entry, JsonMapper json, Consumer<JsonNode> each) {
+    private static boolean readList(ZipFile zip, ZipEntry entry, JsonMapper json, Consumer<JsonNode> each) {
         try (InputStream in = new SurrogatePairsInput(zip.getInputStream(entry));
                 JsonParser parser = json.createParser(in)) {
             JsonToken token = parser.nextToken();
@@ -326,18 +341,20 @@ final class ChatGptFiles {
                     if (parser.nextToken() == JsonToken.START_ARRAY
                             && ("files".equals(field) || "library_files".equals(field))) {
                         elements(parser, each);
-                        return;
+                        return true;
                     }
                     parser.skipChildren();
                 }
-                return;
-            }
-            if (token == JsonToken.START_ARRAY) {
+            } else if (token == JsonToken.START_ARRAY) {
                 elements(parser, each);
+                return true;
             }
+            log.warn("Left out {} of the ChatGPT download: not the list of files it should be", forLog(entry.getName()));
+            return false;
         } catch (IOException | JacksonException e) {
             log.warn("Left out {} of the ChatGPT download, which can't be read: {}", forLog(entry.getName()),
                     forLog(e.getMessage()));
+            return false;
         }
     }
 

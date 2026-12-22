@@ -52,6 +52,8 @@ public class ChatImportService {
     private static final Logger log = LoggerFactory.getLogger(ChatImportService.class);
     /** Why an exchange was left out when saving it failed for a reason of its own (logged in full). */
     static final String NOT_SAVED = "an exchange couldn't be saved, so it was left out";
+    static final String LIST_UNREADABLE = "The list of pictures in this download couldn't be read, so some pictures "
+            + "may be missing.";
 
     private final ChatExportReader reader;
     private final PromptService prompts;
@@ -331,6 +333,9 @@ public class ChatImportService {
         ChatGptMedia media(ChatGptFiles files) {
             if (media == null || !media.of(files)) {
                 media = new ChatGptMedia(files, attachments, limits);
+                if (files.listUnreadable()) {
+                    note(LIST_UNREADABLE);
+                }
             }
             return media;
         }
