@@ -972,6 +972,10 @@ public class PromptService {
                             : Snippets.window(Snippets.pictureWords(p.responseSnippet(), deadline), parts.pattern(),
                                     Snippets.RESPONSE_WIDTH, deadline)))
                     .toList();
+        } else if (parts.snippets() == TextSearchSql.SnippetKind.HEADLINE) {
+            long deadline = System.nanoTime() + SNIPPET_BUDGET_NANOS;
+            items = items.stream().map(p -> p.withSnippets(Snippets.headlinePictures(p.promptSnippet(), deadline),
+                    Snippets.headlinePictures(p.responseSnippet(), deadline))).toList();
         }
         long tookMs = (System.nanoTime() - start) / 1_000_000;
         return new PageResult<>(items, page.total(), criteria.page(), criteria.size(), tookMs);

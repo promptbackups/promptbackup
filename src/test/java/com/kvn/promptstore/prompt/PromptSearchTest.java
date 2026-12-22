@@ -2,6 +2,7 @@ package com.kvn.promptstore.prompt;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import com.kvn.promptstore.ApiTestSupport;
-import com.kvn.promptstore.search.Snippets;
 
 class PromptSearchTest extends ApiTestSupport {
 
@@ -195,9 +195,9 @@ class PromptSearchTest extends ApiTestSupport {
         assertThat(ids("q", "sunset")).containsExactly(id);
         assertThat((String) read(fulltext, "$.items[0].promptSnippet"))
                 .isEqualTo("Why is it red? [[[HL]]Sunset[[/HL]] over the sea] asks");
-        // (ts_headline ends a fragment at its last word, so without the closing bracket)
+        // (ts_headline ends a fragment at its last word: here the address, without its ">" and title)
         assertThat((String) read(search("q", "dust"), "$.items[0].responseSnippet"))
-                .isEqualTo("[[HL]]Dust[[/HL]]. [video] [Ocean waves");
+                .isEqualTo("[[HL]]Dust[[/HL]]. [video] [Ocean waves]");
 
         var window = search("mode", "exact", "q", "asks");
         assertThat((String) read(window, "$.items[0].promptSnippet"))
@@ -206,43 +206,53 @@ class PromptSearchTest extends ApiTestSupport {
     }
 
     @Test
-    void theDatabaseAndJavaGivePicturesTheSameWords() {
-        String sha = "0f".repeat(32);
-        String at = "/api/attachments/" + sha;
-        for (String text : List.of("Fix ![Picture you added](" + at + "/s.png) now", "![a [b] c](<" + at.toUpperCase()
-                + "/x.gif> 'title')", "![](" + at + "/t.WEBM) ![ ](" + at + "/m.m4a) ![](" + at + ")",
-                "![logo](https://example.com/a.png) [clip](" + at + ") ![x](/api/attachments/abc/x.png)",
-                "![$x$ ＄5 \\ \"q\"](" + at + "/q.png)\n![two\nlines](" + at + ")", "no pictures", "")) {
-            Map<String, Object> params = new HashMap<>(Snippets.pictureWordsParams());
-            params.put("t", text);
-            assertThat(jdbc.sql("select " + Snippets.pictureWordsSql("cast(:t as text)"))
-                    .params(params).query(String.class).single()).as(text)
-                    .isEqualTo(Snippets.pictureWords(text));
+    void whatAFullTextSearchFindsInAPicturesWordsIsMarkedAndStaysText() {
+        String at = "/api/attachments/" + "0f".repeat(32);
+        add("marks", "Look ![<img src=x onerror=alert(1)> red & [kite] <b>kite</b>](" + at + "/k.png \"kite\") now",
+                "ok", null, List.of());
+        // ts_headline drops the <b> tags and marks "kite" in the title too; the title goes, with its mark
+        assertThat((String) read(search("q", "kite"), "$.items[0].promptSnippet")).isEqualTo(
+                "Look [<img src=x onerror=alert(1)> red & [[[HL]]kite[[/HL]]]  [[HL]]kite[[/HL]] ] now");
+        // a fragment begun in a picture's words
+        String words = String.join(" ", java.util.stream.IntStream.range(0, 45).mapToObj(i -> "w" + i).toList());
+        add("marks", words + " ![" + words + " calm sea](" + at + "/sunset.png) " + words, "ok", null, List.of());
+        assertThat((String) read(search("q", "calm"), "$.items[0].promptSnippet")).isEqualTo(
+                words.substring(words.indexOf("w26")) + " [[HL]]calm[[/HL]] sea] " + words.substring(0,
+                        words.indexOf(" w18")));
+    }
+
+    /** The best of two searches (after one to warm up) whose chats are all on one page. */
+    private Duration best(String... params) {
+        String[] all = java.util.Arrays.copyOf(params, params.length + 2);
+        all[params.length] = "size";
+        all[params.length + 1] = "200";
+        search(all);
+        long best = Long.MAX_VALUE;
+        for (int i = 0; i < 2; i++) {
+            long start = System.nanoTime();
+            search(all);
+            best = Math.min(best, System.nanoTime() - start);
         }
-        // PostgreSQL has no possessive forms: it gets the patterns without them
-        assertThat(Snippets.pictureWordsParams().values()).allSatisfy(pattern -> assertThat((String) pattern)
-                .doesNotContain("*+", "++", "?+", "(?>"));
+        return Duration.ofNanos(best);
     }
 
     @Test
-    void longRunsOfSpacesInAPictureAddressCostTheDatabaseAndJavaLittle() {
-        String at = "![a](/api/attachments/" + "0f".repeat(32);
-        for (String run : List.of(" ".repeat(50_000), "\t".repeat(50_000))) {
-            for (String text : List.of("![a](" + run + "x", at + run + "x", at + "/k.png" + run + "x",
-                    "![](" + at.substring(4) + "/k.mp4" + run + "x", "![ ](" + at.substring(4) + run + ">" + run + "x")) {
-                Map<String, Object> params = new HashMap<>(Snippets.pictureWordsParams());
-                params.put("t", text);
-                long start = System.nanoTime();
-                String database = jdbc.sql("select " + Snippets.pictureWordsSql("cast(:t as text)")).params(params)
-                        .query(String.class).single();
-                long databaseMs = (System.nanoTime() - start) / 1_000_000;
-                start = System.nanoTime();
-                String java = Snippets.pictureWords(text, Long.MAX_VALUE);
-                long javaMs = (System.nanoTime() - start) / 1_000_000;
-                assertThat(database).isEqualTo(java).isEqualTo(text);
-                assertThat(databaseMs).as("database, " + text.substring(0, 6)).isLessThan(1_000);
-                assertThat(javaMs).as("Java, " + text.substring(0, 6)).isLessThan(300);
+    void picturesCostAFullTextSearchLittleMoreThanAnExactOne() {
+        String at = "/api/attachments/" + "0f".repeat(32);
+        // many ordinary pictures in each field, and the review's crafted words: 50 groups of [ ] in each of 200.
+        // Both searches read the same chats and count their pictures; only their snippets differ (ts_headline, then
+        // the pictures' words in Java, against Java's window).
+        for (String[] shape : new String[][] {{"seagull", ("![a kite over the sea](" + at + "/k.png) ").repeat(450)},
+                {"osprey", ("![" + "[y]".repeat(50) + "](" + at + ")").repeat(200)}}) {
+            for (int chat = 0; chat < 5; chat++) {
+                String text = shape[0] + " " + chat + " " + shape[1];
+                add("pictures", text, text, null, List.of());
             }
+            assertThat(readLong(search("q", shape[0]), "$.total")).isEqualTo(5);
+            Duration fullText = best("q", shape[0]);
+            Duration exact = best("mode", "exact", "q", shape[0]);
+            assertThat(fullText).as("%s: full text %s, exact %s", shape[0], fullText, exact)
+                    .isLessThan(exact.multipliedBy(3).dividedBy(2).plusMillis(200));
         }
     }
 

@@ -111,4 +111,76 @@ class SnippetsTest {
         assertThat(Snippets.pictureWords(text, System.nanoTime() - 1)).isEqualTo(text);
         assertThat(Snippets.pictureWords(text, Long.MAX_VALUE)).endsWith("x[a]");
     }
+
+    private static String headline(String text) {
+        return Snippets.headlinePictures(text, Long.MAX_VALUE);
+    }
+
+    @Test
+    void aPictureInAHeadlineIsItsWordsWithWhatWasFoundInThem() {
+        String at = "/api/attachments/" + SHA;
+        assertThat(headline("Why ![Sunset over the calm [[HL]]sea[[/HL]]](" + at + "/sunset.png) w0"))
+                .isEqualTo("Why [Sunset over the calm [[HL]]sea[[/HL]]] w0");
+        // one level of [ ] in the words, found words in it too; a title goes, with what was found in it
+        assertThat(headline("![a [[[HL]]kite[[/HL]]] c](<" + at.toUpperCase() + "/x.gif> \"[[[HL]]kite[[/HL]]]\")"))
+                .isEqualTo("[a [[[HL]]kite[[/HL]]] c]");
+        assertThat(headline("[[HL]]Dust[[/HL]]. ![](" + at + "/clip.mp4) ![ ](" + at + "/m.m4a) ![](" + at + ")"))
+                .isEqualTo("[[HL]]Dust[[/HL]]. [video] [audio clip] [image]");
+        // the words stay plain text, as ts_headline gave them: the page escapes them and marks only [[HL]] pairs
+        assertThat(headline("Look ![<img src=x onerror=alert(1)> & \"[[HL]]kite[[/HL]]\"](" + at + "/k.png) done"))
+                .isEqualTo("Look [<img src=x onerror=alert(1)> & \"[[HL]]kite[[/HL]]\"] done");
+    }
+
+    @Test
+    void aPictureCutByTheHeadlineIsItsWordsToo() {
+        String at = "/api/attachments/" + SHA;
+        String gap = TextSearchSql.FRAGMENT_DELIMITER;
+        // ts_headline ends a fragment at a word: after an address, before its ">" or ")"
+        assertThat(headline("[[HL]]Dust[[/HL]]. ![](" + at + "/clip.mp4) ![Ocean waves](<" + at + "/waves.wav"))
+                .isEqualTo("[[HL]]Dust[[/HL]]. [video] [Ocean waves]");
+        // and begins one at a word: in a picture's words; or both, in one fragment
+        assertThat(headline("w1 ![](" + at + "/clip.mp4" + gap + "calm [[HL]]sea[[/HL]]](" + at + "/s.png) w2" + gap
+                + "Sunset over the [[HL]]calm[[/HL]] sea](" + at + "/s.png"))
+                .isEqualTo("w1 [video]" + gap + "calm [[HL]]sea[[/HL]]] w2" + gap + "Sunset over the [[HL]]calm[[/HL]] sea]");
+        // an address cut in the middle (the first 50,000 characters are read), as app.js PROMPT_MEDIA_CUT reads it
+        assertThat(headline("x ![a](/api/attac")).isEqualTo("x [a]");
+        assertThat(headline("x ![](" + at.substring(0, 30))).isEqualTo("x [image]");
+    }
+
+    @Test
+    void whatIsNotAStoredPictureStaysAsItIsInAHeadline() {
+        String at = "/api/attachments/" + SHA;
+        String gap = TextSearchSql.FRAGMENT_DELIMITER;
+        for (String same : new String[] {"![logo](https://example.com/a.png) [[HL]]x[[/HL]]", "![logo](https://exa",
+                "![a](/images/a", "[clip](" + at + ") w", "![x](/api/attachments/abc/x.png)", "w (" + at + ")",
+                "calm sea](https://example.com/a.png) w", "a" + gap + "](" + at + ") b", "plain", "", "a" + gap + "b",
+                // a fragment that ends in a picture's words: whose picture it is can't be told
+                "![Sunset over the [[HL]]calm[[/HL]]"}) {
+            assertThat(headline(same)).as(same).isEqualTo(same);
+        }
+        assertThat(headline(null)).isNull();
+    }
+
+    @Test
+    void picturesInAHeadlineCostLittleWhateverTheirShape() {
+        String at = "/api/attachments/" + SHA;
+        String gap = TextSearchSql.FRAGMENT_DELIMITER;
+        for (String text : new String[] {("![" + "[y]".repeat(50) + "](" + at + ")").repeat(200),
+                ("![" + "[y]".repeat(101) + "](" + at + ")").repeat(100), ("![a kite over the sea](" + at + "/k.png) ")
+                .repeat(450), ("calm " + "[y]".repeat(100) + "](" + at + gap).repeat(100), "![" + "[[HL]]".repeat(9_000)
+                + "x", ("![" + "[[HL]]y[[/HL]]".repeat(40) + "](" + at + " ").repeat(80), "![a](" + at + " ".repeat(49_000)
+                + "x", "![a](<" + at + " ".repeat(49_000) + ">" + " ".repeat(49_000)}) {
+            long start = System.nanoTime();
+            Snippets.headlinePictures(text, Long.MAX_VALUE);
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).as(text.substring(0, 20))
+                    .isLessThan(Duration.ofMillis(300));
+        }
+    }
+
+    @Test
+    void picturesInAHeadlinePastTheDeadlineAreLeftAsTheyAre() {
+        String text = "x".repeat(5_000) + "![a](/api/attachments/" + SHA + "/k.png)";
+        assertThat(Snippets.headlinePictures(text, System.nanoTime() - 1)).isEqualTo(text);
+        assertThat(headline(text)).endsWith("x[a]");
+    }
 }
