@@ -53,6 +53,17 @@ class TagExtractorTest {
     }
 
     @Test
+    void whatAnImportLeftOutIsNoTopicButAFileNameStillIs() {
+        String prompt = "[image not imported]\n\n[image not imported]\n\nWhat do these screenshots show? "
+                + "[file not imported]\n[file not imported: kafka-consumer-lag.pdf]";
+        String response = "[image not imported]\n\nWithout the pictures I can only guess.";
+        List<String> tags = extractor.extract(prompt, response, 4);
+        assertThat(tags).doesNotContain("imported").contains("kafka");
+        assertThat(extractor.extract("[image not imported] [image not imported] [file not imported]", "", 4))
+                .isEmpty();
+    }
+
+    @Test
     void aLongLineAfterAnImageMarkIsReadWithoutTrouble() throws InterruptedException {
         String sha = "0123456789abcdef".repeat(4);
         String picture = "![kite](/api/attachments/" + sha + "/kite.png)";

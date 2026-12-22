@@ -49,6 +49,12 @@ public final class TagExtractor {
     private static final Pattern STORED_FILE = Pattern.compile("!\\[[^\\[\\]\\n]{0,1000}\\]\\([ \\t]{0,1000}<?[ \\t]{0,1000}"
             + "/api/attachments/[0-9a-fA-F]{64}(?:/[\\w.-]{0,1000})?[ \\t]{0,1000}>?(?:[ \\t]{1,1000}(?:\"[^\"\\n]{0,1000}\""
             + "|'[^'\\n]{0,1000}'))?[ \\t]{0,1000}\\)|/api/attachments/[0-9a-fA-F]{64}(?:/[\\w.-]{0,1000})?");
+    /**
+     * What a chat import writes for a file it couldn't keep ({@code [image not imported]}, {@code [file not imported]},
+     * {@code [file not imported: report.pdf]}): not a topic, though the file's name may tell one.
+     */
+    private static final Pattern NOT_IMPORTED = Pattern.compile(
+            "\\[(?:image|file) not imported(?:: ([^\\[\\]\\n]{0,1000}))?\\]");
     /** The most characters a stored file's words, name or title may have and still be recognised. */
     private static final int MOST_WORDS = 1000;
     private static final String STORED_MARK = "/api/attachments/";
@@ -233,13 +239,18 @@ public final class TagExtractor {
         return all;
     }
 
-    /** The text up to {@link #MAX_CHARS}, without the pictures, video and sound stored here (their Markdown). */
+    /**
+     * The text up to {@link #MAX_CHARS}, without the pictures, video and sound stored here (their Markdown) and without
+     * the words an import writes for a file it left out (the file's name stays).
+     */
     private static String clip(String text) {
         if (text == null) {
             return "";
         }
         String clipped = text.length() <= MAX_CHARS ? text : text.substring(0, MAX_CHARS);
-        return clipped.contains(STORED_MARK) ? STORED_FILE.matcher(clipped).replaceAll(" ") : clipped;
+        String found = clipped.contains(STORED_MARK) ? STORED_FILE.matcher(clipped).replaceAll(" ") : clipped;
+        return found.contains(" not imported") ? NOT_IMPORTED.matcher(found).replaceAll(m -> m.group(1) == null ? " "
+                : Matcher.quoteReplacement(" " + m.group(1) + " ")) : found;
     }
 
     static List<String> words(String text) {

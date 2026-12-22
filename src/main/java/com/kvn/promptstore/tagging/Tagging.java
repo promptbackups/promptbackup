@@ -20,7 +20,7 @@ public class Tagging {
 
     /**
      * Bump when the extractor or its dictionary changes in a way that should re-tag saved items. 2: the link of a
-     * picture stored here ("img", "jpg", "attachments") is no topic.
+     * picture stored here ("img", "jpg", "attachments") is no topic, nor "[image not imported]" ("imported").
      */
     public static final short VERSION = 2;
     /**
