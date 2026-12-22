@@ -61,8 +61,9 @@ Option 2.
   would run: the text `[image not imported]` (exact) in the ChatGPT chats of the import's workspace.
 - Memory: the upload is copied to a temporary file as before; the .zip's directory and its two lists are read, then
   each picture is read alone, up to the size limit (`promptstore.attachments.max-bytes`, 100 MB), hashed and stored,
-  once per download. A file over the limit is counted and named in the problems, never stored partly. A known file
-  isn't sent to the database again.
+  once per import. A file over the limit is counted and named in the problems, never stored partly. A known file
+  isn't sent to the database again, but an import of the same download again reads and hashes every picture again
+  to find that out (the result says "All 4 pictures were already kept").
 - Limits, so a crafted .zip costs little: a .zip of more than 100,000 entries is refused; names over 255 characters
   are left out and an id is looked for only within a name's first 100 characters; the two lists are read an entry at a
   time and give at most 100,000 names and pictures made, 2,000 of them per chat. One import reads at most about twice
@@ -79,7 +80,10 @@ Option 2.
 
 - No migration. Pictures travel with backups and count in Space used as stored files already do.
 - A newer download that holds a picture an earlier one lacked doesn't fill in the chat the earlier import saved in
-  full (its text has file names); it saves the exchange again. Rare, and left for now.
+  full (its text has a marker and file names that the newer one's doesn't): it saves the exchange again, so the chat
+  is there twice, once with `[image not imported]` and once with the picture. Not that rare: 8-12% of the pictures
+  the chats name are missing from a download, and a later download may hold some of them. Left as is for now (the
+  owner's decision, 2026-12-22); a follow-up story may fill such a chat in instead.
 - Backups load every stored file in memory (`BackupRepository.attachments`); a picture library of several hundred MB
   can exceed the installed service's 512 MB heap. Not changed here (PBACKUP-14 works in `backup`); needs a story.
 - Downloads in several parts and .zip files over 4 GiB with wrapped offsets: PBACKUP-18 and PBACKUP-19.
