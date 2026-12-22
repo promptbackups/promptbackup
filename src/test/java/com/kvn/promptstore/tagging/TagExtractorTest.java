@@ -3,6 +3,7 @@ package com.kvn.promptstore.tagging;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -49,6 +50,30 @@ class TagExtractorTest {
         assertThat(extractor.extract(twoPictures, "Two kites. ![kite](/api/attachments/" + sha + ") ![kite]("
                 + "</api/attachments/" + sha + "/k.webp> \"Kite\")", 4)).doesNotContain("img", "attachments", "jpg", "png",
                 "api", "kite.webp").contains("kafka");
+    }
+
+    @Test
+    void aLongLineAfterAnImageMarkIsReadWithoutTrouble() throws InterruptedException {
+        String sha = "0123456789abcdef".repeat(4);
+        String picture = "![kite](/api/attachments/" + sha + "/kite.png)";
+        String noBreak = "![" + "a".repeat(100_000) + "/api/attachments/" + sha;
+        List<List<String>> found = new ArrayList<>();
+        Throwable[] failed = new Throwable[1];
+        // on a thread with a small stack, as a request or a background job may have
+        Thread thread = new Thread(null, () -> {
+            try {
+                // "![" and a line that never closes it: the words are read, the picture left out
+                found.add(extractor.extract(picture + "\n\n![" + "Kafka lag ".repeat(10_000), "", 4));
+                found.add(extractor.extract(noBreak, noBreak, 4));
+            } catch (Throwable e) {
+                failed[0] = e;
+            }
+        }, "small-stack", 256 * 1024);
+        thread.start();
+        thread.join();
+        assertThat(failed[0]).isNull();
+        assertThat(found.get(0)).contains("kafka");
+        assertThat(found.get(1)).doesNotContain("attachments", "api");
     }
 
     @Test

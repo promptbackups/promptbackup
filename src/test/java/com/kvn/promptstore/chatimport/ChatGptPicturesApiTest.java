@@ -356,6 +356,23 @@ class ChatGptPicturesApiTest extends ApiTestSupport {
                 .isEqualTo("Funny ".length() + 4); // stored as UTF-8: F0 9F 98 82
     }
 
+    @Test
+    void aQuestionWithAnEndlessImageMarkIsImportedWithItsPicture() throws IOException {
+        Chat chat = new Chat("c9", "Long line")
+                .ask("c9-q1", picture("sediment://" + UPLOAD), "![" + "a".repeat(100_000))
+                .answer("c9-a1", "That line never ends.");
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        entries.put("conversations.json", utf8(json.writeValueAsString(List.of(chat.conversation))));
+        entries.put(UPLOAD + ".dat", PNG);
+
+        MvcTestResult result = upload(zip(entries));
+
+        assertThat(result).hasStatusOk();
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(readLong(result, "$.pictures.kept")).isEqualTo(1);
+        assertThat(list(result, "$.problems")).isEmpty();
+    }
+
     // ---------------------------------------------------------------- backups and Space used
 
     @Test

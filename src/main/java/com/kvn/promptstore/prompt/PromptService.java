@@ -18,6 +18,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -48,6 +50,8 @@ import com.kvn.promptstore.workspace.WorkspaceService;
  */
 @Service
 public class PromptService {
+
+    private static final Logger log = LoggerFactory.getLogger(PromptService.class);
 
     public static final int PROMPT_PREVIEW = 300;
     /** The most exchanges "find in this conversation" lists (it counts them all). */
@@ -866,8 +870,15 @@ public class PromptService {
     public int tagUntagged(int limit) {
         List<PromptRepository.Untagged> rows = repository.untagged(Tagging.VERSION, limit);
         for (PromptRepository.Untagged row : rows) {
-            repository.retag(row.id(), tagging.redo(row.tags(), row.autoTags(), row.prompt(), row.response()),
-                    Tagging.VERSION);
+            Tagging.Tags tags;
+            try {
+                tags = tagging.redo(row.tags(), row.autoTags(), row.prompt(), row.response());
+            } catch (RuntimeException | StackOverflowError e) {
+                // one chat the tagger can't read never stops the others: it keeps its tags and isn't tried again
+                log.warn("Could not add automatic tags to prompt #{}; keeping its tags", row.id(), e);
+                tags = new Tagging.Tags(row.tags(), row.autoTags());
+            }
+            repository.retag(row.id(), tags, Tagging.VERSION);
         }
         return rows.size();
     }

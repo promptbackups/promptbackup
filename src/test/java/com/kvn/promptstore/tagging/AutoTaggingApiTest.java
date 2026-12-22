@@ -162,6 +162,28 @@ class AutoTaggingApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aLineThatOnceCrashedTheExtractorNeverStopsTheBackfill() {
+        long wsId = readLong(postJson("/api/workspaces", Map.of("name", "alpha")), "$.id");
+        String sha = "0123456789abcdef".repeat(4);
+        String crash = "![" + "a".repeat(100_000) + "\n![kite](/api/attachments/" + sha + "/kite.png)";
+        long bad = insertUntagged(wsId, crash, "h-bad");
+        long good = insertUntagged(wsId, "Kafka consumer lag in Grafana?", "h-good");
+
+        PromptService prompts = getBean(PromptService.class);
+        assertThat(prompts.tagUntagged(200)).isEqualTo(2);
+        assertThat(version("prompt_entry", bad)).isEqualTo(Tagging.VERSION);
+        assertThat(version("prompt_entry", good)).isEqualTo(Tagging.VERSION);
+        assertThat(tags("/api/prompts/{id}", good)).contains("kafka", "grafana");
+        assertThat(prompts.tagUntagged(200)).isZero();
+    }
+
+    private long insertUntagged(long wsId, String prompt, String hash) {
+        return jdbc.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, tags, content_hash)
+                values (?, ?, '', '{}', ?) returning id""").params(wsId, prompt, hash).query(Long.class).single();
+    }
+
+    @Test
     void notesGetTagsFromTheirTitleAndContentToo() {
         long id = readLong(postJson("/api/notes", Map.of("workspace", "alpha", "title", "Kubernetes rollout",
                 "content", "Roll back with kubectl rollout undo; Helm keeps the history.", "tags", List.of("ops"))), "$.id");

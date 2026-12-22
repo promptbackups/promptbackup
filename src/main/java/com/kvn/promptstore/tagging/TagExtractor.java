@@ -43,10 +43,14 @@ public final class TagExtractor {
     /**
      * A picture, video or sound stored here as markdown.js shows it ({@code ![words](/api/attachments/<sha256>/name)},
      * in angle brackets or not, with a title or not), or its bare address: a file name and an address, not a topic.
+     * Only character classes repeat, each at most {@value #MOST_WORDS} times: no repeated group, whose matching
+     * recurses once a character and runs out of stack on a long line after "![".
      */
-    private static final Pattern STORED_FILE = Pattern.compile("!\\[(?:[^\\[\\]\\n]|\\[[^\\[\\]\\n]*\\])*\\]\\(\\s*"
-            + "(?:<[ \\t]*/api/attachments/[0-9a-fA-F]{64}(?:/[\\w.-]*)?[ \\t]*>|/api/attachments/[0-9a-fA-F]{64}"
-            + "(?:/[\\w.-]*)?)(?:\\s+(?:\"[^\"\\n]*\"|'[^'\\n]*'))?\\s*\\)|/api/attachments/[0-9a-fA-F]{64}(?:/[\\w.-]*)?");
+    private static final Pattern STORED_FILE = Pattern.compile("!\\[[^\\[\\]\\n]{0,1000}\\]\\([ \\t]{0,1000}<?[ \\t]{0,1000}"
+            + "/api/attachments/[0-9a-fA-F]{64}(?:/[\\w.-]{0,1000})?[ \\t]{0,1000}>?(?:[ \\t]{1,1000}(?:\"[^\"\\n]{0,1000}\""
+            + "|'[^'\\n]{0,1000}'))?[ \\t]{0,1000}\\)|/api/attachments/[0-9a-fA-F]{64}(?:/[\\w.-]{0,1000})?");
+    /** The most characters a stored file's words, name or title may have and still be recognised. */
+    private static final int MOST_WORDS = 1000;
     private static final String STORED_MARK = "/api/attachments/";
 
     private final Map<String, String> aliases = new HashMap<>();          // lower-case words joined by " " -> tag

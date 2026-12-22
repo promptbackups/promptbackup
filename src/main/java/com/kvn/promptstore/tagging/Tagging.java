@@ -111,8 +111,8 @@ public class Tagging {
     private List<String> extract(String primary, String secondary, int max) {
         try {
             return extractor.extract(primary, secondary, max);
-        } catch (RuntimeException e) {
-            // a backup must never be lost over its tags
+        } catch (RuntimeException | StackOverflowError e) {
+            // a backup must never be lost over its tags (a text the extractor can't read deeply enough included)
             log.warn("Automatic tagging failed; keeping the chosen tags only", e);
             return List.of();
         }

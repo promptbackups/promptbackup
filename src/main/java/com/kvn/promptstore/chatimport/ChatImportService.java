@@ -26,6 +26,8 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.stereotype.Service;
 
 /**
@@ -46,6 +48,8 @@ public class ChatImportService {
     static final Duration BEFORE = Duration.ofMinutes(1);
     static final Duration AFTER = Duration.ofMinutes(2);
     private static final Logger log = LoggerFactory.getLogger(ChatImportService.class);
+    /** Why an exchange was left out when saving it failed for a reason of its own (logged in full). */
+    static final String NOT_SAVED = "an exchange couldn't be saved, so it was left out";
 
     private final ChatExportReader reader;
     private final PromptService prompts;
@@ -130,6 +134,19 @@ public class ChatImportService {
      * place of its markers (its voice clips and pictures ChatGPT made too), and nothing else; or already filled in.
      */
     private void saveChatGpt(ChatGptExport.Exchange exchange, ChatGptMedia media, String workspace, Tally tally) {
+        try {
+            keepAndSave(exchange, media, workspace, tally);
+        } catch (TransientDataAccessException | DataAccessResourceFailureException e) {
+            throw e;
+        } catch (RuntimeException | StackOverflowError e) {
+            // before saveExchange counted it (it handles its own failures)
+            log.warn("Could not keep the pictures of an imported exchange; leaving it out", e);
+            tally.exchanges++;
+            tally.skip(chatName(exchange.render(ChatGptExport.Version.EARLIER, null)) + ": " + NOT_SAVED);
+        }
+    }
+
+    private void keepAndSave(ChatGptExport.Exchange exchange, ChatGptMedia media, String workspace, Tally tally) {
         if (!exchange.pointsAtFiles()) {
             saveExchange(ChatService.CHATGPT, exchange.render(ChatGptExport.Version.FULL, null), workspace, null,
                     tally);
@@ -226,6 +243,11 @@ public class ChatImportService {
             }
         } catch (BadRequestException e) {
             tally.skip(chat + ": " + e.getMessage());
+        } catch (TransientDataAccessException | DataAccessResourceFailureException e) {
+            throw e; // the database, not this exchange: the import stops, and running it again finishes it
+        } catch (RuntimeException | StackOverflowError e) {
+            log.warn("Could not save an imported exchange; leaving it out", e);
+            tally.skip(chat + ": " + NOT_SAVED);
         }
     }
 

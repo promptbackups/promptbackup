@@ -78,6 +78,14 @@ class TaggingTest {
     }
 
     @Test
+    void anExtractorThatRunsOutOfStackNeverCostsTheSave() {
+        Tagging broken = new Tagging((primary, secondary, max) -> {
+            throw new StackOverflowError();
+        });
+        assertThat(broken.forNew(List.of("Kafka"), PROMPT, "answer")).isEqualTo(new Tagging.Tags(List.of("kafka"), List.of()));
+    }
+
+    @Test
     void chosenTagsAreTheOnesNotAddedAutomatically() {
         assertThat(new Tagging.State(List.of("a", "kafka"), List.of("kafka"), Tagging.VERSION).chosen()).containsExactly("a");
         assertThat(new Tagging.State(List.of("a", "b"), List.of(), (short) 0).chosen()).containsExactly("a", "b");
