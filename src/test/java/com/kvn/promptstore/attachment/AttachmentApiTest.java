@@ -171,8 +171,32 @@ class AttachmentApiTest extends ApiTestSupport {
 
         assertThat(uploaded.attachment().size()).isEqualTo(png.length);
         assertThat(found.attachment().id()).isEqualTo(uploaded.attachment().id());
-        assertThat(upload).as("bytes allocated for an upload saying %,d", claimed).isLessThan(9L << 20);
-        assertThat(fromZip).as("bytes allocated for a file saying %,d", claimed).isLessThan(9L << 20);
+        // 60 uploads held this way took a 512 MB app down while each set 8 MiB aside
+        assertThat(upload).as("bytes allocated for an upload saying %,d", claimed).isLessThan(1L << 20);
+        assertThat(fromZip).as("bytes allocated for a file saying %,d", claimed).isLessThan(1L << 20);
+    }
+
+    /**
+     * What is set aside follows what has come, never more than 8 times that: a sender that claims the limit, sends a
+     * little and then stops holds little, however much it sent first.
+     */
+    @Test
+    void whatIsSetAsideForAFileFollowsWhatHasCome() throws Exception {
+        AttachmentService attachments = getBean(AttachmentService.class);
+        var threads = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        long thread = Thread.currentThread().threadId();
+        byte[] sent = new byte[9 << 20]; // no picture: nothing is stored, only read
+        new java.util.Random(3).nextBytes(sent);
+        sent[0] = 0;
+        attachments.keepFound(new ByteArrayInputStream(new byte[16]), 16, "warm-up");
+
+        long before = threads.getThreadAllocatedBytes(thread);
+        assertThat(attachments.keepFound(new ByteArrayInputStream(sent), attachments.maxBytes(), "x")).isEmpty();
+        long allocated = threads.getThreadAllocatedBytes(thread) - before;
+
+        // 117 MiB when the first 8 MiB that came set the whole claimed size aside
+        assertThat(allocated).as("bytes allocated for %,d sent of %,d said", sent.length, attachments.maxBytes())
+                .isLessThan(6L * sent.length);
     }
 
     @Test
