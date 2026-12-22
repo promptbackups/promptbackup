@@ -668,7 +668,13 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
             [IO.File]::WriteAllText((Join-Path $folder $name), 'x')
         }
         Assert ((Get-ContentsReason $folder) -eq '') "PromptBackup's own files: $(Get-ContentsReason $folder)"
-        $only = 'only an empty folder, or one with only PromptBackup''s backups in it, can be allowed'
+        foreach ($name in 'desktop.ini', 'Thumbs.db', 'DESKTOP.INI') {
+            $p = Join-Path $folder $name
+            [IO.File]::WriteAllText($p, 'x')
+            Assert ((Get-ContentsReason $folder) -eq '') "File Explorer's own $($name): $(Get-ContentsReason $folder)"
+            Remove-Item -LiteralPath $p -Force
+        }
+        $only = 'make a new, empty folder for the copies'
         $outside = Join-Path (New-AllowFolder 'outside') 'secret.txt'
         [IO.File]::WriteAllText($outside, 'not PromptBackup''s')
         $cases = [ordered]@{
@@ -678,9 +684,9 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
             'promptbackup-20261219-030000.json.gz' = { param($p) & cmd.exe /c mklink /H "$p" "$outside" | Out-Null }
             'sub' = { param($p) New-Item -ItemType Directory -Path $p | Out-Null }
         }
-        $expected = @("it has other files in it (notes.txt): $only",
-            "it has other files in it (promptbackup-20261219-023000-1000000.json.gz): $only",
-            "it has other files in it (PROMPTBACKUP-20261219-040000.JSON.GZ): $only",
+        $expected = @("it has another file in it (notes.txt): $only",
+            "it has another file in it (promptbackup-20261219-023000-1000000.json.gz): $only",
+            "it has another file in it (PROMPTBACKUP-20261219-040000.JSON.GZ): $only",
             "a file in it is also somewhere else, a hard link (promptbackup-20261219-030000.json.gz): $only",
             "it has a folder in it (sub): $only")
         $i = 0
@@ -693,6 +699,24 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
             $i++
         }
         Assert ((Get-ContentsReason $folder) -eq '') 'each taken out again'
+        # a symbolic link to a file (needs the right to make one: Developer Mode or administrator rights)
+        $link = Join-Path $folder 'promptbackup-20261219-050000.json.gz'
+        & cmd.exe /c "mklink `"$link`" `"$outside`" >nul 2>nul"
+        if (Test-Path -LiteralPath $link) {
+            $reason = Get-ContentsReason $folder
+            Remove-Item -LiteralPath $link -Force
+            Assert ($reason -ceq "a file in it is a link (promptbackup-20261219-050000.json.gz): $only") "symbolic link: $reason"
+        } else { Write-Host '  (no right to make a symbolic link here: the tags are checked below)' }
+    }
+    Check 'allow: a copy OneDrive keeps only online is fine in the folder; a link, or any other special file, is not' {
+        $hex = { param($t) [Convert]::ToUInt32($t, 16) }
+        Assert (Test-FileTag 0) 'a plain file'
+        foreach ($cloud in '9000001A', '9000101A', '9000601A', '9000F01A') {
+            Assert (Test-FileTag (& $hex $cloud)) "cloud file 0x$cloud (OneDrive's Files On-Demand)"
+        }
+        foreach ($other in 'A000000C', 'A0000003', '80000013', '80000017', '8000001B', '9000001B', 'B000001A') {
+            Assert (-not (Test-FileTag (& $hex $other))) "0x${other}: a link (symbolic link, junction) or another special file"
+        }
     }
     Check 'allow: icacls gets the folder, /grant, the service''s SID with (OI)(CI)M and /L, nothing more' {
         $a = @(Get-GrantArguments 'E:\PromptBackup copies' 'S-1-5-80-1-2-3-4-5')
@@ -770,8 +794,8 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
             & cmd.exe /c mklink /H "$checked\sub\private.txt" "$outside" | Out-Null
         }
         Assert (Test-Path (Join-Path $folder 'sub\private.txt')) 'the stand-in could not put the hard link in a new folder'
-        Assert ($r.Code -eq 2 -and $r.Text -eq 'it has a folder in it (sub): only an empty folder, or one with only ' +
-            'PromptBackup''s backups in it, can be allowed; the access was taken away again') "code $($r.Code): $($r.Text)"
+        Assert ($r.Code -eq 2 -and $r.Text -eq 'it has a folder in it (sub): make a new, empty folder for the copies; ' +
+            'the access was taken away again') "code $($r.Code): $($r.Text)"
         foreach ($place in $folder, (Join-Path $folder 'sub'), $outside) {
             Assert ((Get-AnySidRules $place $serviceSid).Count -eq 0) "$place kept the access"
         }
@@ -788,7 +812,7 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         Assert ((Get-AnySidRules $folder $serviceSid).Count -eq 0) 'a busy folder got access'
         [IO.File]::WriteAllText((Join-Path $folder 'holiday.jpg'), 'x')
         $r = Grant-CopyFolder -Folder $folder -ServiceSid $serviceSid @noRules
-        Assert ($r.Code -eq 2 -and $r.Text -like 'it has other files in it (holiday.jpg)*') "code $($r.Code): $($r.Text)"
+        Assert ($r.Code -eq 2 -and $r.Text -like 'it has another file in it (holiday.jpg)*') "code $($r.Code): $($r.Text)"
         Assert ((Get-AnySidRules $folder $serviceSid).Count -eq 0) 'a folder with other files got access'
     }
     Check 'allow: the folder reaches the run with administrator rights unchanged, nothing in it to quote' {
@@ -843,7 +867,7 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
             $make = Invoke-AllowCopies -Server $fake.Server -Confirm $no -Elevate $neverElevate -Rules $noRules -ServiceSid $serviceSid
             Assert ($make.Text -eq "$allow\make me isn't there yet. Make the folder (in File Explorer, for example), then open PromptBackup - Allow backup copies again.") "not there: $($make.Text)"
             $full = Invoke-AllowCopies -Server $fake.Server -Confirm $no -Elevate $neverElevate -Rules $noRules -ServiceSid $serviceSid
-            Assert ($full.Text -like "PromptBackup can't be allowed to write to $crowded`: it has other files in it (taxes.pdf): only an empty folder*") "other files: $($full.Text)"
+            Assert ($full.Text -eq "PromptBackup can't be allowed to write to $crowded`: it has another file in it (taxes.pdf): make a new, empty folder for the copies. Choose another folder in PromptBackup > Backup & restore.") "other files: $($full.Text)"
             $declined = Invoke-AllowCopies -Server $fake.Server -Confirm $no -Elevate $neverElevate -Rules $noRules -ServiceSid $serviceSid
             Assert ($declined.Text -eq 'Nothing was changed.') "declined: $($declined.Text)"
             $uac = Invoke-AllowCopies -Server $fake.Server -Confirm $yes -Elevate { param($f) $null } -Rules $noRules -ServiceSid $serviceSid

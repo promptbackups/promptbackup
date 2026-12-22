@@ -37,8 +37,10 @@ param(
 $script:AppService = 'PromptBackup'
 
 # PromptBackup's own files in the folder of the copies: its backups (BackupFiles.NAME), the copy being written
-# (BackupCopier.TEMP) and the check that it may write there (BackupCopies.probe). Nothing else may be in the folder.
+# (BackupCopier.TEMP) and the check that it may write there (BackupCopies.probe). Nothing else may be in the folder, but
+# the two files File Explorer puts in folders by itself ($script:ExplorerFiles).
 $script:OwnFiles = '^promptbackup-(\d{8}-\d{6}(-\d{1,6})?\.json\.gz|(copy|write-test)-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp)$'
+$script:ExplorerFiles = @('desktop.ini', 'Thumbs.db')
 
 # Folders at the top of any drive that Windows and programs keep their files in.
 $script:DriveFolders = @('Program Files*', 'ProgramData', 'Windows', 'Recovery', 'inetpub', '$Recycle.Bin', 'Config.Msi',
@@ -123,8 +125,21 @@ namespace PromptBackupAllow {
             return (info.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && (info.ReparseTag & NAME_SURROGATE) != 0;
         }
 
-        public static bool IsReparsePoint(SafeFileHandle handle) {
-            return (Tag(handle).Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        // The file's reparse tag, 0 when it is no reparse point.
+        public static uint ReparseTag(SafeFileHandle handle) {
+            TagInfo info = Tag(handle);
+            return (info.Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ? info.ReparseTag : 0;
+        }
+
+        // A file a sync app keeps in the cloud (OneDrive's Files On-Demand: IO_REPARSE_TAG_CLOUD, CLOUD_1 to CLOUD_F,
+        // 0x9000001A to 0x9000F01A): its data may be only online, but it leads nowhere else.
+        public static bool IsCloudTag(uint tag) {
+            return (tag & 0xFFFF0FFF) == 0x9000001A;
+        }
+
+        // A tag that names another place (a junction, a symbolic link): the name-surrogate bit.
+        public static bool IsNameSurrogate(uint tag) {
+            return (tag & NAME_SURROGATE) != 0;
         }
 
         public static bool IsFolder(SafeFileHandle handle) {
@@ -265,20 +280,31 @@ function Get-ProtectedReason([string]$Folder, [string[]]$Protected, [string]$Pro
     return ''
 }
 
-# Why what is in the folder can't be given away: '' when it holds nothing, or only PromptBackup's own files, each with
-# one name (no hard link) and none of them a link or a folder.
+# True when a file's reparse tag (0: none) is fine in the folder of the copies: none, or a sync app's cloud file (a
+# copy OneDrive keeps only online); never a link or any other kind.
+function Test-FileTag([uint32]$Tag) {
+    return $Tag -eq 0 -or ([PromptBackupAllow.Native]::IsCloudTag($Tag) -and -not [PromptBackupAllow.Native]::IsNameSurrogate($Tag))
+}
+
+# Why what is in the folder can't be given away: '' when it holds nothing, or only PromptBackup's own files (and File
+# Explorer's desktop.ini and Thumbs.db), each with one name (no hard link), none of them a link or a folder. A copy a
+# sync app keeps only online is fine: its data isn't read.
 function Get-ContentsReason([string]$Folder) {
-    $only = 'only an empty folder, or one with only PromptBackup''s backups in it, can be allowed'
+    $only = 'make a new, empty folder for the copies'
     try { $entries = @((New-Object IO.DirectoryInfo $Folder).GetFileSystemInfos()) } catch {
         return "what is in it can't be read ($($_.Exception.Message))"
     }
     foreach ($entry in $entries) {
         if ($entry.Attributes -band [IO.FileAttributes]::Directory) { return "it has a folder in it ($($entry.Name)): $only" }
-        if ($entry.Name -cnotmatch $script:OwnFiles) { return "it has other files in it ($($entry.Name)): $only" }
+        if ($entry.Name -cnotmatch $script:OwnFiles -and $script:ExplorerFiles -notcontains $entry.Name) {
+            return "it has another file in it ($($entry.Name)): $only"
+        }
         try {
             $handle = [PromptBackupAllow.Native]::Look($entry.FullName)
             try {
-                if ([PromptBackupAllow.Native]::IsReparsePoint($handle)) { return "a file in it is a link ($($entry.Name)): $only" }
+                if (-not (Test-FileTag ([PromptBackupAllow.Native]::ReparseTag($handle)))) {
+                    return "a file in it is a link ($($entry.Name)): $only"
+                }
                 if ([PromptBackupAllow.Native]::Links($handle) -ne 1) {
                     return "a file in it is also somewhere else, a hard link ($($entry.Name)): $only"
                 }
