@@ -387,6 +387,9 @@ public class BackupService {
                             known = true; // stored already: read past, not unpacked
                             break;
                         }
+                        if (file != null) { // its data twice: the last counts
+                            Files.delete(file);
+                        }
                         Files.createDirectories(workDir);
                         file = Files.createTempFile(workDir, "promptbackup-picture-", ".tmp");
                         MessageDigest sha = sha256();

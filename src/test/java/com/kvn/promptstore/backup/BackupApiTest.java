@@ -312,6 +312,13 @@ class BackupApiTest extends ApiTestSupport {
         assertThat((String) read(odd, "$.detail")).isEqualTo("This file is not a PromptBackup export: its attachments "
                 + "aren't in the form PromptBackup writes them");
 
+        // a picture with its data twice: the last one counts, as when the whole file was read at once (1.25.0)
+        String twice = damaged.replace("\"data\":\"iVBORw0KGgo=\"", "\"data\":\"AAAA\",\"data\":\"iVBORw0KGgo=\"");
+        var doubled = importBytes(gzip(twice), MediaType.parseMediaType("application/gzip"));
+        assertThat(doubled).hasStatus(400);
+        assertThat((String) read(doubled, "$.detail")).as("the bytes of the last data")
+                .contains("is damaged (its bytes hash to %s)".formatted("4c4b6a3be1314ab86138bef4314dde022e600960d8689a2c8f8631802d20dab6"));
+
         var empty = importBytes(new byte[0], MediaType.APPLICATION_OCTET_STREAM);
         assertThat(empty).hasStatus(400);
         assertThat((String) read(empty, "$.detail")).isEqualTo("The file is empty");
