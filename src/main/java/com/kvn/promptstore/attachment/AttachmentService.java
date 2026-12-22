@@ -33,6 +33,9 @@ public class AttachmentService {
     static final int MAX_SOURCE_URL = 2000;
     private static final Logger log = LoggerFactory.getLogger(AttachmentService.class);
 
+    /** The most bytes set aside for a file before they have come ({@link #readFound}). */
+    static final int FIRST_BYTES = 8 << 20;
+
     private final AttachmentRepository repository;
     private final DatabaseStatus database;
     private final long maxBytes;
@@ -107,16 +110,26 @@ public class AttachmentService {
 
     /**
      * A file's bytes, at most {@link #maxBytes} (more is a 413), in one array of {@code size} when that is what it
-     * holds; read whole whatever size it was said to have.
+     * holds; read whole whatever size it was said to have. A size is only a claim (an upload's Content-Length, a .zip's
+     * directory): at most {@value #FIRST_BYTES} bytes are set aside for it until that many have come, so connections
+     * that claim the limit and send nothing hold little. Then one array of the size takes them, so a true size costs
+     * the file plus those first bytes once.
      */
     private byte[] readFound(InputStream body, long size) throws IOException {
         if (size < 0 || size > maxBytes) {
             return readAtMost(body, maxBytes);
         }
-        byte[] data = new byte[(int) size];
+        byte[] data = new byte[(int) Math.min(size, FIRST_BYTES)];
         int read = body.readNBytes(data, 0, data.length);
         if (read < data.length) {
             return Arrays.copyOf(data, read); // shorter than it was said to be
+        }
+        if (data.length < size) {
+            data = Arrays.copyOf(data, (int) size);
+            read += body.readNBytes(data, read, data.length - read);
+            if (read < data.length) {
+                return Arrays.copyOf(data, read);
+            }
         }
         int next = body.read();
         if (next < 0) {

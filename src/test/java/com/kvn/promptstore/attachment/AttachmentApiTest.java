@@ -154,6 +154,28 @@ class AttachmentApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aSizeClaimedButNotSentReservesNoMoreThanAFewMegabytes() throws Exception {
+        AttachmentService attachments = getBean(AttachmentService.class);
+        var threads = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        long thread = Thread.currentThread().threadId();
+        long claimed = attachments.maxBytes(); // what an upload's Content-Length or a .zip's directory may say
+        byte[] png = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 9, 9, 9, 9};
+        attachments.keepFound(new ByteArrayInputStream(png), png.length, "warm-up");
+
+        long before = threads.getThreadAllocatedBytes(thread);
+        var uploaded = attachments.store(new ByteArrayInputStream(png), claimed, "image/png", "p.png", null);
+        long upload = threads.getThreadAllocatedBytes(thread) - before;
+        before = threads.getThreadAllocatedBytes(thread);
+        var found = attachments.keepFound(new ByteArrayInputStream(png), claimed, "p").orElseThrow();
+        long fromZip = threads.getThreadAllocatedBytes(thread) - before;
+
+        assertThat(uploaded.attachment().size()).isEqualTo(png.length);
+        assertThat(found.attachment().id()).isEqualTo(uploaded.attachment().id());
+        assertThat(upload).as("bytes allocated for an upload saying %,d", claimed).isLessThan(9L << 20);
+        assertThat(fromZip).as("bytes allocated for a file saying %,d", claimed).isLessThan(9L << 20);
+    }
+
+    @Test
     void aFileFoundInADownloadIsReadWholeWhateverSizeItWasSaidToHave() throws Exception {
         AttachmentService attachments = getBean(AttachmentService.class);
         byte[] png = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 1, 2, 3, 4};
