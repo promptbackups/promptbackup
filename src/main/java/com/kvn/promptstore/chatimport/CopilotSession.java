@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.stream.Stream;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
@@ -645,9 +646,12 @@ final class CopilotSession {
                 turns.add(turn);
             }
         }
+        // no title of its own: the first line of the first message the person typed (else of the first one), of a
+        // message that can be saved (a null character can't be: it mustn't take the session's other chats with it)
         String title = firstOf(text(state.get(version == 3 ? "customTitle" : version == 2 ? "computedTitle" : "-")),
-                turns.stream().filter(Turn::typed).findFirst().or(() -> turns.stream().findFirst())
-                        .map(turn -> firstLine(turn.prompt())).orElse(null));
+                Stream.concat(turns.stream().filter(Turn::typed), turns.stream().filter(turn -> !turn.typed()))
+                        .map(turn -> firstLine(turn.prompt())).filter(line -> line != null && line.indexOf('\0') < 0)
+                        .findFirst().orElse(null));
         return new Read(new Session(id != null ? id : fileId, title, text(state.get("workingDirectory")),
                 List.copyOf(turns), unknownParts[0], cutShort), null, null);
     }

@@ -463,6 +463,17 @@ class CopilotSessionTest {
     }
 
     @Test
+    void aMessageWithANullCharacterNeverNamesTheSession() {
+        // that message can't be saved; the session's name mustn't keep its other chats from being saved
+        String file = """
+                {"version":3,"sessionId":"s","requests":[%s,%s]}""".formatted(
+                request("r1", "Why does \\u0000 break it?", markdown("Ok."), ""),
+                request("r2", "Fix the parser", markdown("Ok."), ""));
+
+        assertThat(ok("s.json", file).session().title()).isEqualTo("Fix the parser");
+    }
+
+    @Test
     void textVsCodeShortenedWhenSavingIsMarked() {
         String marker = "[VS Code: value truncated for persistence; original 2097152 chars]";
         String file = """
