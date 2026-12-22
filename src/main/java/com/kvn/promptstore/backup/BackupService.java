@@ -8,8 +8,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -236,18 +234,18 @@ public class BackupService {
      * PromptBackup export of a version this server reads, and at most {@code maxOutsideAttachments} bytes once
      * unpacked (a file from a shared folder can't fill the memory: the service has 512 MB); the gzip data is read to
      * its end, so damage anywhere is noticed before anything is restored. Then, in one transaction with the rest,
-     * the pictures one at a time: each is unpacked into a temporary file in {@code workDir} (its SHA-256 worked out on
+     * the pictures one at a time: each is unpacked into a temporary file of {@code scratch} (its SHA-256 worked out on
      * the way) and sent to the database from there; one already stored isn't unpacked at all. Anything wrong is a 400
-     * and restores nothing.
+     * and restores nothing; so does a drive too full for the temporary files (a 507 that says so).
      */
-    public ImportResult restore(Source source, long maxOutsideAttachments, Path workDir) {
+    ImportResult restore(Source source, long maxOutsideAttachments, TempFiles scratch) {
         Outline outline = outline(source, maxOutsideAttachments);
         return writing.execute(status -> {
             ImportResult rows = importDocument(outline.doc());
             if (!outline.pictures()) {
                 return rows;
             }
-            int[] pictures = restorePictures(source, workDir);
+            int[] pictures = restorePictures(source, scratch);
             return new ImportResult(rows.workspacesCreated(), rows.notebooksCreated(), rows.promptsImported(),
                     rows.promptsSkipped(), rows.notesImported(), rows.notesSkipped(), pictures[0], pictures[1],
                     rows.savedSearchesImported(), rows.savedSearchesSkipped(), rows.templatesImported(),
@@ -357,7 +355,7 @@ public class BackupService {
      * Reads the export again for its pictures and restores them one at a time (see {@link #restore}):
      * {imported, skipped}.
      */
-    private int[] restorePictures(Source source, Path workDir) {
+    private int[] restorePictures(Source source, TempFiles scratch) {
         int[] counts = new int[2];
         try (InputStream raw = source.open(); JsonParser p = json.createParser(opened(raw).in())) {
             p.nextToken();
@@ -373,9 +371,11 @@ public class BackupService {
                     if (next != JsonToken.START_OBJECT) {
                         throw notInOurForm();
                     }
-                    counts[restorePicture(p, workDir) ? 0 : 1]++;
+                    counts[restorePicture(p, scratch) ? 0 : 1]++;
                 }
             }
+        } catch (TempFiles.WriteFailed e) {
+            throw scratch.failed(e); // the drive, not the backup
         } catch (JacksonException e) {
             if (e.getCause() instanceof IOException) {
                 throw damaged();
@@ -389,7 +389,7 @@ public class BackupService {
     }
 
     /** One picture, its fields in any order; true when it was new. */
-    private boolean restorePicture(JsonParser p, Path workDir) throws IOException {
+    private boolean restorePicture(JsonParser p, TempFiles scratch) throws IOException {
         String id = null;
         String contentType = null;
         String filename = null;
@@ -397,7 +397,7 @@ public class BackupService {
         Instant createdAt = null;
         boolean data = false;
         boolean known = false;
-        Path file = null;
+        TempFile file = null;
         long size = 0;
         String sha256 = null;
         try {
@@ -421,16 +421,15 @@ public class BackupService {
                             break;
                         }
                         if (file != null) { // its data twice: the last counts
-                            Files.delete(file);
+                            file.close();
                         }
-                        Files.createDirectories(workDir);
-                        file = Files.createTempFile(workDir, "promptbackup-picture-", ".tmp");
+                        file = scratch.create("picture");
                         MessageDigest sha = sha256();
                         try (OutputStream out = new DigestOutputStream(new AtMostOut(
-                                new BufferedOutputStream(Files.newOutputStream(file), 1 << 16), MAX_PICTURE), sha)) {
+                                new BufferedOutputStream(file.writer(), 1 << 16), MAX_PICTURE), sha)) {
                             p.readBinaryValue(out);
                         }
-                        size = Files.size(file);
+                        size = file.size();
                         sha256 = HexFormat.of().formatHex(sha.digest());
                     }
                     default -> p.skipChildren();
@@ -445,10 +444,10 @@ public class BackupService {
             if (known) {
                 return false;
             }
-            return attachments.restore(id, contentType, filename, sourceUrl, createdAt, file, size, sha256);
+            return attachments.restore(id, contentType, filename, sourceUrl, createdAt, file::reader, size, sha256);
         } finally {
             if (file != null) {
-                Files.deleteIfExists(file);
+                file.close();
             }
         }
     }

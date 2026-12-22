@@ -1,8 +1,11 @@
 package com.kvn.promptstore.backup;
 
 import java.io.IOException;
-import java.nio.file.Files;
+import java.nio.channels.FileChannel;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -77,11 +80,8 @@ class BackupController {
      */
     @PostMapping("/import")
     ImportResult importFile(HttpServletRequest request) throws IOException {
-        Path spooled = files.spool(request.getInputStream());
-        try {
-            return service.restore(() -> Files.newInputStream(spooled), Long.MAX_VALUE, files.directory());
-        } finally {
-            Files.deleteIfExists(spooled);
+        try (TempFile upload = files.spool(request.getInputStream())) {
+            return service.restore(upload::reader, Long.MAX_VALUE, files.scratch());
         }
     }
 
@@ -117,11 +117,18 @@ class BackupController {
                 .body(new FileSystemResource(path));
     }
 
-    /** A backup file of the backups folder, read as it is restored (twice: see {@link BackupService#restore}). */
+    /**
+     * A backup file of the backups folder, read as it is restored (twice: see {@link BackupService#restore}), through
+     * the one channel opened here, so both reads are of the same file.
+     */
     @PostMapping("/files/{name}/restore")
-    ImportResult restore(@PathVariable String name) {
+    ImportResult restore(@PathVariable String name) throws IOException {
         Path path = files.find(name).orElseThrow(() -> notFound(name));
-        return service.restore(() -> Files.newInputStream(path), Long.MAX_VALUE, files.directory());
+        try (FileChannel backup = FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            return service.restore(() -> TempFile.from(backup), Long.MAX_VALUE, files.scratch());
+        } catch (NoSuchFileException e) {
+            throw notFound(name);
+        }
     }
 
     private static NotFoundException notFound(String name) {

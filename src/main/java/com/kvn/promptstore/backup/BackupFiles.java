@@ -21,9 +21,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Locale;
 import java.util.Optional;
-import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
@@ -100,24 +98,42 @@ public class BackupFiles {
     }
 
     private volatile Content content;
+    private volatile TempFiles.Through through;
     private volatile Failure failure;
 
     public Path directory() {
         return dir;
     }
 
+    /** Where a restore reads a backup through the disk: temporary files in the backups folder. */
+    TempFiles scratch() {
+        TempFiles.Through written = through;
+        return new TempFiles(dir, written == null ? TempFiles.AS_IT_IS : written);
+    }
+
+    /** How the temporary files of a restore are written (a test fills the drive); {@code null}: as they are. */
+    void writeThrough(TempFiles.Through through) {
+        this.through = through;
+    }
+
     /**
-     * Writes what comes in to a new file of the backups folder as it comes (never whole in memory), under a name the
-     * list of backups doesn't show; the caller deletes it. Nothing is left of one that couldn't be written.
+     * Writes what comes in to a new temporary file of the backups folder as it comes (never whole in memory); the
+     * caller closes it, which deletes it. Nothing is left of one that couldn't be written, and a full drive is said
+     * as such.
      */
-    public Path spool(InputStream in) throws IOException {
-        Files.createDirectories(dir);
-        Path spooled = dir.resolve("promptbackup-import-" + UUID.randomUUID() + ".tmp");
+    TempFile spool(InputStream in) throws IOException {
+        TempFiles scratch = scratch();
+        TempFile file = scratch.create("import");
         try {
-            Files.copy(in, spooled);
-            return spooled;
+            try (OutputStream out = new BufferedOutputStream(file.writer(), 1 << 16)) {
+                in.transferTo(out);
+            }
+            return file;
+        } catch (TempFiles.WriteFailed e) {
+            file.close();
+            throw scratch.failed(e);
         } catch (IOException | RuntimeException | Error e) {
-            Files.deleteIfExists(spooled);
+            file.close();
             throw e;
         }
     }
@@ -275,11 +291,8 @@ public class BackupFiles {
         if (ErrorText.outOfMemory(e)) {
             return "memory";
         }
-        for (Throwable t = e; t != null; t = t.getCause()) {
-            String message = t.getMessage() == null ? "" : t.getMessage().toLowerCase(Locale.ROOT);
-            if (t instanceof IOException && (message.contains("not enough space") || message.contains("no space left"))) {
-                return "disk_full";
-            }
+        if (TempFiles.noSpace(e)) {
+            return "disk_full";
         }
         return ErrorText.databaseUnreachable(e) ? "database" : "failed";
     }

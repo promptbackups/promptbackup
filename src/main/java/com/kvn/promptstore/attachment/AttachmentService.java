@@ -2,14 +2,13 @@ package com.kvn.promptstore.attachment;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -100,12 +99,12 @@ public class AttachmentService {
     }
 
     /**
-     * Like {@link #restore(String, String, String, String, Instant, byte[])}, for a file read from an export into
-     * {@code file} ({@code size} bytes, their SHA-256 worked out as they were written): checked the same way, then
-     * sent to the database as it is read from the disk.
+     * Like {@link #restore(String, String, String, String, Instant, byte[])}, for a file read from an export onto the
+     * disk ({@code size} bytes, their SHA-256 worked out as they were written; {@code bytes} gives them from the start
+     * each time): checked the same way, then sent to the database as it is read from the disk.
      */
     public boolean restore(String id, String contentType, String filename, String sourceUrl, Instant createdAt,
-            Path file, long size, String sha256) throws IOException {
+            Supplier<InputStream> bytes, long size, String sha256) throws IOException {
         if (size == 0) {
             throw new BadRequestException("Attachment " + id + " in the export has no data");
         }
@@ -114,13 +113,13 @@ public class AttachmentService {
                     + ")");
         }
         byte[] head;
-        try (InputStream in = Files.newInputStream(file)) {
+        try (InputStream in = bytes.get()) {
             head = in.readNBytes(MediaTypes.SNIFFED);
         }
         String type = MediaTypes.resolve(contentType, head).orElseThrow(() -> new BadRequestException(
                 "Attachment " + id + " in the export is not an image, video or audio file"));
         String source = Text.meta(sourceUrl, MAX_SOURCE_URL);
-        try (InputStream in = new java.io.BufferedInputStream(Files.newInputStream(file), 1 << 16)) {
+        try (InputStream in = new java.io.BufferedInputStream(bytes.get(), 1 << 16)) {
             return repository.restore(id, type, MediaTypes.filename(filename, source, type), source, createdAt, in,
                     size);
         }

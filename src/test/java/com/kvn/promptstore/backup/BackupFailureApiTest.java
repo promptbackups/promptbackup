@@ -3,6 +3,7 @@ package com.kvn.promptstore.backup;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.ByteArrayInputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -54,6 +55,7 @@ class BackupFailureApiTest extends ApiTestSupport {
 
     @AfterEach
     void writeAgain() throws IOException {
+        files.writeThrough(null);
         files.contentFrom(null);
         files.run(); // a backup written clears what is said, for the tests after this one
     }
@@ -140,6 +142,88 @@ class BackupFailureApiTest extends ApiTestSupport {
         assertThat(files.list()).as("no backup with data missing among the backups").isEmpty();
         assertThat(leftovers()).as("the half-written file is deleted").isEmpty();
         assertThat(failure().get("reason")).isEqualTo("failed");
+    }
+
+    /**
+     * The drive of the backups folder "fills up" for a restore's temporary files of this kind (import, picture,
+     * restore): after {@code room} bytes, or, with {@code room} below 0, when the file is closed (the last bytes
+     * written then).
+     */
+    static TempFiles.Through fullFor(String kind, long room) {
+        return (file, channel) -> !file.getFileName().toString().startsWith("promptbackup-" + kind + "-") ? channel
+                : new FilterOutputStream(channel) {
+                    private long written;
+
+                    @Override
+                    public void write(int b) throws IOException {
+                        write(new byte[] {(byte) b}, 0, 1);
+                    }
+
+                    @Override
+                    public void write(byte[] b, int off, int len) throws IOException {
+                        if (room >= 0 && (written += len) > room) {
+                            throw new IOException("There is not enough space on the disk");
+                        }
+                        out.write(b, off, len);
+                    }
+
+                    @Override
+                    public void close() throws IOException {
+                        if (room < 0) {
+                            throw new IOException("There is not enough space on the disk");
+                        }
+                    }
+                };
+    }
+
+    static String noSpaceToRestore() {
+        return "The drive of the backups folder (" + DIR.toAbsolutePath().normalize() + ") is full, so this backup "
+                + "couldn't be restored; nothing was changed. Free some space on it, then try again.";
+    }
+
+    /** A backup with a chat and a picture (60 KB: its bytes reach the file when it is closed), then emptied here. */
+    private String backupThenEmpty() throws IOException {
+        postJson("/api/prompts", Map.of("workspace", "w", "prompt", "a chat to restore", "response", "r"));
+        jdbc.sql("""
+                insert into attachment(sha256, content_type, filename, size_bytes, data)
+                select encode(sha256(d), 'hex'), 'image/png', 'small.png', length(d), d
+                from (select decode('89504e470d0a1a0a' || string_agg(md5(random()::text || g::text), ''), 'hex') d
+                      from generate_series(1, 3750) g) x""").update();
+        String name = files.run().name();
+        jdbc.sql("TRUNCATE workspace, attachment CASCADE").update();
+        return name;
+    }
+
+    private void nothingRestored(MvcTestResult answered, String what) throws IOException {
+        assertThat(answered).as(what).hasStatus(507);
+        assertThat((String) read(answered, "$.detail")).as(what).isEqualTo(noSpaceToRestore());
+        assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).as(what).isZero();
+        assertThat(jdbc.sql("select count(*) from attachment").query(Long.class).single()).as(what).isZero();
+        assertThat(leftovers()).as(what + ": nothing left in the backups folder").isEmpty();
+    }
+
+    @Test
+    void aDriveThatFillsUpDuringARestoreIsSaidAsSuchNeverAsADamagedBackup() throws IOException {
+        String name = backupThenEmpty();
+        byte[] backup = Files.readAllBytes(DIR.resolve(name));
+
+        files.writeThrough(fullFor("import", 1000)); // the upload, written to the backups folder as it comes
+        nothingRestored(mvc.post().uri("/api/backup/import").contentType("application/gzip").content(backup)
+                .exchange(), "the upload");
+
+        files.writeThrough(fullFor("picture", 1000)); // a picture, unpacked into the backups folder
+        nothingRestored(mvc.post().uri("/api/backup/files/{name}/restore", name).exchange(), "a picture");
+        nothingRestored(mvc.post().uri("/api/backup/import").contentType("application/gzip").content(backup)
+                .exchange(), "a picture of an upload");
+
+        files.writeThrough(fullFor("picture", -1)); // its last bytes, written when the file is closed
+        nothingRestored(mvc.post().uri("/api/backup/files/{name}/restore", name).exchange(), "the last bytes");
+
+        files.writeThrough(null);
+        MvcTestResult restored = mvc.post().uri("/api/backup/files/{name}/restore", name).exchange();
+        assertThat(restored).as("once there is room").hasStatusOk();
+        assertThat(readLong(restored, "$.attachmentsImported")).isEqualTo(1);
+        assertThat(readLong(restored, "$.promptsImported")).isEqualTo(1);
     }
 
     @Test

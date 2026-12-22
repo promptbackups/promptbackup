@@ -67,6 +67,15 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
     }
 
+    /** The drive PromptBackup writes to is full: 507, with what to do. */
+    @ExceptionHandler(InsufficientStorageException.class)
+    ProblemDetail noSpace(InsufficientStorageException e) {
+        log.warn("Not enough space: {}", e.getMessage());
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.INSUFFICIENT_STORAGE, e.getMessage());
+        problem.setTitle("Not enough space");
+        return problem;
+    }
+
     @ExceptionHandler(DatabaseUnavailableException.class)
     ProblemDetail unavailable(DatabaseUnavailableException e) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage());

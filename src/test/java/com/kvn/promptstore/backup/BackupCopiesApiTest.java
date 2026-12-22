@@ -1204,6 +1204,27 @@ class BackupCopiesApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aDriveThatFillsUpWhileACopyIsReadInIsSaidAsSuchNeverAsADamagedBackup() throws Exception {
+        Path copiesDir = Files.createDirectories(tmp.resolve("synced"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        String mine = backUpNow();
+        catchUp();
+        jdbc.sql("TRUNCATE workspace CASCADE").update();
+        BackupFiles files = getBean(BackupFiles.class);
+        undo.add(() -> files.writeThrough(null));
+        files.writeThrough(BackupFailureApiTest.fullFor("restore", 100)); // the copy, read into the backups folder
+
+        MvcTestResult full = mvc.post().uri("/api/backup/copies/files/{name}/restore", mine).exchange();
+        assertThat(full).hasStatus(507);
+        assertThat((String) read(full, "$.detail")).isEqualTo(BackupFailureApiTest.noSpaceToRestore());
+        assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isZero();
+        assertThat(names(DIR)).as("nothing left in the backups folder").allMatch(n -> !n.endsWith(".tmp"));
+
+        files.writeThrough(null);
+        assertThat(mvc.post().uri("/api/backup/copies/files/{name}/restore", mine).exchange()).hasStatusOk();
+    }
+
+    @Test
     void aCopyKeptOnlyOnlineBySyncAppSaysHowToBringItBack() throws Exception {
         Path copiesDir = Files.createDirectories(tmp.resolve("OneDrive").resolve("PromptBackup"));
         assertThat(choose(copiesDir.toString(), null)).hasStatusOk();

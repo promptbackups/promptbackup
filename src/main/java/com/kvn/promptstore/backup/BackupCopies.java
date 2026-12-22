@@ -2,6 +2,7 @@ package com.kvn.promptstore.backup;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -479,11 +480,11 @@ public class BackupCopies implements DisposableBean {
 
     /**
      * Reads a backup, as often as it needs ({@link BackupService#restore}): its chats and notes (all but the pictures)
-     * may be at most {@code maxOutsideAttachments} bytes once unpacked; {@code workDir} is for its temporary files.
+     * may be at most {@code maxOutsideAttachments} bytes once unpacked; {@code scratch} makes its temporary files.
      */
     @FunctionalInterface
-    public interface Reader<T> {
-        T read(BackupService.Source backup, long maxOutsideAttachments, Path workDir);
+    interface Reader<T> {
+        T read(BackupService.Source backup, long maxOutsideAttachments, TempFiles scratch);
     }
 
     /**
@@ -521,14 +522,14 @@ public class BackupCopies implements DisposableBean {
         Optional<Made> mine = madeHere(settings.folder(), name);
         boolean sameSize = mine.isPresent() && mine.get().size() == a.size();
         // the copy is read into the backups folder first, which a fresh install hasn't made yet
-        Path own = Files.createDirectories(files.directory())
-                .resolve("promptbackup-restore-" + UUID.randomUUID() + ".tmp");
-        try (FileChannel copy = FileChannel.open(own, StandardOpenOption.CREATE_NEW, StandardOpenOption.READ,
-                StandardOpenOption.WRITE, StandardOpenOption.DELETE_ON_CLOSE)) {
+        TempFiles scratch = files.scratch();
+        try (TempFile copy = scratch.create("restore")) {
             MessageDigest sha = sha256();
             long copied;
             try (InputStream in = Files.newInputStream(file, NOFOLLOW)) {
-                copied = copy(in, copy, sha);
+                copied = copy(in, copy.writer(), sha);
+            } catch (TempFiles.WriteFailed e) {
+                throw scratch.failed(e);
             } catch (NoSuchFileException e) {
                 throw notFound(name);
             } catch (IOException e) {
@@ -542,46 +543,18 @@ public class BackupCopies implements DisposableBean {
             if (!made && !fromElsewhere) {
                 throw new ConflictException(NOT_MADE_HERE);
             }
-            return reader.read(() -> from(copy), made ? Long.MAX_VALUE : limit, files.directory());
+            return reader.read(copy::reader, made ? Long.MAX_VALUE : limit, scratch);
         }
     }
 
-    /** The copy read from its start; closing what it gives leaves the copy open (closing it deletes it). */
-    private static InputStream from(FileChannel copy) {
-        return new InputStream() {
-            private long at;
-
-            @Override
-            public int read() throws IOException {
-                byte[] one = new byte[1];
-                return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
-            }
-
-            @Override
-            public int read(byte[] b, int off, int len) throws IOException {
-                if (len == 0) {
-                    return 0;
-                }
-                int n = copy.read(ByteBuffer.wrap(b, off, len), at);
-                if (n > 0) {
-                    at += n;
-                }
-                return n;
-            }
-        };
-    }
-
     /** Copies it all, and returns how many bytes it copied. */
-    private static long copy(InputStream in, FileChannel out, MessageDigest sha) throws IOException {
+    private static long copy(InputStream in, OutputStream out, MessageDigest sha) throws IOException {
         byte[] buffer = new byte[1 << 16];
         long copied = 0;
         int n;
         while ((n = in.read(buffer)) > 0) {
             sha.update(buffer, 0, n);
-            ByteBuffer b = ByteBuffer.wrap(buffer, 0, n);
-            while (b.hasRemaining()) {
-                out.write(b);
-            }
+            out.write(buffer, 0, n);
             copied += n;
         }
         return copied;
