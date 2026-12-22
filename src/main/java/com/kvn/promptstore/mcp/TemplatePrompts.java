@@ -31,7 +31,8 @@ import com.kvn.promptstore.template.TemplatesChanged;
  * tool that connects right away sees every template; when the database comes up later, within seconds of that. Getting
  * a prompt reads the template's current text and fills in the arguments given; a field left out keeps its placeholder.
  * Getting one is running the slash command: it counts as a use in the prompt library (on this PC), listing them does
- * not. A template's own description, when it has one, is what the slash-command menu shows.
+ * not. A template's own description, when it has one, is what the slash-command menu shows: its first line, cut to 120
+ * characters, as for the text (a menu shows one short line next to the name; the page shows the whole description).
  */
 @Component
 class TemplatePrompts implements SmartInitializingSingleton {
@@ -120,15 +121,19 @@ class TemplatePrompts implements SmartInitializingSingleton {
                 .arguments(arguments).build();
     }
 
-    /** The description given in the prompt library, else the first line of the text. */
+    /** The first line of the description given in the prompt library, else of the text, shortened. */
     static String description(PromptTemplate t) {
-        return t.description() == null || t.description().isBlank() ? description(t.body()) : t.description();
+        return description(t.description() == null || t.description().isBlank() ? t.body() : t.description());
     }
 
-    /** The first line of the text, shortened: what the slash-command menu shows next to the name. */
-    static String description(String body) {
-        String line = body.lines().map(String::strip).filter(l -> !l.isEmpty()).findFirst().orElse("");
-        return line.length() <= DESCRIPTION_MAX ? line : line.substring(0, DESCRIPTION_MAX - 1).stripTrailing() + "…";
+    /**
+     * The first line with words, shortened to 120 characters (an emoji is one, and is never cut in two): what the
+     * slash-command menu shows next to the name.
+     */
+    static String description(String text) {
+        String line = text.lines().map(String::strip).filter(l -> !l.isEmpty()).findFirst().orElse("");
+        return line.codePointCount(0, line.length()) <= DESCRIPTION_MAX ? line
+                : line.substring(0, line.offsetByCodePoints(0, DESCRIPTION_MAX - 1)).stripTrailing() + "…";
     }
 
     private McpSchema.GetPromptResult render(McpSchema.GetPromptRequest request) {
@@ -143,9 +148,10 @@ class TemplatePrompts implements SmartInitializingSingleton {
             });
         }
         McpSchema.TextContent text = McpSchema.TextContent.builder(Placeholders.fill(t.body(), values)).build();
-        countUse(t);
-        return McpSchema.GetPromptResult.builder(List.of(new McpSchema.PromptMessage(McpSchema.Role.USER, text)))
-                .description(description(t)).build();
+        McpSchema.GetPromptResult result = McpSchema.GetPromptResult.builder(
+                List.of(new McpSchema.PromptMessage(McpSchema.Role.USER, text))).description(description(t)).build();
+        countUse(t); // last: a command that fails is not counted
+        return result;
     }
 
     /** The slash command was run: one more use in the prompt library. A count that fails never fails the command. */

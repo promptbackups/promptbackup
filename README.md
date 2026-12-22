@@ -424,8 +424,8 @@ a mark that no longer holds (a decision replaced or reversed, a question answere
 doesn't build on it. Every
 prompt of the prompt library is also an MCP prompt, which AI tools offer as a slash command
 (Claude Code: `/mcp__prompt-backup__<name>`, e.g. `/mcp__prompt-backup__security-review src/App.java`); its
-`{{fields}}` are the prompt's arguments, and a field left out keeps its placeholder; its description (else its first
-line) describes it, and each `prompts/get` counts as a use. `/sse` clients hear when the list
+`{{fields}}` are the prompt's arguments, and a field left out keeps its placeholder; the first line of its description
+(else of its text), cut to 120 characters, describes it, and each `prompts/get` that works counts as a use. `/sse` clients hear when the list
 changes; `/mcp` clients see changes when they next connect.
 Every client is set up with streamable HTTP (`"type": "http"`, `http://localhost:18080/mcp`; stateless, so connections
 survive app restarts); the setup also switches older SSE entries over. SSE (`/sse`) stays available only for clients

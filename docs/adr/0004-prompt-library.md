@@ -52,7 +52,9 @@ New columns, a popup page, uses counted on the server.
   command already exists is skipped on restore, as before: its tags, star and uses are not merged.
 - The page keeps its search, tags, Starred and sort while the app is open, and the sort on this PC (localStorage).
   Starred prompts come first when sorted by name; Starred is also a filter. Picked tags must all match.
-- The MCP prompt's description is the prompt's description, else its first line, as before.
+- The MCP prompt's description is the first line of the prompt's description, else of its text, cut to 120 characters
+  as before: a slash-command menu shows one short line next to the name, and a long description of several lines
+  would fill it (or fake entries in it). The page shows the whole description.
 
 ## Consequences
 
