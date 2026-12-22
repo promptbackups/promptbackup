@@ -10204,8 +10204,11 @@ function fragment(html) {
     return div;
 }
 
-/** Confirmation in a native dialog (never window.confirm). Resolves true when confirmed; Escape cancels. */
-function confirmDialog(message, confirmLabel = 'Delete', confirmClass = 'btn btn-danger') {
+/**
+ * Confirmation in a native dialog (never window.confirm). Resolves true when confirmed; Escape cancels. The confirming
+ * button has the focus, or Cancel when `cancelFirst` (a question to think about: Enter doesn't say yes to it).
+ */
+function confirmDialog(message, confirmLabel = 'Delete', confirmClass = 'btn btn-danger', cancelFirst = false) {
     return new Promise(resolve => {
         const dialog = document.createElement('dialog');
         dialog.className = 'modal narrow';
@@ -10216,11 +10219,12 @@ function confirmDialog(message, confirmLabel = 'Delete', confirmClass = 'btn btn
             <div class="modal-body" id="confirm-body">${escapeHtml(message)}</div><footer class="modal-foot"></footer>`;
         let confirmed = false;
         const ok = button(confirmLabel, confirmClass, () => { confirmed = true; dialog.close(); });
-        dialog.querySelector('.modal-foot').append(button('Cancel', 'btn btn-outline', () => dialog.close()), ok);
+        const cancel = button('Cancel', 'btn btn-outline', () => dialog.close());
+        dialog.querySelector('.modal-foot').append(cancel, ok);
         dialog.addEventListener('close', () => { dialog.remove(); resolve(confirmed); });
         document.body.append(dialog);
         dialog.showModal();
-        ok.focus();
+        (cancelFirst ? cancel : ok).focus();
     });
 }
 
@@ -13494,7 +13498,8 @@ function drawCopyFiles(box, listing, error) {
         const restore = button('Restore', 'text-btn', async () => {
             const question = `Restore the backup from ${formatDate(f.createdAt)} in ${listing.folder}? It merges `
                 + 'into the current data; nothing is deleted.';
-            if (!await confirmDialog(f.madeHere ? question : `${COPY_NOT_MADE_HERE} ${question}`, 'Restore')) return;
+            if (!await (f.madeHere ? confirmDialog(question, 'Restore')
+                : confirmDialog(`${COPY_NOT_MADE_HERE} ${question}`, 'Restore', 'btn btn-danger', true))) return;
             try {
                 const result = await restoreCopy(f.name, !f.madeHere, question);
                 if (!result) return;
@@ -13523,7 +13528,7 @@ async function restoreCopy(name, fromElsewhere, question) {
         return await api.restoreBackupCopy(name, fromElsewhere);
     } catch (e) {
         if (fromElsewhere || e.status !== 409) throw e;
-        if (!await confirmDialog(`${COPY_NOT_MADE_HERE} ${question}`, 'Restore')) return null;
+        if (!await confirmDialog(`${COPY_NOT_MADE_HERE} ${question}`, 'Restore', 'btn btn-danger', true)) return null;
         return api.restoreBackupCopy(name, true);
     }
 }

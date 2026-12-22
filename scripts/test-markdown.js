@@ -8514,13 +8514,13 @@ test('Copies: the switches work from the keyboard and nothing is deleted from th
     assert.match(files, /row\.insertCell\(\)\.textContent = f\.madeHere \? 'This PC' : 'Another PC or an earlier install';/,
         'a reinstalled Windows is a new PC to PromptBackup: its earlier copies are not "not this PC"');
     assert.match(files, /It merges `\s*\+ 'into the current data; nothing is deleted\.';/);
-    assert.match(files, /confirmDialog\(f\.madeHere \? question : `\$\{COPY_NOT_MADE_HERE\} \$\{question\}`, 'Restore'\)/,
-        'a backup this PC didn\'t make is restored only once the person confirms it');
+    assert.match(files, /await \(f\.madeHere \? confirmDialog\(question, 'Restore'\)\s*: confirmDialog\(`\$\{COPY_NOT_MADE_HERE\} \$\{question\}`, 'Restore', 'btn btn-danger', true\)\)/,
+        'a backup this PC didn\'t make is restored only once the person confirms it, and Enter alone doesn\'t');
     assert.match(files, /await restoreCopy\(f\.name, !f\.madeHere, question\)/);
     assert.match(files, /if \(f\.tooLarge\) \{[^\n]*\n\s*actions\.append\(Object\.assign\(document\.createElement\('span'\), \{ className: 'muted small',\s*textContent: 'Too large to restore from here: use Import\.' \}\)\);\s*continue;/,
         'another PC\'s copy larger than the service reads from a shared folder offers Import, not a Restore that fails');
     const again = functionSource(app, 'async function restoreCopy(');
-    assert.match(again, /if \(fromElsewhere \|\| e\.status !== 409\) throw e;\s*if \(!await confirmDialog\(`\$\{COPY_NOT_MADE_HERE\} \$\{question\}`, 'Restore'\)\) return null;\s*return api\.restoreBackupCopy\(name, true\);/,
+    assert.match(again, /if \(fromElsewhere \|\| e\.status !== 409\) throw e;\s*if \(!await confirmDialog\(`\$\{COPY_NOT_MADE_HERE\} \$\{question\}`, 'Restore', 'btn btn-danger', true\)\) return null;\s*return api\.restoreBackupCopy\(name, true\);/,
         'one changed since this PC made it is asked about too');
     const java = readFileSync(resolve(STATIC, '../../java/com/kvn/promptstore/backup/BackupCopies.java'), 'utf8');
     const said = java.match(/NOT_MADE_HERE = "([^"]+)"\s*\+\s*"([^"]+)";/);
@@ -8531,6 +8531,9 @@ test('Copies: the switches work from the keyboard and nothing is deleted from th
     assert.ok(!/delete|remove/i.test(files.replace(/nothing is deleted/g, '')), 'the copies there are only listed and restored');
     assert.match(STYLES, /\.copies-table caption \{ caption-side: top; text-align: left; margin: 4px 0 2px; \}/);
     assert.match(STYLES, /#confirm-body \{ overflow-wrap: anywhere; \}/, 'a long folder path in a question wraps in the box');
+    const confirmSource = functionSource(app, 'function confirmDialog(');
+    assert.match(confirmSource, /function confirmDialog\(message, confirmLabel = 'Delete', confirmClass = 'btn btn-danger', cancelFirst = false\)/);
+    assert.match(confirmSource, /\(cancelFirst \? cancel : ok\)\.focus\(\);/, 'Cancel has the focus when asked to');
     assert.ok(!/innerHTML = `/.test(files), 'names and folders go in as text');
 });
 
