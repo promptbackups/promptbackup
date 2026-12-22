@@ -2,6 +2,7 @@ package com.kvn.promptstore.prompt;
 
 import com.kvn.promptstore.checklist.ChecklistService;
 import com.kvn.promptstore.code.CodeService;
+import com.kvn.promptstore.secret.SaveRules;
 import com.kvn.promptstore.secret.SecretService;
 import com.kvn.promptstore.tagging.Tagging;
 import com.kvn.promptstore.trash.TrashService;
@@ -110,6 +111,7 @@ public class PromptService {
     private final Tagging tagging;
     private final CodeService code;
     private final SecretService secrets;
+    private final SaveRules rules;
     private final ChecklistService checklists;
     private final TrashService trash;
     private final TransactionTemplate readOnly;
@@ -118,13 +120,14 @@ public class PromptService {
 
     PromptService(PromptRepository repository, WorkspaceService workspaces, AdvisoryLocks locks,
             PlatformTransactionManager transactionManager, Tagging tagging, CodeService code, SecretService secrets,
-            ChecklistService checklists, TrashService trash, ApplicationEventPublisher events) {
+            ChecklistService checklists, TrashService trash, ApplicationEventPublisher events, SaveRules rules) {
         this.repository = repository;
         this.workspaces = workspaces;
         this.locks = locks;
         this.tagging = tagging;
         this.code = code;
         this.secrets = secrets;
+        this.rules = rules;
         this.checklists = checklists;
         this.trash = trash;
         this.readOnly = new TransactionTemplate(transactionManager);
@@ -146,6 +149,8 @@ public class PromptService {
     @Transactional
     public BackupResult backup(PromptInput in, String defaultSource) {
         validate(in, "");
+        rules.requireRoom();
+        in = cleaned(in); // before the hash, so the same chat again is still the same chat
         Workspace ws = workspaces.resolve(in.workspaceId(), in.workspace(), in.workspacePath());
         String response = in.response() == null ? "" : in.response();
         String hash = Text.sha256(in.prompt(), response);
@@ -179,6 +184,12 @@ public class PromptService {
         return BackupResult.duplicate(existing, ws.id(), ws.name());
     }
 
+    private PromptInput cleaned(PromptInput in) {
+        return new PromptInput(in.workspace(), in.workspaceId(), rules.clean(in.prompt()), rules.clean(in.response()),
+                in.model(), in.source(), in.tags(), in.conversationId(), in.capturedAt(), in.workspacePath(),
+                rules.clean(in.conversationTitle()));
+    }
+
     /** Validates every item first (errors name the index), then stores all of them in one transaction. */
     @Transactional
     public BulkImportResult bulkImport(List<PromptInput> items) {
@@ -192,6 +203,7 @@ public class PromptService {
                 throw new BadRequestException("items[" + i + "]: workspace #" + item.workspaceId() + " doesn't exist");
             }
         }
+        items = items.stream().map(this::cleaned).toList();
         // Lock every workspace, then every content identity, in one global order before touching rows: two batches
         // naming the same workspaces in a different order would otherwise deadlock on the advisory locks.
         items.stream().map(in -> workspaces.lockKey(in.workspaceId(), in.workspace())).distinct().sorted()
@@ -840,6 +852,7 @@ public class PromptService {
         }
         Text.requireNoNul(in.prompt(), "prompt");
         Text.requireNoNul(in.response(), "response");
+        in = cleaned(in);
         Workspace ws = in.workspaceId() != null || (in.workspace() != null && !in.workspace().isBlank())
                 ? workspaces.resolve(in.workspaceId(), in.workspace(), in.workspacePath())
                 : workspaces.get(current.workspaceId());

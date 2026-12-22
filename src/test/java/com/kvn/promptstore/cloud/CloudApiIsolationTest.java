@@ -96,4 +96,26 @@ class CloudApiIsolationTest {
             assertThat(send(a, "GET", path, null).statusCode()).as(path).isIn(400, 404);
         }
     }
+
+    /** A shape the detector knows; assembled so the source holds no key-like literal. */
+    private static final String KEY = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
+
+    @Test
+    void keysAreRemovedBeforeAChatOrNoteIsStored() throws Exception {
+        String a = token("redact");
+        String chat = "{\"workspace\":\"r\",\"prompt\":\"use " + KEY + " please\",\"response\":\"ok " + KEY + "\"}";
+        var first = send(a, "POST", "/api/prompts", chat);
+        var again = send(a, "POST", "/api/prompts", chat);
+        var id = Pattern.compile("\"id\":(\\d+)").matcher(first.body());
+        assertThat(id.find()).isTrue();
+
+        assertThat(send(a, "GET", "/api/prompts/" + id.group(1), null).body())
+                .doesNotContain(KEY).contains("[GitHub token removed]");
+        assertThat(again.body()).contains("\"duplicate\":true");
+
+        var note = send(a, "POST", "/api/notes", "{\"workspace\":\"r\",\"content\":\"token " + KEY + "\"}");
+        assertThat(note.body()).doesNotContain(KEY).contains("[GitHub token removed]");
+        send(a, "PUT", "/api/prompts/" + id.group(1), "{\"response\":\"edited " + KEY + "\"}");
+        assertThat(send(a, "GET", "/api/prompts/" + id.group(1), null).body()).doesNotContain(KEY);
+    }
 }
