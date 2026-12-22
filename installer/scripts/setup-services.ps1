@@ -4,7 +4,8 @@
     and the app ("PromptBackup"). Run elevated; PromptBackup-Setup.exe runs it after copying the files.
 
 .DESCRIPTION
-    Program files (AppDir, e.g. C:\Program Files\PromptBackup): jre\, pgsql\, prompt-store.war, service\PromptBackup.exe.
+    Program files (AppDir, e.g. C:\Program Files\PromptBackup): jre\, pgsql\, prompt-store.war, service\PromptBackup.exe;
+    only Administrators and SYSTEM may change them (set on every run, wherever the folder is), everyone may run them.
     Data (DataDir, %ProgramData%\PromptBackup), kept when the program is updated or uninstalled:
       pgdata\    the database (created on first install: UTF-8, password logins only, listens on 127.0.0.1 only)
       secrets\   the PostgreSQL superuser password (Administrators and SYSTEM only)
@@ -135,6 +136,15 @@ try {
     }
 
     Stop-IfRunning $AppService
+
+    # ------------------------------------------------------------------ program folder permissions
+    # Only Administrators and SYSTEM may change the program; users and the services' account may read and run it.
+    # Program Files gives that anyway, but a program folder chosen elsewhere (C:\PromptBackup) would let every user
+    # change the programs the services run. Nothing writes to the program folder while PromptBackup runs: logs, data
+    # and settings live in DataDir, and the two files written there (service\PromptBackup.xml and the Chrome
+    # extension's install-config.json) are written by this setup, as administrator.
+    Invoke-Native 'icacls (program)' { icacls $AppDir /inheritance:r /grant:r "${Admins}:(OI)(CI)F" "${System}:(OI)(CI)F" "${Users}:(OI)(CI)RX" "${LocalService}:(OI)(CI)RX" /Q } | Out-Null
+    Invoke-Native 'icacls (program, inherit)' { icacls "$AppDir\*" /reset /T /C /Q } | Out-Null
 
     # ------------------------------------------------------------------ data folder permissions
     # Administrators + SYSTEM full control, the service account may change everything but secrets\, users may read logs.

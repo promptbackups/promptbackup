@@ -941,6 +941,15 @@ public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(stri
         Assert ($sid -ge 0) 'the app''s service gets no SID of its own (Allow backup copies grants NT SERVICE\PromptBackup)'
         Assert ($sid -lt $text.IndexOf('Start-Service -Name $AppService')) 'the SID type is set after the service started'
     }
+    Check 'setup-services.ps1: only Administrators and SYSTEM may change the program folder; users may read and run it' {
+        $text = [IO.File]::ReadAllText((Join-Path $scripts 'setup-services.ps1'))
+        $grant = @([regex]::Matches($text, 'icacls \$AppDir /inheritance:r /grant:r ([^\r\n]*) /Q') | ForEach-Object { $_.Groups[1].Value })
+        Assert ($grant.Count -eq 1) 'the program folder''s permissions are not set (inheritance removed)'
+        $entries = @([regex]::Matches($grant[0], '"\$\{(\w+)\}:([^"]+)"') | ForEach-Object { "$($_.Groups[1].Value)=$($_.Groups[2].Value)" })
+        Assert (($entries -join ' ') -eq 'Admins=(OI)(CI)F System=(OI)(CI)F Users=(OI)(CI)RX LocalService=(OI)(CI)RX') "entries: $($entries -join ' ')"
+        Assert ($text -match 'icacls "\$AppDir\\\*" /reset /T /C /Q') 'what is in the program folder keeps permissions of its own'
+        Assert ($text.IndexOf('icacls (program)') -lt $text.IndexOf('Start-Service -Name $DbService')) 'set after a service started'
+    }
     Check 'WinSW is gone: no license file for it, the notices do not list it' {
         Assert (-not (Test-Path (Join-Path $installer 'licenses\components\WinSW-2.12.0-LICENSE.txt'))) 'WinSW license file'
         Assert ([IO.File]::ReadAllText((Join-Path $installer 'THIRD-PARTY-NOTICES.txt')) -notmatch '(?i)winsw') 'the notices list WinSW'
