@@ -130,4 +130,40 @@ class AttachmentApiTest extends ApiTestSupport {
         assertThat(jdbc.sql("select sha256 from attachment order by sha256").query(String.class).list())
                 .containsExactlyInAnyOrder(used, usedByPrompt, fresh).doesNotContain(unused);
     }
+
+    @Test
+    void aFileFoundInADownloadIsHeldOnceNotTwiceWhileItIsStored() throws Exception {
+        byte[] wav = new byte[24 << 20]; // a 24 MB voice clip
+        new java.util.Random(8).nextBytes(wav);
+        System.arraycopy(new byte[] {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E'}, 0, wav, 0, 12);
+        AttachmentService attachments = getBean(AttachmentService.class);
+        attachments.keepFound(new ByteArrayInputStream(new byte[] {'G', 'I', 'F', '8'}), 4, "warm-up");
+        var threads = (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        long thread = Thread.currentThread().threadId();
+
+        long before = threads.getThreadAllocatedBytes(thread);
+        var stored = attachments.keepFound(new ByteArrayInputStream(wav), wav.length, "voice").orElseThrow();
+        long allocated = threads.getThreadAllocatedBytes(thread) - before;
+
+        assertThat(stored.created()).isTrue();
+        assertThat(stored.attachment().size()).isEqualTo(wav.length);
+        assertThat(allocated).as("bytes allocated to keep a %d-byte file", wav.length).isLessThan(wav.length * 3L / 2);
+        assertThat(jdbc.sql("select data from attachment where sha256 = ?").param(stored.attachment().id())
+                .query(byte[].class).single()).isEqualTo(wav);
+    }
+
+    @Test
+    void aFileFoundInADownloadIsReadWholeWhateverSizeItWasSaidToHave() throws Exception {
+        AttachmentService attachments = getBean(AttachmentService.class);
+        byte[] png = {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, 1, 2, 3, 4};
+        for (long said : new long[] {png.length, 4, 0, 100, -1}) {
+            var stored = attachments.keepFound(new ByteArrayInputStream(png), said, "p").orElseThrow();
+            assertThat(jdbc.sql("select data from attachment where sha256 = ?").param(stored.attachment().id())
+                    .query(byte[].class).single()).as("said %d", said).isEqualTo(png);
+        }
+        long limit = attachments.maxBytes();
+        assertThatThrownBy(() -> attachments.keepFound(new ByteArrayInputStream(new byte[(int) limit + 1]), 8, "big"))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("413");
+        assertThat(attachments.keepFound(new ByteArrayInputStream(new byte[0]), 0, "empty")).isEmpty();
+    }
 }

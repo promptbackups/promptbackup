@@ -165,7 +165,7 @@ final class ChatGptMedia {
         Limited read = null;
         try (Limited in = new Limited(files.open(entry), Math.min(packed, left))) {
             read = in;
-            Optional<AttachmentService.Stored> stored = attachments.keepFound(in, filename, m.type(),
+            Optional<AttachmentService.Stored> stored = attachments.keepFound(in, entry.getSize(), filename, m.type(),
                     files.indexName(m.id()), m.name(), entry.getName());
             return stored.map(s -> new Result(Outcome.KEPT, s.attachment().url(), s.created()))
                     .orElseGet(() -> new Result(Outcome.UNREADABLE, null));

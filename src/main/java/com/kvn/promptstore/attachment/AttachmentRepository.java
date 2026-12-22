@@ -1,11 +1,13 @@
 package com.kvn.promptstore.attachment;
 
+import java.io.ByteArrayInputStream;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Optional;
+import org.springframework.jdbc.core.SqlTypeValue;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -20,13 +22,21 @@ class AttachmentRepository {
         this.jdbc = jdbc;
     }
 
-    /** Inserts unless a file with these bytes is already stored; true when it was new. */
+    /**
+     * Inserts unless a file with these bytes is already stored; true when it was new. The bytes are streamed to the
+     * database, not copied first (the driver copies an array it is given: a 100 MB file would be held twice).
+     */
     boolean insertIfAbsent(String sha256, String contentType, String filename, String sourceUrl, byte[] data) {
         return jdbc.sql("""
                 insert into attachment(sha256, content_type, filename, size_bytes, source_url, data)
                 values (?, ?, ?, ?, ?, ?)
                 on conflict (sha256) do nothing""")
-                .params(sha256, contentType, filename, (long) data.length, sourceUrl, data).update() == 1;
+                .params(sha256, contentType, filename, (long) data.length, sourceUrl, streamed(data)).update() == 1;
+    }
+
+    private static SqlTypeValue streamed(byte[] data) {
+        return (ps, index, sqlType, typeName) -> ps.setBinaryStream(index, new ByteArrayInputStream(data),
+                data.length);
     }
 
     /** Like {@link #insertIfAbsent} but keeps the exported creation time. */

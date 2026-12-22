@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Optional;
@@ -59,10 +60,7 @@ public class AttachmentService {
         if (declaredLength > maxBytes) {
             throw tooLarge(declaredLength);
         }
-        byte[] data = body.readNBytes((int) Math.min(Integer.MAX_VALUE - 8, maxBytes + 1));
-        if (data.length > maxBytes) {
-            throw tooLarge(-1);
-        }
+        byte[] data = readFound(body, declaredLength);
         if (data.length == 0) {
             throw new BadRequestException("The file is empty");
         }
@@ -86,13 +84,12 @@ public class AttachmentService {
      * Keeps a copy of a file found in a chat history download, like {@link #store}: its type is what its bytes look
      * like, else the first of {@code hints} (media types or file names, by their extension) that is an image, video or
      * audio type; empty when the file is none of those, or empty. Bytes already stored aren't sent to the database
-     * again. A file over the limit is a 413 like {@link #store}, and nothing of it is stored.
+     * again. A file over the limit is a 413 like {@link #store}, and nothing of it is stored. {@code size}: the size
+     * the download gives it (-1 when unknown): when it is true the file is held once, in an array of that size, not
+     * copied while it is read or stored; when it isn't, the file is read whole all the same.
      */
-    public Optional<Stored> keepFound(InputStream body, String filename, String... hints) throws IOException {
-        byte[] data = body.readNBytes((int) Math.min(Integer.MAX_VALUE - 8, maxBytes + 1));
-        if (data.length > maxBytes) {
-            throw tooLarge(-1);
-        }
+    public Optional<Stored> keepFound(InputStream body, long size, String filename, String... hints) throws IOException {
+        byte[] data = readFound(body, size);
         Optional<String> type = data.length == 0 ? Optional.empty() : MediaTypes.sniff(data);
         for (int i = 0; data.length > 0 && type.isEmpty() && i < hints.length; i++) {
             String hint = hints[i];
@@ -109,6 +106,39 @@ public class AttachmentService {
         boolean created = repository.insertIfAbsent(id, type.get(), MediaTypes.filename(filename, null, type.get()),
                 null, data);
         return Optional.of(new Stored(repository.find(id).orElseThrow(), created));
+    }
+
+    /**
+     * A file's bytes, at most {@link #maxBytes} (more is a 413), in one array of {@code size} when that is what it
+     * holds; read whole whatever size it was said to have.
+     */
+    private byte[] readFound(InputStream body, long size) throws IOException {
+        if (size < 0 || size > maxBytes) {
+            return readAtMost(body, maxBytes);
+        }
+        byte[] data = new byte[(int) size];
+        int read = body.readNBytes(data, 0, data.length);
+        if (read < data.length) {
+            return Arrays.copyOf(data, read); // shorter than it was said to be
+        }
+        int next = body.read();
+        if (next < 0) {
+            return data;
+        }
+        byte[] rest = readAtMost(body, maxBytes - data.length - 1); // longer than it was said to be
+        byte[] all = Arrays.copyOf(data, data.length + 1 + rest.length);
+        all[data.length] = (byte) next;
+        System.arraycopy(rest, 0, all, data.length + 1, rest.length);
+        return all;
+    }
+
+    /** At most {@code most} bytes; a 413 when there are more. */
+    private byte[] readAtMost(InputStream body, long most) throws IOException {
+        byte[] data = body.readNBytes((int) Math.min(Integer.MAX_VALUE - 8, Math.max(0, most) + 1));
+        if (data.length > most) {
+            throw tooLarge(-1);
+        }
+        return data;
     }
 
     /**
