@@ -206,4 +206,46 @@ class BackupLocksApiTest extends ApiTestSupport {
         assertThat(jdbc.sql("select count(*) from prompt_entry p join workspace w on w.id = p.workspace_id"
                 + " where w.name in ('target', 'other')").query(Long.class).single()).isEqualTo(MANY + MANY / 2);
     }
+
+    @Test
+    void aChatGptImportFillingInAChatWaitsForARestoreOfItsWorkspace() throws Exception {
+        // PBACKUP-15 puts the pictures into a chat it imported before; PBACKUP-30's restore holds the workspace's chats
+        PromptService prompts = getBean(PromptService.class);
+        java.time.Instant at = java.time.Instant.parse("2026-01-01T00:00:00Z");
+        prompts.backup(new PromptInput("ChatGPT", null, "[image not imported]", "This.", "gpt-4o", "chatgpt-export",
+                List.of(), "c-1", at, null, null), "chatgpt-export");
+        PromptService.Imported earlier = new PromptService.Imported("chatgpt-export", "c-1", "[image not imported]",
+                "This.");
+        long id = prompts.findImported("ChatGPT", earlier).orElseThrow();
+        long workspace = jdbc.sql("select workspace_id from prompt_entry where id = ?").param(id).query(Long.class)
+                .single();
+        com.kvn.promptstore.support.AdvisoryLocks locks = getBean(com.kvn.promptstore.support.AdvisoryLocks.class);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            Future<?> restore = pool.submit(() -> new TransactionTemplate(getBean(PlatformTransactionManager.class))
+                    .executeWithoutResult(status -> {
+                        locks.chatsOf(List.of(workspace)); // as a restore into the workspace holds it
+                        held.countDown();
+                        try {
+                            release.await(60, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }));
+            assertThat(held.await(30, TimeUnit.SECONDS)).isTrue();
+            Future<Boolean> fill = pool.submit(() -> prompts.fillInImported(id, earlier, "A picture", "This."));
+            Thread.sleep(1_000);
+            assertThat(fill.isDone()).as("filled in while the restore held the workspace").isFalse();
+            release.countDown();
+            restore.get(30, TimeUnit.SECONDS);
+            assertThat(fill.get(30, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+        assertThat(jdbc.sql("select prompt from prompt_entry where id = ?").param(id).query(String.class).single())
+                .isEqualTo("A picture");
+    }
 }

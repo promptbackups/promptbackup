@@ -927,7 +927,7 @@ public class PromptService {
                 if (workspace.isEmpty()) {
                     return false;
                 }
-                locks.lock("prompt:" + workspace.get() + ":" + hash);
+                locks.chat(workspace.get(), hash); // as a save: waits for a restore into the workspace
                 if (repository.findIdByHash(workspace.get(), hash).filter(other -> other != id).isPresent()
                         || repository.replaceImportedText(id, before.hash(), source, conversation, prompt, answer,
                                 hash) == 0) {
