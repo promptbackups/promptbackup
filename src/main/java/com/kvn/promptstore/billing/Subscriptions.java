@@ -121,11 +121,7 @@ public class Subscriptions {
                 if (java.util.Objects.equals(row.startsAt(), paidUntil)) {
                     return new Checkout(settings.keyId(), row.id(), paidUntil);
                 }
-                try {
-                    cancelNow(row.id()); // its first charge would be on the wrong day
-                } catch (BadGatewayException e) {
-                    log.warn("Could not cancel the unused subscription {}", row.id());
-                }
+                cancelUnused(row.id()); // its first charge would be on the wrong day
             }
             razorpay.requirePlanMatchesPrice();
             Razorpay.Subscription made = razorpay.create(account, paidUntil);
@@ -167,6 +163,8 @@ public class Subscriptions {
                     razorpay.cancel(row.id(), true);
                     jdbc.sql("update cloud.subscription set cancel_at_end = true, updated_at = now() where id = ?")
                             .param(row.id()).update();
+                } else if (row.status().equals("created")) {
+                    cancelUnused(row.id()); // must not undo the record of the cancellation that matters
                 } else {
                     cancelNow(row.id());
                 }
@@ -297,6 +295,15 @@ public class Subscriptions {
         razorpay.cancel(id, false);
         jdbc.sql("update cloud.subscription set cancel_at_end = true, status = 'cancelled' where id = ?").param(id)
                 .update();
+    }
+
+    /** A checkout nobody finished: cancelled if Razorpay will, else left for another time. */
+    private void cancelUnused(String id) {
+        try {
+            cancelNow(id);
+        } catch (BadGatewayException e) {
+            log.warn("Could not cancel the unused subscription {}", id);
+        }
     }
 
     /** One checkout, cancellation or deletion of an account at a time. */

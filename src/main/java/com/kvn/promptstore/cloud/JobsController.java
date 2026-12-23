@@ -36,8 +36,8 @@ class JobsController {
     JobsController(@Value("${promptstore.cloud.jobs-audience:}") String audience,
             @Value("${promptstore.cloud.jobs-caller:}") String caller, TenantJobs jobs, Subscriptions subscriptions) {
         this(decoder(audience), caller, () -> {
-            subscriptions.reconcile();
             jobs.run();
+            subscriptions.reconcile(); // last: a slow Razorpay must not starve the housekeeping
         });
     }
 

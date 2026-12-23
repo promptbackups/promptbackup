@@ -1,7 +1,17 @@
 # Each release: build, then deploy. -Invited is who may sign up (comma-separated addresses).
 param([Parameter(Mandatory)][string]$Invited, [string]$Service = 'promptbackup-cloud',
-      [string]$HostName = 'app.promptbackups.com')
+      [string]$HostName = 'app.promptbackups.com',
+      # billing (docs/cloud-billing.md): give both, on every release, or billing is off
+      [string]$RazorpayKeyId = '', [string]$RazorpayPlanId = '')
 $ErrorActionPreference = 'Continue'  # gcloud reports success on stderr; exit codes are checked
+if ([bool]$RazorpayKeyId -ne [bool]$RazorpayPlanId) { throw 'give -RazorpayKeyId and -RazorpayPlanId together' }
+$secrets = 'DB_PASSWORD=promptbackup-db-password:latest'
+$billing = ''
+if ($RazorpayKeyId) {
+  $secrets += ',RAZORPAY_KEY_SECRET=promptbackup-razorpay-key-secret:latest' +
+    ',RAZORPAY_WEBHOOK_SECRET=promptbackup-razorpay-webhook-secret:latest'
+  $billing = ";RAZORPAY_KEY_ID=$RazorpayKeyId;RAZORPAY_PLAN_ID=$RazorpayPlanId"
+}
 $p = 'promptbackups'; $r = 'asia-south1'
 Set-Location (Split-Path $PSScriptRoot)
 mvn -q -Prelease package
@@ -32,8 +42,8 @@ if (-not (gcloud iam service-accounts list --project=$p --filter="email=$jobs" -
 gcloud run deploy $Service --image=$image --region=$r --project=$p --allow-unauthenticated `
   --service-account="promptbackup-cloud@$p.iam.gserviceaccount.com" --network=default --subnet=default `
   --vpc-egress=private-ranges-only --startup-probe='httpGet.path=/actuator/health,periodSeconds=5,timeoutSeconds=4,failureThreshold=48' --min-instances=0 --max-instances=1 --cpu-throttling --cpu-boost --memory=2Gi `
-  --set-secrets=DB_PASSWORD=promptbackup-db-password:latest `
-  --set-env-vars="^;^DB_URL=jdbc:postgresql://${ip}:5432/promptbackup?sslmode=require;DB_USERNAME=promptbackup;PROMPTSTORE_ALLOWED_HOSTS=$hosts;PROMPTSTORE_INVITED=$Invited;PROMPTSTORE_JOBS_AUDIENCE=$jobsUrl;PROMPTSTORE_JOBS_CALLER=$jobs"
+  --set-secrets=$secrets `
+  --set-env-vars="^;^DB_URL=jdbc:postgresql://${ip}:5432/promptbackup?sslmode=require;DB_USERNAME=promptbackup;PROMPTSTORE_ALLOWED_HOSTS=$hosts;PROMPTSTORE_INVITED=$Invited;PROMPTSTORE_JOBS_AUDIENCE=$jobsUrl;PROMPTSTORE_JOBS_CALLER=$jobs$billing"
 if ($LASTEXITCODE) { throw 'deploy failed' }
 $verb = if (gcloud scheduler jobs list --location=$r --project=$p --filter="name~promptbackup-hourly" --format='value(name)') { 'update' } else { 'create' }
 gcloud scheduler jobs $verb http promptbackup-hourly --location=$r --project=$p --schedule='0 * * * *' `
