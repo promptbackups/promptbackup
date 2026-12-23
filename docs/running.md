@@ -103,7 +103,9 @@ can be changed on a Ports page. Updates keep the data and the ports; uninstallin
   Code keeps** (**Import from VS Code (GitHub Copilot)**: choose
   `%APPDATA%\Code\User` and each request with Copilot's answer becomes a chat with its date and model, in the
   workspace of its project folder, also from folders VS Code no longer lists; what Copilot saved itself through the
-  MCP server isn't added twice, and importing again adds only what is new),
+  MCP server isn't added twice, and importing again adds only what is new; a session file can be gigabytes, since
+  only its chat is kept, and the page says how far a large one has got; a session whose requests and answers alone
+  pass 100 million characters, or with one text over 50 million, is reported as too large and not imported),
   and **Claude Code sessions**: choose the `.claude\projects` folder (Claude Code deletes sessions after 30 days
   unless its `cleanupPeriodDays` setting says otherwise) and
   each message you typed, with Claude's reply, becomes a chat in the workspace of its project; importing again adds

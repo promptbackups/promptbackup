@@ -10,6 +10,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -134,8 +137,7 @@ class CopilotSessionTest {
 
     @Test
     void aDamagedOrEmptySnapshotSaysSo() {
-        assertThat(read("a.json", "{\"version\":3,\"requests\":[{\"requestId\"").problem())
-                .isEqualTo(Problem.DAMAGED);
+        assertThat(read("a.json", "{\"version\":3,\"requests\":[{]},\"more\":true}").problem()).isEqualTo(Problem.DAMAGED);
         assertThat(read("a.json", "{\"version\":3,\"requests\":[]} trailing").problem()).isEqualTo(Problem.DAMAGED);
         assertThat(read("a.json", "").problem()).isEqualTo(Problem.EMPTY);
         assertThat(read("a.json", " \n").problem()).isEqualTo(Problem.EMPTY);
@@ -241,6 +243,87 @@ class CopilotSessionTest {
 
         assertThat(read.session().cutShort()).isTrue();
         assertThat(read.session().turns()).extracting(Turn::prompt, Turn::response).containsExactly(tuple("hi", null));
+    }
+
+    // ---------------------------------------------------------------- files cut short
+
+    /**
+     * Wherever a file holding {@code requests} is cut, exactly the requests whose closing brace came before the cut are
+     * read, question and answer as in the whole file; with none, the file is damaged.
+     */
+    private static void assertEveryCutKeepsWhatWasComplete(String name, String file, List<String> requests) {
+        List<Turn> whole = ok(name, file).session().turns();
+        assertThat(whole).hasSameSizeAs(requests);
+        List<Integer> ends = requests.stream().map(request -> file.substring(0, file.indexOf(request) + request.length())
+                .getBytes(StandardCharsets.UTF_8).length).toList();
+        byte[] bytes = file.getBytes(StandardCharsets.UTF_8);
+        for (int at = 1; at < bytes.length; at++) {
+            if (bytes[at] == '\n') {
+                continue; // exactly a whole line: nothing is cut
+            }
+            int cut = at;
+            int complete = (int) ends.stream().filter(end -> end <= cut).count();
+            Read read = CopilotSession.read(Arrays.copyOf(bytes, at), name, MODIFIED);
+            if (complete == 0) {
+                assertThat(read.problem()).as("cut at %d", at).isEqualTo(Problem.DAMAGED);
+                continue;
+            }
+            assertThat(read.problem()).as("cut at %d", at).isNull();
+            assertThat(read.session().turns()).as("cut at %d", at)
+                    .extracting(Turn::requestId, Turn::prompt, Turn::response)
+                    .containsExactlyElementsOf(whole.stream().limit(complete)
+                            .map(t -> tuple(t.requestId(), t.prompt(), t.response())).toList());
+            assertThat(read.session().cutShort()).as("cut at %d", at).isTrue();
+            assertThat(read.session().partial()).as("cut at %d", at).isTrue();
+        }
+    }
+
+    @Test
+    void aSnapshotCutShortAnywhereKeepsItsCompleteRequests() {
+        String first = request("r1", "first \uD83D\uDE00", markdown("One \u00e9."), "");
+        String second = request("r2", "second", markdown("Two.") + "," + TOOL_CALL,
+                "\"isHidden\":false,\"n\":-1.5e+3,\"z\":null,\"t\":true,\"u\":\"\\u00e9\\n\"");
+        String third = request("r3", "third", markdown("Three."), "");
+        String file = "{\"version\":3,\"sessionId\":\"s\",\"requests\":[" + first + "," + second + "," + third
+                + "],\"customTitle\":\"T\"}";
+
+        assertEveryCutKeepsWhatWasComplete("s.json", file, List.of(first, second, third));
+    }
+
+    @Test
+    void aLogCutShortAnywhereInItsFirstLineKeepsItsCompleteRequests() {
+        String first = request("r1", "first \uD83D\uDE00", markdown("One \u00e9."), "");
+        String second = request("r2", "second", markdown("Two."), "");
+
+        assertEveryCutKeepsWhatWasComplete("l.jsonl", lines(kind0(first + "," + second)), List.of(first, second));
+    }
+
+    @Test
+    void aLogCutInItsFirstLineOrInARequestBeingAddedKeepsTheCompleteRequests() {
+        String two = request("r1", "first", markdown("One."), "") + "," + request("r2", "second", markdown("Two."), "");
+        String first = kind0(two);
+        Read inSnapshot = ok("l.jsonl", first.substring(0, first.indexOf("\"requestId\":\"r2\"") + 30));
+        assertThat(inSnapshot.session().cutShort()).isTrue();
+        assertThat(inSnapshot.session().partial()).isTrue();
+        assertThat(inSnapshot.session().turns()).extracting(Turn::prompt, Turn::response)
+                .containsExactly(tuple("first", "One."));
+
+        String push = "{\"kind\":2,\"k\":[\"requests\"],\"v\":[" + request("r3", "third", markdown("Three."), "") + ","
+                + request("r4", "fourth", markdown("Four."), "") + "]}";
+        String log = lines(first) + push.substring(0, push.indexOf("\"requestId\":\"r4\"") + 30);
+        Read inPush = ok("l.jsonl", log);
+        assertThat(inPush.session().cutShort()).isTrue();
+        assertThat(inPush.session().partial()).as("a log cut after its first line: VS Code's session as it was").isFalse();
+        assertThat(inPush.session().turns()).extracting(Turn::prompt).containsExactly("first", "second", "third");
+    }
+
+    @Test
+    void aRequestWhoseAnswerWasBeingWrittenWhenTheFileWasCutCountsAsStillRunning() {
+        String log = lines(kind0(""), newTurn("r1", "hi", T0), done(0, T0 + 5), newTurn("r2", "more", T0 + 10))
+                + "{\"kind\":2,\"k\":[\"requests\",1,\"response\"],\"v\":[{\"value\":\"Hel";
+
+        assertThat(ok("l.jsonl", log).session().turns()).extracting(Turn::prompt, Turn::running)
+                .containsExactly(tuple("hi", false), tuple("more", true));
     }
 
     @Test
@@ -540,7 +623,7 @@ class CopilotSessionTest {
         // the same text in the answer itself: too large for now, said so
         Read tooLong = read("s.json", "{\"version\":3,\"requests\":[" + request("r1", "hi", markdown(long_), "") + "]}");
         assertThat(tooLong.problem()).isEqualTo(Problem.TOO_LARGE);
-        assertThat(tooLong.why()).isEqualTo("a text in it is longer than 10,000,000 characters");
+        assertThat(tooLong.why()).isEqualTo("a text in it is longer than 50,000,000 characters");
     }
 
     @Test
@@ -577,6 +660,53 @@ class CopilotSessionTest {
 
         Files.write(file, "\uFEFF".getBytes(StandardCharsets.UTF_8));
         assertThat(CopilotSession.read(file, "log.jsonl", MODIFIED).problem()).isEqualTo(Problem.EMPTY);
+    }
+
+    @Test
+    void aSessionWithMoreTextInAllThanIsTakenIsTooLargeAndOneWithinItIsRead() {
+        String two = request("r1", "hi", markdown("x".repeat(900)), "") + ","
+                + request("r2", "hi", markdown("y".repeat(900)), "");
+        byte[] json = ("{\"version\":3,\"requests\":[" + two + "]}").getBytes(StandardCharsets.UTF_8);
+        byte[] log = lines(kind0(two)).getBytes(StandardCharsets.UTF_8);
+        for (byte[] file : List.of(json, log)) {
+            String name = file == json ? "s.json" : "s.jsonl";
+
+            assertThat(CopilotSession.read(file, name, MODIFIED, 20_000).session().turns()).hasSize(2);
+            Read tooMuch = CopilotSession.read(file, name, MODIFIED, 1_800);
+            assertThat(tooMuch.problem()).isEqualTo(Problem.TOO_LARGE);
+            assertThat(tooMuch.why()).isEqualTo("its requests and answers hold more than 1,800 characters in all");
+        }
+    }
+
+    @Test
+    void whatALogReplacesDoesntCountTowardsTheMostAndWhatItAddsDoes() {
+        String rewrite = "{\"kind\":2,\"k\":[\"requests\",0,\"response\"],\"i\":0,\"v\":[" + markdown("z".repeat(900))
+                + "]}";
+        List<String> grown = new ArrayList<>(List.of(kind0(""), newTurn("r1", "hi", T0)));
+        for (int i = 0; i < 50; i++) {
+            grown.add(rewrite);
+        }
+        byte[] rewritten = lines(grown.toArray(String[]::new)).getBytes(StandardCharsets.UTF_8);
+        assertThat(CopilotSession.read(rewritten, "l.jsonl", MODIFIED, 5_000).session().turns())
+                .extracting(Turn::response).containsExactly("z".repeat(900));
+
+        for (int i = 0; i < 10; i++) {
+            grown.add("{\"kind\":2,\"k\":[\"requests\",0,\"response\"],\"v\":[" + markdown("w".repeat(900)) + "]}");
+        }
+        byte[] added = lines(grown.toArray(String[]::new)).getBytes(StandardCharsets.UTF_8);
+        assertThat(CopilotSession.read(added, "l.jsonl", MODIFIED, 5_000).problem()).isEqualTo(Problem.TOO_LARGE);
+    }
+
+    @Test
+    void theTextOfThinkingAndOtherPartsThatArentTheAnswerIsNeverKept() {
+        String long_ = "t".repeat(5_000);
+        String parts = "{\"kind\":\"markdownContent\",\"content\":\"Kept.\"},{\"kind\":\"thinking\",\"value\":\"" + long_
+                + "\"},{\"content\":\"" + long_ + "\",\"kind\":\"progressTaskSerialized\"}," + markdown("Too.");
+        String file = "{\"version\":3,\"requests\":[" + request("r1", "hi", parts, "") + "]}";
+
+        Read read = CopilotSession.read(file.getBytes(StandardCharsets.UTF_8), "s.json", MODIFIED, 9_000);
+
+        assertThat(read.session().turns()).extracting(Turn::response).containsExactly("Kept.\n\nToo.");
     }
 
     @Test

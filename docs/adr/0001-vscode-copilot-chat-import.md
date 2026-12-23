@@ -33,15 +33,14 @@ files by their relative path, reads the session files and `workspace.json` files
 
 - Memory: the session is read with a streaming parser that keeps only the fields the import uses (a list per level:
   session, request, message, result, answer part) and skips the rest unread (the draft, queued requests,
-  attachments, tool results, file edits), so a large file costs time, not heap. A kept text over 10,000,000
-  characters makes the session too large for now (skipped ones may be any length); kept data nested over 500 levels
-  is damaged, with that reason (the parser itself allows 100,000, which skipping needs). Session files over 100 MB
-  (the attachment limit) are counted as too large for now; the page never reads them. A part holds at most 20
-  sessions and about 8 MB (a larger session goes alone), with every copy of a session in the same part; the server
-  takes at most 2,000 files, a 4 MB file list and 400 MB of files per part, and refuses a body longer than its list.
+  attachments, tool results, file edits, and the text of parts that aren't answer text, thinking among them), so a
+  large file of tool output costs time, not heap. Skipped texts may be any length; kept data nested over 500 levels is
+  damaged, with that reason (the parser itself allows 100,000, which skipping needs). What is kept does cost heap, so
+  it is capped: a text over 50,000,000 characters, or more than 100,000,000 kept in all, makes the session too large
+  (see "Large sessions" below).
 - Copies: candidates are ordered by where they are (a storage folder or a window without a folder before a transfer
   copy), then the place with the newest file; within a storage folder `.jsonl` before `.json`, within the places of
-  windows without a folder the newest file. The first one that reads is used. A copy that is too large or could not
+  windows without a folder the newest file. The first one that reads is used. A copy that could not
   be read stops there (it is what VS Code shows); a damaged or unknown one falls back to the next.
 - Already there: the content hash of `PromptService.backup`, plus `savedDuring`: the same question saved by Copilot
   itself (its source, in any case, starting with `copilot-`, `ChatService.tools()`: its MCP backups, `copilot-mcp`; or
@@ -86,8 +85,8 @@ files by their relative path, reads the session files and `workspace.json` files
 ## Consequences
 
 A new endpoint pair, `POST /api/import/copilot/folders` (JSON) and `POST /api/import/copilot` (the batch), with the
-same local-origin guard as every other endpoint; nothing reaches the internet. Sessions over 100 MB, and chats VS Code
-1.98 and older kept only in `state.vscdb`, are not imported yet. A request left waiting for input is not imported
+same local-origin guard as every other endpoint; nothing reaches the internet. Chats VS Code
+1.98 and older kept only in `state.vscdb` are not imported yet. A request left waiting for input is not imported
 while it waits. Every copy of a session is in the same part. Within a part a chat holding a request's answer word for
 word goes to that request first, whichever session comes first; the other requests then pair by time and the ranking
 above. Across parts the first session imported takes an AI tool's chat that requests of two sessions could both be
@@ -98,3 +97,43 @@ chats come first, so a request that saved its own answer keeps it. `V44__import_
 PBACKUP-14's `V43__backup_copies.sql`, which this branch doesn't hold: PBACKUP-14 merges and ships first or in the
 same release, because Flyway (no out-of-order migrations) would refuse to start once V43 reached a database already at
 V44.
+
+## Large sessions (PBACKUP-20)
+
+A session file can be a gigabyte, almost all of it tool output, more than a browser holds in one string and more than
+the service's memory. Options: (1) upload in chunks with server-side state to resume: progress comes free, but it adds
+a protocol, stored state and its clean-up; (2) parse the request as it arrives, with no temporary copy: progress is
+exact, but choosing between copies of a session needs a second read, and a cut file needs its end; (3, chosen) keep
+the batch endpoint and its temporary copy, and let the page put a large `File` into the part's `Blob` as it is, so the
+browser streams it from disk, with `XMLHttpRequest` for upload progress. The part is refused with 507 before any copy
+when the temporary drive hasn't room for it and 256 MB besides. Progress is what has been sent; reading and saving the
+chats follows, and the page says so. `mvn test -Pcopilot-heap-test` imports made-up sessions of 1 GB in both formats
+with a 256 MB heap.
+
+The bound is on the chat, not the file. Without it, 30 answers of 10,000,000 characters ran the 512 MB service out of
+memory, which ends it (`-XX:+ExitOnOutOfMemoryError`). A session may keep 100,000,000 characters (each kept object or
+list counting 64); a log is counted again as it is replayed, so what a later line replaces costs nothing. A session
+over it is reported as too large and the service goes on. `mvn test -Pcopilot-cap-test` imports sessions just under
+it, and a cut and a whole copy of one together, in 512 MB. Accepted: a session whose requests and answers alone are
+larger is not imported; saving turn by turn while reading would lift the cap, at the cost of choosing between copies
+before they are read. Near the cap the import needs those 512 MB, not 256.
+
+## Cut short and interrupted imports (PBACKUP-25)
+
+A file that ends partway keeps what is complete: in a `.json` snapshot, or the `.jsonl` line the file ends in, the
+requests read whole (a pushed one replaces one with its id); a line that was writing into an answer adds nothing and
+marks that request as still running, so it waits while the file is fresh, like any running request. A snapshot counts
+as cut when the parser runs out of input, or fails within its last bytes (a word or number cut off); damage earlier in
+the file is still damage. Nothing new is stored to resume an import: running it again skips what is there (content hash
+and `savedDuring`).
+
+A snapshot cut short (a `.json`, or a `.jsonl`'s first line) holds only part of its session, so the copies after it are
+read too, up to a whole one, and merged by request id (the finished one where only one is, else the newer copy's) in
+time order; with no whole request it is damaged, so the next copy is read.
+
+A half answer an earlier import saved is completed by a later one (`PromptService.fillInImported`) when the request is
+finished, the stored answer is the start of the new one or empty, and the chat was never edited
+(`updated_at = created_at`, so nothing the person changed or blanked out comes back). Only chats the import saved: an
+AI tool's chat is never rewritten. Temporary copies are deleted when the part ends or fails. Each running instance keeps them in a folder of
+its own in the temporary folder, held by a file lock, so a start deletes the folders whose lock is free (a stopped
+instance's) and never another running one's; loose copies an earlier version left go once they are an hour old.

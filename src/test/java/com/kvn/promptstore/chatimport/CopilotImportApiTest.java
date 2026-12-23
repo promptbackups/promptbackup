@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -653,10 +654,9 @@ class CopilotImportApiTest extends ApiTestSupport {
         byte[] part = part(Map.of(SHOP, SHOP_META), List.of(
                 Sent.of(SHOP, "newer.json", "{\"version\":9,\"requests\":[]}", OLD),
                 Sent.of(SHOP, "other.jsonl", "{\"kind\":0,\"v\":{\"requests\":[]}}\n{\"kind\":5}\n", OLD),
-                Sent.of(SHOP, "damaged.json", "{\"version\":3,\"requests\":[", OLD),
+                Sent.of(SHOP, "damaged.json", "{\"version\":3,\"requests\":[{]},\"more\":true}", OLD),
                 Sent.of(SHOP, "nothing.jsonl", "", OLD),
                 Sent.of(SHOP, "no-turns.json", snapshot("no-turns", null), OLD),
-                Sent.left(SHOP, "huge.jsonl", 200_000_000L, "too-large"),
                 Sent.left(SHOP, "busy.jsonl", 10, "unreadable"),
                 Sent.of(SHOP, "fine.json", snapshot("fine", null, request("r1", "hi", text("Hello."), T0,
                         T0.plusSeconds(1), "")), OLD)));
@@ -664,11 +664,13 @@ class CopilotImportApiTest extends ApiTestSupport {
         MvcTestResult result = upload(part);
 
         assertThat(result).hasStatusOk();
-        assertThat(readLong(result, "$.sessions")).isEqualTo(8);
+        assertThat(readLong(result, "$.sessions")).isEqualTo(7);
         assertThat(readLong(result, "$.unknownFormat")).isEqualTo(2);
         assertThat(readLong(result, "$.damaged")).isEqualTo(1);
         assertThat(readLong(result, "$.empty")).isEqualTo(2);
-        assertThat(readLong(result, "$.tooLarge")).isEqualTo(1);
+        assertThat(readLong(result, "$.tooLarge")).isZero();
+        assertThat(list(result, "$.problems")).contains(
+                "busy.jsonl couldn't be read: VS Code may have been writing it. Import again");
         assertThat(readLong(result, "$.unreadable")).isEqualTo(1);
         assertThat(readLong(result, "$.added")).isEqualTo(1);
     }
@@ -738,7 +740,6 @@ class CopilotImportApiTest extends ApiTestSupport {
         assertThat(result).hasStatusOk();
         assertThat(readLong(result, "$.count")).isEqualTo(6);
         assertThat(readLong(result, "$.notShown")).isEqualTo(3);
-        assertThat(readLong(result, "$.mostBytes")).isEqualTo(100L * 1024 * 1024);
         assertThat((String) read(result, "$.noFolderWorkspace")).isEqualTo("GitHub Copilot (no folder)");
         List<Map<String, Object>> listed = list(result, "$.folders");
         assertThat(listed).extracting(f -> f.get("key"), f -> f.get("workspace"), f -> f.get("shown")).containsExactly(
@@ -797,24 +798,15 @@ class CopilotImportApiTest extends ApiTestSupport {
         long most = CopilotImportService.MOST_BYTES;
         assertThat(upload(manifest(List.of(listed(null, 10, null))))).hasStatus(400);
         assertThat(upload(manifest(List.of(listed("", 10, null))))).hasStatus(400);
-        MvcTestResult tooBig = upload(manifest(List.of(listed("big.json", most + 1, null))));
-        assertThat(tooBig).hasStatus(400);
-        assertThat((String) read(tooBig, "$.detail")).contains("at most 100 MB");
-        // left out by the page as too large, it is counted, not refused
-        assertThat(readLong(upload(manifest(List.of(listed("big.json", most + 1, "too-large")))), "$.tooLarge"))
-                .isEqualTo(1);
+        assertThat(upload(manifest(List.of(listed("big.json", most + 1, null))))).hasStatus(400);
+        assertThat(upload(manifest(List.of(listed("a.json", Long.MAX_VALUE, null),
+                listed("b.json", Long.MAX_VALUE, null))))).hasStatus(400);
+        assertThat(upload(manifest(List.of(listed("big.json", 10, "too-large"))))).hasStatus(400);
         List<Map<String, Object>> many = new ArrayList<>();
         for (int i = 0; i <= CopilotImportService.MOST_FILES; i++) {
             many.add(listed("s-" + i + ".json", 10, "unreadable"));
         }
         assertThat(upload(manifest(many))).hasStatus(400);
-        List<Map<String, Object>> heavy = new ArrayList<>();
-        for (int i = 0; i < 5; i++) {
-            heavy.add(listed("s-" + i + ".json", most, null));
-        }
-        MvcTestResult tooHeavy = upload(manifest(heavy));
-        assertThat(tooHeavy).hasStatus(400);
-        assertThat((String) read(tooHeavy, "$.detail")).contains("at most 400 MB of chat files");
         byte[] endless = ("[" + " ".repeat(CopilotImportService.MANIFEST_MOST) + "]\n").getBytes(StandardCharsets.UTF_8);
         assertThat(upload(endless)).hasStatus(400);
         assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isZero();
@@ -835,10 +827,14 @@ class CopilotImportApiTest extends ApiTestSupport {
                 "A file that isn't one of VS Code's chat sessions (by its name) was left out");
     }
 
-    private static Set<Path> temporaryFiles() throws IOException {
-        try (Stream<Path> files = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
-            return files.filter(f -> f.getFileName().toString().startsWith(CopilotImportService.TEMP_PREFIX))
-                    .collect(Collectors.toSet());
+    /** The copies this instance holds now. */
+    private Set<Path> temporaryFiles() throws IOException {
+        Path folder = getBean(CopilotImportService.class).copies.folder();
+        if (folder == null) {
+            return Set.of();
+        }
+        try (Stream<Path> files = Files.list(folder)) {
+            return files.filter(f -> !f.getFileName().toString().equals(TempCopies.LOCK)).collect(Collectors.toSet());
         }
     }
 
@@ -854,6 +850,280 @@ class CopilotImportApiTest extends ApiTestSupport {
         assertThat(upload(Arrays.copyOf(whole, whole.length + 5))).hasStatus(400); // more than listed
 
         assertThat(temporaryFiles()).isSubsetOf(before);
+    }
+
+    // ---------------------------------------------------------------- large and interrupted imports (PBACKUP-20, 25)
+
+    @Test
+    void aSessionOverTheOldHundredMegabyteLimitImportsWithoutItsToolOutput() {
+        String output = "x".repeat(101 * 1024 * 1024);
+        String session = snapshot("big", null, request("r1", "read it all", text("Read.") + ","
+                + "{\"kind\":\"toolInvocationSerialized\",\"resultDetails\":{\"output\":\"" + output + "\"}}", T0,
+                T0.plusSeconds(1), ""));
+
+        MvcTestResult result = upload(part(Map.of(), List.of(Sent.of(null, "big.json", session, OLD))));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(jdbc.sql("select response from prompt_entry").query(String.class).single()).isEqualTo("Read.");
+    }
+
+    @Test
+    void anUploadFromAnotherPageIsRefusedAndNothingIsSavedOrLeft() throws IOException {
+        Set<Path> before = temporaryFiles();
+        String one = snapshot("s-1", null, request("r1", "first", text("One."), T0, T0.plusSeconds(1), ""));
+
+        MvcTestResult result = mvc.post().uri("/api/import/copilot").header("Origin", "https://evil.example")
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .content(part(Map.of(), List.of(Sent.of(null, "s-1.json", one, OLD)))).exchange();
+
+        assertThat(result).hasStatus(403);
+        assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isZero();
+        assertThat(temporaryFiles()).isSubsetOf(before);
+    }
+
+    @Test
+    void anImportStoppedPartwayFinishesWhenRunAgainAndAddsNothingTwice() {
+        String first = request("r1", "first", text("One."), T0, T0.plusSeconds(1), "");
+        String second = request("r2", "second", text("Two."), T0.plusSeconds(60), T0.plusSeconds(61), "");
+        String whole = snapshot("s-1", null, first, second);
+        // VS Code's file as it was copied while being written, then whole
+        String cut = whole.substring(0, whole.indexOf("\"requestId\":\"r2\"") + 30);
+
+        MvcTestResult partway = upload(part(Map.of(), List.of(Sent.of(null, "s-1.json", cut, OLD))));
+        assertThat(readLong(partway, "$.added")).isEqualTo(1);
+        assertThat(readLong(partway, "$.cutShort")).isEqualTo(1);
+        assertThat(list(partway, "$.cutShortFiles")).containsExactly("s-1.json");
+        assertThat(list(partway, "$.problems")).isEmpty();
+
+        MvcTestResult again = upload(part(Map.of(), List.of(Sent.of(null, "s-1.json", whole, OLD))));
+        assertThat(readLong(again, "$.added")).isEqualTo(1);
+        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(1);
+        assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isEqualTo(2);
+    }
+
+    @Test
+    void cutFilesAreNamedApartAndNeverCrowdOutWhatElseWentWrong() {
+        List<Sent> files = new ArrayList<>();
+        for (int i = 1; i <= 7; i++) {
+            String whole = snapshot("s-" + i, null, request("a" + i, "first " + i, text("One."), T0,
+                    T0.plusSeconds(1), ""), request("b" + i, "second " + i, text("Two."), T0.plusSeconds(60),
+                    T0.plusSeconds(61), ""));
+            files.add(Sent.of(null, "s-" + i + ".json", whole.substring(0, whole.indexOf("\"requestId\":\"b") + 30),
+                    OLD));
+        }
+        // cut inside its first request: nothing to import, and said
+        String none = snapshot("s-9", null, request("a9", "only", text("One."), T0, T0.plusSeconds(1), ""));
+        files.add(Sent.of(null, "s-9.json", none.substring(0, none.indexOf("\"requestId\"") + 30), OLD));
+
+        MvcTestResult result = upload(part(Map.of(), files));
+
+        assertThat(readLong(result, "$.cutShort")).isEqualTo(7);
+        assertThat(list(result, "$.cutShortFiles")).containsExactly("s-1.json", "s-2.json", "s-3.json", "s-4.json",
+                "s-5.json");
+        assertThat(list(result, "$.problems"))
+                .containsExactly("s-9.json wasn't imported: cut short: VS Code was still writing it");
+    }
+
+    // ---------------------------------------------------------------- a cut copy and the other copies of its session
+
+    /** Request {@code n}, asked {@code n} minutes after the start. */
+    private static String turn(int n) {
+        return request("r" + n, "question " + n, text("Answer " + n + "."), T0.plusSeconds(60L * n),
+                T0.plusSeconds(60L * n + 5), "");
+    }
+
+    /** The file as VS Code left it partway through writing request {@code n}. */
+    private static String cutInside(String file, int n) {
+        return file.substring(0, file.indexOf("\"requestId\":\"r" + n + "\"") + 30);
+    }
+
+    private List<String> saved() {
+        return jdbc.sql("select prompt || ' / ' || response from prompt_entry order by created_at")
+                .query(String.class).list();
+    }
+
+    @Test
+    void aCutCopyNeverHidesTheRequestsOfAnOlderWholeOne() {
+        String older = snapshot("s-1", "The whole one", turn(1), turn(2), turn(3));
+        String newer = cutInside(snapshot("s-1", null, turn(1), turn(2)), 2);
+
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META, BLOG, SHOP_META), List.of(
+                Sent.of(SHOP, "s-1.json", newer, OLD + 60_000), Sent.of(BLOG, "s-1.json", older, OLD))));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(3);
+        assertThat(readLong(result, "$.cutShort")).isEqualTo(1);
+        assertThat(saved()).containsExactly("question 1 / Answer 1.", "question 2 / Answer 2.",
+                "question 3 / Answer 3.");
+        assertThat(jdbc.sql("select distinct conversation_title from prompt_entry").query(String.class).single())
+                .isEqualTo("The whole one");
+    }
+
+    @Test
+    void aLogCutInsideItsFirstRequestGivesWayToTheWholeSnapshot() {
+        String log = "{\"kind\":0,\"v\":" + snapshot("s-1", null, turn(1), turn(2)) + "}\n";
+
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META), List.of(
+                Sent.of(SHOP, "s-1.jsonl", cutInside(log, 1), OLD + 60_000),
+                Sent.of(SHOP, "s-1.json", snapshot("s-1", null, turn(1), turn(2)), OLD))));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(2);
+        assertThat(readLong(result, "$.damaged")).isZero();
+    }
+
+    @Test
+    void cutCopiesAndTheWholeOneAreMergedByRequestPreferringTheFinishedOneInTimeOrder() {
+        // the newer log's first line holds requests 1, 2 (still running there) and 4, then is cut
+        String running = turn(2).replace("\"value\":1,", "\"value\":0,").replace("Answer 2.", "Ans");
+        String log = "{\"kind\":0,\"v\":" + snapshot("s-1", null, turn(1), running, turn(4), turn(5)) + "}\n";
+
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META), List.of(
+                Sent.of(SHOP, "s-1.jsonl", cutInside(log, 5), OLD + 60_000),
+                Sent.of(SHOP, "s-1.json", snapshot("s-1", null, turn(1), turn(2), turn(3)), OLD))));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(4);
+        assertThat(saved()).containsExactly("question 1 / Answer 1.", "question 2 / Answer 2.",
+                "question 3 / Answer 3.", "question 4 / Answer 4.");
+    }
+
+    @Test
+    void withNoWholeCopyTheCutOnesAreUsed() {
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META, BLOG, SHOP_META), List.of(
+                Sent.of(SHOP, "s-1.json", cutInside(snapshot("s-1", null, turn(1), turn(2)), 2), OLD + 60_000),
+                Sent.of(BLOG, "s-1.json", cutInside(snapshot("s-1", null, turn(3), turn(4)), 4), OLD))));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(2);
+        assertThat(saved()).containsExactly("question 1 / Answer 1.", "question 3 / Answer 3.");
+    }
+
+    @Test
+    void aSnapshotCutBeforeItsFirstWholeRequestIsDamagedAndSaidToBeCutShort() {
+        MvcTestResult result = upload(part(Map.of(), List.of(
+                Sent.of(null, "s-1.json", cutInside(snapshot("s-1", null, turn(1)), 1), OLD))));
+
+        assertThat(readLong(result, "$.damaged")).isEqualTo(1);
+        assertThat(readLong(result, "$.empty")).isZero();
+        assertThat(list(result, "$.problems"))
+                .containsExactly("s-1.json wasn't imported: cut short: VS Code was still writing it");
+    }
+
+    // ---------------------------------------------------------------- a half answer, completed later
+
+    /** A log copied while VS Code was writing the answer: {@code half} is in a whole line, the rest was being written. */
+    private static String halfWritten(String half) {
+        String sent = request("r1", "explain the build", half.isEmpty() ? "" : text(half), T0, T0.plusSeconds(1), "")
+                .replace("\"value\":1,", "\"value\":0,");
+        return "{\"kind\":0,\"v\":" + snapshot("s-1", null) + "}\n{\"kind\":2,\"k\":[\"requests\"],\"v\":[" + sent
+                + "]}\n{\"kind\":2,\"k\":[\"requests\",0,\"response\"],\"v\":[{\"value\":\"and the res";
+    }
+
+    private MvcTestResult uploadOne(String name, String file) {
+        return upload(part(Map.of(), List.of(Sent.of(null, name, file, OLD))));
+    }
+
+    private static String finished(String... answer) {
+        String parts = Arrays.stream(answer).map(CopilotImportApiTest::text).collect(Collectors.joining(","));
+        return snapshot("s-1", null, request("r1", "explain the build", parts, T0, T0.plusSeconds(30), ""));
+    }
+
+    private String answer() {
+        return jdbc.sql("select response from prompt_entry").query(String.class).single();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Maven compiles first.", ""})
+    void aHalfAnswerIsCompletedByALaterImportOfTheWholeFile(String half) {
+        assertThat(readLong(uploadOne("s-1.jsonl", halfWritten(half)), "$.added")).isEqualTo(1);
+        assertThat(answer()).isEqualTo(half);
+
+        MvcTestResult later = uploadOne("s-1.json", finished("Maven compiles first.", " Then it tests."));
+
+        assertThat(readLong(later, "$.added")).isZero();
+        assertThat(readLong(later, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(later, "$.completed")).isEqualTo(1);
+        assertThat(answer()).isEqualTo("Maven compiles first. Then it tests.");
+        assertThat(readLong(uploadOne("s-1.json", finished("Maven compiles first.", " Then it tests.")), "$.completed"))
+                .isZero();
+    }
+
+    @Test
+    void anEditedHalfAnswerIsLeftAsThePersonHasIt() {
+        uploadOne("s-1.jsonl", halfWritten("Maven compiles first."));
+        long id = jdbc.sql("select id from prompt_entry").query(Long.class).single();
+        assertThat(putJson("/api/prompts/" + id, Map.of("model", "my own note"))).hasStatusOk();
+
+        MvcTestResult later = uploadOne("s-1.json", finished("Maven compiles first.", " Then it tests."));
+
+        assertThat(readLong(later, "$.completed")).isZero();
+        assertThat(readLong(later, "$.alreadyThere")).isEqualTo(1);
+        assertThat(answer()).isEqualTo("Maven compiles first.");
+    }
+
+    @Test
+    void onlyAFinishedAnswerThatGoesOnFromTheStoredOneCompletesIt() {
+        uploadOne("s-1.jsonl", halfWritten("Maven compiles first."));
+
+        // another answer altogether, then a longer one still being written
+        assertThat(readLong(uploadOne("s-1.json", finished("Gradle, actually.")), "$.completed")).isZero();
+        String running = finished("Maven compiles first.", " Then").replace("\"value\":1,", "\"value\":0,");
+        assertThat(readLong(uploadOne("s-1.json", running), "$.completed")).isZero();
+
+        assertThat(jdbc.sql("select response from prompt_entry where source = 'copilot-import' order by id limit 1")
+                .query(String.class).single()).isEqualTo("Maven compiles first.");
+    }
+
+    @Test
+    void aChatAnAiToolSavedIsNeverRewritten() {
+        assertThat(postJson("/api/prompts", Map.of("workspace", "GitHub Copilot (no folder)", "prompt",
+                "explain the build", "response", "Maven compiles first.", "source", "copilot-mcp", "capturedAt",
+                T0.plusSeconds(10)))).hasStatus(201);
+
+        MvcTestResult result = uploadOne("s-1.json", finished("Maven compiles first.", " Then it tests."));
+
+        assertThat(readLong(result, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(result, "$.completed")).isZero();
+        assertThat(answer()).isEqualTo("Maven compiles first.");
+    }
+
+    @Test
+    void aFullDriveIsSaidBeforeAnyFileIsCopiedAndNothingIsSaved() throws IOException {
+        CopilotImportService service = getBean(CopilotImportService.class);
+        var free = service.freeSpace;
+        Set<Path> before = temporaryFiles();
+        String one = snapshot("s-1", null, request("r1", "first", text("One."), T0, T0.plusSeconds(1), ""));
+        try {
+            service.freeSpace = () -> 1024L;
+
+            MvcTestResult result = upload(part(Map.of(), List.of(Sent.of(null, "s-1.json", one, OLD))));
+
+            assertThat(result).hasStatus(507);
+            assertThat((String) read(result, "$.detail")).contains("is full");
+            assertThat(temporaryFiles()).isSubsetOf(before);
+        } finally {
+            service.freeSpace = free;
+        }
+    }
+
+    @Test
+    void aDriveThatFillsWhileACopyIsWrittenIsSaidAndNoCopyIsLeft() throws IOException {
+        CopilotImportService service = getBean(CopilotImportService.class);
+        var free = service.freeSpace;
+        Set<Path> before = temporaryFiles();
+        String big = snapshot("s-1", null, request("r1", "first", text("x".repeat(9 * 1024 * 1024)), T0,
+                T0.plusSeconds(1), ""));
+        AtomicInteger asked = new AtomicInteger();
+        try {
+            // room when the part arrives, none once its copy is under way
+            service.freeSpace = () -> asked.getAndIncrement() == 0 ? Long.MAX_VALUE : 1024L;
+
+            MvcTestResult result = upload(part(Map.of(), List.of(Sent.of(null, "s-1.json", big, OLD))));
+
+            assertThat(result).hasStatus(507);
+            assertThat((String) read(result, "$.detail")).contains("is full");
+            assertThat(temporaryFiles()).isSubsetOf(before);
+            assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isZero();
+        } finally {
+            service.freeSpace = free;
+        }
     }
 
     @Test

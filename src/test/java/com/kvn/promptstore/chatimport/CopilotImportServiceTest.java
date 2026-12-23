@@ -11,6 +11,8 @@ import static org.mockito.Mockito.when;
 import com.kvn.promptstore.prompt.BackupResult;
 import com.kvn.promptstore.prompt.PromptInput;
 import com.kvn.promptstore.prompt.PromptService;
+import com.kvn.promptstore.web.BadRequestException;
+import java.util.Arrays;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -174,5 +176,17 @@ class CopilotImportServiceTest {
         assertThat(result.damaged()).isZero();
         assertThat(result.problems()).containsExactly(
                 "A chat couldn't be imported because of an error (the service's log says more)");
+    }
+
+    @Test
+    void aRefusedPartIsTakenToItsEndSoThePageHearsWhyAndGoesOn() throws IOException {
+        // the server closes the connection on an upload it leaves unread, and the page takes that for a service gone
+        String manifest = "{\"files\":[{\"name\":\"big.json\",\"size\":" + (CopilotImportService.MOST_BYTES + 1) + "}]}\n";
+        byte[] body = Arrays.copyOf(manifest.getBytes(StandardCharsets.UTF_8), 3 * 1024 * 1024);
+        ByteArrayInputStream in = new ByteArrayInputStream(body);
+
+        assertThatThrownBy(() -> service.importBatch(in)).isInstanceOf(BadRequestException.class);
+
+        assertThat(in.available()).isZero();
     }
 }

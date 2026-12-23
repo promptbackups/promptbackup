@@ -10,9 +10,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Stream;
 import tools.jackson.core.JacksonException;
@@ -22,6 +28,7 @@ import tools.jackson.core.StreamReadConstraints;
 import tools.jackson.core.TokenStreamLocation;
 import tools.jackson.core.exc.JacksonIOException;
 import tools.jackson.core.exc.StreamConstraintsException;
+import tools.jackson.core.exc.UnexpectedEndOfInputException;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -44,11 +51,17 @@ import tools.jackson.databind.node.ObjectNode;
  * shows it), hidden ones and ones without a message; the unsent draft and queued requests aren't turns at all. A
  * request VS Code or an extension sent (not typed) is kept with its answer, and marked.
  *
+ * <p>A file that ends partway through (VS Code was still writing it) keeps every request that is complete in it and
+ * says it was cut short; a request whose answer was being written counts as still running. A snapshot cut short (a
+ * .json file, or a log's first line) says it holds only part of the session ({@link Session#partial}), so that another
+ * copy is read too and the two are {@link #merged}; with no whole request in it, it is damaged.
+ *
  * <p>The file is read as a stream and only the fields the import uses are kept: everything else (the draft, queued
  * requests, attachments, tool input and output, file edits, result metadata but the model) is skipped as it is read,
  * so a session of many megabytes costs little memory. A session in a format this doesn't know (a newer version,
- * another shape) is reported, never guessed at; so is one with a single text longer than {@link #MOST_CHARS} (too
- * large for now) or data nested deeper than PromptBackup reads (damaged).
+ * another shape) is reported, never guessed at; so is one with a single text longer than {@link #MOST_CHARS}, or
+ * with more than {@link #MOST_KEPT} of what is kept in all (too large: the service runs in 512 MB), or data nested
+ * deeper than PromptBackup reads (damaged).
  */
 final class CopilotSession {
 
@@ -60,7 +73,7 @@ final class CopilotSession {
         DAMAGED,
         /** No content at all. */
         EMPTY,
-        /** A text in it is longer than PromptBackup imports for now. */
+        /** A text in it, or what is kept of it in all, is more than PromptBackup imports. */
         TOO_LARGE
     }
 
@@ -74,15 +87,21 @@ final class CopilotSession {
      */
     record Turn(String requestId, String prompt, String response, String model, Instant at, Instant end,
             boolean running, boolean needsInput, boolean typed, boolean truncated) {
+
+        /** Neither still being answered nor waiting for the person. */
+        boolean finished() {
+            return !running && !needsInput;
+        }
     }
 
     /**
      * A session's turns in order, its id and title, the folder an Agents window chat worked in ({@code
      * workingDirectory}, a URI or path; null for others), how many answer parts were of a kind PromptBackup doesn't
-     * know and whether the log's last line was cut short (VS Code was still writing it).
+     * know and whether the file ends partway through (VS Code was still writing it); {@code partial}: it ends inside the
+     * session's snapshot, so requests after the cut are unknown.
      */
     record Session(String id, String title, String workingDirectory, List<Turn> turns, int unknownParts,
-            boolean cutShort) {
+            boolean cutShort, boolean partial) {
     }
 
     /** A session, or why there is none ({@code why}: in a few words, when there is more to say than the problem). */
@@ -98,7 +117,14 @@ final class CopilotSession {
     }
 
     /** The longest single text read: a longer one makes the session too large to import for now. */
-    static final int MOST_CHARS = 10_000_000;
+    static final int MOST_CHARS = 50_000_000;
+    /**
+     * The most that is kept of a session, in characters (its requests and answers, and the little else read of it):
+     * what the service's 512 MB can hold and save.
+     */
+    static final int MOST_KEPT = 100_000_000;
+    /** What a kept object or list counts for towards {@link #MOST_KEPT}, besides its text. */
+    private static final int NODE_COST = 64;
     /** How deeply data may nest anywhere in the file, skipped data included (skipping doesn't recurse). */
     static final int MOST_NESTING = 100_000;
     /** How deeply the data kept may nest (it is read recursively). */
@@ -107,6 +133,8 @@ final class CopilotSession {
     static final int TITLE_MOST = 200;
     /** What VS Code puts in place of a text it had to shorten to save the session ({@code objectMutationLog.ts}). */
     static final String TRUNCATED = "[VS Code: value truncated for persistence";
+    /** Marks, on a request kept while reading, that the file was cut while its answer was being written. */
+    private static final String CUT = "promptbackupCut";
     /** A cancelled answer finished this close to the file's date may have been one still running. */
     static final Duration CANCELLED_NEAR = Duration.ofMinutes(5);
 
@@ -141,12 +169,19 @@ final class CopilotSession {
     /** ... and of each part of its answer. */
     private static final Set<String> PART_KEPT = Set.of("kind", "value", "content", "inlineReference", "id",
             "isStandalone", "resolved");
+    /** The part fields that hold its text, when it is of a kind that has text of its own. */
+    private static final Set<String> PART_TEXT = Set.of("value", "content");
 
     private CopilotSession() {
     }
 
     /** A session file (named {@code <sessionId>.json} or {@code .jsonl}) last changed {@code modified}. */
     static Read read(Path file, String name, Instant modified) throws IOException {
+        return read(file, name, modified, MOST_KEPT);
+    }
+
+    /** The same, keeping at most {@code most} characters of it. */
+    static Read read(Path file, String name, Instant modified, long most) throws IOException {
         long size = Files.size(file);
         boolean bom;
         long lastNewline;
@@ -159,12 +194,16 @@ final class CopilotSession {
         int skip = bom ? 3 : 0;
         try (InputStream in = new BufferedInputStream(Files.newInputStream(file), 64 * 1024)) {
             in.skipNBytes(skip);
-            return read(in, name, modified, size - skip, lastNewline < 0 ? -1 : lastNewline - skip);
+            return read(in, name, modified, size - skip, lastNewline < 0 ? -1 : lastNewline - skip, most);
         }
     }
 
     /** The same, from the file's bytes. */
     static Read read(byte[] bytes, String name, Instant modified) {
+        return read(bytes, name, modified, MOST_KEPT);
+    }
+
+    static Read read(byte[] bytes, String name, Instant modified, long most) {
         int skip = isBom(bytes, bytes.length) ? 3 : 0;
         long lastNewline = -1;
         for (int i = bytes.length - 1; i >= skip; i--) {
@@ -175,7 +214,7 @@ final class CopilotSession {
         }
         try {
             return read(new ByteArrayInputStream(bytes, skip, bytes.length - skip), name, modified, bytes.length - skip,
-                    lastNewline);
+                    lastNewline, most);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -185,26 +224,30 @@ final class CopilotSession {
      * {@code length}: the bytes after a byte-order mark; {@code lastNewline}: where among them the last line break is
      * (-1 for none).
      */
-    private static Read read(InputStream in, String name, Instant modified, long length, long lastNewline)
+    private static Read read(InputStream in, String name, Instant modified, long length, long lastNewline, long most)
             throws IOException {
         String lower = name.toLowerCase(Locale.ROOT);
         String id = name.substring(0, name.lastIndexOf('.') < 0 ? name.length() : name.lastIndexOf('.'));
         try {
             if (lower.endsWith(".jsonl")) {
-                return replay(in, id, modified, length, lastNewline);
+                return replay(in, id, modified, length, lastNewline, most);
             }
             if (lower.endsWith(".json")) {
-                return snapshot(in, id, modified);
+                return snapshot(in, id, modified, length, most);
             }
             return Read.failed(Problem.UNKNOWN_FORMAT);
         } catch (JacksonIOException e) {
             throw new IOException(e.getMessage(), e.getCause());
+        } catch (TooMuch e) {
+            return Read.failed(Problem.TOO_LARGE,
+                    "its requests and answers hold more than %,d characters in all".formatted(most));
         }
     }
 
     // ---------------------------------------------------------------- the two formats
 
-    private static Read snapshot(InputStream in, String id, Instant modified) {
+    private static Read snapshot(InputStream in, String id, Instant modified, long length, long most) {
+        Partial partial = new Partial(most);
         try (JsonParser p = JSON.createParser(in)) {
             JsonToken first = p.nextToken();
             if (first == null) {
@@ -212,7 +255,8 @@ final class CopilotSession {
             }
             ObjectNode root = null;
             if (first == JsonToken.START_OBJECT) {
-                root = (ObjectNode) tree(p, new ArrayList<>(), 0);
+                root = (ObjectNode) tree(p, new ArrayList<>(), 0, partial);
+                partial.closed = true;
             } else {
                 p.skipChildren();
             }
@@ -225,16 +269,22 @@ final class CopilotSession {
         } catch (StreamConstraintsException e) {
             return beyond(e);
         } catch (JacksonException e) {
-            return Read.failed(Problem.DAMAGED);
+            boolean cut = !partial.closed && partial.top != null && endsEarly(e, length);
+            return cut ? partial(session(salvage(null, partial), id, modified, true)) : Read.failed(Problem.DAMAGED);
         } catch (Damaged e) {
             return Read.failed(Problem.DAMAGED, e.why);
         }
     }
 
-    private static Read replay(InputStream in, String id, Instant modified, long length, long lastNewline) {
+    private static Read replay(InputStream in, String id, Instant modified, long length, long lastNewline, long most) {
         ObjectNode state = null;
         boolean any = false;
         boolean cutShort = false;
+        boolean cutInSnapshot = false;
+        Partial partial = new Partial(most);
+        // at least what the session holds as replayed so far: counted again when it passes recount
+        long held = 0;
+        long recount = most;
         try (JsonParser p = JSON.createParser(in)) {
             while (true) {
                 try {
@@ -243,7 +293,8 @@ final class CopilotSession {
                         break;
                     }
                     any = true;
-                    Entry entry = entry(p, start);
+                    partial.clear();
+                    Entry entry = entry(p, start, partial);
                     if (entry.kind > 3) {
                         return Read.failed(Problem.UNKNOWN_FORMAT); // a newer VS Code's record
                     }
@@ -254,6 +305,7 @@ final class CopilotSession {
                             return Read.failed(Problem.UNKNOWN_FORMAT);
                         } else {
                             state = snapshot;
+                            held = partial.kept;
                         }
                         continue;
                     }
@@ -268,6 +320,14 @@ final class CopilotSession {
                     } else {
                         set(state, entry.path, entry.kind == 1 && entry.hasValue ? entry.value : null);
                     }
+                    held += partial.kept;
+                    if (held > recount) { // lines replace as well as add
+                        held = cost(state);
+                        if (held > most) {
+                            throw new TooMuch();
+                        }
+                        recount = Math.max(most, held + most / 8);
+                    }
                 } catch (JacksonIOException | StreamConstraintsException e) {
                     throw e;
                 } catch (JacksonException e) {
@@ -277,6 +337,9 @@ final class CopilotSession {
                         return Read.failed(Problem.DAMAGED);
                     }
                     cutShort = true;
+                    cutInSnapshot = state == null; // the first line: nothing before it says what the session held
+                    state = salvage(state, partial);
+                    held += partial.kept;
                     break;
                 }
             }
@@ -286,7 +349,11 @@ final class CopilotSession {
             if (state == null) {
                 return Read.failed(Problem.DAMAGED);
             }
-            return session(state, id, modified, cutShort);
+            if (held > most && cost(state) > most) {
+                throw new TooMuch();
+            }
+            Read read = session(state, id, modified, cutShort);
+            return cutInSnapshot ? partial(read) : read;
         } catch (JacksonIOException e) {
             throw e;
         } catch (StreamConstraintsException e) {
@@ -296,6 +363,42 @@ final class CopilotSession {
         } catch (Damaged e) {
             return Read.failed(Problem.DAMAGED, e.why);
         }
+    }
+
+    /** A snapshot read only up to where the file ends: part of the session, or damaged with no request whole. */
+    private static Read partial(Read read) {
+        if (read.problem() != null) {
+            return read;
+        }
+        Session s = read.session();
+        return s.turns().isEmpty() ? Read.failed(Problem.DAMAGED, "cut short: VS Code was still writing it")
+                : new Read(new Session(s.id(), s.title(), s.workingDirectory(), s.turns(), s.unknownParts(), true,
+                        true), null, null);
+    }
+
+    /**
+     * One session from the copies read of it, the one VS Code would show first, all but the last partial: every
+     * request of any of them (by its id), the finished one where only one is, else the first copy's; in the order they
+     * were sent. The id, title and folder are a whole copy's when there is one.
+     */
+    static Session merged(List<Session> copies) {
+        if (copies.size() == 1) {
+            return copies.getFirst();
+        }
+        Map<String, Turn> turns = new LinkedHashMap<>();
+        int unknownParts = 0;
+        for (Session copy : copies) {
+            unknownParts = Math.max(unknownParts, copy.unknownParts());
+            for (Turn turn : copy.turns()) {
+                String key = turn.requestId() != null ? turn.requestId() : turn.at() + " " + turn.prompt();
+                turns.merge(key, turn, (kept, other) -> !kept.finished() && other.finished() ? other : kept);
+            }
+        }
+        Session best = copies.stream().filter(copy -> !copy.partial()).findFirst().orElse(copies.getFirst());
+        return new Session(best.id(), firstOf(best.title(), copies.stream().map(Session::title)
+                .filter(Objects::nonNull).findFirst().orElse(null)), best.workingDirectory(),
+                turns.values().stream().sorted(Comparator.comparing(Turn::at)).toList(), unknownParts,
+                copies.stream().anyMatch(Session::cutShort), best.partial());
     }
 
     /** A file past what is read: a text too long (too large for now) or data nested too deeply (damaged). */
@@ -310,6 +413,14 @@ final class CopilotSession {
         return Read.failed(Problem.DAMAGED);
     }
 
+    /**
+     * Whether a snapshot's error is the file ending partway: inside the structure or a string, or in the word or
+     * number its last bytes started ({@code fals}, {@code 1.}).
+     */
+    private static boolean endsEarly(JacksonException e, long length) {
+        return e instanceof UnexpectedEndOfInputException || offset(e) >= length - 5;
+    }
+
     private static long offset(JacksonException e) {
         TokenStreamLocation at = e.getLocation();
         return at == null ? -1 : Math.max(at.getByteOffset(), at.getCharOffset());
@@ -320,7 +431,7 @@ final class CopilotSession {
             boolean skipped) {
     }
 
-    private static Entry entry(JsonParser p, JsonToken start) {
+    private static Entry entry(JsonParser p, JsonToken start, Partial partial) {
         if (start != JsonToken.START_OBJECT) {
             throw new Damaged(null);
         }
@@ -340,6 +451,7 @@ final class CopilotSession {
                 case "kind" -> {
                     if (token == JsonToken.VALUE_NUMBER_INT && p.getNumberType() != JsonParser.NumberType.BIG_INTEGER) {
                         kind = p.getLongValue();
+                        partial.kind = kind;
                     } else {
                         badKind = true;
                         p.skipChildren();
@@ -348,6 +460,7 @@ final class CopilotSession {
                 case "k" -> {
                     path = path(p, token);
                     badPath = path == null;
+                    partial.path = path;
                 }
                 case "v" -> {
                     hasValue = true;
@@ -358,7 +471,7 @@ final class CopilotSession {
                         skipped = true;
                         p.skipChildren();
                     } else {
-                        value = tree(p, at, 0);
+                        value = tree(p, at, 0, partial);
                     }
                 }
                 case "i" -> {
@@ -448,7 +561,7 @@ final class CopilotSession {
      * The value the parser is at, as a tree; {@code path}: where it sits in the session, so what the import never
      * reads is skipped unread (null: keep everything); {@code depth}: how deep it is in what is kept.
      */
-    private static JsonNode tree(JsonParser p, List<Object> path, int depth) {
+    private static JsonNode tree(JsonParser p, List<Object> path, int depth, Partial partial) {
         JsonToken token = p.currentToken();
         if (token == null) {
             throw new Damaged(null);
@@ -458,30 +571,42 @@ final class CopilotSession {
         }
         switch (token) {
             case START_OBJECT -> {
+                partial.count(NODE_COST);
                 ObjectNode object = NODES.objectNode();
+                if (depth == 0 && path != null && path.isEmpty()) {
+                    partial.top = object;
+                }
                 JsonToken next;
                 while ((next = p.nextToken()) == JsonToken.PROPERTY_NAME) {
                     String name = p.currentName();
                     p.nextToken();
                     if (path == null) {
-                        object.set(name, tree(p, null, depth + 1));
+                        object.set(name, tree(p, null, depth + 1, partial));
                         continue;
                     }
+                    boolean unused = isPart(path) && PART_TEXT.contains(name) && !hasOwnText(object);
                     path.add(name);
-                    if (skipped(path)) {
+                    if (unused || skipped(path)) {
                         p.skipChildren();
                     } else {
-                        object.set(name, tree(p, path, depth + 1));
+                        object.set(name, tree(p, path, depth + 1, partial));
                     }
                     path.removeLast();
                 }
                 if (next != JsonToken.END_OBJECT) {
                     throw new Damaged(null);
                 }
+                if (path != null && isPart(path) && !hasOwnText(object)) {
+                    object.remove(PART_TEXT); // the kind came after them
+                }
                 return object;
             }
             case START_ARRAY -> {
+                partial.count(NODE_COST);
                 ArrayNode array = NODES.arrayNode();
+                if (depth <= 1 && path != null && path.size() == 1 && "requests".equals(path.get(0))) {
+                    partial.requests = array; // holds only the requests read whole, should the file end here
+                }
                 int index = 0;
                 JsonToken next;
                 while ((next = p.nextToken()) != JsonToken.END_ARRAY) {
@@ -489,17 +614,19 @@ final class CopilotSession {
                         throw new Damaged(null);
                     }
                     if (path == null) {
-                        array.add(tree(p, null, depth + 1));
+                        array.add(tree(p, null, depth + 1, partial));
                         continue;
                     }
                     path.add(index++);
-                    array.add(tree(p, path, depth + 1));
+                    array.add(tree(p, path, depth + 1, partial));
                     path.removeLast();
                 }
                 return array;
             }
             case VALUE_STRING -> {
-                return NODES.stringNode(p.getString());
+                String text = p.getString();
+                partial.count(text.length());
+                return NODES.stringNode(text);
             }
             case VALUE_NUMBER_INT -> {
                 return p.getNumberType() == JsonParser.NumberType.BIG_INTEGER
@@ -519,6 +646,105 @@ final class CopilotSession {
             }
             default -> throw new Damaged(null);
         }
+    }
+
+    /** Whether the path is one part of an answer. */
+    private static boolean isPart(List<Object> path) {
+        return path.size() == 4 && "requests".equals(path.get(0)) && "response".equals(path.get(2));
+    }
+
+    /** Whether a part's value or content can be answer text: it can't with another kind (thinking, a tool call). */
+    private static boolean hasOwnText(ObjectNode part) {
+        String kind = kind(part);
+        return kind == null || "markdownContent".equals(kind) || "markdownVuln".equals(kind);
+    }
+
+    /** What a kept tree counts for towards {@link #MOST_KEPT}, as it was counted while read. */
+    private static long cost(JsonNode tree) {
+        long cost = 0;
+        Deque<JsonNode> left = new ArrayDeque<>(); // no recursion: a log can nest deeper than any one line
+        left.push(tree);
+        while (!left.isEmpty()) {
+            JsonNode node = left.pop();
+            if (node.isString()) {
+                cost += node.stringValue().length();
+            } else if (node.isContainer()) {
+                cost += NODE_COST;
+                node.forEach(left::push);
+            }
+        }
+        return cost;
+    }
+
+    // ---------------------------------------------------------------- a file cut short
+
+    /** What had been read of the snapshot or log line the file ends in the middle of. */
+    private static final class Partial {
+
+        Long kind;
+        List<Object> path;
+        ObjectNode top;
+        ArrayNode requests;
+        boolean closed;
+        /** What is kept of the line (or the snapshot file) being read. */
+        long kept;
+        private final long most;
+
+        Partial(long most) {
+            this.most = most;
+        }
+
+        void count(long more) {
+            kept += more;
+            if (kept > most) {
+                throw new TooMuch();
+            }
+        }
+
+        void clear() {
+            kept = 0;
+            kind = null;
+            path = null;
+            top = null;
+            requests = null;
+        }
+    }
+
+    /**
+     * The session with what the cut line adds that is complete: its whole requests (one already there is replaced).
+     * A line that was writing into a request's answer adds nothing, and marks that request as not finished.
+     */
+    private static ObjectNode salvage(ObjectNode state, Partial cut) {
+        ArrayNode complete = cut.requests != null ? cut.requests : NODES.arrayNode();
+        if (state == null) {
+            state = cut.top != null ? cut.top : NODES.objectNode();
+            state.set("requests", complete);
+            return state;
+        }
+        if (!(state.get("requests") instanceof ArrayNode requests)) {
+            return state;
+        }
+        List<Object> path = cut.path;
+        boolean snapshot = cut.kind != null && cut.kind == 0;
+        if (snapshot || path != null && path.size() == 1 && "requests".equals(path.get(0))) {
+            complete.forEach(request -> put(requests, request));
+        } else if (path != null && path.size() >= 3 && "requests".equals(path.get(0))
+                && "response".equals(path.get(2)) && child(requests, path.get(1)) instanceof ObjectNode writing) {
+            writing.put(CUT, true);
+        }
+        return state;
+    }
+
+    /** Replaces the request with the same id, else adds it at the end. */
+    private static void put(ArrayNode requests, JsonNode request) {
+        String id = text(request.get("requestId"));
+        for (int i = 0; id != null && i < requests.size(); i++) {
+            if (id.equals(text(requests.get(i).get("requestId")))) {
+                requests.set(i, request);
+                return;
+            }
+        }
+        requests.add(request);
     }
 
     // ---------------------------------------------------------------- replaying a log, as VS Code does
@@ -640,8 +866,9 @@ final class CopilotSession {
         Instant created = time(state.get("creationDate"));
         int[] unknownParts = {0};
         List<Turn> turns = new ArrayList<>();
-        for (JsonNode request : requests) {
-            Turn turn = turn(request, created != null ? created : modified, modified, unknownParts);
+        for (int i = 0; i < requests.size(); i++) {
+            Turn turn = turn(requests.get(i), created != null ? created : modified, modified, unknownParts);
+            requests.set(i, NODES.nullNode()); // the tree goes as the turns are made, so a text is held once
             if (turn != null) {
                 turns.add(turn);
             }
@@ -655,7 +882,7 @@ final class CopilotSession {
                         .map(turn -> firstLine(turn.prompt())).filter(line -> line != null && line.indexOf('\0') < 0)
                         .findFirst().orElse(null));
         return new Read(new Session(id != null ? id : fileId, title, saveable(text(state.get("workingDirectory"))),
-                List.copyOf(turns), unknownParts[0], cutShort), null, null);
+                List.copyOf(turns), unknownParts[0], cutShort, false), null, null);
     }
 
     private static Turn turn(JsonNode node, Instant fallback, Instant modified, int[] unknownParts) {
@@ -698,7 +925,7 @@ final class CopilotSession {
         Instant end = time(state.get("completedAt"));
         Instant at = firstOf(time(request.get("timestamp")), time(request.get("responseTimestamp")), end, fallback);
         Long value = state.path("value").isIntegralNumber() ? whole(state.get("value")) : null;
-        boolean running = value != null && (value == 0 || value == 2 && end != null
+        boolean running = flag(request, CUT) || value != null && (value == 0 || value == 2 && end != null
                 && Duration.between(end, modified).abs().compareTo(CANCELLED_NEAR) <= 0);
         boolean needsInput = value != null && value == 4;
         // a request VS Code or an extension sent: VS Code shows its answer, the request itself is hidden or marked
@@ -732,7 +959,10 @@ final class CopilotSession {
     /** An answer's text, part by part, and the model Auto routed it to, if it says. */
     private static final class Answer {
 
-        private final StringBuilder text = new StringBuilder();
+        /** The text in pieces, joined once at the end: one piece is the file's own string, never copied. */
+        private final List<String> pieces = new ArrayList<>();
+        /** The last two characters so far. */
+        private String end = "";
         private boolean apart;
         int unknown;
         String routedTo;
@@ -754,7 +984,8 @@ final class CopilotSession {
             } else if ("inlineReference".equals(kind)) {
                 add(reference(part.get("inlineReference")));
             } else if ("clearToPreviousToolInvocation".equals(kind)) {
-                text.setLength(0); // what came before was taken back
+                pieces.clear(); // what came before was taken back
+                end = "";
                 apart = false;
             } else if ("autoModeResolution".equals(kind)) {
                 JsonNode resolved = part.path("resolved");
@@ -772,18 +1003,21 @@ final class CopilotSession {
             if (piece == null || piece.isEmpty()) {
                 return;
             }
-            int length = text.length();
-            if (apart && length > 0) {
-                boolean oneBreak = text.charAt(length - 1) == '\n';
-                boolean twoBreaks = oneBreak && length > 1 && text.charAt(length - 2) == '\n';
-                text.append(twoBreaks ? "" : oneBreak ? "\n" : "\n\n");
+            if (apart && !pieces.isEmpty() && !end.equals("\n\n")) {
+                append(end.endsWith("\n") ? "\n" : "\n\n");
             }
             apart = false;
-            text.append(piece);
+            append(piece);
+        }
+
+        private void append(String piece) {
+            pieces.add(piece);
+            String last = piece.length() > 1 ? piece.substring(piece.length() - 2) : end + piece;
+            end = last.length() > 2 ? last.substring(last.length() - 2) : last;
         }
 
         String text() {
-            return text.isEmpty() ? null : text.toString();
+            return pieces.isEmpty() ? null : pieces.size() == 1 ? pieces.getFirst() : String.join("", pieces);
         }
     }
 
@@ -1002,6 +1236,16 @@ final class CopilotSession {
             end -= n;
         }
         return -1;
+    }
+
+    /** More of a session is kept than is taken ({@link #MOST_KEPT}). */
+    private static final class TooMuch extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        TooMuch() {
+            super(null, null, false, false);
+        }
     }
 
     /** A session that can't be read as VS Code would read it ({@code why}: in a few words, when worth saying). */

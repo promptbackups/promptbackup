@@ -2179,36 +2179,130 @@ test('VS Code: sessions go in parts of a few at a time, a large one alone', () =
     const { copilotBatches } = render;
     const session = (id, ...sizes) => ({ id, copies: sizes.map(size => ({ file: { name: `${id}.json`, size } })) });
     const parts = copilotBatches([session('a', 3), session('b', 4), session('c', 2), session('d', 9), session('e', 50),
-        session('f', 1)], 40, 2, 10);
-    assert.deepEqual(parts.map(p => p.map(s => s.id)), [['a', 'b'], ['c'], ['d', 'e'], ['f']],
-        'two at most; about 10 bytes; a file over the limit isn\'t sent, so it takes no room');
-    assert.deepEqual(copilotBatches([], 40), []);
+        session('f', 1)], 2, 10);
+    assert.deepEqual(parts.map(p => p.map(s => s.id)), [['a', 'b'], ['c'], ['d'], ['e'], ['f']],
+        'two at most; about 10 bytes; a larger session alone');
+    assert.deepEqual(copilotBatches([]), []);
 });
 
-test('VS Code: a part is a line naming its files, then their bytes; a file too large or unreadable is named only', async () => {
+test('VS Code: a part is a line naming its files, then their bytes; an unreadable file is named only', async () => {
     const { copilotPart } = render;
     const a = fakeFile('ws/aaa/chatSessions/a.jsonl', { text: '{"kind":0}\n', lastModified: 5 });
-    const b = fakeFile('ws/aaa/chatSessions/a.json', { size: 999, text: 'x' });
+    const b = fakeFile('ws/aaa/chatSessions/a.json', { text: 'x' });
     const c = fakeFile('ws/bbb/chatSessions/c.json', { unreadable: true });
     const d = fakeFile('x/emptyWindowChatSessions/d.json', { text: '{}' });
     const part = [{ id: 'a', copies: [{ file: a, folder: 'ws/aaa', transferred: false },
         { file: b, folder: 'ws/aaa', transferred: false }] },
         { id: 'c', copies: [{ file: c, folder: 'ws/bbb', transferred: false }] },
         { id: 'd', copies: [{ file: d, folder: null, transferred: true }] }];
-    const blob = await copilotPart(part, new Map([['ws/aaa', '{"folder":"x"}'], ['ws/bbb', null]]), 100);
+    const blob = await copilotPart(part, new Map([['ws/aaa', '{"folder":"x"}'], ['ws/bbb', null]]));
     const text = await blob.text();
     const [line, rest] = [text.slice(0, text.indexOf('\n')), text.slice(text.indexOf('\n') + 1)];
     assert.deepEqual(JSON.parse(line), {
         folders: { 'ws/aaa': '{"folder":"x"}', 'ws/bbb': null },
         files: [
             { folder: 'ws/aaa', name: 'a.jsonl', size: 11, modified: 5, transferred: false },
-            { folder: 'ws/aaa', name: 'a.json', size: 999, modified: 1000, transferred: false, skip: 'too-large' },
+            { folder: 'ws/aaa', name: 'a.json', size: 1, modified: 1000, transferred: false },
             { folder: 'ws/bbb', name: 'c.json', size: 10, modified: 1000, transferred: false, skip: 'unreadable' },
             { folder: null, name: 'd.json', size: 2, modified: 1000, transferred: true },
         ],
     });
-    assert.equal(rest, '{"kind":0}\n{}');
-    assert.equal(b.reads, 0, 'a file over the limit is never read');
+    assert.equal(rest, '{"kind":0}\nx{}');
+});
+
+test('VS Code: a large session goes as the file itself, never read whole by the page', async () => {
+    const { copilotPart, copilotLargeBytes, copilotChanged } = render;
+    const big = new File([new Uint8Array(9 * 1024 * 1024)], 'big.jsonl', { lastModified: 7 });
+    big.arrayBuffer = big.text = () => { throw new Error('the whole file was read'); };
+    const part = [{ id: 'big', copies: [{ file: big, folder: null, transferred: false }] }];
+    const blob = await copilotPart(part, new Map());
+    const line = (await blob.slice(0, 200).text()).split('\n')[0];
+    assert.deepEqual(JSON.parse(line).files, [{ folder: null, name: 'big.jsonl', size: 9 * 1024 * 1024, modified: 7,
+        transferred: false }]);
+    assert.equal(blob.size, line.length + 1 + 9 * 1024 * 1024);
+    assert.equal(copilotLargeBytes(part), 9 * 1024 * 1024);
+    assert.equal(copilotLargeBytes([{ id: 's', copies: [{ file: fakeFile('s.json') }] }]), 0);
+    assert.equal((await copilotChanged(part)).size, 0, 'still as chosen');
+
+    // VS Code wrote it since it was chosen: the browser can't read it any more, so it goes as unreadable
+    big.slice = () => ({ arrayBuffer: async () => { throw new Error('NotReadableError'); } });
+    const changed = await copilotChanged(part);
+    assert.deepEqual([...changed], [big]);
+    const without = await copilotPart(part, new Map(), changed);
+    assert.equal(JSON.parse((await without.text()).split('\n')[0]).files[0].skip, 'unreadable');
+});
+
+test('VS Code: Stop aborts a large upload still going; one already all sent is left to finish', async () => {
+    const { sendCopilotPart, copilotReading } = render;
+    const made = [];
+    const before = globalThis.XMLHttpRequest;
+    globalThis.XMLHttpRequest = class {
+        constructor() {
+            this.upload = {};
+            this.aborted = false;
+            made.push(this);
+        }
+        open() {}
+        setRequestHeader() {}
+        send() {}
+        abort() {
+            this.aborted = true;
+            this.onabort();
+        }
+    };
+    const sent = async n => {
+        while (made.length < n) await new Promise(done => setImmediate(done));
+        return made[n - 1];
+    };
+    const big = new File([new Uint8Array(9 * 1024 * 1024)], 'big.jsonl', { lastModified: 7 });
+    const part = [{ id: 'big', copies: [{ file: big, folder: null, transferred: false }] }];
+    try {
+        const stop = new AbortController();
+        const going = sendCopilotPart(part, new Map(), () => {}, stop.signal);
+        const first = await sent(1);
+        stop.abort();
+        await assert.rejects(going, e => e.aborted === true);
+        assert.equal(first.aborted, true);
+        assert.equal(made.length, 1, 'never sent again after Stop');
+
+        const late = new AbortController();
+        const whole = sendCopilotPart(part, new Map(), () => {}, late.signal);
+        const second = await sent(2);
+        second.upload.onload(); // every byte has gone: PromptBackup reads it whatever the page does now
+        late.abort();
+        assert.equal(second.aborted, false);
+        second.status = 200;
+        second.responseText = '{"added":1}';
+        second.onload();
+        assert.deepEqual(await whole, { added: 1 });
+
+        await assert.rejects(sendCopilotPart(part, new Map(), () => {}, late.signal), e => e.aborted === true);
+        assert.equal(made.length, 2, 'nothing goes once stopped');
+    } finally {
+        globalThis.XMLHttpRequest = before;
+    }
+    assert.equal(copilotReading(5, 5, true), 'Stopping once this session\u2019s chats are saved\u2026');
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const wire = functionSource(app, 'function wireCopilotImport(');
+    assert.match(wire, /stop\.addEventListener\('click', \(\) => \{[^}]*abort\.abort\(\);/);
+});
+
+test('VS Code: how far a large session has got, on screen and said at most every few seconds', () => {
+    const { copilotReading, copilotAnnouncer } = render;
+    const MB = 1024 * 1024;
+    assert.equal(copilotReading(320 * MB, 640 * MB), 'Reading a large session: 320 of 640 MB');
+    assert.equal(copilotReading(641 * MB, 640 * MB), 'Reading a large session: saving its chats\u2026');
+    const said = [];
+    let now = 100_000;
+    const say = copilotAnnouncer(text => said.push(text), () => now);
+    say('a');
+    now += 4999;
+    say('b');
+    now += 1;
+    say('c');
+    now += 100;
+    say('c');
+    assert.deepEqual(said, ['a', 'c']);
 });
 
 test('VS Code: what was found, before importing', () => {
@@ -2240,8 +2334,8 @@ test('VS Code: what an import did, in a few sentences', () => {
         problems: ['Chat "x": a NUL character'] }));
     assert.equal(copilotSummary(totals, found), '312 chats from 14 folders (VS Code no longer shows 3 of them): '
         + '280 added, 32 already there, 2 still in progress (import again later to add them). Workspaces: shop, blog, '
-        + 'notes and 1 more. Skipped 8 sessions: 2 in a format PromptBackup doesn\u2019t know yet, 1 damaged, 1 too '
-        + 'large to import for now, 3 empty, 1 that couldn\u2019t be read (VS Code may have been writing '
+        + 'notes and 1 more. Skipped 8 sessions: 2 in a format PromptBackup doesn\u2019t know yet, 1 damaged, 1 with '
+        + 'too much text to import, 3 empty, 1 that couldn\u2019t be read (VS Code may have been writing '
         + 'it: import again).');
     assert.deepEqual(totals.problems, ['Chat "x": a NUL character']);
 
@@ -2272,6 +2366,14 @@ test('VS Code: what an import did, in a few sentences', () => {
     assert.equal(copilotSummary(nothing, found), 'No Copilot chats were imported. Skipped 1 session: 1 empty.');
 });
 
+test('VS Code: a half answer an earlier import saved, now complete, is said', () => {
+    const { copilotTotals, addCopilotImport, copilotSummary } = render;
+    const totals = copilotTotals(1);
+    addCopilotImport(totals, { sessions: 1, chats: 2, added: 0, alreadyThere: 2, completed: 1, workspaces: [] });
+    assert.equal(copilotSummary(totals, { count: 1, notShown: 0, noFolder: false }), '2 chats from 1 folder: 0 added, '
+        + '2 already there. 1 answer saved only in part before is now complete.');
+});
+
 test('VS Code: a part PromptBackup turns down is counted, and the parts after it go on', () => {
     const { copilotTotals, addCopilotImport, addCopilotRefusal, copilotSummary } = render;
     const totals = copilotTotals(45);
@@ -2297,15 +2399,21 @@ test('VS Code: sessions VS Code was still writing and texts it shortened, listed
     const { copilotTotals, addCopilotImport, copilotProblems } = render;
     const totals = copilotTotals(3);
     addCopilotImport(totals, { sessions: 3, chats: 9, added: 9, cutShort: 1, truncated: 2, unknownParts: 4,
+        cutShortFiles: ['a.json'],
         problems: ['A chat session wasn\u2019t imported: its data is nested more than 500 levels deep'] });
     assert.deepEqual(copilotProblems(totals), [
-        '1 session ended in a line VS Code hadn\u2019t finished writing: it was imported up to that line.',
+        '1 session was cut short (VS Code was still writing it): every complete request and answer was imported. '
+            + 'An answer VS Code was still writing may be saved only in part: import again once it has finished to '
+            + 'complete it. File: a.json.',
         'VS Code had already shortened a long text in 2 chats (it says \u201cvalue truncated for persistence\u201d): '
             + 'imported as VS Code left them.',
         'A chat session wasn\u2019t imported: its data is nested more than 500 levels deep']);
-    addCopilotImport(totals, { sessions: 1, chats: 1, added: 1, cutShort: 1, truncated: 0, problems: [] });
+    addCopilotImport(totals, { sessions: 6, chats: 6, added: 6, cutShort: 6, truncated: 0, problems: [],
+        cutShortFiles: ['b.json', 'c.json', 'd.json', 'e.json', 'f.json'] });
     assert.equal(copilotProblems(totals)[0],
-        '2 sessions ended in a line VS Code hadn\u2019t finished writing: they were imported up to that line.');
+        '7 sessions were cut short (VS Code was still writing them): every complete request and answer was imported. '
+            + 'An answer VS Code was still writing may be saved only in part: import again once they have finished to '
+            + 'complete it. Files: a.json, b.json, c.json, d.json, e.json and 2 more.');
     assert.deepEqual(copilotProblems(copilotTotals(1)), [], 'nothing to say');
     assert.equal(totals.unknownParts, undefined, 'parts of unknown kinds stay in the service\u2019s answer and log');
 });
@@ -2313,7 +2421,7 @@ test('VS Code: sessions VS Code was still writing and texts it shortened, listed
 test('VS Code: the import in Backup & restore, after Import from Claude Code, with its folder and plain help', () => {
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
     assert.match(app, /copilotFolders: folders => request\('POST', '\/api\/import\/copilot\/folders', \{ folders \}\),/);
-    assert.match(app, /importCopilot: part => upload\('\/api\/import\/copilot', part\),/);
+    assert.match(app, /importCopilot: \(part, onProgress, signal\) => upload\('\/api\/import\/copilot', part, onProgress, signal\),/);
     const dialog = functionSource(app, 'async function openBackupDialog(');
     assert.ok(dialog.indexOf('Import from VS Code (GitHub Copilot)') > dialog.indexOf('Import from Claude Code'));
     assert.match(dialog, /<input type="file" name="copilot-folder" webkitdirectory multiple hidden tabindex="-1" data-copilot-folder>/);
@@ -2341,7 +2449,10 @@ test('VS Code: the import in Backup & restore, after Import from Claude Code, wi
     assert.match(wire, /const box = body\.querySelector\('\.copilot-import'\);/, 'its own part of the dialog');
     assert.equal((wire.match(/\.(text|arrayBuffer)\(\)/g) ?? []).length, 0, 'the page reads files only in the helpers');
     assert.match(wire, /plan = await api\.copilotFolders\(folders\);/);
-    assert.match(wire, /addCopilotImport\(totals, await api\.importCopilot\(await copilotPart\(part, metas, plan\.mostBytes\)\)\);/);
+    assert.match(wire, /addCopilotImport\(totals, await sendCopilotPart\(part, metas, reading, abort\.signal\)\);/);
+    // progress of a large session: shown, and said through its own live region, there before anything is written
+    assert.match(dialog, /<p class="code-count copilot-reading" aria-hidden="true" hidden><\/p>/);
+    assert.match(dialog, /<span class="sr-only copilot-say" role="status"><\/span>/);
     // a part turned down (4xx) is counted and the next goes; PromptBackup unreachable or failing stops it
     assert.match(wire, /if \(copilotTurnedDown\(e\.status\)\) \{\s*addCopilotRefusal\(totals, part, e\.message\);[^\n]*\n\s*continue;/);
     // the keyboard: on Stop while it runs, then back on Import (unless it went on elsewhere); the result is written
