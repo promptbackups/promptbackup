@@ -100,11 +100,13 @@ class PromptRepository {
 
     List<PromptService.StoredChat> importedOf(long workspaceId, String source, String conversationId) {
         return jdbc.sql("""
-                select id, prompt, response, created_at, updated_at <> created_at as edited from prompt_entry
+                select id, prompt, response, created_at, updated_at <> created_at as edited, import_parts::text as parts
+                from prompt_entry
                 where workspace_id = ? and source = ? and conversation_id = ? order by created_at, id""")
                 .params(workspaceId, source, conversationId)
                 .query((rs, n) -> new PromptService.StoredChat(rs.getLong("id"), rs.getString("prompt"),
-                        rs.getString("response"), instant(rs, "created_at"), rs.getBoolean("edited")))
+                        rs.getString("response"), instant(rs, "created_at"), rs.getBoolean("edited"),
+                        rs.getString("parts")))
                 .list();
     }
 
@@ -116,6 +118,11 @@ class PromptRepository {
      * Only the question and answer (an import putting pictures in), and only while the chat still is what that
      * import's source saved for that conversation with that text: tags, dates and the rest stay. 0 when it isn't.
      */
+    /** What the importer keeps with a chat it saved from parts of a download; not an edit of the chat. */
+    void setImportParts(long id, String json) {
+        jdbc.sql("update prompt_entry set import_parts = cast(? as jsonb) where id = ?").params(json, id).update();
+    }
+
     int replaceImportedText(long id, String oldHash, String source, String conversationId, String prompt,
             String response, String hash) {
         return jdbc.sql("""

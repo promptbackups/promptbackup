@@ -3,116 +3,106 @@ package com.kvn.promptstore.chatimport;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.IntPredicate;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Which saved chat is an exchange with some of its pictures and voice clips, and what it becomes. */
+/** What a chat saved from parts of a split download shows and waits for, and what a later upload makes of it. */
 class SplitChatTest {
 
     private static final String ONE = url('1', "one.png");
     private static final String TWO = url('2', "two.png");
     private static final String VOICE = url('3', "voice.wav");
     private static final String ADDED = "![Picture you added](";
-    private static final String ADDED_BY_CHATGPT = "![" + ChatGptExport.MADE + "](";
     private static final String SAID = "![Your voice message](";
-    private static final String CHART = "![" + ChatGptExport.MADE + "](";
 
     @Test
-    void aMarkerIsCompletedByThePictureAndAVoiceClipByItsOwnParagraph() {
-        var exchange = exchange("\"Look\"," + picture("a") + "," + clip("v"), "\"Seen\"");
+    void theRecordSaysWhatTheChatShowsAndWaitsForAndReadsBack() {
+        var exchange = exchange("\"Look\"," + picture("a") + "," + picture("b") + "," + picture("out"), "\"Seen\"");
 
-        assertThat(completed("Look\n[image not imported]", "Seen", exchange, Map.of("a", ONE, "v", VOICE)))
-                .contains("Look\n\n" + ADDED + ONE + ")\n\n" + SAID + VOICE + ")");
-        assertThat(completed("Look\n\n" + ADDED + ONE + ")", "Seen", exchange, Map.of("a", ONE, "v", VOICE)))
-                .contains("Look\n\n" + ADDED + ONE + ")\n\n" + SAID + VOICE + ")");
+        SplitChat record = record(exchange, Map.of("a", ONE), "b");
+
+        assertThat(record.shown()).containsExactly(Map.entry("a", ADDED + ONE + ")"));
+        assertThat(record.waiting()).containsExactly("b");
+        assertThat(SplitChat.read(record.json())).isEqualTo(record);
     }
 
     @Test
-    void whatTheSavedChatShowsOfFilesNotAtHandStays() {
+    void whatItWaitedForIsPutInWhereItBelongs() {
+        var exchange = exchange("\"Look\"," + clip("a") + "," + clip("b") + "," + clip("c"), "\"Seen\"");
+        SplitChat record = record(exchange, Map.of("c", VOICE), "a", "b");
+
+        var filled = with(record, "Look\n\n" + SAID + VOICE + ")", exchange, Map.of("b", TWO), "a", "c");
+
+        assertThat(filled.map(f -> f.after().prompt()))
+                .contains("Look\n\n" + SAID + TWO + ")\n\n" + SAID + VOICE + ")");
+        assertThat(filled.map(f -> f.then().waiting())).contains(Set.of("a"));
+        assertThat(filled.map(f -> f.then().shown().keySet())).contains(Set.of("c", "b"));
+    }
+
+    @Test
+    void aChatThatHoldsEverythingOfTheUploadStaysAsItIs() {
         var exchange = exchange("\"Look\"," + picture("a") + "," + picture("b"), "\"Seen\"");
-        String both = "Look\n\n" + ADDED + ONE + ")\n\n" + ADDED + TWO + ")";
+        SplitChat record = record(exchange, Map.of("a", ONE, "b", TWO));
+        String saved = "Look\n\n" + ADDED + ONE + ")\n\n" + ADDED + TWO + ")";
 
-        assertThat(completed(both, "Seen", exchange, Map.of())).contains(both);
-        assertThat(completed(both, "Seen", exchange, Map.of("a", ONE))).contains(both);
-        assertThat(completed("Look\n[image not imported]\n\n" + ADDED + TWO + ")", "Seen", exchange,
-                Map.of("a", ONE))).contains(both);
-        assertThat(completed("Look\n\n" + ADDED + TWO + ")\n\n[image not imported]", "Seen", exchange, Map.of()))
-                .as("which of two alike was kept is read from the text").isPresent();
+        for (Map<String, String> fewer : List.of(Map.<String, String>of(), Map.of("a", ONE), Map.of("b", TWO))) {
+            var same = with(record, saved, exchange, fewer, "a", "b");
+            assertThat(same.map(f -> f.after().prompt())).contains(saved);
+            assertThat(same.map(SplitChat.Filled::then)).contains(record);
+        }
+        // lacking one for another reason than its part not chosen, the upload is of another download
+        assertThat(with(record, saved, exchange, Map.of("a", ONE))).isEmpty();
     }
 
     @Test
-    void theSamePictureAddedTwiceAndKeptOnceIsStillFound() {
+    void aFileItNeverWaitedForOrOtherBytesMakeItAnotherChat() {
         var exchange = exchange("\"Look\"," + picture("a") + "," + picture("b"), "\"Seen\"");
+        SplitChat record = record(exchange, Map.of("a", ONE)); // b: ChatGPT left it out
+        String saved = "Look\n\n" + ADDED + ONE + ")\n\n[image not imported]";
 
-        assertThat(completed("Look\n\n" + ADDED + ONE + ")\n\n[image not imported]", "Seen", exchange,
-                Map.of("a", ONE, "b", ONE))).contains("Look\n\n" + ADDED + ONE + ")\n\n" + ADDED + ONE + ")");
+        assertThat(with(record, saved, exchange, Map.of("a", ONE, "b", TWO))).isEmpty();
+        assertThat(with(record, saved, exchange, Map.of("a", TWO))).isEmpty();
+        assertThat(with(record, saved, exchange, Map.of("a", ONE))).isPresent();
     }
 
     @Test
-    void aChatOfOtherWordsBlankLinesOrLineEndsIsNotTheExchange() {
+    void otherWordsBlankLinesOrLineEndsAreAnotherChat() {
         var exchange = exchange("\"Look\"," + picture("a"), "\"Seen\"");
+        SplitChat record = record(exchange, Map.of(), "a");
 
         for (String prompt : List.of("Look\n\n[image not imported]", "Look\r\n[image not imported]",
-                "Look\n[image not imported]\n", " Look\n[image not imported]", "Look",
-                "Look\n\n" + ADDED + ONE + ")\n")) {
-            assertThat(completed(prompt, "Seen", exchange, Map.of("a", ONE))).as(prompt).isEmpty();
+                "Look\n[image not imported]\n", " Look\n[image not imported]", "Look")) {
+            assertThat(with(record, prompt, exchange, Map.of("a", ONE))).as(prompt).isEmpty();
         }
-        assertThat(completed("Look\n[image not imported]", "Seen ", exchange, Map.of("a", ONE))).isEmpty();
-        assertThat(completed("Look\n[image not imported]", "Seen", exchange, Map.of("a", ONE))).isPresent();
+        assertThat(record.with("Look\n[image not imported]", "Seen ", exchange, m -> ONE, m -> false)).isEmpty();
+        assertThat(with(record, "Look\n[image not imported]", exchange, Map.of("a", ONE))).isPresent();
     }
 
     @Test
-    void aPictureEditedToAnotherIsNotTheExchange() {
-        var exchange = exchange("\"Look\"," + picture("a"), "\"Seen\"");
-
-        assertThat(completed("Look\n\n" + ADDED + TWO + ")", "Seen", exchange, Map.of("a", ONE))).isEmpty();
-        assertThat(completed("Look\n\n![mine](" + ONE + ")", "Seen", exchange, Map.of("a", ONE))).isEmpty();
-    }
-
-    @Test
-    void aLaterTurnMissingItsPictureIsWrittenOnlyAsItsOwnMarker() {
+    void theRecordOfAnotherTurnWithTheSameWordsDoesNotFit() {
+        var earlier = exchange("\"Look\"," + picture("a"), "\"Seen\"");
         var later = exchange("\"Look\"," + picture("gone"), "\"Seen\"");
 
-        // the earlier turn's chat, with its picture: it can't be told from this turn by words alone, which is why
-        // the import asks only the chats of this turn's own time
-        assertThat(completed("Look\n\n" + ADDED + ONE + ")", "Seen", later, Map.of()))
-                .contains("Look\n\n" + ADDED + ONE + ")");
-        assertThat(completed("Look\n\nAdded since\n\n" + ADDED + ONE + ")", "Seen", later, Map.of())).isEmpty();
+        assertThat(with(record(earlier, Map.of("a", ONE)), "Look\n\n" + ADDED + ONE + ")", later, Map.of(), "gone"))
+                .isEmpty();
     }
 
     @Test
-    void manyPicturesNotAtHandAreFoundInTurn() {
-        List<String> parts = new ArrayList<>(List.of("\"Look\""));
-        StringBuilder saved = new StringBuilder("Look");
-        for (int i = 0; i < 30; i++) {
-            parts.add(picture("p" + i));
-            saved.append("\n\n").append(ADDED).append(url((char) ('a' + i % 6), i + ".png")).append(')');
-        }
+    void twoFilesOfTheSameBytesAreEachShown() {
+        var exchange = exchange("\"Look\"," + picture("a") + "," + picture("b"), "\"Seen\"");
+        SplitChat record = record(exchange, Map.of("a", ONE), "b");
 
-        assertThat(completed(saved.toString(), "Seen", exchange(String.join(",", parts), "\"Seen\""), Map.of()))
-                .contains(saved.toString());
-    }
+        var filled = with(record, "Look\n\n" + ADDED + ONE + ")\n\n[image not imported]", exchange,
+                Map.of("b", ONE), "a");
 
-    @Test
-    void aPictureAtHandIsNeverShownTwiceForOneThatIsMissing() {
-        String saved = CHART + TWO + ")\n\nDone";
-
-        assertThat(SplitChat.completed("Plot", saved, charts("a", "b"), media -> media.id().equals("b") ? TWO : null)
-                .map(ChatExchange::response)).contains(saved);
-    }
-
-    @Test
-    void twoFilesOfTheSameBytesShowBoth() {
-        String saved = CHART + TWO + ")\n\n" + CHART + TWO + ")\n\nDone";
-
-        for (Map<String, String> now : List.of(Map.<String, String>of(), Map.of("a", TWO), Map.of("b", TWO),
-                Map.of("a", TWO, "b", TWO))) {
-            assertThat(SplitChat.completed("Plot", saved, charts("a", "b"), media -> now.get(media.id()))
-                    .map(ChatExchange::response)).as("at hand: %s", now.keySet()).contains(saved);
-        }
+        assertThat(filled.map(f -> f.after().prompt()))
+                .contains("Look\n\n" + ADDED + ONE + ")\n\n" + ADDED + ONE + ")");
     }
 
     @Test
@@ -122,43 +112,43 @@ class SplitChatTest {
             parts.add(picture("p" + i));
         }
         var exchange = exchange(String.join(",", parts), "\"Seen\"");
-        String before = written(exchange, i -> i % 2 == 0);
-        String after = written(exchange, i -> i % 2 == 0 || i % 3 == 0);
-        Map<String, String> now = new java.util.HashMap<>();
-        for (int i = 0; i < 200; i += 3) {
-            now.put("p" + i, url('a', i + ".png"));
-        }
+        Map<String, String> before = pictures(i -> i % 2 == 0);
+        Map<String, String> now = pictures(i -> i % 3 == 0);
+        Map<String, String> both = pictures(i -> i % 2 == 0 || i % 3 == 0);
+        SplitChat record = record(exchange, before, pictures(i -> i % 2 != 0).keySet().toArray(String[]::new));
 
-        assertThat(completed(before, "Seen", exchange, now)).contains(after);
-        assertThat(completed(after, "Seen", exchange, now)).contains(after);
-        assertThat(completed(after, "Seen", exchange, Map.of())).contains(after);
-        assertThat(completed(after + "!", "Seen", exchange, now)).isEmpty();
-        assertThat(completed(after, "Seen!", exchange, Map.of())).isEmpty();
-    }
+        var filled = with(record, written(exchange, before), exchange, now,
+                pictures(i -> i % 3 != 0).keySet().toArray(String[]::new));
 
-    @Test
-    void aPictureInTheAnswerAloneIsFound() {
-        var exchange = exchange("\"Look\"", picture("a"));
-
-        assertThat(SplitChat.completed("Look", "[image not imported]", exchange, media -> ONE)
-                .map(ChatExchange::response)).contains(ADDED_BY_CHATGPT + ONE + ")");
-        assertThat(SplitChat.completed("Look", ADDED_BY_CHATGPT + ONE + ")", exchange, media -> null)
-                .map(ChatExchange::response)).contains(ADDED_BY_CHATGPT + ONE + ")");
-    }
-
-    private static String written(ChatGptExport.Exchange exchange, java.util.function.IntPredicate shows) {
-        return exchange.render(ChatGptExport.Version.FULL, media -> {
-            int i = Integer.parseInt(media.id().substring(1));
-            return shows.test(i) ? SplitChat.markdown(media, url('a', i + ".png")) : null;
-        }).prompt();
+        assertThat(filled.map(f -> f.after().prompt())).contains(written(exchange, both));
     }
 
     // ----------------------------------------------------------------
 
-    private static Optional<String> completed(String prompt, String response, ChatGptExport.Exchange exchange,
-            Map<String, String> urls) {
-        return SplitChat.completed(prompt, response, exchange, media -> urls.get(media.id()))
-                .map(ChatExchange::prompt);
+    private static SplitChat record(ChatGptExport.Exchange exchange, Map<String, String> urls, String... notChosen) {
+        return SplitChat.of(exchange, media -> urls.get(media.id()),
+                media -> List.of(notChosen).contains(media.id()));
+    }
+
+    private static Optional<SplitChat.Filled> with(SplitChat record, String prompt, ChatGptExport.Exchange exchange,
+            Map<String, String> urls, String... notChosen) {
+        return record.with(prompt, "Seen", exchange, media -> urls.get(media.id()),
+                media -> List.of(notChosen).contains(media.id()));
+    }
+
+    private static Map<String, String> pictures(IntPredicate chosen) {
+        Map<String, String> urls = new LinkedHashMap<>();
+        for (int i = 0; i < 200; i++) {
+            if (chosen.test(i)) {
+                urls.put("p" + i, url('a', i + ".png"));
+            }
+        }
+        return urls;
+    }
+
+    private static String written(ChatGptExport.Exchange exchange, Map<String, String> urls) {
+        return exchange.render(ChatGptExport.Version.FULL, media -> urls.containsKey(media.id())
+                ? ChatGptMedia.markdown(media, urls.get(media.id())) : null).prompt();
     }
 
     private static String url(char hash, String name) {
@@ -176,20 +166,6 @@ class SplitChatTest {
     private static ChatGptExport.Exchange exchange(String question, String answer) {
         String conversation = "{\"id\":\"c\",\"current_node\":\"a\",\"mapping\":{"
                 + node("q", null, "user", question) + "," + node("a", "q", "assistant", answer) + "}}";
-        return ChatGptExport.read(JsonMapper.builder().build().readTree(conversation), ChatGptFiles.NONE).getFirst();
-    }
-
-    /** An exchange answered with charts the code drew, with no words between them: they have no marker lines. */
-    private static ChatGptExport.Exchange charts(String... ids) {
-        List<String> drawn = new ArrayList<>();
-        for (String id : ids) {
-            drawn.add("{\"message_type\":\"image\",\"image_url\":\"sediment://" + id + "\"}");
-        }
-        String tool = "\"t\":{\"id\":\"t\",\"parent\":\"q\",\"message\":{\"id\":\"t\",\"author\":{\"role\":\"tool\"},"
-                + "\"content\":{\"content_type\":\"execution_output\",\"text\":\"\"},\"metadata\":{\"aggregate_result\":"
-                + "{\"messages\":[" + String.join(",", drawn) + "]}}}}";
-        String conversation = "{\"id\":\"c\",\"current_node\":\"a\",\"mapping\":{" + node("q", null, "user", "\"Plot\"")
-                + "," + tool + "," + node("a", "t", "assistant", "\"Done\"") + "}}";
         return ChatGptExport.read(JsonMapper.builder().build().readTree(conversation), ChatGptFiles.NONE).getFirst();
     }
 

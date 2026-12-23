@@ -313,10 +313,21 @@ final class ChatGptMedia {
         return result == null ? null : result.url();
     }
 
+    /** True for a picture or voice clip that is only in a part of the download not chosen. */
+    boolean notChosen(ChatGptExport.Media media) {
+        Result result = media.id() == null ? null : results.get(media.id());
+        return result != null && result.outcome() == Outcome.NOT_CHOSEN;
+    }
+
     /** The Markdown that shows this picture or voice clip where it was, or null when it wasn't kept. */
     String shown(ChatGptExport.Media media) {
         String url = url(media);
-        return url == null ? null : SplitChat.markdown(media, url);
+        return url == null ? null : markdown(media, url);
+    }
+
+    /** How a picture or voice clip kept at {@code url} is written in a chat. */
+    static String markdown(ChatGptExport.Media media, String url) {
+        return "![" + alt(media.alt()) + "](" + url + ")";
     }
 
     /**
