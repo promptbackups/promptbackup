@@ -14,6 +14,30 @@ async function attempt(action) {
   }
 }
 
+const count = (n) => n.toLocaleString("en-IN");
+const megabytes = (bytes) => count(Math.ceil(bytes / (1024 * 1024))) + " MB";
+
+async function loadPlan() {
+  const plan = await call("GET", "/api/account/billing");
+  byId("plan-name").textContent = plan.plan === "pro" ? "Pro" : "Free";
+  const limited = plan.chatLimit !== null;
+  byId("plan-chats").textContent = limited
+    ? count(plan.chats) + " of " + count(plan.chatLimit) + " prompts used"
+    : count(plan.chats) + " prompts saved, no limit";
+  const meter = byId("plan-meter");
+  meter.hidden = !limited;
+  if (limited) {
+    meter.max = plan.chatLimit;
+    meter.value = Math.min(plan.chats, plan.chatLimit);
+  }
+  const warning = byId("plan-warning");
+  warning.hidden = !limited || plan.chats < plan.warnAt;
+  warning.textContent = !limited ? "" : plan.chats >= plan.chatLimit
+    ? "You have reached the limit: new chats are not saved to the cloud. Nothing is deleted or locked."
+    : "You are close to the limit. At " + count(plan.chatLimit) + ", new chats stop being saved to the cloud.";
+  byId("plan-storage").textContent = "Storage: " + megabytes(plan.storageBytes) + " of " + megabytes(plan.storageLimit);
+}
+
 async function load() {
   const me = await call("GET", "/api/account");
   byId("who").textContent = me.email;
@@ -100,3 +124,4 @@ byId("delete").onclick = () => attempt(async () => {
 
 onAuthStateChanged(auth, () => {});
 attempt(load);
+attempt(loadPlan);

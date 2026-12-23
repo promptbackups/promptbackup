@@ -72,6 +72,9 @@ class SyncReceiver {
             try {
                 work.accept(item);
                 done.add(id.apply(item));
+            } catch (com.kvn.promptstore.web.PlanLimitException e) {
+                failed.add(new SyncResult.Failed(id.apply(item), e.getMessage(),
+                        com.kvn.promptstore.web.PlanLimitException.CODE));
             } catch (com.kvn.promptstore.web.BadRequestException e) {
                 failed.add(new SyncResult.Failed(id.apply(item), e.getMessage()));
             } catch (RuntimeException e) {

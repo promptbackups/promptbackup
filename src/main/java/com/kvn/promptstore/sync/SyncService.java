@@ -62,7 +62,11 @@ public class SyncService {
     private record Setting(boolean enabled, String url, String token, OffsetDateTime lastSyncedAt, String lastError) {
     }
 
-    private record Change(UUID id, String kind, String fingerprint) {
+    private record Change(UUID id, String kind, String fingerprint, boolean sentBefore) {
+
+        boolean newChat() {
+            return !sentBefore && kind.equals("chat");
+        }
     }
 
     private Setting setting() {
@@ -142,9 +146,13 @@ public class SyncService {
                     + "where not exists (select 1 from c where c.sync_id = s.sync_id)").query(UUID.class).list();
             delete(s, gone);
             List<Change> changed = jdbc.sql("with c as (" + CURRENT + ") "
-                    + "select c.sync_id, c.kind, c.fingerprint from c left join sync_sent s using (sync_id) "
-                    + "where s.fingerprint is distinct from c.fingerprint")
-                    .query((rs, n) -> new Change(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3))).list();
+                    + "select c.sync_id, c.kind, c.fingerprint, s.sync_id is not null from c "
+                    + "left join sync_sent s using (sync_id) where s.fingerprint is distinct from c.fingerprint "
+                    // what needs no room in the cloud goes first
+                    + "order by (s.sync_id is null and c.kind = 'chat')")
+                    .query((rs, n) -> new Change(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
+                            rs.getBoolean(4)))
+                    .list();
             String problem = send(s, changed);
             jdbc.sql("update sync_setting set last_synced_at = now(), last_error = ?").params(problem).update();
         } catch (IOException e) {
@@ -189,13 +197,19 @@ public class SyncService {
         }
     }
 
-    /** Sends in batches; returns the first thing that could not be sent, or null. */
+    /**
+     * Sends in batches; returns the first thing that could not be sent, or null. Once the cloud says its plan is full,
+     * the rest of the new chats wait for the next run instead of all being uploaded only to be refused.
+     */
     private String send(Setting s, List<Change> changes) throws IOException, InterruptedException {
-        String problem = null;
+        var sent = new Sent();
         List<String> batch = new ArrayList<>();
         List<Change> inBatch = new ArrayList<>();
         int bytes = 0;
         for (Change change : changes) {
+            if (sent.full && change.newChat()) {
+                break; // only new chats are left
+            }
             SyncItem item = read(change);
             if (item == null) {
                 continue; // deleted since the list was made: the next run sees it
@@ -203,25 +217,38 @@ public class SyncService {
             String text = json.writeValueAsString(item);
             int size = text.getBytes(StandardCharsets.UTF_8).length;
             if (size > BATCH_BYTES) {
-                problem = "A " + change.kind() + " in \"" + item.workspace() + "\" is too large to sync.";
+                sent.problem("A " + change.kind() + " in \"" + item.workspace() + "\" is too large to sync.");
                 continue;
             }
             if (batch.size() == BATCH_ITEMS || bytes + size > BATCH_BYTES) {
-                String p = flush(s, batch, inBatch);
-                problem = problem == null ? p : problem;
+                flush(s, batch, inBatch, sent);
                 bytes = 0;
+                if (sent.full && change.newChat()) {
+                    break;
+                }
             }
             batch.add(text);
             inBatch.add(change);
             bytes += size;
         }
-        String p = flush(s, batch, inBatch);
-        return problem == null ? p : problem;
+        flush(s, batch, inBatch, sent);
+        return sent.problem;
     }
 
-    private String flush(Setting s, List<String> batch, List<Change> inBatch) throws IOException, InterruptedException {
+    /** What one run has learnt so far. */
+    private static final class Sent {
+        String problem;
+        boolean full;
+
+        void problem(String message) {
+            problem = problem == null ? message : problem;
+        }
+    }
+
+    private void flush(Setting s, List<String> batch, List<Change> inBatch, Sent sent)
+            throws IOException, InterruptedException {
         if (batch.isEmpty()) {
-            return null;
+            return;
         }
         SyncResult result = post(s, "/api/sync", "[" + String.join(",", batch) + "]");
         for (Change c : inBatch) {
@@ -234,7 +261,10 @@ public class SyncService {
         }
         batch.clear();
         inBatch.clear();
-        return result.failed().isEmpty() ? null : result.failed().get(0).message();
+        for (SyncResult.Failed failed : result.failed()) {
+            sent.problem(failed.message());
+            sent.full = sent.full || "chat_limit".equals(failed.code());
+        }
     }
 
     private SyncItem read(Change change) {

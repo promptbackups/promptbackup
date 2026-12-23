@@ -4,7 +4,11 @@ import java.util.Arrays;
 import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
+import com.kvn.promptstore.billing.BillingSettings;
+import com.kvn.promptstore.billing.Subscriptions;
+import com.kvn.promptstore.secret.AccountLimits;
 import com.kvn.promptstore.secret.SaveRules;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
@@ -21,7 +25,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 /** Everything the {@code cloud} profile adds; the desktop edition has none of it. */
 @Configuration(proxyBeanMethods = false)
 @Profile("cloud")
-@Import({AccountController.class, JobsController.class})
+@Import({AccountController.class, JobsController.class, BillingController.class})
+@EnableConfigurationProperties(BillingSettings.class)
 class CloudConfig {
 
     /** Every connection the app borrows is scoped to the bound account. */
@@ -46,6 +51,17 @@ class CloudConfig {
     @Bean
     ApplicationRunner controlSchema(DataSource dataSource) {
         return args -> AccountStore.migrate(dataSource);
+    }
+
+    @Bean
+    Subscriptions subscriptions(JdbcClient jdbc) {
+        return new Subscriptions(jdbc);
+    }
+
+    @Bean
+    AccountLimits planLimits(Subscriptions subscriptions, BillingSettings billing,
+            @Value("${promptstore.storage.max-bytes:0}") long freeBytes) {
+        return new PlanLimits(subscriptions, billing, freeBytes);
     }
 
     @Bean

@@ -172,6 +172,7 @@ public class PromptService {
             repository.fillConversationTitles(ws.id(), conversation, title);
         }
         if (inserted.isPresent()) {
+            rules.requireChatRoom(); // only a new chat: the same one again is still reported as a duplicate
             if (ws.archivedAt() != null) {
                 workspaces.bringBack(ws.id()); // the work goes on there: back in the sidebar's list
             }
