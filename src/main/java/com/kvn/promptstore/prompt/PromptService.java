@@ -917,8 +917,16 @@ public class PromptService {
                 conversation));
     }
 
-    /** A chat as stored: what {@link #importedOf} gives. {@code edited}: changed since it was saved. */
-    public record StoredChat(long id, String prompt, String response, Instant createdAt, boolean edited) {
+    /**
+     * A chat as stored: what {@link #importedOf} gives. {@code edited}: changed since it was saved; {@code parts}: what
+     * {@link #rememberImportedParts} kept with it, null for none.
+     */
+    public record StoredChat(long id, String prompt, String response, Instant createdAt, boolean edited, String parts) {
+    }
+
+    /** Keeps with a chat an import saved from parts of a download what it shows and waits for, as JSON of its own. */
+    public void rememberImportedParts(long id, String json) {
+        repository.setImportParts(id, json);
     }
 
     /**

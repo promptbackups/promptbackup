@@ -47,14 +47,18 @@ class SetupCliTest {
         Files.createDirectories(home.resolve("AppData/Roaming/Code/User")); // then VS Code arrives
 
         run("--installer"); // the installer adds VS Code only
-        assertThat(Files.readAllLines(record())).containsExactlyInAnyOrder("VSCODE_MCP", "VSCODE_INSTRUCTIONS");
+        assertThat(Files.readAllLines(record()))
+                .containsExactlyInAnyOrder("VSCODE_MCP", "COPILOT_MCP", "VSCODE_INSTRUCTIONS");
         run("--installer"); // an update adds nothing and keeps the record
-        assertThat(Files.readAllLines(record())).containsExactlyInAnyOrder("VSCODE_MCP", "VSCODE_INSTRUCTIONS");
+        assertThat(Files.readAllLines(record()))
+                .containsExactlyInAnyOrder("VSCODE_MCP", "COPILOT_MCP", "VSCODE_INSTRUCTIONS");
 
         String removed = run("--installer", "--remove");
 
-        assertThat(removed).contains("VS Code: prompt-backup removed").doesNotContain("Claude Code");
+        assertThat(removed).contains("VS Code: prompt-backup removed", "Copilot: prompt-backup removed")
+                .doesNotContain("Claude Code");
         assertThat(read("AppData/Roaming/Code/User/mcp.json")).doesNotContain("prompt-backup");
+        assertThat(read(".copilot/mcp-config.json")).doesNotContain("prompt-backup");
         assertThat(home.resolve(".copilot/copilot-instructions.md")).doesNotExist();
         assertThat(read(".claude/settings.json")).contains(Integrations.PERMISSION);
         assertThat(read(".claude/CLAUDE.md")).contains(Integrations.MARK);
@@ -76,6 +80,51 @@ class SetupCliTest {
         assertThat(read(".claude/CLAUDE.md")).isEqualTo(claudeMd);
         assertThat(read(".claude/settings.json")).contains(Integrations.PERMISSION);
         assertThat(read("AppData/Roaming/Code/User/mcp.json")).contains("prompt-backup");
+    }
+
+    @Test
+    void aCopilotEntryTheirOwnBeforeTheInstallStaysThroughTheUninstall() throws IOException {
+        Files.createDirectories(home.resolve("AppData/Roaming/Code/User"));
+        Files.createDirectories(home.resolve(".copilot"));
+        String theirs = "{\"mcpServers\":{\"prompt-backup\":{\"type\":\"http\",\"url\":\"http://localhost:18080/mcp\"}}}";
+        Files.writeString(home.resolve(".copilot/mcp-config.json"), theirs, StandardCharsets.UTF_8);
+
+        run("--installer");
+        assertThat(Files.readAllLines(record())).doesNotContain("COPILOT_MCP");
+        run("--installer", "--remove");
+
+        assertThat(read(".copilot/mcp-config.json")).isEqualTo(theirs);
+    }
+
+    @Test
+    void theSetupsLogNeverHoldsTheSecretsOfAnAddressElsewhere() throws IOException {
+        String theirs = "{\"type\":\"http\",\"url\":"
+                + "\"https://s3cretuser:s3cretpassword@pb.example.com/s3cretpath/mcp?key=s3cretkey\"}";
+        Files.createDirectories(home.resolve("AppData/Roaming/Code/User"));
+        Files.createDirectories(home.resolve(".copilot"));
+        Files.writeString(home.resolve("AppData/Roaming/Code/User/mcp.json"),
+                "{\"servers\":{\"prompt-backup\":" + theirs + "}}", StandardCharsets.UTF_8);
+        Files.writeString(home.resolve(".copilot/mcp-config.json"),
+                "{\"mcpServers\":{\"prompt-backup\":" + theirs + "}}", StandardCharsets.UTF_8);
+
+        String printed = run("--installer", "--log");
+
+        String log = read("AppData/Local/PromptBackup/setup-integrations.log");
+        assertThat(log).contains("VS Code: prompt-backup kept as it is: it reaches pb.example.com, another computer",
+                "Copilot: prompt-backup kept as it is: it reaches pb.example.com, another computer")
+                .doesNotContain("s3cret");
+        assertThat(printed).doesNotContain("s3cret");
+    }
+
+    @Test
+    void copilotHomeIsHonouredWhenItNamesAFolderByItsFullPath() {
+        Path usual = home.resolve(".copilot");
+        String full = home.resolve("work").resolve("copilot").toString();
+
+        assertThat(SetupCli.copilotFolder(full, home)).isEqualTo(Path.of(full));
+        for (String unusable : new String[] {null, "", "  ", "copilot", "~/copilot", "%USERPROFILE%/x", "a\0b"}) {
+            assertThat(SetupCli.copilotFolder(unusable, home)).as(unusable).isEqualTo(usual);
+        }
     }
 
     @Test

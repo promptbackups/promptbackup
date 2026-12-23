@@ -18,7 +18,7 @@ disagree on, holding the same files byte for byte under its own numbers:
 | Change | Desktop (`db/edition/desktop`) | Cloud (`db/edition/cloud`) |
 |--------|--------------------------------|----------------------------|
 | Prompt library | V45 (released) | V47 |
-| Import parts, `V46__import_parts` (1.28.0) | V46 (not merged yet) | V48 (not merged yet) |
+| Import parts | V46 (1.28.0, which had it in `db/migration`) | V48 |
 | Sync to cloud | V47 | V45 (live) |
 | Signing in to sync | V48 | V46 (live) |
 
@@ -27,8 +27,8 @@ From V49 on, a migration goes in `db/migration` again and both editions run it.
 The desktop's locations are in `application.properties`, the cloud's in `application-cloud.properties` and in
 `AccountSchemas` (each account's own schema). `EditionMigrationsTest` holds this up: nothing else in the shared folder
 before V49, each pair identical, the released files unchanged, and both editions ending with the same database.
-`CloudUpgradeTest` and `EditionMigrationsTest` update a copy of the live cloud's schema and of a 1.27.0 desktop with rows
-in them.
+`CloudUpgradeTest` and `EditionMigrationsTest` update a copy of the live cloud's schema and of a 1.27.0 and a 1.28.0
+desktop with rows in them.
 
 | Option | For | Against |
 |--------|-----|---------|
@@ -38,9 +38,7 @@ in them.
 
 ## Consequences
 
-- **A desktop release with sync needs the 1.28.0 import migration first.** A database that has run V47 refuses to
-  start once a V46 appears (Flyway does not apply versions below the newest one). So the import migration must be in
-  `db/edition/desktop` (V46) and copied to `db/edition/cloud` (V48) before any build with sync runs against a database
-  that is kept. To add it: move it out of `db/migration` if it arrives there, copy it byte for byte as V48, and add the
-  pair to `TWINS` in `EditionMigrationsTest`.
+- **A desktop database that ran a build with sync but without the import migration can't take it.** A database that
+  has run V47 refuses to start once a V46 appears (Flyway does not apply versions below the newest one). No released
+  version is in that state.
 - A new change before V49 is not allowed; after V48 the next one is V49.

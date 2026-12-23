@@ -18,7 +18,8 @@ import org.testcontainers.utility.DockerImageName;
 
 /**
  * The live cloud database (public and each account's schema, migrated up to V45 sync and V46 sign-in) takes the next
- * version with every row unchanged: the prompt library's columns are added, and nothing that ran is changed.
+ * version with every row unchanged: the prompt library's and the import's columns are added, and nothing that ran is
+ * changed.
  */
 class CloudUpgradeTest {
 
@@ -98,8 +99,8 @@ class CloudUpgradeTest {
         for (int i = 0; i < accounts.size(); i++) {
             assertThat(columns.get(i).read(jdbc)).as(accounts.get(i)).isEqualTo(before.get(i));
         }
-        assertThat(versionsFrom45("public")).containsExactly("45", "46", "47");
-        assertThat(versionsFrom45("acct_1")).containsExactly("45", "46", "47");
+        assertThat(versionsFrom45("public")).containsExactly("45", "46", "47", "48");
+        assertThat(versionsFrom45("acct_1")).containsExactly("45", "46", "47", "48");
         assertThat(jdbc.sql("select sync_id from acct_1.prompt_entry").query(UUID.class).single()).isEqualTo(syncId);
         assertThat(jdbc.sql("""
                 select count(*) from acct_1.prompt_template where description = '' and tags = '{}' and use_count = 0

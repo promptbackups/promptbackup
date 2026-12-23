@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -40,7 +41,8 @@ import org.springframework.stereotype.Service;
  *
  * <p>A ChatGPT download's pictures and voice clips are kept with their chats ({@link ChatGptMedia}); a chat imported
  * before that, with a marker line where each picture was, is found again by that text and gets its pictures in place
- * of the markers, and nothing else of it changes ({@link #saveChatGpt}).
+ * of the markers, and nothing else of it changes. A chat saved from some parts of a split download keeps a record of
+ * what it waits for ({@link SplitChat}), and the parts chosen later are put into it ({@link #alreadySaved}).
  */
 @Service
 public class ChatImportService {
@@ -178,7 +180,7 @@ public class ChatImportService {
         if (service == ChatService.CHATGPT) {
             ChatGptMedia media = tally.media(files);
             List<ChatGptExport.Exchange> exchanges = ChatGptExport.read(conversation, files);
-            Saved saved = new Saved(ChatGptExport.id(conversation), workspace);
+            Saved saved = new Saved(files.parts() != null, ChatGptExport.id(conversation), workspace);
             for (ChatGptExport.Exchange exchange : exchanges) {
                 saveChatGpt(exchange, media, saved, tally);
             }
@@ -198,7 +200,7 @@ public class ChatImportService {
 
     /**
      * Keeps the exchange's pictures and voice clips, then saves it in full, unless the workspace holds this turn of the
-     * conversation already with some of them ({@link #alreadySaved}).
+     * conversation already ({@link #alreadySaved}).
      */
     private void saveChatGpt(ChatGptExport.Exchange exchange, ChatGptMedia media, Saved saved, Tally tally) {
         try {
@@ -225,40 +227,74 @@ public class ChatImportService {
         if (!hasNul(full) && prompts.findImported(saved.workspace, imported(full)).isEmpty()) {
             save = alreadySaved(exchange, media, saved, tally).orElse(full);
         }
-        saveExchange(ChatService.CHATGPT, save, saved.workspace, null, tally);
+        OptionalLong added = saveExchange(ChatService.CHATGPT, save, saved.workspace, null, tally);
+        if (saved.inParts && added.isPresent()) {
+            remember(added.getAsLong(), SplitChat.of(exchange, media::url, media::notChosen));
+        }
     }
 
     /**
-     * The chat an earlier import saved for this very turn (the same conversation and time, and exactly this exchange
-     * with some of its pictures and voice clips shown: {@link SplitChat}), as this import leaves it; saving it again
-     * adds nothing. An import of parts of a download, or one before pictures were kept, saves such a chat: the ones now
-     * at hand are put into it. A chat edited since is never rewritten. A turn without a time is never taken for one
-     * saved before, so a turn that only says the same words is always a chat of its own.
+     * The chat an earlier import saved for this very turn (the same conversation and time, so a turn that only says the
+     * same words is a chat of its own), as this import leaves it; saving that again adds nothing. It is one of:
+     * <ul>
+     * <li>one filled in already with just these files;</li>
+     * <li>one saved from parts of a split download ({@link SplitChat}): the files it was waiting for are put into
+     * it;</li>
+     * <li>one still as imports wrote it before pictures were kept: the files are put in place of its marker lines. Not
+     * one saved from parts: its record says what it waits for, and nothing else is put into it.</li>
+     * </ul>
+     * A chat edited since is never rewritten. Any other chat stays as it is, and the exchange is saved as a new one, so
+     * a newer download with a picture an earlier one lacked adds the chat again.
      */
     private Optional<ChatExchange> alreadySaved(ChatGptExport.Exchange exchange, ChatGptMedia media, Saved saved,
             Tally tally) {
-        for (PromptService.StoredChat chat : saved.chats()) {
-            if (!chat.createdAt().equals(exchange.at())) {
-                continue;
+        List<PromptService.StoredChat> turn = saved.chats().stream()
+                .filter(chat -> chat.createdAt().equals(exchange.at())).toList();
+        ChatExchange filled = exchange.render(ChatGptExport.Version.FILLED_IN, media::shown);
+        if (turn.stream().anyMatch(chat -> sameStored(filled, chat))) {
+            return Optional.of(filled);
+        }
+        for (PromptService.StoredChat chat : turn) {
+            Optional<SplitChat.Filled> found = chat.parts() == null ? Optional.empty() : SplitChat.read(chat.parts())
+                    .with(chat.prompt(), chat.response(), exchange, media::url, media::notChosen);
+            if (found.isPresent()) {
+                ChatExchange before = found.get().before();
+                ChatExchange after = found.get().after();
+                if (chat.edited() || sameStored(after, chat)) {
+                    return Optional.of(before);
+                }
+                if (fill(chat, before, after, tally)) {
+                    remember(chat.id(), found.get().then());
+                }
+                return Optional.of(after);
             }
-            Optional<ChatExchange> completed = SplitChat.completed(chat.prompt(), chat.response(), exchange,
-                    media::url);
-            if (completed.isEmpty()) {
-                continue;
+        }
+        ChatExchange earlier = exchange.render(ChatGptExport.Version.EARLIER, media::shown);
+        for (PromptService.StoredChat chat : turn) {
+            if (chat.parts() == null && sameStored(earlier, chat)) {
+                if (chat.edited()) {
+                    return Optional.of(earlier);
+                }
+                if (fill(chat, earlier, filled, tally) && saved.inParts) {
+                    remember(chat.id(), SplitChat.of(exchange, media::url, media::notChosen));
+                }
+                return Optional.of(filled);
             }
-            ChatExchange now = completed.get();
-            ChatExchange as = now.withText(chat.prompt(), chat.response());
-            if (sameStored(now, chat) || chat.edited()) {
-                return Optional.of(as);
-            }
-            PromptService.Imported was = imported(as);
-            if (prompts.fillInImported(chat.id(), was, now.prompt(), now.response())) {
-                tally.filledIn++;
-                saved.filledIn(chat, now);
-            }
-            return Optional.of(now);
         }
         return Optional.empty();
+    }
+
+    private boolean fill(PromptService.StoredChat chat, ChatExchange before, ChatExchange after, Tally tally) {
+        boolean done = prompts.fillInImported(chat.id(), imported(before), after.prompt(), after.response());
+        if (done) {
+            tally.filledIn++;
+        }
+        return done;
+    }
+
+    /** A record that doesn't get written, or no longer fits the text, only means the chat is added again later. */
+    private void remember(long id, SplitChat record) {
+        prompts.rememberImportedParts(id, record.json());
     }
 
     private static boolean sameStored(ChatExchange exchange, PromptService.StoredChat chat) {
@@ -269,25 +305,22 @@ public class ChatImportService {
     /** The chats earlier imports saved for one conversation, read only when needed, and once. */
     private final class Saved {
 
+        final boolean inParts;
         final String conversationId;
         final String workspace;
         private List<PromptService.StoredChat> chats;
 
-        Saved(String conversationId, String workspace) {
+        Saved(boolean inParts, String conversationId, String workspace) {
+            this.inParts = inParts;
             this.conversationId = conversationId;
             this.workspace = workspace;
         }
 
         List<PromptService.StoredChat> chats() {
             if (chats == null) {
-                chats = new ArrayList<>(prompts.importedOf(workspace, ChatService.CHATGPT.source(), conversationId));
+                chats = prompts.importedOf(workspace, ChatService.CHATGPT.source(), conversationId);
             }
             return chats;
-        }
-
-        void filledIn(PromptService.StoredChat chat, ChatExchange now) {
-            chats.set(chats.indexOf(chat), new PromptService.StoredChat(chat.id(), now.prompt(),
-                    Objects.requireNonNullElse(now.response(), ""), chat.createdAt(), false));
         }
     }
 
@@ -389,13 +422,14 @@ public class ChatImportService {
     }
 
     /** {@code path}: the project folder, for a workspace that has none yet; null to leave it. */
-    private void saveExchange(ChatService service, ChatExchange exchange, String workspace, String path, Tally tally) {
+    private OptionalLong saveExchange(ChatService service, ChatExchange exchange, String workspace, String path,
+            Tally tally) {
         tally.exchanges++;
         String chat = chatName(exchange);
         if (hasNul(exchange)) {
             tally.skip(chat + ": a message contains a NUL character (U+0000), which can't be stored, so that "
                     + "exchange was left out");
-            return;
+            return OptionalLong.empty();
         }
         try {
             BackupResult result = prompts.backup(new PromptInput(workspace, null, exchange.prompt(),
@@ -405,6 +439,7 @@ public class ChatImportService {
                 tally.alreadyThere++;
             } else {
                 tally.added++;
+                return OptionalLong.of(result.id());
             }
         } catch (BadRequestException e) {
             tally.skip(chat + ": " + e.getMessage());
@@ -414,6 +449,7 @@ public class ChatImportService {
             log.warn("Could not save an imported exchange; leaving it out", e);
             tally.skip(chat + ": " + NOT_SAVED);
         }
+        return OptionalLong.empty();
     }
 
     /** The file's first line that isn't blank, without a byte-order mark; null when there is none. */
@@ -488,7 +524,9 @@ public class ChatImportService {
                     m == null ? 0 : m.missing, m == null ? 0 : m.voiceClips, m == null ? 0 : m.tooLarge,
                     m == null ? 0 : m.unreadable, filledIn, attachments.maxBytes(), m == null ? 0 : m.tooPacked,
                     m == null ? 0 : m.overLimit, m == null ? 0 : m.keptNew, m == null ? 0 : m.voiceClipsNew,
-                    m == null ? 0 : m.notChosen, m == null || m.notChosen == 0 ? List.of() : absentParts);
+                    m == null ? 0 : m.notChosen,
+                    m == null || m.notChosen + m.voiceClipsNotChosen == 0 ? List.of() : absentParts,
+                    m == null ? 0 : m.voiceClipsNotChosen);
             return new ChatImportResult(service, workspace, chats, exchanges, added, alreadyThere, skipped,
                     List.copyOf(problems), savedByTool, inProgress, pictures);
         }

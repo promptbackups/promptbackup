@@ -24,13 +24,13 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * The desktop and the cloud edition number some migrations differently (docs/adr/0009): the released ones keep their
- * numbers and their bytes, both editions end up with the same database, and a desktop updated from 1.27.0 keeps every
- * row, with sync off.
+ * numbers and their bytes, both editions end up with the same database, and a desktop updated from 1.27.0 or 1.28.0
+ * keeps every row, with sync off.
  */
 class EditionMigrationsTest extends ApiTestSupport {
 
     /** Number in the desktop's own folder to the number of the same change in the cloud's. */
-    private static final Map<String, String> TWINS = Map.of("45", "47", "47", "45", "48", "46");
+    private static final Map<String, String> TWINS = Map.of("45", "47", "46", "48", "47", "45", "48", "46");
     private static final Pattern VERSIONED = Pattern.compile("V(\\d+)__.*\\.sql");
 
     @Autowired
@@ -80,6 +80,7 @@ class EditionMigrationsTest extends ApiTestSupport {
         var desktop = migrations("db/edition/desktop");
         var cloud = migrations("db/edition/cloud");
         assertThat(desktop.get("45")).isEqualTo(migrations("released/desktop-1.27.0").get("45"));
+        assertThat(desktop.get("46")).isEqualTo(migrations("released/desktop-1.28.0").get("46"));
         var live = migrations("released/cloud-88f557d");
         assertThat(cloud.get("45")).isEqualTo(live.get("45"));
         assertThat(cloud.get("46")).isEqualTo(live.get("46"));
@@ -122,6 +123,24 @@ class EditionMigrationsTest extends ApiTestSupport {
                 .target("45").load().migrate();
         JdbcClient db = JdbcClient.create(ds);
         fill(db);
+
+        assertUpdateKeepsEveryRow(ds, db, "45", "46", "47", "48");
+    }
+
+    @Test
+    void aDesktopUpdatedFrom1280KeepsEveryRowByteForByteAndSyncIsOff() {
+        DataSource ds = freshDatabase("upgrade_128");
+        // 1.28.0 had V46 in the shared folder: the same file, so its database takes the move as no change at all
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration", "classpath:released/desktop-1.27.0",
+                "classpath:released/desktop-1.28.0").target("46").load().migrate();
+        JdbcClient db = JdbcClient.create(ds);
+        fill(db);
+        db.sql("update prompt_entry set import_parts = '{\"waiting\": [\"file-1\"]}' where response = 'a'").update();
+
+        assertUpdateKeepsEveryRow(ds, db, "45", "46", "47", "48");
+    }
+
+    private static void assertUpdateKeepsEveryRow(DataSource ds, JdbcClient db, String... versionsFrom45) {
         var columns = UpgradeSnapshot.columnsOf(db, "public");
         var before = columns.read(db);
         assertThat(before.get("prompt_entry")).startsWith("2 rows");
@@ -133,7 +152,7 @@ class EditionMigrationsTest extends ApiTestSupport {
 
         assertThat(columns.read(db)).isEqualTo(before);
         assertThat(db.sql("select version from flyway_schema_history where version::int >= 45 order by version::int")
-                .query(String.class).list()).containsExactly("45", "47", "48");
+                .query(String.class).list()).containsExactly(versionsFrom45);
         assertThat(db.sql("select prompt from prompt_entry where response = 'a'").query(String.class).single())
                 .isEqualTo(EXACT);
         assertThat(db.sql("""

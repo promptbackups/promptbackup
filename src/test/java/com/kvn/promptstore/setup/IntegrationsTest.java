@@ -1,6 +1,8 @@
 package com.kvn.promptstore.setup;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assumptions.assumeThat;
+import static org.junit.jupiter.api.Assumptions.abort;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -8,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +25,8 @@ class IntegrationsTest {
 
     private Path appData;
     private Path localAppData;
+    /** Copilot's folder: ~/.copilot, or where COPILOT_HOME says. */
+    private Path copilotHome;
     private final List<String> calls = new ArrayList<>();
     /** Exit code of "claude mcp get" (1 = not configured); null = no CLI installed. */
     private Integer mcpGet = 1;
@@ -35,10 +40,11 @@ class IntegrationsTest {
     void dirs() {
         appData = home.resolve("AppData/Roaming");
         localAppData = home.resolve("AppData/Local");
+        copilotHome = home.resolve(".copilot");
     }
 
     private Integrations integrations() {
-        return new Integrations(home, appData, localAppData, server, false, true, bridge, command -> {
+        return new Integrations(home, appData, localAppData, copilotHome, server, false, true, bridge, command -> {
             String line = String.join(" ", command.subList(command.indexOf("claude"), command.size()));
             calls.add(line);
             if (mcpGet == null) {
@@ -251,6 +257,7 @@ class IntegrationsTest {
         assertThat(read(".claude/settings.json")).doesNotContain("prompt-backup").contains("Bash");
         assertThat(read(".claude/CLAUDE.md")).isEqualTo("# Mine\n");
         assertThat(read("AppData/Roaming/Code/User/mcp.json")).doesNotContain("prompt-backup");
+        assertThat(read(COPILOT_CONFIG)).doesNotContain("prompt-backup");
         assertThat(read("AppData/Local/github-copilot/intellij/mcp.json")).doesNotContain("prompt-backup");
         assertThat(home.resolve(".copilot/copilot-instructions.md")).doesNotExist();
         assertThat(home.resolve("AppData/Local/github-copilot/intellij/global-copilot-instructions.md")).doesNotExist();
@@ -268,8 +275,10 @@ class IntegrationsTest {
         Integrations.Report report = integrations().install();
 
         assertThat(report.done()).anyMatch(d -> d.contains("VS Code: backup instructions")); // rewritten, though
+        // Copilot's own file is new in this version: an update adds it, though VS Code itself was connected before
         assertThat(report.added()).containsExactlyInAnyOrder(Integrations.Item.CLAUDE_PERMISSION,
-                Integrations.Item.CLAUDE_INSTRUCTIONS, Integrations.Item.CLAUDE_MCP, Integrations.Item.CLAUDE_SESSION_HOOK);
+                Integrations.Item.CLAUDE_INSTRUCTIONS, Integrations.Item.CLAUDE_MCP, Integrations.Item.CLAUDE_SESSION_HOOK,
+                Integrations.Item.COPILOT_MCP);
 
         mcpGet = 0;
         mcpGetOutput = "prompt-backup:\n  Scope: User config (available in all your projects)\n  Type: http\n"
@@ -291,6 +300,420 @@ class IntegrationsTest {
         assertThat(read(".claude/settings.json")).contains(Integrations.PERMISSION);
         assertThat(read(".copilot/copilot-instructions.md")).contains(Integrations.MARK);
         assertThat(calls).isEmpty(); // the Claude Code MCP server stays
+    }
+
+    // ------------------------------------------------------------------------------------------------ Copilot's file
+
+    private static final String COPILOT_CONFIG = ".copilot/mcp-config.json";
+
+    /** Someone's own Copilot file: two servers and a setting, none of them ours. */
+    private static final String THEIR_COPILOT_CONFIG = """
+            {
+              "mcpServers": {
+                "github": { "type": "http", "url": "https://api.githubcopilot.com/mcp/", "headers": { "X": "1" }, "tools": ["get_me"] },
+                "files": { "type": "local", "command": "npx", "args": ["-y", "server-files"], "env": { "ROOT": "C:/x" }, "tools": ["*"] }
+              },
+              "theirSetting": { "keep": true, "ratio": 0.0001 }
+            }
+            """;
+
+    private void vsCodeIsInstalled() throws IOException {
+        Files.createDirectories(appData.resolve("Code/User"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> copilotServers(String relative) throws IOException {
+        Map<String, Object> config = (Map<String, Object>) Json.parse(read(relative));
+        return (Map<String, Object>) config.get("mcpServers");
+    }
+
+    private static Map<String, Object> ours(String url) {
+        return Map.of("type", "http", "url", url, "tools", List.of("*"));
+    }
+
+    @Test
+    void vsCodeGetsPromptBackupInCopilotsOwnFileTooAndKeepsTheOldEntry() throws IOException {
+        vsCodeIsInstalled();
+
+        Integrations.Report first = integrations().install();
+
+        assertThat(copilotServers(COPILOT_CONFIG))
+                .isEqualTo(Map.of(Integrations.SERVER, ours("http://localhost:18080/mcp")));
+        assertThat(read("AppData/Roaming/Code/User/mcp.json")).contains("\"prompt-backup\""); // older VS Code
+        assertThat(first.added()).contains(Integrations.Item.COPILOT_MCP, Integrations.Item.VSCODE_MCP);
+        assertThat(first.done()).contains("Copilot: prompt-backup added to ~/.copilot/mcp-config.json, for VS Code; "
+                + "the Copilot CLI reads this file too, so it is connected as well");
+        assertThat(first.todo()).isEmpty();
+
+        String written = read(COPILOT_CONFIG);
+        mcpGet = 0;
+        mcpGetOutput = "prompt-backup:\n  Scope: User config (available in all your projects)\n  Type: http\n"
+                + "  URL: http://localhost:18080/mcp\n";
+        Integrations.Report second = integrations().install();
+        assertThat(second.done()).noneMatch(d -> d.startsWith("Copilot"));
+        assertThat(second.added()).isEmpty();
+        assertThat(read(COPILOT_CONFIG)).isEqualTo(written);
+        assertThat(home.resolve(COPILOT_CONFIG + ".bak")).doesNotExist(); // nothing was rewritten
+    }
+
+    @Test
+    void theOtherServersAndSettingsOfCopilotsFileStay() throws IOException {
+        vsCodeIsInstalled();
+        write(COPILOT_CONFIG, THEIR_COPILOT_CONFIG);
+
+        integrations().install();
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> before = (Map<String, Object>) Json.parse(THEIR_COPILOT_CONFIG);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> after = (Map<String, Object>) Json.parse(read(COPILOT_CONFIG));
+        Map<String, Object> servers = copilotServers(COPILOT_CONFIG);
+        assertThat(servers.remove(Integrations.SERVER)).isEqualTo(ours("http://localhost:18080/mcp"));
+        assertThat(servers).isEqualTo(before.get("mcpServers"));
+        assertThat(after.get("theirSetting")).isEqualTo(before.get("theirSetting"));
+        assertThat(after.keySet()).containsExactly("mcpServers", "theirSetting");
+        assertThat(read(COPILOT_CONFIG + ".bak")).isEqualTo(THEIR_COPILOT_CONFIG);
+    }
+
+    @Test
+    void anEntryOfCopilotsForThisPcIsRepointedAndKeepsItsOwnSettings() throws IOException {
+        vsCodeIsInstalled();
+        server = "http://localhost:18095";
+        write(COPILOT_CONFIG, "{\"mcpServers\":{\"prompt-backup\":{\"type\":\"sse\",\"url\":\"http://127.0.0.1:18080/sse\","
+                + "\"tools\":[\"backup_prompt\"],\"headers\":{\"X\":\"1\"}}}}");
+
+        Integrations.Report report = integrations().install();
+
+        assertThat(copilotServers(COPILOT_CONFIG)).isEqualTo(Map.of(Integrations.SERVER, Map.of("type", "http", "url",
+                "http://localhost:18095/mcp", "tools", List.of("backup_prompt"), "headers", Map.of("X", "1"))));
+        assertThat(report.done()).contains("Copilot: prompt-backup in ~/.copilot/mcp-config.json now points at "
+                + "http://localhost:18095/mcp (VS Code and the Copilot CLI read this file)");
+        assertThat(report.added()).doesNotContain(Integrations.Item.COPILOT_MCP); // it was there before
+    }
+
+    @Test
+    void anEntryOfCopilotsThatStartsABridgeToThisPcBecomesAWebAddress() throws IOException {
+        vsCodeIsInstalled();
+        write(COPILOT_CONFIG, "{\"mcpServers\":{\"prompt-backup\":{\"type\":\"local\",\"command\":\"npx\",\"args\":"
+                + "[\"-y\",\"mcp-remote\",\"http://localhost:18080/mcp\"],\"tools\":[\"*\"]}}}");
+
+        integrations().install();
+
+        assertThat(copilotServers(COPILOT_CONFIG))
+                .isEqualTo(Map.of(Integrations.SERVER, ours("http://localhost:18080/mcp")));
+    }
+
+    @Test
+    void anEntryOfCopilotsForAnotherComputerStays() throws IOException {
+        vsCodeIsInstalled();
+        for (String entry : List.of("{\"type\":\"http\",\"url\":\"http://192.168.1.43:31880/mcp\"}",
+                "{\"type\":\"http\",\"url\":\"http://localhost:${PB_PORT}/mcp\"}",
+                "{\"type\":\"local\",\"command\":\"docker\",\"args\":[\"exec\",\"-i\",\"pb\",\"mcp\"]}")) {
+            String theirs = "{ \"mcpServers\": { \"prompt-backup\": " + entry + " } }";
+            write(COPILOT_CONFIG, theirs);
+
+            Integrations.Report report = integrations().install();
+
+            assertThat(read(COPILOT_CONFIG)).as(entry).isEqualTo(theirs);
+            assertThat(report.done()).as(entry).anyMatch(d -> d.startsWith("Copilot: prompt-backup kept as it is: it "));
+            assertThat(report.added()).as(entry).doesNotContain(Integrations.Item.COPILOT_MCP);
+
+            integrations().remove(); // nor does removing take it: it is not ours
+            assertThat(read(COPILOT_CONFIG)).as(entry).isEqualTo(theirs);
+        }
+    }
+
+    @Test
+    void aCopilotFileTheSetupCantReadIsLeftAsItIsAndSaysWhatToAddByHand() throws IOException {
+        vsCodeIsInstalled();
+        Path file = home.resolve(COPILOT_CONFIG);
+        Files.createDirectories(file.getParent());
+        Map<String, byte[]> unreadable = new LinkedHashMap<>();
+        unreadable.put("comments", "{\n  // mine\n  \"mcpServers\": {},\n}\n".getBytes(StandardCharsets.UTF_8));
+        unreadable.put("broken", "{\"mcpServers\": {\"x\": {\"headers\": {\"Authorization\": s3cretvalue".getBytes(StandardCharsets.UTF_8));
+        unreadable.put("a list", "[1, 2]".getBytes(StandardCharsets.UTF_8));
+        unreadable.put("servers are a list", "{\"mcpServers\": [\"x\"]}".getBytes(StandardCharsets.UTF_8));
+        unreadable.put("our entry is text", "{\"mcpServers\": {\"prompt-backup\": \"x\"}}".getBytes(StandardCharsets.UTF_8));
+        unreadable.put("UTF-16, as Windows PowerShell writes it", "{\"mcpServers\": {}}".getBytes(StandardCharsets.UTF_16));
+
+        for (var theirs : unreadable.entrySet()) {
+            Files.write(file, theirs.getValue());
+
+            Integrations.Report report = integrations().install();
+
+            assertThat(Files.readAllBytes(file)).as(theirs.getKey()).isEqualTo(theirs.getValue());
+            assertThat(report.todo()).as(theirs.getKey()).singleElement().asString()
+                    .startsWith("Copilot: add \"prompt-backup\": {\"type\": \"http\", \"url\": \"http://localhost:18080/mcp\", "
+                            + "\"tools\": [\"*\"]} to \"mcpServers\" in " + file + " by hand (")
+                    .doesNotContain("s3cretvalue"); // the file can hold keys: none of it goes into the setup's log
+            assertThat(report.added()).as(theirs.getKey()).doesNotContain(Integrations.Item.COPILOT_MCP);
+            assertThat(report.tools()).contains("VS Code");
+        }
+    }
+
+    @Test
+    void aCopilotFileThatCantBeOpenedOrWrittenDoesNotStopTheSetup() throws IOException {
+        vsCodeIsInstalled();
+        Files.createDirectories(home.resolve(COPILOT_CONFIG)); // a folder where the file should be: it can't be read
+        Files.createDirectories(localAppData.resolve("github-copilot/intellij"));
+
+        Integrations.Report report = integrations().install();
+
+        assertThat(report.todo()).singleElement().asString().startsWith("Copilot: add \"prompt-backup\"")
+                .contains("by hand (it couldn't be read");
+        assertThat(read("AppData/Local/github-copilot/intellij/mcp.json")).contains("prompt-backup"); // the rest is done
+
+        copilotHome = home.resolve("not-a-folder"); // COPILOT_HOME names a file: nothing can be written in it
+        write("not-a-folder", "x");
+        Files.delete(home.resolve(COPILOT_CONFIG));
+        Integrations.Report second = integrations().install();
+
+        assertThat(second.todo()).anyMatch(t -> t.startsWith("Copilot: add \"prompt-backup\"") && t.contains("by hand ("));
+        assertThat(read("not-a-folder")).isEqualTo("x");
+    }
+
+    @Test
+    void withoutVsCodeCopilotsFileIsNotTouched() throws IOException {
+        String theirs = "{\"mcpServers\":{\"prompt-backup\":{\"type\":\"http\",\"url\":\"http://localhost:1/mcp\"}}}";
+        write(COPILOT_CONFIG, theirs);
+
+        integrations().install();
+
+        assertThat(read(COPILOT_CONFIG)).isEqualTo(theirs);
+    }
+
+    @Test
+    void copilotHomeSaysWhereCopilotsFileAndItsInstructionsAre() throws IOException {
+        vsCodeIsInstalled();
+        copilotHome = home.resolve("work/copilot");
+
+        Integrations.Report report = integrations().install();
+
+        assertThat(copilotServers("work/copilot/mcp-config.json"))
+                .isEqualTo(Map.of(Integrations.SERVER, ours("http://localhost:18080/mcp")));
+        assertThat(home.resolve(COPILOT_CONFIG)).doesNotExist(); // Copilot would not read it
+        assertThat(report.done()).anyMatch(d -> d.startsWith("Copilot: prompt-backup added to "
+                + home.resolve("work/copilot/mcp-config.json")));
+        // the Copilot CLI reads its instructions from that folder, VS Code from ~/.copilot
+        assertThat(read("work/copilot/copilot-instructions.md")).contains(Integrations.copilotInstructions().strip());
+        assertThat(read(".copilot/copilot-instructions.md")).contains(Integrations.copilotInstructions().strip());
+
+        Integrations.Report removed = integrations().remove();
+
+        assertThat(copilotServers("work/copilot/mcp-config.json")).isEmpty();
+        assertThat(home.resolve("work/copilot/copilot-instructions.md")).doesNotExist();
+        assertThat(home.resolve(".copilot/copilot-instructions.md")).doesNotExist();
+        assertThat(removed.done()).containsOnlyOnce("VS Code: backup instructions removed");
+    }
+
+    @Test
+    void removeTakesOnlyOurEntryOutOfCopilotsFile() throws IOException {
+        vsCodeIsInstalled();
+        write(COPILOT_CONFIG, THEIR_COPILOT_CONFIG);
+        integrations().install();
+
+        Integrations.Report removed = integrations().remove(EnumSet.of(Integrations.Item.COPILOT_MCP));
+
+        assertThat(removed.done()).containsExactly("Copilot: prompt-backup removed from ~/.copilot/mcp-config.json");
+        assertThat(Json.parse(read(COPILOT_CONFIG))).isEqualTo(Json.parse(THEIR_COPILOT_CONFIG));
+    }
+
+    @Test
+    void removingFromACopilotFileThatCantBeReadSaysWhatToTakeOutByHand() throws IOException {
+        String jsonc = "{\n  // mine\n  \"mcpServers\": {\"prompt-backup\": {\"url\": \"http://localhost:18080/mcp\"}}\n}\n";
+        write(COPILOT_CONFIG, jsonc);
+
+        Integrations.Report removed = integrations().remove(EnumSet.of(Integrations.Item.COPILOT_MCP));
+
+        assertThat(read(COPILOT_CONFIG)).isEqualTo(jsonc);
+        assertThat(removed.todo()).singleElement().asString().startsWith(
+                "Copilot: take \"prompt-backup\" out of \"mcpServers\" in " + home.resolve(COPILOT_CONFIG) + " by hand (");
+
+        write(COPILOT_CONFIG, "{\n  // nothing of ours\n}\n");
+        assertThat(integrations().remove(EnumSet.of(Integrations.Item.COPILOT_MCP)).todo()).isEmpty();
+    }
+
+    @Test
+    void copilotsFileIsReplacedNeverWrittenInto() throws IOException {
+        // so that a full disk can't leave it half written: the new text goes beside it and then takes its place
+        vsCodeIsInstalled();
+        write(COPILOT_CONFIG, THEIR_COPILOT_CONFIG);
+        Path sameFile = Files.createLink(home.resolve("the-same-file.json"), home.resolve(COPILOT_CONFIG));
+
+        integrations().install();
+
+        assertThat(copilotServers(COPILOT_CONFIG)).containsKey(Integrations.SERVER);
+        assertThat(read("the-same-file.json")).isEqualTo(THEIR_COPILOT_CONFIG); // not one byte written into it
+        assertThat(namesIn(".copilot")).containsExactlyInAnyOrder("mcp-config.json", "mcp-config.json.bak",
+                "copilot-instructions.md");
+
+        Files.delete(sameFile);
+        Files.createLink(sameFile, home.resolve(COPILOT_CONFIG));
+        String connected = read(COPILOT_CONFIG);
+        integrations().remove(EnumSet.of(Integrations.Item.COPILOT_MCP));
+        assertThat(read("the-same-file.json")).isEqualTo(connected);
+        assertThat(copilotServers(COPILOT_CONFIG)).doesNotContainKey(Integrations.SERVER);
+    }
+
+    @Test
+    void aCopilotFileThatCantBeReplacedKeepsItsTextAndLeavesNothingBesideIt() throws IOException {
+        assumeThat(System.getProperty("os.name")).startsWith("Windows"); // elsewhere a read-only file can be replaced
+        vsCodeIsInstalled();
+        write(COPILOT_CONFIG, THEIR_COPILOT_CONFIG);
+        Path file = home.resolve(COPILOT_CONFIG);
+        assertThat(file.toFile().setReadOnly()).isTrue();
+        try {
+            Integrations.Report report = integrations().install();
+
+            assertThat(report.todo()).anyMatch(t -> t.startsWith("Copilot: add \"prompt-backup\"")
+                    && t.contains("it couldn't be written"));
+            assertThat(read(COPILOT_CONFIG)).isEqualTo(THEIR_COPILOT_CONFIG);
+            assertThat(namesIn(".copilot")).containsExactlyInAnyOrder("mcp-config.json", "mcp-config.json.bak",
+                    "copilot-instructions.md");
+        } finally {
+            file.toFile().setWritable(true);
+            file.resolveSibling("mcp-config.json.bak").toFile().setWritable(true); // the copy keeps the mark
+        }
+    }
+
+    @Test
+    void aCopilotFileKeptElsewhereAndLinkedStaysALink() throws IOException {
+        vsCodeIsInstalled();
+        write("dotfiles/copilot.json", THEIR_COPILOT_CONFIG);
+        Path link = home.resolve(COPILOT_CONFIG);
+        Files.createDirectories(link.getParent());
+        try {
+            Files.createSymbolicLink(link, home.resolve("dotfiles/copilot.json"));
+        } catch (IOException | UnsupportedOperationException e) {
+            abort("This account can't make symbolic links: " + e.getMessage());
+        }
+
+        integrations().install();
+
+        assertThat(link).isSymbolicLink();
+        assertThat(copilotServers("dotfiles/copilot.json")).containsKeys(Integrations.SERVER, "github", "files");
+    }
+
+    @Test
+    void aCopilotFileThatStartsWithAByteOrderMarkIsRead() throws IOException {
+        // as Notepad on older Windows, or Windows PowerShell's -Encoding utf8, save it
+        vsCodeIsInstalled();
+        write(COPILOT_CONFIG, "\uFEFF" + THEIR_COPILOT_CONFIG);
+
+        Integrations.Report report = integrations().install();
+
+        assertThat(report.todo()).isEmpty();
+        assertThat(copilotServers(COPILOT_CONFIG)).containsKeys(Integrations.SERVER, "github", "files");
+        assertThat(read(COPILOT_CONFIG + ".bak")).isEqualTo("\uFEFF" + THEIR_COPILOT_CONFIG);
+
+        integrations().remove(EnumSet.of(Integrations.Item.COPILOT_MCP));
+        assertThat(copilotServers(COPILOT_CONFIG)).containsOnlyKeys("github", "files");
+    }
+
+    /** The names of what a folder of the sandbox home holds. */
+    private List<String> namesIn(String relative) throws IOException {
+        try (var files = Files.list(home.resolve(relative))) {
+            return files.map(f -> f.getFileName().toString()).toList();
+        }
+    }
+
+    // ------------------------------------------------------------------------------------ nothing secret is said
+
+    @Test
+    void aSettingsFileThatIsNotJsonIsNeverQuoted() throws IOException {
+        // the parser's own words quote the file, and these files hold keys; this goes into the setup's log
+        mcpGet = null;
+        String broken = "{\"env\": {\"API_KEY\": s3cretvalue";
+        write("AppData/Roaming/Code/User/mcp.json", broken);
+        write("AppData/Local/github-copilot/intellij/mcp.json", broken);
+        write(".claude.json", broken);
+        write(".claude/settings.json", broken);
+        write(CLASSIC_CONFIG, broken);
+
+        Integrations.Report report = integrations().install();
+
+        assertThat(report.todo()).hasSizeGreaterThanOrEqualTo(5).noneMatch(t -> t.contains("s3cret"));
+        assertThat(report.todo()).filteredOn(t -> t.contains("not valid JSON")).hasSizeGreaterThanOrEqualTo(5);
+    }
+
+    /** An address whose user name, password, path, query and fragment are all secrets; only its host may be said. */
+    private static final String SECRET_ADDRESS =
+            "https://s3cretuser:s3cretpassword@pb.example.com:8443/s3cretpath/mcp?key=s3cretkey#s3cretfragment";
+
+    private void everyToolReaches(String address) throws IOException {
+        String entry = "{\"type\":\"http\",\"url\":\"" + address + "\"}";
+        write("AppData/Roaming/Code/User/mcp.json", "{\"servers\":{\"prompt-backup\":" + entry + "}}");
+        write(COPILOT_CONFIG, "{\"mcpServers\":{\"prompt-backup\":" + entry + "}}");
+        write("AppData/Local/github-copilot/intellij/mcp.json", "{\"servers\":{\"prompt-backup\":" + entry + "}}");
+        write(CLASSIC_CONFIG, "{\"mcpServers\":{\"prompt-backup\":{\"command\":\"npx\",\"args\":[\"-y\",\"mcp-remote\",\""
+                + address + "\"]}}}");
+        write(STORE_CONFIG, "{\"mcpServers\":{\"prompt-backup\":{\"command\":\"C:/PB/jre/bin/java.exe\",\"args\":"
+                + "[\"-jar\",\"C:/PB/prompt-store.war\",\"mcp-stdio\",\"--server\",\"" + address + "\"]}}}");
+        write(".claude.json", "{\"mcpServers\":{\"prompt-backup\":" + entry + "}}");
+        write(".claude/settings.json", "{}");
+    }
+
+    private static List<String> said(Integrations.Report report) {
+        return java.util.stream.Stream.concat(report.done().stream(), report.todo().stream()).toList();
+    }
+
+    @Test
+    void anAddressElsewhereIsNamedByItsHostAloneForEveryTool() throws IOException {
+        everyToolReaches(SECRET_ADDRESS);
+        String scope = "prompt-backup:\n  Scope: User config (available in all your projects)\n";
+        List<String> cliSays = List.of(scope + "  Type: http\n  URL: " + SECRET_ADDRESS + "\n",
+                scope + "  Type: stdio\n  Command: npx\n  Args: -y mcp-remote " + SECRET_ADDRESS + "\n");
+
+        for (String output : cliSays) {
+            mcpGet = 0;
+            mcpGetOutput = output;
+
+            List<String> said = said(integrations().install());
+
+            assertThat(said).as(output).noneMatch(l -> l.contains("s3cret") || l.contains("8443"));
+            for (String tool : List.of("Claude Code", "VS Code", "Copilot", "IntelliJ Copilot", "Claude Desktop")) {
+                assertThat(said).as(output).contains(tool
+                        + ": prompt-backup kept as it is: it reaches pb.example.com, another computer");
+            }
+        }
+
+        mcpGet = null; // without the CLI, Claude Code's entry is in ~/.claude.json
+        assertThat(said(integrations().install())).noneMatch(l -> l.contains("s3cret")).contains(
+                "Claude Code: prompt-backup kept as it is: it reaches pb.example.com, another computer");
+    }
+
+    @Test
+    void anAddressWhoseHostCantBeToldIsNotRepeatedAtAll() throws IOException {
+        // a password with characters that should have been encoded: what reads as the host can be part of it
+        mcpGet = null;
+        for (String address : List.of("https://s3cretuser:12345?s3cret@pb.example.com/mcp",
+                "https://s3cretuser:s3cret#x@pb.example.com/mcp", "https://s3cretuser:s3cret/x@pb.example.com/mcp",
+                "https://u:p@s3cret?x@pb.example.com/mcp", "https://u:p@s3cret/x@pb.example.com/mcp",
+                "http://pb.example.com:${S3CRET}/mcp?k=s3cretkey", "s3cretvalue")) {
+            everyToolReaches(address);
+
+            List<String> said = said(integrations().install());
+
+            assertThat(said).as(address).noneMatch(l -> l.toLowerCase(java.util.Locale.ROOT).contains("s3cret"))
+                    .contains("VS Code: prompt-backup kept as it is: it reaches an address the setup can't read",
+                            "Copilot: prompt-backup kept as it is: it reaches an address the setup can't read");
+        }
+    }
+
+    @Test
+    void aCommandLineIsNotRepeatedOnlyAPlainProgramsName() throws IOException {
+        vsCodeIsInstalled();
+        for (String command : List.of("cmd /c npx mcp-remote " + SECRET_ADDRESS, "C:/tools/run.cmd --token s3cret/abc",
+                "npx -y mcp-remote https://pb.example.com/s3cretpath")) {
+            write(COPILOT_CONFIG, "{\"mcpServers\":{\"prompt-backup\":{\"command\":\"" + command + "\"}}}");
+
+            assertThat(said(integrations().install())).as(command).noneMatch(l -> l.contains("s3cret")).contains(
+                    "Copilot: prompt-backup kept as it is: it starts another program, not PromptBackup on this computer");
+        }
+        write(COPILOT_CONFIG,
+                "{\"mcpServers\":{\"prompt-backup\":{\"command\":\"C:/Program Files/Docker/kubectl.exe\"}}}");
+        assertThat(said(integrations().install())).contains(
+                "Copilot: prompt-backup kept as it is: it starts kubectl.exe, not PromptBackup on this computer");
     }
 
     // ------------------------------------------------------------------------------------------------ Claude Desktop
@@ -342,7 +765,7 @@ class IntegrationsTest {
 
         assertThat(calls).containsExactly("claude mcp get prompt-backup");
         assertThat(report.done()).contains("Claude Code: prompt-backup kept as it is: it reaches "
-                + "http://192.168.1.43:31880/mcp, another computer");
+                + "192.168.1.43, another computer");
         assertThat(report.added()).doesNotContain(Integrations.Item.CLAUDE_MCP);
     }
 

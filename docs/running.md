@@ -105,7 +105,8 @@ can be changed on a Ports page. Updates keep the data and the ports; uninstallin
   workspace of its project folder, also from folders VS Code no longer lists; what Copilot saved itself through the
   MCP server isn't added twice, and importing again adds only what is new; a session file can be gigabytes, since
   only its chat is kept, and the page says how far a large one has got; a session whose requests and answers alone
-  pass 100 million characters, or with one text over 50 million, is reported as too large and not imported),
+  pass 100 million characters, or with one request and its answer over 50 million, is reported as too large and not
+  imported),
   and **Claude Code sessions**: choose the `.claude\projects` folder (Claude Code deletes sessions after 30 days
   unless its `cleanupPeriodDays` setting says otherwise) and
   each message you typed, with Claude's reply, becomes a chat in the workspace of its project; importing again adds
@@ -146,8 +147,8 @@ can be changed on a Ports page. Updates keep the data and the ports; uninstallin
 `node integrations/install-backup-integrations.mjs` (after `mvn package`; it runs the app's
 `setup integrations` task) sets up Claude Code for every project (CLI, IntelliJ plugin,
 VS Code: user-level MCP server, `~/.claude/CLAUDE.md` instructions, pre-approved tools) and GitHub Copilot in VS Code
-and IntelliJ (MCP server + instructions): each answer is backed up with `backup_prompt`, plus "save this as a note"
-everywhere. Run from the installed app on Windows, it also adds a Claude Code SessionEnd hook
+(with it the Copilot CLI, which reads the same `~/.copilot/mcp-config.json`) and IntelliJ (MCP server +
+instructions): each answer is backed up with `backup_prompt`, plus "save this as a note" everywhere. Run from the installed app on Windows, it also adds a Claude Code SessionEnd hook
 (`scripts\keep-claude-code-sessions.ps1`, beside the person's own hooks) that hands each session to the app when it
 ends; `setup integrations --remove --only CLAUDE_SESSION_HOOK` takes that hook out alone. Details: [integrations/claude-code](../integrations/claude-code/README.md).
 

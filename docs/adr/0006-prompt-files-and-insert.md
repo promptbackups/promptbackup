@@ -23,10 +23,17 @@ nothing new declared to sites); (2) an extension iframe, better isolated but nee
 lets sites detect the extension; (3) the toolbar popup, which cannot sit beside the chat box.
 
 - The library is asked for (`GET /api/templates`, by the background worker) only when the button or the shortcut
-  (`commands` in the manifest, Alt+Shift+P; no permission) is used.
+  (`commands` in the manifest, Alt+Shift+L; no permission) is used. The first choice, P in place of L, is left without a
+  key by Chrome (checked with Chrome 159 in an empty profile).
 - The text goes in as a paste the extension makes itself (the clipboard is not touched), typed in line by line where an
   editor takes no paste. ProseMirror editors also get the lines as paragraphs, or they would drop blank lines. Nothing
   presses Enter or Send. A use is counted only once the box holds the text one more time than before.
+- It always goes after the draft. ProseMirror and Lexical paste at a cursor of their own, which they move only on
+  `selectionchange`, so the script moves the page's cursor to the end (inside the last paragraph: behind it, Lexical
+  reads it as before the empty lines a draft ends in) and waits 60 ms before pasting. An editor that puts its cursor or
+  selection back, twice, gets nothing: **Copy the prompt** is offered, and the draft stays as it was.
+- Tab goes round the panel's controls, and a click on its text keeps the focus in it, so Escape closes it. The panel is
+  not marked modal: the page stays usable with the mouse.
 - The extension has its own copy of the `{{field}}` rules; `prompts.test.mjs` compares it with the app's.
 - The page can see that the button and panel exist, and a site listening at the window can see key presses before the
   panel does, as with Save note; it cannot read the list.

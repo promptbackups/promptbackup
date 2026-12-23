@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import com.kvn.promptstore.secret.SaveRules;
+import com.kvn.promptstore.support.AdvisoryLocks;
 import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.web.BadRequestException;
 import com.kvn.promptstore.web.ConflictException;
@@ -53,14 +54,20 @@ public class TemplateService {
     /** What a restore makes of times after it (or before 1970, which no prompt of the library can have). */
     private static final Instant EARLIEST = Instant.EPOCH;
 
+    /** Held while prompts are added: those adding take their turn, so the library is counted right. */
+    private static final String ADDING = "prompt-library";
+
     private final TemplateRepository repository;
     private final ApplicationEventPublisher events;
     private final SaveRules rules;
+    private final AdvisoryLocks locks;
 
-    TemplateService(TemplateRepository repository, ApplicationEventPublisher events, SaveRules rules) {
+    TemplateService(TemplateRepository repository, ApplicationEventPublisher events, SaveRules rules,
+            AdvisoryLocks locks) {
         this.repository = repository;
         this.events = events;
         this.rules = rules;
+        this.locks = locks;
     }
 
     public List<PromptTemplate> list() {
@@ -78,6 +85,7 @@ public class TemplateService {
     @Transactional
     public PromptTemplate create(TemplateRequest request) {
         Checked t = check(request);
+        locks.lock(ADDING);
         if (repository.count() >= MAX_TEMPLATES) {
             throw new BadRequestException("Your prompt library already has " + MAX_TEMPLATES + " prompts, the most "
                     + "PromptBackup keeps. Delete one you no longer use, then save this one.");
@@ -154,6 +162,7 @@ public class TemplateService {
      */
     @Transactional
     TemplateImport importPrompts(List<TemplateFiles.Row> prompts) {
+        locks.lock(ADDING); // before the library is read: another import's prompts count
         List<Checked> added = new ArrayList<>();
         TemplateImport done = plan(prompts, added);
         for (Checked t : added) {

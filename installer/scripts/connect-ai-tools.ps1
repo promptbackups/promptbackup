@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-    "PromptBackup - Connect AI tools" in the Start menu: connects Claude Code, GitHub Copilot (VS Code, IntelliJ) and
-    Claude Desktop of the person who clicks it to this PromptBackup, then says what it did in a message box.
+    "PromptBackup - Connect AI tools" in the Start menu: connects Claude Code, GitHub Copilot (VS Code, with it the
+    Copilot CLI, and IntelliJ) and Claude Desktop of the person who clicks it to this PromptBackup, then says what it
+    did in a message box.
 
 .DESCRIPTION
     The setup does this too when its "Connect Claude Code..." box is ticked, but a Microsoft Store install is silent

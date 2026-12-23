@@ -93,8 +93,9 @@ final class ChatGptMedia {
     int kept;
     int keptNew;
     int missing;
-    /** Pictures in a part of the download that wasn't chosen. */
+    /** Pictures in a part of the download that wasn't chosen, and voice clips in one. */
     int notChosen;
+    int voiceClipsNotChosen;
     int voiceClips;
     int voiceClipsNew;
     int tooLarge;
@@ -144,7 +145,10 @@ final class ChatGptMedia {
                     }
                 }
                 case MISSING -> missing += picture ? 1 : 0; // a voice clip often isn't in the download: no news
-                case NOT_CHOSEN -> notChosen += picture ? 1 : 0;
+                case NOT_CHOSEN -> {
+                    notChosen += picture ? 1 : 0;
+                    voiceClipsNotChosen += picture ? 0 : 1;
+                }
                 case TOO_LARGE -> tooLarge++;
                 case UNREADABLE -> unreadable++;
                 case TOO_PACKED -> tooPacked++;
@@ -313,10 +317,21 @@ final class ChatGptMedia {
         return result == null ? null : result.url();
     }
 
+    /** True for a picture or voice clip that is only in a part of the download not chosen. */
+    boolean notChosen(ChatGptExport.Media media) {
+        Result result = media.id() == null ? null : results.get(media.id());
+        return result != null && result.outcome() == Outcome.NOT_CHOSEN;
+    }
+
     /** The Markdown that shows this picture or voice clip where it was, or null when it wasn't kept. */
     String shown(ChatGptExport.Media media) {
         String url = url(media);
-        return url == null ? null : SplitChat.markdown(media, url);
+        return url == null ? null : markdown(media, url);
+    }
+
+    /** How a picture or voice clip kept at {@code url} is written in a chat. */
+    static String markdown(ChatGptExport.Media media, String url) {
+        return "![" + alt(media.alt()) + "](" + url + ")";
     }
 
     /**

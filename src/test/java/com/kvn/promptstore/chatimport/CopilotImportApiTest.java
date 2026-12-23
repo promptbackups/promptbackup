@@ -6,6 +6,7 @@ import static org.assertj.core.groups.Tuple.tuple;
 import com.kvn.promptstore.ApiTestSupport;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -829,12 +830,21 @@ class CopilotImportApiTest extends ApiTestSupport {
 
     /** The copies this instance holds now. */
     private Set<Path> temporaryFiles() throws IOException {
-        Path folder = getBean(CopilotImportService.class).copies.folder();
+        Path folder = getBean(CopilotImportService.class).tempCopies.folder();
         if (folder == null) {
             return Set.of();
         }
         try (Stream<Path> files = Files.list(folder)) {
             return files.filter(f -> !f.getFileName().toString().equals(TempCopies.LOCK)).collect(Collectors.toSet());
+        }
+    }
+
+    /** Whether there is a temporary copy that was not there {@code before}. */
+    private boolean holdsMoreThan(Set<Path> before) {
+        try {
+            return !before.containsAll(temporaryFiles());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 
@@ -1091,12 +1101,16 @@ class CopilotImportApiTest extends ApiTestSupport {
         Set<Path> before = temporaryFiles();
         String one = snapshot("s-1", null, request("r1", "first", text("One."), T0, T0.plusSeconds(1), ""));
         try {
-            service.freeSpace = () -> 1024L;
+            service.freeSpace = () -> 100L * 1024 * 1024;
 
             MvcTestResult result = upload(part(Map.of(), List.of(Sent.of(null, "s-1.json", one, OLD))));
 
             assertThat(result).hasStatus(507);
-            assertThat((String) read(result, "$.detail")).contains("is full");
+            // what it takes and what there is: "free about 257 MB" read as that much on top of what is free
+            assertThat((String) read(result, "$.detail")).startsWith("There isn't enough free space to read these "
+                    + "chats: PromptBackup needs 257 MB free on the drive of its temporary folder (")
+                    .endsWith("), for a copy of the chat files while it reads them and 256 MB to spare, and only "
+                            + "100 MB is free. Free some space on that drive, then import again.");
             assertThat(temporaryFiles()).isSubsetOf(before);
         } finally {
             service.freeSpace = free;
@@ -1112,13 +1126,18 @@ class CopilotImportApiTest extends ApiTestSupport {
                 T0.plusSeconds(1), ""));
         AtomicInteger asked = new AtomicInteger();
         try {
-            // room when the part arrives, none once its copy is under way
-            service.freeSpace = () -> asked.getAndIncrement() == 0 ? Long.MAX_VALUE : 1024L;
+            // room when the part arrives, none once its copy is under way, and room again once the copy is gone
+            service.freeSpace = () -> {
+                if (asked.getAndIncrement() == 0) {
+                    return Long.MAX_VALUE;
+                }
+                return holdsMoreThan(before) ? 1024L : 200L * 1024 * 1024;
+            };
 
             MvcTestResult result = upload(part(Map.of(), List.of(Sent.of(null, "s-1.json", big, OLD))));
 
             assertThat(result).hasStatus(507);
-            assertThat((String) read(result, "$.detail")).contains("is full");
+            assertThat((String) read(result, "$.detail")).contains("needs 266 MB free", "only 200 MB is free");
             assertThat(temporaryFiles()).isSubsetOf(before);
             assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isZero();
         } finally {

@@ -13941,10 +13941,12 @@ function pictureSummary(p) {
         lines.push(p.missing ? `${kept}; ${n(p.missing)} ${p.missing === 1 ? 'is' : 'are'} named in the chats but `
             + 'missing from this download.' : `${kept}.`);
     }
-    if (p.notChosen) {
+    const left = [[p.notChosen, 'picture'], [p.voiceClipsNotChosen, 'voice clip']].filter(([count]) => count);
+    if (left.length) {
         const parts = p.absentParts.length ? ` (${p.absentParts.join(', ')}, and any after it)` : '';
-        lines.push(`${plural(p.notChosen, 'picture')} ${p.notChosen === 1 ? 'is' : 'are'} in parts of this download `
-            + `that weren\u2019t chosen${parts}. Choose all its parts together to add them.`);
+        const one = left.length === 1 && left[0][0] === 1;
+        lines.push(`${left.map(([count, word]) => plural(count, word)).join(' and ')} ${one ? 'is' : 'are'} in parts `
+            + `of this download that weren\u2019t chosen${parts}. Choose all its parts together to add them.`);
     }
     if (p.voiceClips) lines.push(`${keptSummary(p.voiceClips, p.voiceClipsNew, 'voice clip')}.`);
     if (p.filledIn) lines.push(`Pictures added to ${plural(p.filledIn, 'chat')} imported before.`);

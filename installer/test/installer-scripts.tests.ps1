@@ -441,6 +441,15 @@ try {
         Assert ($text -match 'connect Claude Code, GitHub Copilot and Claude Desktop later, open PromptBackup - Connect AI tools from the Start menu') `
             'the finished page does not point to the Start-menu item when the box was left unticked'
     }
+    # PBACKUP-44: VS Code's Copilot and the Copilot CLI share one settings file, so connecting one connects the other
+    Check 'PromptBackup.iss: the setup says that connecting Copilot in VS Code connects the Copilot CLI too' {
+        $lines = [IO.File]::ReadAllLines((Join-Path $installer 'PromptBackup.iss'))
+        $task = @($lines | Where-Object { $_ -like 'Name: "integrations"; Description:*' })
+        Assert ($task.Count -eq 1 -and $task[0] -match 'Copilot CLI') "the task: $task"
+        $finished = @($lines | Where-Object { $_ -match 'are connected: restart them' })
+        # the finish page can't tell whether VS Code is there, and without it the Copilot CLI is not connected
+        Assert ($finished.Count -eq 1 -and $finished[0] -match '\(with VS Code, the Copilot CLI too\)') "the finished page: $finished"
+    }
     Check 'PromptBackup.iss: an install whose services did not start ends with exit code 10, not 0 (silent Store installs)' {
         $text = [IO.File]::ReadAllText((Join-Path $installer 'PromptBackup.iss'))
         Assert ($text -match '(?s)function GetCustomSetupExitCode: Integer;.*?if ServicesFailed then\s+Result := 10;') `

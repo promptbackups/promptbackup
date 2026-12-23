@@ -21,12 +21,12 @@ public record ChatImportResult(String service, String workspace, int chats, int 
      * the app can show, neither stored; {@code filledIn} the chats imported before that got their pictures now;
      * {@code tooPacked} the files that unpack to far more than a picture or a sound does and {@code overLimit} the
      * ones past the most one import keeps, neither stored; {@code keptNew} and {@code voiceClipsNew} how many of the
-     * kept ones weren't kept already (by an import before, or with a note); {@code notChosen} the pictures in a part
-     * of a split download that wasn't chosen ({@code absentParts}: its file names, as far as they are known). All 0
-     * for other imports.
+     * kept ones weren't kept already (by an import before, or with a note); {@code notChosen} the pictures and
+     * {@code voiceClipsNotChosen} the voice clips in a part of a split download that wasn't chosen
+     * ({@code absentParts}: its file names, as far as they are known). All 0 for other imports.
      */
     public record Pictures(int kept, int missing, int voiceClips, int tooLarge, int unreadable, int filledIn,
             long limitBytes, int tooPacked, int overLimit, int keptNew, int voiceClipsNew, int notChosen,
-            List<String> absentParts) {
+            List<String> absentParts, int voiceClipsNotChosen) {
     }
 }

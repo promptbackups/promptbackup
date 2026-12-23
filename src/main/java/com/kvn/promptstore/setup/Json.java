@@ -23,7 +23,10 @@ final class Json {
     private Json() {
     }
 
-    /** The parsed value; {@link Unwritable} when only a comment-tolerant parser can read it (JSONC). */
+    /**
+     * The parsed value; {@link Unwritable} when only a comment-tolerant parser can read it (JSONC). Never with the
+     * parser's own words: they quote the text, which can hold keys, and this goes into the setup's log.
+     */
     static Object parse(String text) {
         try {
             return STRICT.readValue(text, Object.class);
@@ -31,7 +34,7 @@ final class Json {
             try {
                 LENIENT.readValue(text, Object.class);
             } catch (JacksonException lenient) {
-                throw new IllegalArgumentException("not valid JSON (" + firstLine(strict.getOriginalMessage()) + ")");
+                throw new IllegalArgumentException("not valid JSON");
             }
             throw new Unwritable();
         }
@@ -91,13 +94,5 @@ final class Json {
 
     private static String string(String s) {
         return STRICT.writeValueAsString(s);
-    }
-
-    private static String firstLine(String message) {
-        if (message == null) {
-            return "unreadable";
-        }
-        int nl = message.indexOf('\n');
-        return nl < 0 ? message : message.substring(0, nl);
     }
 }

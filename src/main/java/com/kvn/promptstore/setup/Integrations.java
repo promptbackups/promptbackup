@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -28,7 +29,9 @@ import java.util.regex.Pattern;
  * or {@code ~/.claude.json} when the CLI is not on the PATH), instructions in {@code ~/.claude/CLAUDE.md}, tools
  * pre-approved in {@code ~/.claude/settings.json}; the Stop hook of early versions is removed. When the setup runs from
  * an installed app on Windows, a SessionEnd hook there hands every session to PromptBackup ({@link #KEEP_SCRIPT}).</li>
- * <li>GitHub Copilot in VS Code: {@code %APPDATA%/Code/User/mcp.json} + {@code ~/.copilot/copilot-instructions.md}.</li>
+ * <li>GitHub Copilot in VS Code: Copilot's own {@code ~/.copilot/mcp-config.json} (the Copilot CLI reads it too) and
+ * VS Code's {@code %APPDATA%/Code/User/mcp.json}, which older VS Code reads, + {@code ~/.copilot/copilot-instructions.md}.
+ * {@code COPILOT_HOME} moves Copilot's folder (docs/adr/0007-copilot-own-mcp-file.md).</li>
  * <li>GitHub Copilot in IntelliJ: {@code %LOCALAPPDATA%/github-copilot/intellij/mcp.json} +
  * {@code global-copilot-instructions.md}.</li>
  * <li>Claude Desktop: {@code mcpServers.prompt-backup} in {@code claude_desktop_config.json}, which starts the app's
@@ -47,10 +50,13 @@ final class Integrations {
     /** What the setup can add, each removable on its own. */
     enum Item {
         CLAUDE_PERMISSION, CLAUDE_INSTRUCTIONS, CLAUDE_MCP, VSCODE_MCP, VSCODE_INSTRUCTIONS, INTELLIJ_MCP,
-        INTELLIJ_INSTRUCTIONS, CLAUDE_DESKTOP_MCP, CLAUDE_SESSION_HOOK
+        INTELLIJ_INSTRUCTIONS, CLAUDE_DESKTOP_MCP, CLAUDE_SESSION_HOOK, COPILOT_MCP
     }
 
     static final String DESKTOP_CONFIG = "claude_desktop_config.json";
+    /** Copilot's own list of MCP servers, in its folder: the new Copilot in VS Code and the Copilot CLI read it. */
+    static final String COPILOT_CONFIG = "mcp-config.json";
+    private static final String COPILOT_INSTRUCTIONS = "copilot-instructions.md";
     /**
      * Claude Code's SessionEnd hook, in the installed app's scripts folder: it hands every session to PromptBackup
      * before Claude Code deletes it (installer/scripts/keep-claude-code-sessions.ps1).
@@ -69,6 +75,8 @@ final class Integrations {
     private static final Pattern CLI_COMMAND = Pattern.compile("(?im)^\\s*Command:\\s*(.+?)\\s*$");
     private static final Pattern CLI_ARGS = Pattern.compile("(?im)^\\s*Args:\\s*(.*?)\\s*$");
     private static final Set<String> LOOPBACK = Set.of("localhost", "127.0.0.1", "[::1]", "::1");
+    private static final Pattern PROGRAM_NAME = Pattern.compile("[\\w.+-]{1,64}");
+    private static final Pattern PROGRAM_FILE = Pattern.compile("(?i)\\.(exe|cmd|bat|com|ps1|sh)$");
     private static final List<String> OLD_HOOK_FILES = List.of("promptbackup-hook.mjs", "claude-code-hook.json",
             "claude-code-hook.log");
 
@@ -83,6 +91,7 @@ final class Integrations {
     private final Path home;
     private final Path appData;
     private final Path localAppData;
+    private final Path copilotFolder;
     private final String server;
     private final boolean all;
     private final boolean claudeMcp;
@@ -94,15 +103,17 @@ final class Integrations {
     private String sessionHook;
 
     /**
-     * @param bridge how Claude Desktop starts the stdio bridge (java, -jar, the app file, mcp-stdio), without
-     *               {@code --server}; null when the setup doesn't run from an installed app (Claude Desktop is then a
-     *               to-do)
+     * @param copilotFolder where Copilot keeps its files: {@code ~/.copilot}, or what {@code COPILOT_HOME} names
+     * @param bridge        how Claude Desktop starts the stdio bridge (java, -jar, the app file, mcp-stdio), without
+     *                      {@code --server}; null when the setup doesn't run from an installed app (Claude Desktop is
+     *                      then a to-do)
      */
-    Integrations(Path home, Path appData, Path localAppData, String server, boolean all, boolean claudeMcp,
-            List<String> bridge, Commands commands) {
+    Integrations(Path home, Path appData, Path localAppData, Path copilotFolder, String server, boolean all,
+            boolean claudeMcp, List<String> bridge, Commands commands) {
         this.home = home;
         this.appData = appData;
         this.localAppData = localAppData;
+        this.copilotFolder = copilotFolder;
         this.server = server.replaceAll("/+$", "");
         this.all = all;
         this.claudeMcp = claudeMcp;
@@ -130,10 +141,8 @@ final class Integrations {
             tools.add("VS Code");
             mcpEntry(vsCodeMcp(), "servers", ordered("type", "http", "url", server + "/mcp"),
                     "VS Code: prompt-backup added to the user MCP config", "VS Code", Item.VSCODE_MCP);
-            if (upsertSection(home.resolve(".copilot").resolve("copilot-instructions.md"), copilotInstructions(),
-                    Item.VSCODE_INSTRUCTIONS)) {
-                done.add("VS Code: backup instructions added to ~/.copilot/copilot-instructions.md");
-            }
+            installCopilotMcp();
+            installCopilotInstructions();
         }
         if (all || Files.isDirectory(localAppData.resolve("github-copilot"))) {
             tools.add("IntelliJ Copilot");
@@ -237,6 +246,168 @@ final class Integrations {
         }
     }
 
+    /**
+     * prompt-backup in Copilot's own file. It can hold other servers and their keys: only our entry is touched, and a
+     * file the setup can't safely rewrite is left as it is, with what to add by hand.
+     */
+    private void installCopilotMcp() {
+        Path file = copilotFolder.resolve(COPILOT_CONFIG);
+        String url = server + "/mcp";
+        String byHand = "Copilot: add \"" + SERVER + "\": {\"type\": \"http\", \"url\": \"" + url
+                + "\", \"tools\": [\"*\"]} to \"mcpServers\" in " + file + " by hand (";
+        String problem = copilotProblem(file);
+        if (problem != null) {
+            todo.add(byHand + problem + ")");
+            return;
+        }
+        boolean[] existed = {false};
+        String[] other = {null};
+        boolean written;
+        try {
+            written = mergeJson(file, config -> {
+                Map<String, Object> servers = object(config, "mcpServers");
+                if ((other[0] = elsewhere(servers.get(SERVER))) == null) {
+                    existed[0] = putCopilotEntry(servers, url);
+                }
+                return config;
+            }, null, null);
+        } catch (UncheckedIOException e) {
+            todo.add(byHand + "it couldn't be written)");
+            return;
+        }
+        if (other[0] != null) {
+            done.add(kept("Copilot", other[0]));
+        } else if (written && existed[0]) {
+            done.add("Copilot: prompt-backup in " + shown(file) + " now points at " + url
+                    + " (VS Code and the Copilot CLI read this file)");
+        } else if (written) {
+            done.add("Copilot: prompt-backup added to " + shown(file)
+                    + ", for VS Code; the Copilot CLI reads this file too, so it is connected as well");
+            added.add(Item.COPILOT_MCP);
+        }
+    }
+
+    /**
+     * Why Copilot's file must not be rewritten, or null when it can be. Never with any text of the file (the parser's
+     * own message quotes it): it can hold keys, and this goes into the setup's log.
+     */
+    private static String copilotProblem(Path file) {
+        try {
+            Object servers = asObject(read(file), file).get("mcpServers");
+            if (servers != null && !(servers instanceof Map<?, ?>)) {
+                return "its \"mcpServers\" is not a list of named servers";
+            }
+            if (servers instanceof Map<?, ?> map && map.get(SERVER) != null && !(map.get(SERVER) instanceof Map<?, ?>)) {
+                return "its \"" + SERVER + "\" is not a server's settings";
+            }
+            return null;
+        } catch (Json.Unwritable e) {
+            return e.getMessage() + ", so it was not rewritten";
+        } catch (IllegalArgumentException e) {
+            return "it is " + e.getMessage(); // "not valid JSON" or "not a JSON object"
+        } catch (UncheckedIOException e) {
+            return "it couldn't be read";
+        }
+    }
+
+    /**
+     * Our entry among Copilot's servers: a new one offers every tool; an existing one keeps its own settings (tools,
+     * headers) and becomes this web address (one that started a bridge to this computer loses its command). True when
+     * one existed.
+     */
+    @SuppressWarnings("unchecked")
+    private static boolean putCopilotEntry(Map<String, Object> servers, String url) {
+        if (!(servers.get(SERVER) instanceof Map<?, ?> current)) {
+            Map<String, Object> entry = ordered("type", "http", "url", url);
+            entry.put("tools", List.of("*"));
+            servers.put(SERVER, entry);
+            return false;
+        }
+        Map<String, Object> entry = (Map<String, Object>) current;
+        entry.put("type", "http");
+        entry.put("url", url);
+        entry.remove("command");
+        entry.remove("args");
+        return true;
+    }
+
+    /** Takes our prompt-backup out of Copilot's file; one that reaches another computer is not ours and stays. */
+    private void removeCopilotMcp() {
+        Path file = copilotFolder.resolve(COPILOT_CONFIG);
+        if (!Files.exists(file)) {
+            return;
+        }
+        String byHand = "Copilot: take \"" + SERVER + "\" out of \"mcpServers\" in " + file + " by hand (";
+        String problem = copilotProblem(file);
+        if (problem != null) {
+            if (mayName(file, SERVER)) {
+                todo.add(byHand + problem + ")");
+            }
+            return;
+        }
+        try {
+            mergeJson(file, config -> {
+                if (config.get("mcpServers") instanceof Map<?, ?> servers && elsewhere(servers.get(SERVER)) == null) {
+                    servers.remove(SERVER);
+                }
+                return config;
+            }, "Copilot: prompt-backup removed from " + shown(file), null);
+        } catch (UncheckedIOException e) {
+            todo.add(byHand + "it couldn't be written)");
+        }
+    }
+
+    /** Whether {@code file} mentions {@code word}; true too when it can't be read, so that nothing is passed over. */
+    private static boolean mayName(Path file, String word) {
+        try {
+            String text = read(file);
+            return text != null && text.contains(word);
+        } catch (UncheckedIOException e) {
+            return true;
+        }
+    }
+
+    /**
+     * Where Copilot's instructions go: {@code ~/.copilot}, VS Code's place, and, when {@code COPILOT_HOME} moved
+     * Copilot's folder, there too (the Copilot CLI reads them from there).
+     */
+    private List<Path> instructionFiles() {
+        Path usual = home.resolve(".copilot");
+        List<Path> folders = copilotFolder.equals(usual) ? List.of(usual) : List.of(usual, copilotFolder);
+        return folders.stream().map(folder -> folder.resolve(COPILOT_INSTRUCTIONS)).toList();
+    }
+
+    private void installCopilotInstructions() {
+        for (Path file : instructionFiles()) {
+            try {
+                if (upsertSection(file, copilotInstructions(), Item.VSCODE_INSTRUCTIONS)) {
+                    done.add("VS Code: backup instructions added to " + shown(file));
+                }
+            } catch (UncheckedIOException e) {
+                todo.add("Copilot: add the backup instructions to " + file + " by hand (it couldn't be written)");
+            }
+        }
+    }
+
+    private void removeCopilotInstructions() {
+        boolean removed = false;
+        for (Path file : instructionFiles()) {
+            try {
+                removed |= removeSection(file);
+            } catch (UncheckedIOException e) {
+                todo.add("Copilot: take the backup instructions out of " + file + " by hand (it couldn't be changed)");
+            }
+        }
+        if (removed) {
+            done.add("VS Code: backup instructions removed");
+        }
+    }
+
+    /** A file of Copilot's as the messages name it: {@code ~/.copilot/...}, unless {@code COPILOT_HOME} moved it. */
+    private String shown(Path file) {
+        return home.resolve(".copilot").equals(file.getParent()) ? "~/.copilot/" + file.getFileName() : file.toString();
+    }
+
     private void installClaudeDesktop(List<Path> configs) {
         if (bridge == null) {
             todo.add("Claude Desktop: add prompt-backup to " + DESKTOP_CONFIG + " (mcpServers: command <PromptBackup>\\jre\\"
@@ -276,14 +447,15 @@ final class Integrations {
      * Where an existing prompt-backup entry leads ("reaches ...", "starts ..."), or null when it reaches the PromptBackup
      * on this computer: an address on this computer (any port), or PromptBackup's own bridge or mcp-remote aimed at one.
      * Only those may the setup point at this installation; an entry that reaches another computer (a PromptBackup on
-     * the network, a cluster through kubectl) is the person's choice, and updates leave it alone.
+     * the network, a cluster through kubectl) is the person's choice, and updates leave it alone. It names no more than
+     * the other computer or the program: see {@link #reaches} and {@link #starts}.
      */
     static String elsewhere(Object entry) {
         if (!(entry instanceof Map<?, ?> map)) {
             return null;
         }
         if (map.get("url") instanceof String url) {
-            return onThisPc(url) ? null : "reaches " + url + ", another computer";
+            return onThisPc(url) ? null : reaches(url);
         }
         if (map.get("command") instanceof String command) {
             List<String> args = map.get("args") instanceof List<?> list
@@ -304,16 +476,46 @@ final class Integrations {
             int at = args.indexOf("--server");
             target = at >= 0 && at + 1 < args.size() ? args.get(at + 1) : null;
         } else {
-            return "starts " + command + ", not PromptBackup on this computer";
+            return starts(command);
         }
-        return target == null || onThisPc(target) ? null : "reaches " + target + ", another computer";
+        return target == null || onThisPc(target) ? null : reaches(target);
+    }
+
+    /**
+     * An address elsewhere by its host alone: its user name, password, path and query can be secrets, and this goes into
+     * the setup's log. The host is said only when there is no "@", or a single one that ends the user's part: otherwise
+     * (a password that should have been encoded) what reads as the host can be a piece of the password.
+     */
+    private static String reaches(String address) {
+        String host = null;
+        try {
+            URI uri = URI.create(address.strip());
+            int at = address.indexOf('@');
+            if (at < 0 || (at == address.lastIndexOf('@') && uri.getRawUserInfo() != null)) {
+                host = uri.getHost();
+            }
+        } catch (IllegalArgumentException e) {
+            // not an address: said below, without it
+        }
+        return host == null ? "reaches an address the setup can't read" : "reaches " + host + ", another computer";
+    }
+
+    /**
+     * Another program by its file name alone, and only when that is clearly all it is: a command line can hold keys.
+     */
+    private static String starts(String command) {
+        String name = command.replace('\\', '/');
+        name = name.substring(name.lastIndexOf('/') + 1);
+        boolean plain = PROGRAM_NAME.matcher(name).matches() && !command.contains("://")
+                && (command.indexOf(' ') < 0 || PROGRAM_FILE.matcher(name).find()); // "C:/Program Files/..."
+        return "starts " + (plain ? name : "another program") + ", not PromptBackup on this computer";
     }
 
     /** {@link #elsewhere(Object)} for what {@code claude mcp get} prints. */
     private static String elsewhere(String cliOutput) {
         Matcher url = CLI_URL.matcher(cliOutput);
         if (url.find()) {
-            return onThisPc(url.group(1)) ? null : "reaches " + url.group(1) + ", another computer";
+            return onThisPc(url.group(1)) ? null : reaches(url.group(1));
         }
         Matcher command = CLI_COMMAND.matcher(cliOutput);
         if (command.find()) {
@@ -434,9 +636,11 @@ final class Integrations {
                 return s;
             }, "VS Code: prompt-backup removed from the user MCP config", null);
         }
-        if (items.contains(Item.VSCODE_INSTRUCTIONS)
-                && removeSection(home.resolve(".copilot").resolve("copilot-instructions.md"))) {
-            done.add("VS Code: backup instructions removed");
+        if (items.contains(Item.COPILOT_MCP)) {
+            removeCopilotMcp();
+        }
+        if (items.contains(Item.VSCODE_INSTRUCTIONS)) {
+            removeCopilotInstructions();
         }
         if (items.contains(Item.INTELLIJ_MCP)) {
             mergeJson(intellijDir().resolve("mcp.json"), s -> {
@@ -648,6 +852,9 @@ final class Integrations {
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> asObject(String text, Path file) {
+        if (text != null && text.startsWith("\uFEFF")) {
+            text = text.substring(1); // a byte-order mark: Notepad and Windows PowerShell write one
+        }
         if (text == null || text.isBlank()) {
             return new LinkedHashMap<>();
         }
@@ -770,7 +977,7 @@ final class Integrations {
     }
 
     /** Writes UTF-8 when the content differs; the previous version is kept as {@code <file>.bak}. */
-    private static boolean writeWithBackup(Path file, String content) {
+    private boolean writeWithBackup(Path file, String content) {
         try {
             if (Files.exists(file)) {
                 if (Files.readString(file, StandardCharsets.UTF_8).equals(content)) {
@@ -780,10 +987,33 @@ final class Integrations {
             } else {
                 Files.createDirectories(file.toAbsolutePath().getParent());
             }
-            Files.writeString(file, content, StandardCharsets.UTF_8);
+            if (file.equals(copilotFolder.resolve(COPILOT_CONFIG))) {
+                replace(file, content); // other tools' servers and keys: never half written
+            } else {
+                Files.writeString(file, content, StandardCharsets.UTF_8);
+            }
             return true;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * Writes a new file beside {@code file} and moves it over it, so that a full disk or a stopped setup leaves the old
+     * text, never a part of the new one. A linked file stays a link: what it leads to is replaced.
+     */
+    private static void replace(Path file, String content) throws IOException {
+        Path target = Files.exists(file) ? file.toRealPath() : file.toAbsolutePath();
+        Path beside = Files.createTempFile(target.getParent(), target.getFileName() + ".", ".tmp");
+        try {
+            Files.writeString(beside, content, StandardCharsets.UTF_8);
+            try {
+                Files.move(beside, target, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(beside, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(beside); // nothing to delete once it was moved
         }
     }
 

@@ -100,7 +100,7 @@ public class CopilotImportService {
     private final PromptService prompts;
     private final JsonMapper json;
     /** Where the session files of a part are copied to be read. */
-    final TempCopies copies = new TempCopies(temporaryFolder());
+    final TempCopies tempCopies = new TempCopies(temporaryFolder());
     /** The bytes free where temporary copies go (a test stands in a full drive). */
     LongSupplier freeSpace = CopilotImportService::temporarySpace;
 
@@ -112,12 +112,12 @@ public class CopilotImportService {
     /** Temporary copies an import left when the service was stopped partway: they go when it starts. */
     @PostConstruct
     void removeLeftovers() {
-        copies.removeLeftovers();
+        tempCopies.removeLeftovers();
     }
 
     @PreDestroy
     void close() {
-        copies.close();
+        tempCopies.close();
     }
 
     private static Path temporaryFolder() {
@@ -281,6 +281,9 @@ public class CopilotImportService {
                     tally.alreadyThere, tally.skipped, tally.inProgress, tally.unknownFormat, tally.damaged,
                     tally.tooLarge, tally.empty, tally.unreadable, tally.cutShort, tally.truncated, tally.unknownParts);
             return tally.result();
+        } catch (DriveFull e) {
+            stored.values().forEach(TempCopies::delete); // first: what is free is then what the person will find
+            throw full(batch);
         } finally {
             stored.values().forEach(TempCopies::delete);
         }
@@ -327,35 +330,52 @@ public class CopilotImportService {
 
     /** Refuses a part its drive has no room to copy, before any of it is. */
     private void room(Batch batch) {
-        long needed = batch.files().stream().filter(f -> f.skip() == null && f.named()).mapToLong(SessionFile::size)
-                .sum();
-        if (freeSpace.getAsLong() - KEPT_FREE < needed) {
-            throw full(needed);
+        if (freeSpace.getAsLong() - KEPT_FREE < copied(batch)) {
+            throw full(batch);
         }
     }
 
-    private static InsufficientStorageException full(long needed) {
-        return new InsufficientStorageException("The drive of the temporary folder (" + temporaryFolder()
-                + ") is full, so these chats can't be read. Free about " + (needed + KEPT_FREE) / (1024 * 1024)
-                + " MB there, then import again.");
+    /** What the copies of a part take. */
+    private static long copied(Batch batch) {
+        return batch.files().stream().filter(f -> f.skip() == null && f.named()).mapToLong(SessionFile::size).sum();
+    }
+
+    /** What reading this part takes and what its drive has, both said: "free about" reads as that much more. */
+    private InsufficientStorageException full(Batch batch) {
+        return new InsufficientStorageException("There isn't enough free space to read these chats: PromptBackup needs "
+                + ChatGptMedia.size(copied(batch) + KEPT_FREE) + " free on the drive of its temporary folder ("
+                + temporaryFolder() + "), for a copy of the chat files while it reads them and " + (KEPT_FREE >> 20)
+                + " MB to spare, and only " + ChatGptMedia.size(freeSpace.getAsLong()) + " is free. Free some space on "
+                + "that drive, then import again.");
+    }
+
+    /** The drive filled while a part was copied: said once the copies are gone. */
+    private static final class DriveFull extends RuntimeException {
+
+        @java.io.Serial
+        private static final long serialVersionUID = 1L;
+
+        DriveFull() {
+            super(null, null, false, false);
+        }
     }
 
     /** The next {@code size} bytes, in a temporary file; refused if its drive fills up meanwhile. */
     private Path receive(InputStream in, long size) throws IOException {
-        Path file = copies.create();
+        Path file = tempCopies.create();
         boolean done = false;
         try (OutputStream out = Files.newOutputStream(file)) {
             for (long left = size; left > 0; left -= CHECK_EVERY) {
                 copy(in, out, Math.min(left, CHECK_EVERY));
                 if (freeSpace.getAsLong() < KEPT_FREE) {
-                    throw full(left);
+                    throw new DriveFull();
                 }
             }
             done = true;
             return file;
         } catch (IOException e) {
             if (freeSpace.getAsLong() < KEPT_FREE) {
-                throw full(size); // the write failed for want of room
+                throw new DriveFull(); // the write failed for want of room
             }
             throw e;
         } finally {

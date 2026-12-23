@@ -66,20 +66,25 @@ Option 2.
   EARLIER with each marker line of a kept picture replaced by it (and a blank line around it), plus the kept voice clips
   and library pictures; FULL, also a marker for every picture not kept and the file names. An import saves FULL, unless
   the workspace holds that already, or holds a chat an earlier import saved for the same turn: the same source and
-  conversation, the same time (the message's `create_time`, which the chat keeps as its date) and exactly the text of
-  this exchange with only some of its pictures and voice clips (`SplitChat`: FILLED_IN or FULL, a marker line for a
-  picture that isn't there, nothing for a voice clip; not a space or a line end different). That covers EARLIER, a
-  chat saved from some parts of a split download and one saved from a download that lacked a file. Its question and
-  answer get the ones now at hand through `PromptService.fillInImported`, keeping those it shows already, and tags,
-  dates (`updated_at` too), the star and everything else stay (highlights are found by their words, so they stay);
-  code, keys and checklists are read again. **This rewrites the text of chats imported before, only where their marker
-  lines were (and the line breaks around them), where a voice clip was and at the end of an answer for a picture
-  ChatGPT made; file names are not added to them.** An edited chat (`updated_at` differs from `created_at`: its text or
-  tags saved in the editor, or a key blanked out) is never rewritten, and the turn it still matches isn't added again,
-  so a voice line the user deleted doesn't come back. Tag selected, the star and a move don't change `updated_at`: such
-  a chat is still filled in and keeps them. A chat another tool saved, one of another conversation or time, or one whose
-  words differ is left alone, and the exchange is saved as any other. A second import of the same download changes
-  nothing. Turn
+  conversation and the same time (the message's `create_time`, which the chat keeps as its date). That chat is one of:
+  - **filled in already**: exactly FILLED_IN with the files at hand, so there is nothing to do;
+  - **saved from parts of a split download**: it has a record (`prompt_entry.import_parts`, `SplitChat`) of the Markdown
+    it shows each picture and voice clip with, as written (a text alternative can come from the file's name in the .zip,
+    which only its own part gives), and of the ids it waits for (those `export_manifest.json` lists in a part
+    not chosen). While its text is still exactly this exchange with the recorded files shown, an upload that brings only
+    files it waits for puts them in, and one that brings nothing new and lacks only files of parts not chosen leaves it
+    as it is. What a picture in the text stands for is read from the record, never guessed;
+  - **without a record and still exactly EARLIER**: its question and answer become FILLED_IN, as 1.26.0 did.
+
+  Filling in goes through `PromptService.fillInImported`, which leaves tags, dates (`updated_at` too), the star and
+  everything else alone (highlights are found by their words, so they stay) and reads code, keys and checklists again.
+  **This rewrites the text of chats imported before, only where their marker lines were (and the line breaks around
+  them), where a voice clip was and at the end of an answer for a picture ChatGPT made; file names are not added to
+  them.** An edited chat (`updated_at` differs from `created_at`: its text or tags saved in the editor, or a key blanked
+  out) is never rewritten. While its text is still one of the three above (only its tags were saved, say) the turn
+  isn't added again; where the words differ the exchange is saved as a new chat. Tag selected, the star and a move don't
+  change `updated_at`: such a chat is still filled in and keeps them. Any other chat is left alone, and the exchange is
+  saved as any other. A second import of the same download changes nothing. Turn
   boundaries follow EARLIER, so a message that holds only a file or a voice clip without words starts no exchange, as
   before.
 - Missing pictures stay `[image not imported]`, so "Show the chats with missing pictures" is the search a saved search
@@ -114,14 +119,18 @@ Option 2.
 
 ## Consequences
 
-- No migration. Pictures travel with backups and count in Space used as stored files already do.
-- A newer download that holds a picture an earlier one lacked fills in the chat the earlier import saved, under the
-  conditions above. Until 1.27.0 it saved the exchange again, and on 2026-12-22 the owner decided to leave that for
-  then. The work on split downloads changes it, because a chat saved from some parts and one saved from a download that
-  lacked a picture look the same. **To be confirmed by the owner before this ships.**
+- Keeping pictures needed no migration; split downloads add one (V46, one nullable column). Pictures travel with
+  backups and count in Space used as stored files already do.
+- A newer download that holds a picture an earlier one lacked doesn't change the saved chat: it adds the exchange again
+  (the owner's decision of 2026-12-22, kept when split downloads came). One case stays as in 1.26.0: a chat without a
+  record whose text is still exactly what imports wrote before pictures were kept (only pictures with a marker line
+  missing, no file names) is filled in, because its text can't say which import wrote it.
+- The record only ever lets a chat be recognised or filled in. Backups don't carry it, so a restored chat has none:
+  apart from the case above, parts chosen later add it again and don't change it. A chat deleted and put back from the bin keeps it. When nothing
+  is missing any more the chat waits for nothing; what it shows stays recorded, so that choosing fewer parts again adds
+  nothing.
 - A turn is recognised by its time, so one without a time, or one a later download dates differently (not seen; not
-  checked with two real downloads), is added again rather than changed. A chat whose tags were saved in the editor
-  keeps its marker lines.
+  checked with two real downloads), is added again rather than changed.
 - Backups load every stored file in memory (`BackupRepository.attachments`); a picture library of several hundred MB
   can exceed the installed service's 512 MB heap. Not changed here (PBACKUP-14 works in `backup`); needs a story.
   Since done in PBACKUP-30, the same release: backups and restores stream
