@@ -1,0 +1,127 @@
+package com.kvn.promptstore.sync;
+
+import com.kvn.promptstore.note.NoteInput;
+import com.kvn.promptstore.note.NoteService;
+import com.kvn.promptstore.prompt.PromptInput;
+import com.kvn.promptstore.prompt.PromptService;
+import com.kvn.promptstore.support.Text;
+import com.kvn.promptstore.workspace.WorkspaceService;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * The cloud's side of sync, inside the account of the token. It only ever changes or deletes rows carrying a sync id
+ * the desktop sends, so what was saved directly in the cloud is never touched.
+ */
+@RestController
+@RequestMapping("/api/sync")
+@Profile("cloud")
+class SyncReceiver {
+
+    private static final Logger log = LoggerFactory.getLogger(SyncReceiver.class);
+    private static final int MAX_ITEMS = 100;
+
+    private final JdbcClient jdbc;
+    private final PromptService prompts;
+    private final NoteService notes;
+    private final WorkspaceService workspaces;
+
+    SyncReceiver(JdbcClient jdbc, PromptService prompts, NoteService notes, WorkspaceService workspaces) {
+        this.jdbc = jdbc;
+        this.prompts = prompts;
+        this.notes = notes;
+        this.workspaces = workspaces;
+    }
+
+    @PostMapping
+    SyncResult receive(@RequestBody List<SyncItem> items) {
+        return each(items.stream().limit(MAX_ITEMS).toList(), SyncItem::id,
+                item -> {
+                    if ("note".equals(item.kind())) {
+                        note(item);
+                    } else {
+                        chat(item);
+                    }
+                });
+    }
+
+    @PostMapping("/bulk-delete")
+    SyncResult delete(@RequestBody List<UUID> ids) {
+        return each(ids.stream().limit(MAX_ITEMS).toList(), id -> id, id -> {
+            find("prompt_entry", id).ifPresent(prompts::delete);
+            find("note", id).ifPresent(notes::delete);
+        });
+    }
+
+    private static <T> SyncResult each(List<T> items, java.util.function.Function<T, UUID> id,
+            java.util.function.Consumer<T> work) {
+        List<UUID> done = new ArrayList<>();
+        List<SyncResult.Failed> failed = new ArrayList<>();
+        for (T item : items) {
+            try {
+                work.accept(item);
+                done.add(id.apply(item));
+            } catch (com.kvn.promptstore.web.BadRequestException e) {
+                failed.add(new SyncResult.Failed(id.apply(item), e.getMessage()));
+            } catch (RuntimeException e) {
+                log.warn("Sync could not apply {}", id.apply(item), e);
+                failed.add(new SyncResult.Failed(id.apply(item), "The cloud could not save one item."));
+            }
+        }
+        return new SyncResult(done, failed);
+    }
+
+    private Optional<Long> find(String table, UUID id) {
+        return jdbc.sql("select id from " + table + " where sync_id = ?").params(id).query(Long.class).optional();
+    }
+
+    private void chat(SyncItem item) {
+        String response = item.response() == null ? "" : item.response();
+        var input = new PromptInput(item.workspace(), null, item.prompt(), response, item.model(), item.source(),
+                item.tags(), item.conversationId(), item.createdAt(), null, item.conversationTitle());
+        Optional<Long> here = find("prompt_entry", item.id());
+        Optional<Long> twin = jdbc.sql("""
+                select p.id from prompt_entry p join workspace w on w.id = p.workspace_id
+                where lower(w.name) = lower(?) and p.content_hash = ?""")
+                .params(item.workspace().strip(), Text.sha256(item.prompt(), response)).query(Long.class).optional();
+        if (twin.isPresent() && !twin.equals(here)) {
+            here.ifPresent(prompts::delete); // edited into a chat that is already there: ours would be its double
+            return;
+        }
+        long id;
+        if (here.isPresent()) {
+            id = here.get();
+            prompts.update(id, input);
+        } else {
+            id = prompts.backup(input).id();
+        }
+        jdbc.sql("update prompt_entry set sync_id = ?, conversation_title = ? where id = ?")
+                .params(item.id(), item.conversationTitle(), id).update();
+    }
+
+    private void note(SyncItem item) {
+        long workspace = workspaces.resolve(null, item.workspace(), null).id();
+        var input = new NoteInput(null, workspace, item.notebook(), null, item.title(), item.content(), item.tags(),
+                item.source(), item.model(), null, null);
+        Optional<Long> here = find("note", item.id());
+        if (here.isPresent()) {
+            notes.update(here.get(), input);
+            return;
+        }
+        long id = notes.create(input).id();
+        jdbc.sql("update note set sync_id = ?, created_at = coalesce(cast(? as timestamptz), created_at) where id = ?")
+                .params(item.id(), item.createdAt() == null ? null : item.createdAt().atOffset(ZoneOffset.UTC), id)
+                .update();
+    }
+}

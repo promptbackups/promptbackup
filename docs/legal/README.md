@@ -17,7 +17,7 @@ The website FAQ says the setup isn't signed yet: change it when signed releases 
 
 The code currently keeps every one of these. If the code changes, change the documents too:
 
-- **The app sends nothing over the internet.** No telemetry, no update check, and the UI loads no outside resources.
+- **The app sends nothing over the internet unless you turn on Sync to cloud** (off by default; then your chats and notes go to your own cloud account). No telemetry, no update check, and the UI loads no outside resources.
   If an update check or crash reporting is ever added, the privacy policy must say so first.
 - **The extension sends what it reads only to `localhost`** (or a PromptBackup on the local network that the user
   chose). It reads a page only when the user clicks Save, and it copies other sites' files with cookies only after the

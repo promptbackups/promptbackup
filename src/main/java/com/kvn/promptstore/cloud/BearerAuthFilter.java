@@ -21,7 +21,7 @@ class BearerAuthFilter extends OncePerRequestFilter {
 
     private static final Pattern ACCOUNT_PATHS = Pattern.compile("/mcp|/api/(?:prompts|workspaces|notebooks|notes"
             + "|conversations|highlights|code|checklists|tags|templates|saved-searches|secrets|suggestions|trash"
-            + "|recap|attachments|ai-reads)(?:/.*)?");
+            + "|recap|attachments|ai-reads|sync)(?:/.*)?");
     /** The pages and their files: the same for everyone, no data in them. */
     private static final Pattern PUBLIC_PATHS = Pattern.compile("/[A-Za-z0-9_-]+\\.(?:html|js|css|svg|png|ico)"
             + "|/webjars/[A-Za-z0-9_./-]+|/actuator/(?:health|info)");

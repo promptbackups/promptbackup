@@ -35,7 +35,7 @@ flowchart LR
 ```
 
 PromptBackup runs on the person's own computer and talks only to programs on that computer: the browser, AI tools
-over MCP and the Chrome extension. It has no accounts and never connects to the internet
+over MCP and the Chrome extension. It has no accounts and connects to the internet only when its user turns on Sync to cloud
 ([the promises](legal/README.md)). Dotted lines are traffic PromptBackup does not make. AI tools send conversations
 to their own services. If the person picks a synced folder for the second copy of the backups, the sync app uploads
 those copies. PromptBackup only writes the file. The [privacy policy](legal/privacy-policy.md) says so under "The

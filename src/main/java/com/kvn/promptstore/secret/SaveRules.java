@@ -1,7 +1,6 @@
 package com.kvn.promptstore.secret;
 
 import com.kvn.promptstore.web.BadRequestException;
-import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
@@ -26,20 +25,7 @@ public class SaveRules {
 
     /** The text with each key or password replaced by its note, or unchanged when redaction is off. */
     public String clean(String text) {
-        if (!redact) {
-            return text;
-        }
-        List<Secrets.Finding> found = Secrets.find(text);
-        if (found.isEmpty()) {
-            return text;
-        }
-        StringBuilder clean = new StringBuilder(text.length());
-        int at = 0;
-        for (Secrets.Finding f : found) {
-            clean.append(text, at, f.start()).append(Secrets.replacement(f.kind()));
-            at = f.end();
-        }
-        return clean.append(text, at, text.length()).toString();
+        return redact ? Secrets.redact(text) : text;
     }
 
     /** Refuses a new save once the account holds its limit. */

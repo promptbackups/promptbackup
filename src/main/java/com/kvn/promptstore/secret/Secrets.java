@@ -308,4 +308,19 @@ public final class Secrets {
         }
         return b.toString();
     }
+
+    /** The text with each key or password replaced by its note. */
+    public static String redact(String text) {
+        List<Finding> found = find(text);
+        if (found.isEmpty()) {
+            return text;
+        }
+        StringBuilder clean = new StringBuilder(text.length());
+        int at = 0;
+        for (Finding f : found) {
+            clean.append(text, at, f.start()).append(replacement(f.kind()));
+            at = f.end();
+        }
+        return clean.append(text, at, text.length()).toString();
+    }
 }

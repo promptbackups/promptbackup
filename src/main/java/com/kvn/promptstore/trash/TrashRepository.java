@@ -35,7 +35,7 @@ class TrashRepository {
             "secret_version",
             "conversation_title", "chapter", "remind_on", "set_aside_at", "ai_hidden_at", "ai_pinned_at",
             "question_name", "pinned_at", "checklist_items", "checklist_open", "checklist_ticks", "checklist_version",
-            "pin_rank");
+            "pin_rank", "sync_id");
 
     /**
      * Deletes the chats and keeps them in the bin, with their highlights and the notes made from them, in one
@@ -60,7 +60,10 @@ class TrashRepository {
             select :id, :ws, :prompt, :response, %s
             from jsonb_populate_record(null::prompt_entry, cast(:chat as jsonb)) c
             on conflict do nothing""".formatted(String.join(", ", CHAT_COLUMNS),
-            CHAT_COLUMNS.stream().map(c -> "c." + c).collect(joining(", ")));
+            // chats deleted before sync have none kept: they get a new one
+            CHAT_COLUMNS.stream()
+                    .map(c -> c.equals("sync_id") ? "coalesce(c.sync_id, gen_random_uuid())" : "c." + c)
+                    .collect(joining(", ")));
 
     private static final String FROM = " from deleted_chat d left join workspace w on w.id = d.workspace_id where true";
 

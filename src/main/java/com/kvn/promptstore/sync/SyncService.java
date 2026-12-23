@@ -1,0 +1,307 @@
+package com.kvn.promptstore.sync;
+
+import com.kvn.promptstore.secret.Secrets;
+import com.kvn.promptstore.web.BadRequestException;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.sql.Array;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * The desktop's side of sync. Off until the user turns it on: the one place this app talks to another computer.
+ * The desktop is the master: what was added, edited or deleted here follows in the cloud, never the other way.
+ */
+@Service
+@Profile("!cloud")
+public class SyncService {
+
+    private static final Logger log = LoggerFactory.getLogger(SyncService.class);
+    private static final int BATCH_ITEMS = 50;
+    private static final int BATCH_BYTES = 3 * 1024 * 1024; // the cloud takes 4 MB a request
+    private static final Set<String> THIS_COMPUTER = Set.of("localhost", "127.0.0.1", "[::1]");
+
+    /** Every chat and note that may be sent, with a fingerprint of everything sync carries. */
+    private static final String CURRENT = """
+            select p.sync_id, 'chat' as kind, md5(json_build_array(w.name, p.prompt, p.response, p.model, p.source,
+                       p.conversation_id, p.conversation_title, p.tags)::text) as fingerprint
+            from prompt_entry p join workspace w on w.id = p.workspace_id
+            where p.ai_hidden_at is null and w.ai_hidden_at is null
+            union all
+            select n.sync_id, 'note', md5(json_build_array(w.name, b.name, n.title, n.content, n.model, n.source,
+                       n.tags)::text)
+            from note n join workspace w on w.id = n.workspace_id join notebook b on b.id = n.notebook_id
+            where w.ai_hidden_at is null""";
+
+    private final JdbcClient jdbc;
+    private final JsonMapper json = JsonMapper.builder().build();
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+
+    public SyncService(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    private record Setting(boolean enabled, String url, String token, OffsetDateTime lastSyncedAt, String lastError) {
+    }
+
+    private record Change(UUID id, String kind, String fingerprint) {
+    }
+
+    private Setting setting() {
+        return jdbc.sql("select enabled, url, token, last_synced_at, last_error from sync_setting")
+                .query((rs, n) -> new Setting(rs.getBoolean(1), rs.getString(2), rs.getString(3),
+                        rs.getObject(4, OffsetDateTime.class), rs.getString(5)))
+                .optional().orElse(new Setting(false, null, null, null, null));
+    }
+
+    public SyncStatus status() {
+        Setting s = setting();
+        long pending = s.token() == null ? 0 : jdbc.sql("with c as (" + CURRENT + ") "
+                + "select (select count(*) from c left join sync_sent s using (sync_id) "
+                + "        where s.fingerprint is distinct from c.fingerprint) "
+                + "     + (select count(*) from sync_sent s where not exists "
+                + "        (select 1 from c where c.sync_id = s.sync_id))").query(Long.class).single();
+        return new SyncStatus(s.enabled(), s.url(), s.token() != null, pending,
+                s.lastSyncedAt() == null ? null : s.lastSyncedAt().toInstant(), s.lastError());
+    }
+
+    /** A blank {@code token} keeps the stored one. A new address or token sends everything again. */
+    public synchronized void configure(boolean enabled, String url, String token) {
+        Setting old = setting();
+        String address = url == null || url.isBlank() ? old.url() : address(url.strip());
+        boolean moved = !java.util.Objects.equals(address, old.url());
+        boolean typed = token != null && !token.isBlank();
+        if (moved && !typed && old.token() != null) {
+            // the saved token belongs to the old address: it is never sent to another one
+            throw new BadRequestException("A new cloud address needs its token pasted again.");
+        }
+        String key = typed ? token.strip() : old.token();
+        if (enabled && (address == null || key == null)) {
+            throw new BadRequestException("Sync needs the cloud address and a token.");
+        }
+        if (key != null && (moved || !key.equals(old.token()))) {
+            jdbc.sql("update sync_sent set fingerprint = ''").update(); // kept, so deletes still follow
+        }
+        jdbc.sql("""
+                insert into sync_setting (enabled, url, token) values (?, ?, ?)
+                on conflict (one) do update set enabled = excluded.enabled, url = excluded.url,
+                    token = excluded.token, last_error = null""").params(enabled, address, key).update();
+    }
+
+    private static String address(String url) {
+        URI uri;
+        try {
+            uri = URI.create(url);
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException("That is not a web address.");
+        }
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        boolean safe = "https".equalsIgnoreCase(uri.getScheme())
+                || "http".equalsIgnoreCase(uri.getScheme()) && THIS_COMPUTER.contains(host);
+        if (host.isEmpty() || !safe || uri.getUserInfo() != null) {
+            throw new BadRequestException("The cloud address must start with https://");
+        }
+        return uri.getScheme() + "://" + uri.getRawAuthority();
+    }
+
+    @Scheduled(initialDelayString = "${promptstore.sync.first-ms:30000}",
+            fixedDelayString = "${promptstore.sync.every-ms:300000}")
+    void onTheClock() {
+        try {
+            syncNow();
+        } catch (RuntimeException e) {
+            log.warn("Sync did not run: {}", e.toString()); // the database may not be up yet
+        }
+    }
+
+    public synchronized void syncNow() {
+        Setting s = setting();
+        if (!s.enabled()) {
+            return;
+        }
+        try {
+            List<UUID> gone = jdbc.sql("with c as (" + CURRENT + ") select s.sync_id from sync_sent s "
+                    + "where not exists (select 1 from c where c.sync_id = s.sync_id)").query(UUID.class).list();
+            delete(s, gone);
+            List<Change> changed = jdbc.sql("with c as (" + CURRENT + ") "
+                    + "select c.sync_id, c.kind, c.fingerprint from c left join sync_sent s using (sync_id) "
+                    + "where s.fingerprint is distinct from c.fingerprint")
+                    .query((rs, n) -> new Change(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3))).list();
+            String problem = send(s, changed);
+            jdbc.sql("update sync_setting set last_synced_at = now(), last_error = ?").params(problem).update();
+        } catch (IOException e) {
+            failed("The cloud could not be reached. It will be tried again.");
+        } catch (Refused e) {
+            failed(e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Deletes from the cloud everything sync sent, then turns sync off and forgets the token. */
+    public synchronized void removeCloudCopy() {
+        Setting s = setting();
+        if (s.token() == null) {
+            return;
+        }
+        try {
+            delete(s, jdbc.sql("select sync_id from sync_sent").query(UUID.class).list());
+        } catch (IOException e) {
+            throw new BadRequestException("The cloud could not be reached. Nothing was turned off; try again.");
+        } catch (Refused e) {
+            throw new BadRequestException(e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        jdbc.sql("update sync_setting set enabled = false, token = null, last_synced_at = null, last_error = null")
+                .update();
+    }
+
+    private void failed(String message) {
+        jdbc.sql("update sync_setting set last_error = ?").params(message).update();
+    }
+
+    private void delete(Setting s, List<UUID> ids) throws IOException, InterruptedException {
+        for (int from = 0; from < ids.size(); from += BATCH_ITEMS) {
+            List<UUID> batch = ids.subList(from, Math.min(ids.size(), from + BATCH_ITEMS));
+            for (UUID id : post(s, "/api/sync/bulk-delete", json.writeValueAsString(batch)).done()) {
+                jdbc.sql("delete from sync_sent where sync_id = ?").params(id).update();
+            }
+        }
+    }
+
+    /** Sends in batches; returns the first thing that could not be sent, or null. */
+    private String send(Setting s, List<Change> changes) throws IOException, InterruptedException {
+        String problem = null;
+        List<String> batch = new ArrayList<>();
+        List<Change> inBatch = new ArrayList<>();
+        int bytes = 0;
+        for (Change change : changes) {
+            SyncItem item = read(change);
+            if (item == null) {
+                continue; // deleted since the list was made: the next run sees it
+            }
+            String text = json.writeValueAsString(item);
+            int size = text.getBytes(StandardCharsets.UTF_8).length;
+            if (size > BATCH_BYTES) {
+                problem = "A " + change.kind() + " in \"" + item.workspace() + "\" is too large to sync.";
+                continue;
+            }
+            if (batch.size() == BATCH_ITEMS || bytes + size > BATCH_BYTES) {
+                String p = flush(s, batch, inBatch);
+                problem = problem == null ? p : problem;
+                bytes = 0;
+            }
+            batch.add(text);
+            inBatch.add(change);
+            bytes += size;
+        }
+        String p = flush(s, batch, inBatch);
+        return problem == null ? p : problem;
+    }
+
+    private String flush(Setting s, List<String> batch, List<Change> inBatch) throws IOException, InterruptedException {
+        if (batch.isEmpty()) {
+            return null;
+        }
+        SyncResult result = post(s, "/api/sync", "[" + String.join(",", batch) + "]");
+        for (Change c : inBatch) {
+            if (result.done().contains(c.id())) {
+                jdbc.sql("""
+                        insert into sync_sent (sync_id, kind, fingerprint) values (?, ?, ?)
+                        on conflict (sync_id) do update set fingerprint = excluded.fingerprint""")
+                        .params(c.id(), c.kind(), c.fingerprint()).update();
+            }
+        }
+        batch.clear();
+        inBatch.clear();
+        return result.failed().isEmpty() ? null : result.failed().get(0).message();
+    }
+
+    private SyncItem read(Change change) {
+        if (change.kind().equals("chat")) {
+            return jdbc.sql("""
+                    select p.*, w.name as workspace from prompt_entry p join workspace w on w.id = p.workspace_id
+                    where p.sync_id = ?""").params(change.id())
+                    .query((rs, n) -> new SyncItem("chat", change.id(), rs.getString("workspace"), null, null,
+                            blanked(rs.getString("prompt")), blanked(rs.getString("response")), null,
+                            rs.getString("model"), rs.getString("source"), rs.getString("conversation_id"),
+                            blanked(rs.getString("conversation_title")), tags(rs), created(rs)))
+                    .optional().orElse(null);
+        }
+        return jdbc.sql("""
+                select n.*, w.name as workspace, b.name as notebook from note n
+                join workspace w on w.id = n.workspace_id join notebook b on b.id = n.notebook_id
+                where n.sync_id = ?""").params(change.id())
+                .query((rs, n) -> new SyncItem("note", change.id(), rs.getString("workspace"),
+                        rs.getString("notebook"), blanked(rs.getString("title")), null, null,
+                        blanked(rs.getString("content")), rs.getString("model"), rs.getString("source"), null, null,
+                        tags(rs), created(rs)))
+                .optional().orElse(null);
+    }
+
+    private static String blanked(String text) {
+        return text == null ? null : Secrets.redact(text);
+    }
+
+    private static List<String> tags(ResultSet rs) throws SQLException {
+        Array array = rs.getArray("tags");
+        return array == null ? List.of() : List.of((String[]) array.getArray());
+    }
+
+    private static java.time.Instant created(ResultSet rs) throws SQLException {
+        return rs.getObject("created_at", OffsetDateTime.class).toInstant();
+    }
+
+    /** The cloud said no: the message is for the user. */
+    private static final class Refused extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        Refused(String message) {
+            super(message);
+        }
+    }
+
+    private SyncResult post(Setting s, String path, String body) throws IOException, InterruptedException {
+        var request = HttpRequest.newBuilder(URI.create(s.url() + path)).timeout(Duration.ofSeconds(60))
+                .header("Authorization", "Bearer " + s.token()).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        int status = response.statusCode();
+        if (status == 200) {
+            return json.readValue(response.body(), SyncResult.class);
+        }
+        if (status == 401) {
+            throw new Refused("The cloud refused the token. Make a new one in your cloud profile.");
+        }
+        if (status == 429) {
+            throw new Refused("The cloud asked to slow down. The rest goes next time.");
+        }
+        String detail = null;
+        try {
+            detail = json.readTree(response.body()).path("detail").asString(null);
+        } catch (RuntimeException e) {
+            // not JSON: the status says enough
+        }
+        throw new Refused(detail != null ? detail : "The cloud answered with error " + status + ".");
+    }
+}

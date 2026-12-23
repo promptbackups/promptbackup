@@ -30,3 +30,7 @@ data, use it for advertising or train models on it.
 ## Your choices
 - **Download everything** and **delete your account** from your account page. Deleting removes your chats at once.
 - Questions: https://promptbackups.com/contact
+
+## Sync from your computer
+
+If you turn on Sync to cloud in the desktop app (it is off by default), your chats and notes are copied to your cloud account and kept like anything else there, until you delete them or your account. Keys and passwords are blanked on your computer before sending. Chats hidden from AI tools are not sent. Deleting one on your computer moves the cloud copy to Recently deleted for 30 days.

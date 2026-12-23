@@ -796,6 +796,10 @@ const api = {
     pinNoteForAi: id => request('PUT', `/api/notes/${id}/ai-pinned`),
     unpinNoteForAi: id => request('DELETE', `/api/notes/${id}/ai-pinned`),
 
+    syncStatus: () => request('GET', '/api/sync'),
+    syncSave: body => request('PUT', '/api/sync', body),
+    syncNow: () => request('POST', '/api/sync/now'),
+    syncRemoveCopy: () => request('POST', '/api/sync/remove-copy'),
     backupFiles: () => request('GET', '/api/backup/files'),
     space: () => request('GET', '/api/space'),
     runBackup: () => request('POST', '/api/backup/run'),
@@ -14002,6 +14006,55 @@ function backupFailedText(failure) {
     return `The backup on ${formatDate(failure.at)} failed. ${failure.detail}`;
 }
 
+/** The line under "Sync to cloud". */
+function syncText(state) {
+    if (!state.enabled) return 'Sync is off. Nothing leaves this PC.';
+    const waiting = state.pending ? `${plural(state.pending, 'change')} waiting` : 'Everything is in the cloud';
+    const last = state.lastSyncedAt ? `last synced ${agoText(Date.now() - new Date(state.lastSyncedAt))}`
+        : 'not synced yet';
+    return `${waiting}; ${last}.${state.lastError ? ` ${state.lastError}` : ''}`;
+}
+
+/** Fills and wires the Sync to cloud part of Backup & restore. */
+async function showSync(box) {
+    const url = box.querySelector('[data-sync-url]');
+    const token = box.querySelector('[data-sync-token]');
+    const status = box.querySelector('.sync-status');
+    const [on, now, off, remove] = ['on', 'now', 'off', 'remove'].map(n => box.querySelector(`[data-sync-${n}]`));
+
+    const show = state => {
+        status.textContent = syncText(state);
+        url.value = state.url ?? 'https://app.promptbackups.com';
+        token.value = '';
+        token.placeholder = state.hasToken ? 'Token saved (paste a new one to replace it)'
+            : 'Token from your cloud profile';
+        on.hidden = state.enabled;
+        now.hidden = off.hidden = !state.enabled;
+        remove.hidden = !state.hasToken;
+    };
+    const run = async (working, call) => {
+        status.textContent = working;
+        try {
+            show(await call());
+        } catch (e) {
+            status.textContent = e.message;
+        }
+    };
+    on.addEventListener('click', () => run('Syncing\u2026', async () => {
+        await api.syncSave({ enabled: true, url: url.value, token: token.value });
+        return api.syncNow();
+    }));
+    now.addEventListener('click', () => run('Syncing\u2026', api.syncNow));
+    off.addEventListener('click', () => run('Turning off\u2026',
+        () => api.syncSave({ enabled: false, url: url.value, token: token.value })));
+    remove.addEventListener('click', async () => {
+        if (!await confirmDialog('Remove from the cloud everything sync sent there, and turn sync off? '
+            + 'Your chats on this PC stay. In the cloud they wait in Recently deleted for 30 days.', 'Remove')) return;
+        await run('Removing\u2026', api.syncRemoveCopy);
+    });
+    await run('Checking\u2026', api.syncStatus);
+}
+
 async function openBackupDialog(typed = null, keyboard = null) {
     let info;
     try {
@@ -14043,10 +14096,32 @@ async function openBackupDialog(typed = null, keyboard = null) {
                     never touched.</p>
                 <p>About synced folders: if OneDrive, Google Drive or a similar app syncs the folder, that app uploads
                     each copy to its cloud. A backup holds every chat and note word for word, so choose a synced folder
-                    only if you\u2019re happy for your chats to be kept there. PromptBackup itself never connects to
-                    the internet: it only writes the file to the folder.</p>
+                    only if you\u2019re happy for your chats to be kept there. PromptBackup itself only writes the
+                    file to the folder.</p>
             </div>
             <div class="copies-files" hidden></div>
+        </div>
+        <div class="section-label" id="sync-label">Sync to cloud</div>
+        <div class="sync copies" role="group" aria-labelledby="sync-label">
+            <p class="sync-status" role="status" tabindex="-1">Checking\u2026</p>
+            <div class="file-row">
+                <input type="url" class="form-field" data-sync-url spellcheck="false" autocomplete="off"
+                    aria-label="Cloud address">
+                <input type="password" class="form-field" data-sync-token autocomplete="off" aria-label="Cloud token"
+                    placeholder="Token from your cloud profile">
+            </div>
+            <div class="file-row">
+                <button type="button" class="btn btn-outline" data-sync-on>Turn on sync</button>
+                <button type="button" class="btn btn-outline" data-sync-now hidden>Sync now</button>
+                <button type="button" class="text-btn" data-sync-off hidden>Turn off</button>
+                <button type="button" class="text-btn" data-sync-remove hidden>Remove the cloud copy</button>
+            </div>
+            <div class="note-box">
+                <p>Off until you turn it on. Then your chats and notes are sent to your cloud account every few
+                    minutes: new ones, edits and deletions. Keys and passwords are blanked before sending, and anything
+                    hidden from AI tools stays here. Changes made in the cloud don\u2019t come back to this PC, and
+                    attachments, stars and highlights are not sent yet.</p>
+            </div>
         </div>
         <div class="section-label" id="space-label">Space used</div>
         <div class="space-used" role="region" aria-labelledby="space-label" aria-busy="true">
@@ -14105,7 +14180,7 @@ async function openBackupDialog(typed = null, keyboard = null) {
                 <button type="button" class="text-btn" data-copy-code-folder
                     aria-label="Copy the Claude Code folder path">Copy</button><br>
                 Paste it into the folder box of the window that opens. Your browser asks before this page may read the
-                folder; nothing leaves this PC.</p>
+                folder; nothing leaves this PC unless you turn on Sync to cloud.</p>
         </div>
         <div class="copilot-import">
             <div class="section-label">Import from VS Code (GitHub Copilot)</div>
@@ -14136,7 +14211,7 @@ async function openBackupDialog(typed = null, keyboard = null) {
                     Upload with no subfolder selected (a selected subfolder would be picked instead). Stay on this tab
                     while the browser lists the files; with many VS Code folders this can take a minute. When it asks
                     to upload the files to this site, click Upload (Enter cancels): they go only to PromptBackup on
-                    this PC, and nothing leaves it. Only the chat files and each folder's workspace.json are read.</p>
+                    this PC, and nothing leaves it unless you turn on Sync to cloud. Only the chat files and each folder's workspace.json are read.</p>
                 <p>If your browser won't open that folder, copy its <code>workspaceStorage</code> folder, and the
                     <code>emptyWindowChatSessions</code> folder inside <code>globalStorage</code>, into a new folder in
                     Documents and choose that one.</p>
@@ -14149,6 +14224,7 @@ async function openBackupDialog(typed = null, keyboard = null) {
         failed.textContent = backupFailedText(info.failure);
         failed.hidden = false;
     }
+    showSync(body.querySelector('.sync'));
     const space = body.querySelector('.space-used');
     space.addEventListener('click', event => {
         const open = event.target.closest('[data-act="space-open"]');

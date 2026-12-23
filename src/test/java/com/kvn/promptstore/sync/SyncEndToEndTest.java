@@ -1,0 +1,211 @@
+package com.kvn.promptstore.sync;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.kvn.promptstore.TestcontainersConfiguration;
+import com.kvn.promptstore.cloud.AccountStore;
+import com.kvn.promptstore.cloud.TokenService;
+import com.kvn.promptstore.web.BadRequestException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.UUID;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.context.ActiveProfiles;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/** A desktop database of its own syncing into a real cloud edition over HTTP. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "promptstore.cloud.invited=sync@b.test")
+@ActiveProfiles("cloud")
+@Import(TestcontainersConfiguration.class)
+class SyncEndToEndTest {
+
+    @LocalServerPort
+    int port;
+    @Autowired
+    AccountStore accounts;
+    @Autowired
+    TokenService tokens;
+    @Autowired
+    PostgreSQLContainer postgres;
+
+    private final HttpClient http = HttpClient.newHttpClient();
+    private JdbcClient desk;
+    private SyncService sync;
+    private String token;
+
+    @BeforeEach
+    void desktop() throws Exception {
+        String name = "desk_" + UUID.randomUUID().toString().replace("-", "");
+        try (var c = java.sql.DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(),
+                postgres.getPassword()); var s = c.createStatement()) {
+            s.execute("create database " + name);
+        }
+        var ds = new DriverManagerDataSource(postgres.getJdbcUrl().replaceFirst("/[^/?]+(\\?|$)", "/" + name + "$1"),
+                postgres.getUsername(), postgres.getPassword());
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate();
+        desk = JdbcClient.create(ds);
+        sync = new SyncService(desk);
+        token = tokens.issue(accounts.signedIn("sub-sync", "sync@b.test").id(), "desktop");
+        // each test starts with an empty cloud account
+        var all = cloud("GET", "/api/prompts?size=100", null);
+        var ids = java.util.regex.Pattern.compile("\"id\":(\\d+),\"workspaceId\"").matcher(all);
+        while (ids.find()) {
+            cloud("DELETE", "/api/prompts/" + ids.group(1), null);
+        }
+    }
+
+    private String cloud(String method, String path, String body) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(url() + path))
+                .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(body));
+        return http.send(request.build(), HttpResponse.BodyHandlers.ofString()).body();
+    }
+
+    /** Every note's text in the account, over MCP search. */
+    private String cloudNotes() throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(url() + "/mcp"))
+                .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+                        + "\"params\":{\"name\":\"search_notes\",\"arguments\":{\"query\":\"wombats\"}}}"));
+        return http.send(request.build(), HttpResponse.BodyHandlers.ofString()).body();
+    }
+
+    private String url() {
+        return "http://127.0.0.1:" + port;
+    }
+
+    private long chat(String workspace, String prompt, String response) {
+        desk.sql("insert into workspace(name) values (?) on conflict do nothing").param(workspace).update();
+        return desk.sql("""
+                insert into prompt_entry(workspace_id, prompt, response, content_hash)
+                select id, ?, ?, encode(sha256(convert_to(? || ?, 'UTF8')), 'hex') from workspace where name = ?
+                returning id""").params(prompt, response, prompt, response, workspace).query(Long.class).single();
+    }
+
+    private void note(String title, String content) {
+        desk.sql("insert into workspace(name) values ('notes') on conflict do nothing").update();
+        desk.sql("""
+                insert into notebook(workspace_id, name) select id, 'General' from workspace where name = 'notes'
+                on conflict do nothing""").update();
+        desk.sql("""
+                insert into note(workspace_id, notebook_id, title, content)
+                select workspace_id, id, ?, ? from notebook limit 1""").params(title, content).update();
+    }
+
+    private void on() {
+        sync.configure(true, url(), token);
+    }
+
+    @Test
+    void offByDefaultAndNothingLeaves() throws Exception {
+        chat("p", "stays here quokka", "a");
+        sync.syncNow();
+        assertThat(sync.status().enabled()).isFalse();
+        assertThat(cloud("GET", "/api/prompts?q=quokka", null)).doesNotContain("stays here");
+    }
+
+    @Test
+    void newEditedAndDeletedChatsFollow() throws Exception {
+        long id = chat("p", "first wombat question", "first answer");
+        note("wombat note", "about wombats");
+        on();
+        sync.syncNow();
+        assertThat(sync.status().lastError()).isNull();
+        assertThat(sync.status().pending()).isZero();
+        assertThat(cloud("GET", "/api/prompts?q=wombat", null)).contains("first answer");
+        assertThat(cloudNotes()).contains("about wombats");
+
+        desk.sql("update prompt_entry set response = 'better answer' where id = ?").param(id).update();
+        desk.sql("update note set content = 'more about wombats'").update();
+        assertThat(sync.status().pending()).isEqualTo(2);
+        sync.syncNow();
+        assertThat(cloud("GET", "/api/prompts?q=wombat", null)).contains("better answer")
+                .doesNotContain("first answer");
+        assertThat(cloudNotes()).contains("more about wombats");
+
+        desk.sql("delete from prompt_entry").update();
+        desk.sql("delete from note").update();
+        sync.syncNow();
+        assertThat(cloud("GET", "/api/prompts?q=wombat", null)).doesNotContain("better answer");
+        assertThat(cloudNotes()).doesNotContain("wombats");
+        assertThat(cloud("GET", "/api/trash", null)).contains("wombat");
+    }
+
+    @Test
+    void keysAreBlankedBeforeSendingAndKeptHere() throws Exception {
+        String key = "AKIA" + "IOSFODNN7REALKEY";
+        chat("p", "use echidna key " + key, "ok");
+        on();
+        sync.syncNow();
+        assertThat(cloud("GET", "/api/prompts?q=echidna", null)).contains("echidna").doesNotContain(key);
+        assertThat(desk.sql("select prompt from prompt_entry").query(String.class).single()).contains(key);
+    }
+
+    @Test
+    void whatWasSavedInTheCloudIsNeverTouched() throws Exception {
+        cloud("POST", "/api/prompts",
+                "{\"workspace\":\"p\",\"prompt\":\"numbat both\",\"response\":\"same\"}");
+        chat("p", "numbat both", "same");
+        on();
+        sync.syncNow();
+        desk.sql("delete from prompt_entry").update();
+        sync.syncNow();
+        assertThat(cloud("GET", "/api/prompts?q=numbat", null)).contains("numbat both");
+    }
+
+    @Test
+    void hiddenFromAiStaysHere() throws Exception {
+        long id = chat("p", "secret bilby plan", "a");
+        desk.sql("update prompt_entry set ai_hidden_at = now() where id = ?").param(id).update();
+        on();
+        sync.syncNow();
+        assertThat(cloud("GET", "/api/prompts?q=bilby", null)).doesNotContain("secret bilby");
+    }
+
+    @Test
+    void removingTheCloudCopyDeletesWhatWasSentAndTurnsSyncOff() throws Exception {
+        chat("p", "dingo question", "a");
+        on();
+        sync.syncNow();
+        sync.removeCloudCopy();
+        assertThat(cloud("GET", "/api/prompts?q=dingo", null)).doesNotContain("dingo question");
+        assertThat(sync.status().enabled()).isFalse();
+    }
+
+    @Test
+    void aWrongTokenIsReportedAndNothingIsLost() {
+        chat("p", "koala question", "a");
+        sync.configure(true, url(), "pbk_wrong");
+        sync.syncNow();
+        assertThat(sync.status().lastError()).containsIgnoringCase("token");
+        assertThat(sync.status().pending()).isEqualTo(1);
+    }
+
+    @Test
+    void theSavedTokenNeverGoesToAnotherAddress() {
+        on();
+        assertThatThrownBy(() -> sync.configure(true, "https://elsewhere.test", ""))
+                .isInstanceOf(BadRequestException.class);
+        assertThat(sync.status().url()).isEqualTo(url());
+    }
+
+    @Test
+    void onlyHttpsAddressesExceptThisComputer() {
+        assertThatThrownBy(() -> sync.configure(true, "http://example.com", "pbk_x"))
+                .isInstanceOf(BadRequestException.class);
+    }
+}

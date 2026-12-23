@@ -2303,7 +2303,7 @@ test('VS Code: the import in Backup & restore, after Import from Claude Code, wi
     assert.ok(help.includes('Stay on this tab while the browser lists the files; with many VS Code folders this can '
         + 'take a minute.'));
     assert.ok(help.includes('When it asks to upload the files to this site, click Upload (Enter cancels): they go '
-        + 'only to PromptBackup on this PC, and nothing leaves it.'));
+        + 'only to PromptBackup on this PC, and nothing leaves it unless you turn on Sync to cloud.'));
     assert.ok(!help.includes('folder box of the window that opens. Your browser asks before this page may read the '
         + 'folder; only the chat files'), 'the old Copilot steps are gone');
     assert.match(dialog, /wireClaudeCodeImport\(body\);\s*wireCopilotImport\(body\);/);
@@ -8956,8 +8956,8 @@ test('Copies: the section in Backup & restore, labelled for screen readers, with
         + 'unless you keep only the newest copies: then, after each new copy, only older copies this PC made are deleted. '
         + 'Other PCs\\u2019 backups and every other file there are never touched. About synced folders: if OneDrive, Google Drive or a similar app syncs the folder, '
         + 'that app uploads each copy to its cloud. A backup holds every chat and note word for word, so choose a '
-        + 'synced folder only if you\\u2019re happy for your chats to be kept there. PromptBackup itself never connects '
-        + 'to the internet: it only writes the file to the folder.');
+        + 'synced folder only if you\\u2019re happy for your chats to be kept there. PromptBackup itself only writes '
+        + 'the file to the folder.');
     assert.match(dialog, /wireBackupCopies\(body, \{ typed, caret: keyboard\?\.caret \}\);\s*wireClaudeCodeKeeping\(body\);/);
     assert.match(dialog, /button\('Back up now', 'btn btn-primary', event => backUpNow\(event\.currentTarget\)\)/);
 });
