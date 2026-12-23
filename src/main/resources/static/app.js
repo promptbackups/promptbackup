@@ -805,11 +805,12 @@ const api = {
 
     syncStatus: () => request('GET', '/api/sync'),
     syncSave: body => request('PUT', '/api/sync', body),
-    syncNow: () => request('POST', '/api/sync/now'),
-    syncRemoveCopy: () => request('POST', '/api/sync/remove-copy'),
-    syncSignIn: () => request('POST', '/api/sync/signin'),
+    // each with a JSON body: the app takes nothing else here, so no page on another port of this computer can post it
+    syncNow: () => request('POST', '/api/sync/now', {}),
+    syncRemoveCopy: () => request('POST', '/api/sync/remove-copy', {}),
+    syncSignIn: () => request('POST', '/api/sync/signin', {}),
     syncConfirm: email => request('POST', '/api/sync/confirm', { email }),
-    syncSignOut: () => request('POST', '/api/sync/signout'),
+    syncSignOut: () => request('POST', '/api/sync/signout', {}),
     backupFiles: () => request('GET', '/api/backup/files'),
     space: () => request('GET', '/api/space'),
     runBackup: () => request('POST', '/api/backup/run'),
@@ -2769,6 +2770,14 @@ function secretNoun(item) {
     return PLAIN_SECRET_KINDS.has(item.kind) ? item.label.charAt(0).toLowerCase() + item.label.slice(1) : item.label;
 }
 
+/** What the "Keys and passwords" page says first; `cloud`: the cloud edition, which has no Sync to cloud to name. */
+function secretsIntro(cloud) {
+    const intro = 'Keys, tokens and passwords pasted into a chat stay in it, and go wherever the chat goes: exports, '
+        + 'copies, other AI tools. Blank out the real ones: only the value changes, the rest of the chat stays as it is.';
+    return cloud ? intro : `${intro} Nothing leaves this PC unless you turn on Sync to cloud. It blanks the keys and `
+        + 'passwords PromptBackup recognises before sending, and the check can miss some.';
+}
+
 /** The line above the list: what was found, how much of it is listed, how many older chats are still being checked. */
 function secretsHeadline({ total, answers, pending }, shown = Infinity) {
     const parts = [];
@@ -2844,10 +2853,7 @@ async function openSecrets({ focus = null, notice = null } = {}) {
 
     const intro = document.createElement('p');
     intro.className = 'secrets-intro';
-    intro.textContent = 'Keys, tokens and passwords pasted into a chat stay in it, and go wherever the chat goes: '
-        + 'exports, copies, other AI tools. Blank out the real ones: only the value changes, the rest of the chat stays '
-        + 'as it is.' + (cloudEdition ? '' : ' Nothing leaves this PC unless you turn on Sync to cloud, and then keys '
-            + 'are blanked first.');
+    intro.textContent = secretsIntro(cloudEdition);
     const body = [intro];
     if (notice) body.push(secretNotice(notice));
     const headline = document.createElement('p');
@@ -15057,12 +15063,15 @@ function backupFailedText(failure) {
 
 /** The line under "Sync to cloud". */
 function syncText(state) {
+    // another cloud than PromptBackup's is named whether sync is on or off
+    const where = otherCloud(state) ? ` Cloud address: ${otherCloud(state)}.` : '';
     // why it stopped (signed out, not revoked) is said while it is off too
-    if (!state.enabled) return `Sync is off. Nothing leaves this PC.${state.lastError ? ` ${state.lastError}` : ''}`;
+    const error = state.lastError ? ` ${state.lastError}` : '';
+    if (!state.enabled) return `Sync is off. Nothing leaves this PC.${where}${error}`;
     const waiting = state.pending ? `${plural(state.pending, 'change')} waiting` : 'Everything is in the cloud';
     const last = state.lastSyncedAt ? `last synced ${agoText(Date.now() - new Date(state.lastSyncedAt))}`
         : 'not synced yet';
-    return `${waiting}; ${last}.${state.lastError ? ` ${state.lastError}` : ''}`;
+    return `${waiting}; ${last}.${where}${error}`;
 }
 
 /** The warning under "Sync to cloud" while the cloud account's last Pro payment failed; '' when it didn't. */
@@ -15072,10 +15081,10 @@ function paymentFailedHtml(state) {
         rel="noopener noreferrer">Fix the payment on your account page</a>.`;
 }
 
-/** " on host" when the cloud isn't the usual one, else ''. */
-function syncHost(state) {
-    const host = state.url ? new URL(state.url).host : 'app.promptbackups.com';
-    return host === 'app.promptbackups.com' ? '' : ` on ${host}`;
+/** The cloud's host when it isn't PromptBackup's own, else ''. */
+function otherCloud(state) {
+    const host = state.url ? new URL(state.url).host : '';
+    return host === 'app.promptbackups.com' ? '' : host;
 }
 
 /** What to ask before the first upload to the account signed in to; '' when there is nothing to ask. */
@@ -15083,7 +15092,8 @@ function syncAskText(state) {
     if (state.enabled || !state.email) return '';
     const before = state.syncedEmail && state.syncedEmail.toLowerCase() !== state.email.toLowerCase()
         ? `This computer synced to ${state.syncedEmail} before; that copy stays there. ` : '';
-    return `Signed in as ${state.email}${syncHost(state)}. ${before}Upload ${plural(state.chats, 'chat')} and `
+    const on = otherCloud(state) ? ` on ${otherCloud(state)}` : '';
+    return `Signed in as ${state.email}${on}. ${before}Upload ${plural(state.chats, 'chat')} and `
         + `${plural(state.notes, 'note')} to this account, and keep them up to date?`;
 }
 
@@ -15096,7 +15106,7 @@ async function showSync(box, calls = api) {
 
     const show = state => {
         status.textContent = syncText(state)
-            + (state.enabled && state.email ? ` Signed in as ${state.email}${syncHost(state)}.` : '');
+            + (state.enabled && state.email ? ` Signed in as ${state.email}.` : '');
         const payment = box.querySelector('[data-sync-payment]');
         payment.innerHTML = paymentFailedHtml(state);
         payment.hidden = !state.fixPaymentUrl;
@@ -15222,9 +15232,10 @@ async function openBackupDialog(typed = null, keyboard = null) {
             </div>
             <div class="note-box">
                 <p>Off until you sign in and confirm. Then your chats and notes are sent to your cloud account every few
-                    minutes: new ones, edits and deletions. Keys and passwords are blanked before sending, and anything
-                    hidden from AI tools stays here. Changes made in the cloud don\u2019t come back to this PC, and
-                    attachments, stars and highlights are not sent yet.</p>
+                    minutes: new ones, edits and deletions. The keys and passwords PromptBackup recognises are blanked
+                    before sending; the check can miss some. Anything hidden from AI tools stays here. Changes made in
+                    the cloud don\u2019t come back to this PC, and attachments, stars and highlights are not sent
+                    yet.</p>
             </div>
         </div>
         <div class="section-label" id="space-label">Space used</div>
@@ -18537,4 +18548,4 @@ export { actionName, addChatImport, isSplitDownload, partsBody, askedLine, backu
     checklistsStats, checklistTextHtml, pairChecklist,
     BESIDE_KEY, BESIDE_MAX, BESIDE_MIN, BESIDE_SHEET_QUERY, BESIDE_START, BESIDE_WIDTH_KEY, besideGoneText,
     besideHeadHtml, besideKept, besideKeyWidth, besideTakesEscape, besideTitle, besideWidth, keepBesideTitle, showSync,
-    syncAskText, syncText, libraryNotes, placeNotes };
+    syncAskText, syncText, libraryNotes, placeNotes, secretsIntro };

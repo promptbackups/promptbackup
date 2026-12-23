@@ -9911,6 +9911,33 @@ test('Sync to cloud: why sync stopped is said while it is off, and another cloud
     assert.ok(syncAskText({ ...asked, url: 'https://other.example' }).startsWith('Signed in as a@b.test on other.example.'));
 });
 
+test('Sync to cloud: another cloud than PromptBackup\'s is named whether sync is on or off', () => {
+    const { syncText } = render;
+    const url = 'https://other.example';
+    assert.equal(syncText({ enabled: false, url }), 'Sync is off. Nothing leaves this PC. Cloud address: other.example.');
+    assert.match(syncText({ enabled: true, pending: 0, url }), / Cloud address: other\.example\./);
+    assert.doesNotMatch(syncText({ enabled: true, pending: 0, url: 'https://app.promptbackups.com' }), /Cloud address/);
+});
+
+test('Sync to cloud: what it says is blanked is what PromptBackup recognises, which can miss some', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const dialog = functionSource(app, 'async function openBackupDialog(').replace(/\s+/g, ' ');
+    assert.ok(dialog.includes('The keys and passwords PromptBackup recognises are blanked before sending; the check '
+        + 'can miss some.'));
+    assert.ok(render.secretsIntro(false).endsWith(' Nothing leaves this PC unless you turn on Sync to cloud. It blanks '
+        + 'the keys and passwords PromptBackup recognises before sending, and the check can miss some.'));
+    assert.ok(render.secretsIntro(true).endsWith('the rest of the chat stays as it is.'));
+    assert.match(app, /intro\.textContent = secretsIntro\(cloudEdition\);/);
+});
+
+// no other page can send JSON here without the browser asking first, which the app answers with no
+test('Sync to cloud: every POST carries JSON, the only kind the app takes there', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    for (const action of ['signin', 'signout', 'now', 'remove-copy']) {
+        assert.ok(app.includes(`request('POST', '/api/sync/${action}', {})`), action);
+    }
+});
+
 test('Prompt library in the cloud: it never says that a file or a count stays on this PC', () => {
     const desktop = render.libraryNotes(false);
     assert.equal(desktop.file, 'At most 5 MB. The file stays on this PC.');

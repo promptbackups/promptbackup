@@ -10,4 +10,9 @@ import java.time.Instant;
  */
 public record SyncStatus(boolean enabled, String url, boolean hasToken, long pending, Instant lastSyncedAt,
         String lastError, String fixPaymentUrl, String email, String syncedEmail, long chats, long notes) {
+
+    SyncStatus at(String cloud) {
+        return new SyncStatus(enabled, cloud, hasToken, pending, lastSyncedAt, lastError, fixPaymentUrl, email,
+                syncedEmail, chats, notes);
+    }
 }

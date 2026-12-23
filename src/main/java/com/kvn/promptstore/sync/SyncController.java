@@ -5,6 +5,7 @@ import java.net.URI;
 import java.util.Map;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -14,13 +15,17 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** The desktop's "Sync to cloud" settings. */
+/**
+ * The desktop's "Sync to cloud" settings. No caller says where to sync or with what token: both come from a sign-in at
+ * the configured cloud. Every POST takes JSON only: a page on another port of this computer can post without asking
+ * first, but not JSON.
+ */
 @RestController
 @RequestMapping("/api/sync")
 @Profile("!cloud")
 class SyncController {
 
-    record Settings(boolean enabled, String url, String token) {
+    record Settings(boolean enabled) {
     }
 
     private final SyncService sync;
@@ -31,8 +36,14 @@ class SyncController {
         this.signIn = signIn;
     }
 
+    /** With the address sign-in would open where none is saved, so that the page can name another cloud beforehand. */
+    private SyncStatus state() {
+        SyncStatus status = sync.status();
+        return status.url() != null ? status : status.at(signIn.cloud());
+    }
+
     /** The cloud page the browser should open to sign in. */
-    @PostMapping("/signin")
+    @PostMapping(path = "/signin", consumes = MediaType.APPLICATION_JSON_VALUE)
     Map<String, String> signIn(HttpServletRequest request) {
         return Map.of("url", signIn.start(request.getServerName(), request.getServerPort()));
     }
@@ -49,39 +60,40 @@ class SyncController {
     }
 
     /** {@code email}: the account the person was shown. */
-    @PostMapping("/confirm")
+    @PostMapping(path = "/confirm", consumes = MediaType.APPLICATION_JSON_VALUE)
     SyncStatus confirm(@RequestBody Confirm shown) {
         sync.confirm(shown.email());
         sync.syncNow();
-        return sync.status();
+        return state();
     }
 
-    @PostMapping("/signout")
+    @PostMapping(path = "/signout", consumes = MediaType.APPLICATION_JSON_VALUE)
     SyncStatus signOut() {
         sync.signOut();
-        return sync.status();
+        return state();
     }
 
     @GetMapping
     SyncStatus status() {
-        return sync.status();
+        return state();
     }
 
+    /** Turns sync on or off. */
     @PutMapping
     SyncStatus configure(@RequestBody Settings settings) {
-        sync.configure(settings.enabled(), settings.url(), settings.token());
-        return sync.status();
+        sync.configure(settings.enabled(), null, null);
+        return state();
     }
 
-    @PostMapping("/now")
+    @PostMapping(path = "/now", consumes = MediaType.APPLICATION_JSON_VALUE)
     SyncStatus now() {
         sync.syncNow();
-        return sync.status();
+        return state();
     }
 
-    @PostMapping("/remove-copy")
+    @PostMapping(path = "/remove-copy", consumes = MediaType.APPLICATION_JSON_VALUE)
     SyncStatus removeCopy() {
         sync.removeCloudCopy();
-        return sync.status();
+        return state();
     }
 }
