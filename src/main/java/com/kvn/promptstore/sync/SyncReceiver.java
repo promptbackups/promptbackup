@@ -75,12 +75,13 @@ class SyncReceiver {
     }
 
     /** What a desktop shows beside its sync status. */
-    public record PlanNotice(boolean paymentFailed, boolean room) {
+    public record PlanNotice(boolean paymentFailed, boolean room, String email) {
     }
 
     @GetMapping("/plan")
     PlanNotice plan(@RequestAttribute("promptstore.account") com.kvn.promptstore.cloud.Account account) {
-        return new PlanNotice(subscriptions.state(account.id()).paymentFailed(), rules.hasChatRoom());
+        return new PlanNotice(subscriptions.state(account.id()).paymentFailed(), rules.hasChatRoom(),
+                account.email());
     }
 
     private static <T> SyncResult each(List<T> items, java.util.function.Function<T, UUID> id,

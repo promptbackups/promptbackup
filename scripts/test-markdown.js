@@ -9184,4 +9184,14 @@ test('Copies: its styles take the theme\'s colours only, the heads-up the theme\
     assert.match(STYLES, /\.toast \{[^}]*overflow-wrap: anywhere;/, 'a toast with a long folder path wraps inside the toast');
 });
 
+test('Sync to cloud: why sync stopped is said while it is off, and another cloud is named', () => {
+    const { syncText, syncAskText } = render;
+    const off = { enabled: false, pending: 0, lastError: 'This computer was signed out of your cloud account.' };
+    assert.equal(syncText(off), 'Sync is off. Nothing leaves this PC. This computer was signed out of your cloud account.');
+    assert.equal(syncText({ enabled: false, lastError: null }), 'Sync is off. Nothing leaves this PC.');
+    const asked = { enabled: false, email: 'a@b.test', chats: 1, notes: 0, url: 'https://app.promptbackups.com' };
+    assert.ok(syncAskText(asked).startsWith('Signed in as a@b.test.'));
+    assert.ok(syncAskText({ ...asked, url: 'https://other.example' }).startsWith('Signed in as a@b.test on other.example.'));
+});
+
 console.log(`\n${passed} passed`);

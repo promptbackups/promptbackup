@@ -107,20 +107,45 @@ public class SyncService {
      * to an account before the person has seen which one and what.
      */
     public synchronized void signedIn(String url, String token, String email) {
+        rememberPastedAccount();
         signOut(); // the token there was, if it was a sign-in's, is not left alive
+        String untold = setting().lastError();
         fresh();
         jdbc.sql("""
                 insert into sync_setting (enabled, url, token, account_email) values (false, ?, ?, ?)
                 on conflict (one) do update set enabled = false, url = excluded.url, token = excluded.token,
-                    account_email = excluded.account_email, last_error = null""")
-                .params(address(url), token, email).update();
+                    account_email = excluded.account_email, last_error = ?""")
+                .params(address(url), token, email, untold).update();
+    }
+
+    /** Before a pasted token is replaced: whose it was, if chats went there and the cloud still says. */
+    private void rememberPastedAccount() {
+        Setting s = setting();
+        if (s.token() == null || s.email() != null || s.syncedEmail() != null
+                || jdbc.sql("select count(*) from sync_sent").query(Long.class).single() == 0) {
+            return;
+        }
+        try {
+            String email = askPlan(s).path("email").asString("");
+            if (!email.isEmpty()) {
+                jdbc.sql("update sync_setting set synced_email = ?").params(email).update();
+            }
+        } catch (SignedOut e) {
+            log.debug("The pasted token's account is no longer known");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /** Yes, upload to the account signed in to. */
-    public synchronized void confirm() {
+    public synchronized void confirm(String shown) {
         Setting s = setting();
         if (s.token() == null || s.email() == null) {
             throw new BadRequestException("Sign in first.");
+        }
+        if (!s.email().equalsIgnoreCase(shown)) {
+            throw new BadRequestException("You are now signed in as " + s.email() + ". Check the account and confirm "
+                    + "again.");
         }
         if (s.syncedEmail() != null && !s.syncedEmail().equalsIgnoreCase(s.email())) {
             jdbc.sql("delete from sync_sent").update(); // nothing has been sent to this account
@@ -140,18 +165,24 @@ public class SyncService {
         if (s.token() == null) {
             return;
         }
+        String untold = null;
         if (s.email() != null) {
             var request = HttpRequest.newBuilder(URI.create(s.url() + "/api/desktop/token"))
                     .timeout(Duration.ofSeconds(20)).header("Authorization", "Bearer " + s.token()).DELETE().build();
+            boolean revoked = false;
             try {
-                http.send(request, HttpResponse.BodyHandlers.discarding());
+                revoked = http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() == 204;
             } catch (IOException e) {
                 log.warn("The cloud could not be told of the sign-out: {}", e.toString());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+            if (!revoked) {
+                untold = "Signed out on this PC, but the cloud could not be told. Revoke this computer on the account "
+                        + "page of " + s.email() + ": " + s.url() + "/profile.html";
+            }
         }
-        forget(null);
+        forget(untold);
     }
 
     /** A sign-in's token that stopped working turns sync off; a pasted one is only reported. */
@@ -191,6 +222,12 @@ public class SyncService {
         if (enabled && (address == null || key == null)) {
             throw new BadRequestException("Sync needs the cloud address and a token.");
         }
+        boolean newToken = typed && !key.equals(old.token());
+        if (enabled && !newToken && old.email() != null && !old.email().equalsIgnoreCase(old.syncedEmail())) {
+            // a page opened before the sign-in must not upload to an account nobody has been shown
+            throw new BadRequestException("Signed in as " + old.email() + ". Open Backup & restore again and confirm "
+                    + "that account first.");
+        }
         fresh(); // another account, maybe: ask again
         if (key != null && (moved || !key.equals(old.token()))) {
             jdbc.sql("update sync_sent set fingerprint = ''").update(); // kept, so deletes still follow
@@ -199,7 +236,7 @@ public class SyncService {
                 insert into sync_setting (enabled, url, token) values (?, ?, ?)
                 on conflict (one) do update set enabled = excluded.enabled, url = excluded.url,
                     token = excluded.token, last_error = null""").params(enabled, address, key).update();
-        if (typed && !key.equals(old.token())) {
+        if (newToken) {
             jdbc.sql("update sync_setting set account_email = null").update(); // a pasted token: whose isn't known
         }
     }

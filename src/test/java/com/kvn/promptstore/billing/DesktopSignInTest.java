@@ -1,6 +1,7 @@
 package com.kvn.promptstore.billing;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.kvn.promptstore.sync.SyncService;
 import com.kvn.promptstore.sync.SyncSignIn;
@@ -115,7 +116,7 @@ class DesktopSignInTest extends CloudBillingSupport {
         desk.sync().syncNow();
         assertThat(inCloud(me)).isZero();
 
-        desk.sync().confirm();
+        desk.sync().confirm(email(me));
         desk.sync().syncNow();
 
         assertThat(inCloud(me)).isEqualTo(2);
@@ -127,7 +128,7 @@ class DesktopSignInTest extends CloudBillingSupport {
         Person me = person();
         Desk desk = desk(1);
         signIn(desk, me);
-        desk.sync().confirm();
+        desk.sync().confirm(email(me));
         desk.sync().syncNow();
         var account = browser(me, "GET", "/api/account", null);
         List<Integer> computers = json(account, "$.tokens[?(@.name =~ /Computer: .*/)].id");
@@ -151,7 +152,7 @@ class DesktopSignInTest extends CloudBillingSupport {
         Person me = person();
         Desk desk = desk(1);
         signIn(desk, me);
-        desk.sync().confirm();
+        desk.sync().confirm(email(me));
         desk.sync().syncNow();
 
         desk.sync().signOut();
@@ -170,7 +171,7 @@ class DesktopSignInTest extends CloudBillingSupport {
         Person second = person();
         Desk desk = desk(2);
         signIn(desk, first);
-        desk.sync().confirm();
+        desk.sync().confirm(email(first));
         desk.sync().syncNow();
 
         signIn(desk, second);
@@ -180,7 +181,7 @@ class DesktopSignInTest extends CloudBillingSupport {
         assertThat(status.syncedEmail()).isEqualTo(email(first));
         desk.sync().syncNow();
         assertThat(inCloud(second)).isZero();
-        desk.sync().confirm();
+        desk.sync().confirm(email(second));
         desk.sync().syncNow();
         assertThat(inCloud(second)).isEqualTo(2);
         assertThat(inCloud(first)).isEqualTo(2);
@@ -222,5 +223,62 @@ class DesktopSignInTest extends CloudBillingSupport {
         assertThat(browser(me, "POST", "/api/account/desktop-codes", "{\"challenge\":\"short\",\"name\":\"PC\"}")
                 .statusCode()).isEqualTo(400);
         assertThat(browser(me, "GET", "/connect.html", null).body()).contains("Content-Security-Policy");
+    }
+
+    @Test
+    void aComputersTokenReachesSyncAndNothingElse() throws Exception {
+        Person me = person();
+        fill(me);
+        var asked = Map.of("challenge", challenge("v".repeat(43)), "name", "PC");
+        String token = json(send(request("POST", "/api/desktop/token", "{\"code\":\"" + approve(me, asked)
+                + "\",\"verifier\":\"" + "v".repeat(43) + "\"}")), "$.token");
+        var computer = new Person(me.id(), me.session(), token);
+
+        assertThat(api(computer, "GET", "/api/sync/plan", null).statusCode()).isEqualTo(200);
+        assertThat(api(computer, "POST", "/api/sync/bulk-delete", "[]").statusCode()).isEqualTo(200);
+        for (String path : new String[] {"/api/prompts", "/api/notes", "/api/trash", "/api/account",
+                "/api/sync/../prompts"}) {
+            assertThat(api(computer, "GET", path, null).statusCode()).as(path).isIn(400, 401, 404);
+        }
+        assertThat(api(computer, "POST", "/mcp",
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").statusCode()).isEqualTo(401);
+        assertThat(api(me, "GET", "/api/prompts", null).statusCode()).as("a pasted token").isEqualTo(200);
+    }
+
+    @Test
+    void confirmingAnotherAccountThanTheOneShownIsRefused() throws Exception {
+        Person me = person();
+        Desk desk = desk(1);
+        signIn(desk, me);
+
+        assertThatThrownBy(() -> desk.sync().confirm("someone@else.test")).hasMessageContaining(email(me));
+        assertThat(desk.sync().status().enabled()).isFalse();
+    }
+
+    @Test
+    void aSignOutTheCloudNeverHeardOfSaysWhereToRevoke() throws Exception {
+        Person me = person();
+        Desk desk = desk(1);
+        signIn(desk, me);
+        desk.db().sql("update sync_setting set url = 'http://127.0.0.1:9'").update();
+
+        desk.sync().signOut();
+
+        var status = desk.sync().status();
+        assertThat(status.hasToken()).isFalse();
+        assertThat(status.lastError()).contains("Revoke", "http://127.0.0.1:9/profile.html");
+    }
+
+    @Test
+    void theAccountAPastedTokenSyncedToIsNamed() throws Exception {
+        Person old = person();
+        Person next = person();
+        Desk desk = desk(1);
+        desk.sync().configure(true, cloud(), old.token());
+        desk.sync().syncNow();
+
+        signIn(desk, next);
+
+        assertThat(desk.sync().status().syncedEmail()).isEqualTo(email(old));
     }
 }

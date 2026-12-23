@@ -45,9 +45,13 @@ class SyncController {
         return ResponseEntity.status(HttpStatus.FOUND).location(URI.create("/?signin=" + result)).build();
     }
 
+    record Confirm(String email) {
+    }
+
+    /** {@code email}: the account the person was shown. */
     @PostMapping("/confirm")
-    SyncStatus confirm() {
-        sync.confirm();
+    SyncStatus confirm(@RequestBody Confirm shown) {
+        sync.confirm(shown.email());
         sync.syncNow();
         return sync.status();
     }

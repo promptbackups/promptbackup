@@ -801,7 +801,7 @@ const api = {
     syncNow: () => request('POST', '/api/sync/now'),
     syncRemoveCopy: () => request('POST', '/api/sync/remove-copy'),
     syncSignIn: () => request('POST', '/api/sync/signin'),
-    syncConfirm: () => request('POST', '/api/sync/confirm'),
+    syncConfirm: email => request('POST', '/api/sync/confirm', { email }),
     syncSignOut: () => request('POST', '/api/sync/signout'),
     backupFiles: () => request('GET', '/api/backup/files'),
     space: () => request('GET', '/api/space'),
@@ -14011,7 +14011,8 @@ function backupFailedText(failure) {
 
 /** The line under "Sync to cloud". */
 function syncText(state) {
-    if (!state.enabled) return 'Sync is off. Nothing leaves this PC.';
+    // why it stopped (signed out, not revoked) is said while it is off too
+    if (!state.enabled) return `Sync is off. Nothing leaves this PC.${state.lastError ? ` ${state.lastError}` : ''}`;
     const waiting = state.pending ? `${plural(state.pending, 'change')} waiting` : 'Everything is in the cloud';
     const last = state.lastSyncedAt ? `last synced ${agoText(Date.now() - new Date(state.lastSyncedAt))}`
         : 'not synced yet';
@@ -14025,12 +14026,18 @@ function paymentFailedHtml(state) {
         rel="noopener noreferrer">Fix the payment on your account page</a>.`;
 }
 
+/** " on host" when the cloud isn't the usual one, else ''. */
+function syncHost(state) {
+    const host = state.url ? new URL(state.url).host : 'app.promptbackups.com';
+    return host === 'app.promptbackups.com' ? '' : ` on ${host}`;
+}
+
 /** What to ask before the first upload to the account signed in to; '' when there is nothing to ask. */
 function syncAskText(state) {
     if (state.enabled || !state.email) return '';
     const before = state.syncedEmail && state.syncedEmail.toLowerCase() !== state.email.toLowerCase()
         ? `This computer synced to ${state.syncedEmail} before; that copy stays there. ` : '';
-    return `Signed in as ${state.email}. ${before}Upload ${plural(state.chats, 'chat')} and `
+    return `Signed in as ${state.email}${syncHost(state)}. ${before}Upload ${plural(state.chats, 'chat')} and `
         + `${plural(state.notes, 'note')} to this account, and keep them up to date?`;
 }
 
@@ -14042,7 +14049,8 @@ async function showSync(box) {
     const ask = box.querySelector('[data-sync-ask]');
 
     const show = state => {
-        status.textContent = syncText(state) + (state.enabled && state.email ? ` Signed in as ${state.email}.` : '');
+        status.textContent = syncText(state)
+            + (state.enabled && state.email ? ` Signed in as ${state.email}${syncHost(state)}.` : '');
         const payment = box.querySelector('[data-sync-payment]');
         payment.innerHTML = paymentFailedHtml(state);
         payment.hidden = !state.fixPaymentUrl;
@@ -14051,7 +14059,7 @@ async function showSync(box) {
         signIn.hidden = state.hasToken && !!state.email; // a pasted token can be replaced by a sign-in
         on.hidden = state.enabled || !state.hasToken;
         on.textContent = state.email ? 'Upload and turn on sync' : 'Turn on sync';
-        on.onclick = () => run('Syncing\u2026', state.email ? api.syncConfirm : async () => {
+        on.onclick = () => run('Syncing\u2026', state.email ? () => api.syncConfirm(state.email) : async () => {
             await api.syncSave({ enabled: true });
             return api.syncNow();
         });
@@ -14065,6 +14073,8 @@ async function showSync(box) {
         try {
             show(await call());
         } catch (e) {
+            // the page may be out of date (another tab signed in): show what is so now, then why it was refused
+            await api.syncStatus().then(show, () => {});
             status.textContent = e.message;
         }
     };
@@ -17403,4 +17413,4 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     tickedByText,
     checklistsStats, checklistTextHtml, pairChecklist,
     BESIDE_KEY, BESIDE_MAX, BESIDE_MIN, BESIDE_SHEET_QUERY, BESIDE_START, BESIDE_WIDTH_KEY, besideGoneText,
-    besideHeadHtml, besideKept, besideKeyWidth, besideTakesEscape, besideTitle, besideWidth, keepBesideTitle };
+    besideHeadHtml, besideKept, besideKeyWidth, besideTakesEscape, besideTitle, besideWidth, keepBesideTitle, syncAskText, syncText };
