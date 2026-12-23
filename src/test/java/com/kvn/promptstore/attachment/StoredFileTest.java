@@ -27,6 +27,15 @@ class StoredFileTest {
     }
 
     @Test
+    void aChunkIsSmallerThanWhatTheHeapTreatsAsHuge() {
+        // code review minor 5: in a 512 MB heap G1's regions are 1 MB, and an object of half of one or more is
+        // "humongous": it goes straight to the old generation, which 1 MB chunks filled until it ran out
+        // (an evacuation failure while a backup was written). The driver may hold a chunk as hex text, twice as long.
+        long halfARegion = 512 * 1024;
+        assertThat(2L * StoredFile.CHUNK + 2).isLessThan(halfARegion);
+    }
+
+    @Test
     void aFileIsReadAChunkAtATimeNeverWhole() throws IOException {
         byte[] data = new byte[3 * StoredFile.CHUNK + 123];
         new Random(2).nextBytes(data);

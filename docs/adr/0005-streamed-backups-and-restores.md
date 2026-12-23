@@ -13,7 +13,7 @@ keep working on single files.
 
 ## Decision 1: stream both ways, the format unchanged
 
-Writing: one pass with a Jackson `JsonGenerator` into gzip; each picture is read from the database 1 MB at a time
+Writing: one pass with a Jackson `JsonGenerator` into gzip; each picture is read from the database 128 KB at a time
 (`StoredFile`) and base64-encoded as it is written. The file's size and SHA-256 are worked out on the way and passed to
 the copies (`BackupWritten`).
 
@@ -58,7 +58,8 @@ results as SQLState 53200).
 
 - `BackupHeapTest` (opt-in, `-Dpromptstore.heapTest=true -DargLine=-Xmx512m`) backs up, downloads and restores 1 GB of
   pictures in a 512 MB heap over HTTP.
-- While a backup is written, the 1 MB chunks the pictures are read in are G1 "humongous" objects: the old generation
-  fills with them between collections (they are freed at the next one). Smaller chunks would keep them young; not
-  needed for now.
+- Pictures are read 128 KB at a time, so neither a chunk nor the driver's hex text of it (twice as long) is a G1
+  "humongous" object in a 512 MB heap (half of a 1 MB region or more). With 1 MB chunks they were: they went straight
+  to the old generation and filled it between collections, and once a collection couldn't move them (an evacuation
+  failure, 508 MB to 45 MB of 512 MB, 467 humongous regions) while a backup was written.
 - The backups folder needs free space for the backup being written, an upload being restored and one picture.
