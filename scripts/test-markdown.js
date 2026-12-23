@@ -9270,6 +9270,19 @@ test('Prompt files: a double click on Export never passes the warning unread', (
     assert.equal(promptExportClick(warned, 'json', 1, 2000), 'check');
 });
 
+test('Prompt files: a held Enter presses Export once, so it never passes the warning', () => {
+    const { ignoreHeldEnter } = render;
+    let stopped = 0;
+    const press = (key, repeat) => ignoreHeldEnter({ key, repeat, preventDefault: () => stopped++ });
+    press('Enter', false);
+    press('Tab', true);
+    assert.equal(stopped, 0, 'the first Enter, and other keys held, do what they do');
+    press('Enter', true);
+    assert.equal(stopped, 1);
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(functionSource(app, 'function openPromptExport('), /save\.addEventListener\('keydown', ignoreHeldEnter\)/);
+});
+
 test('Prompt files: the export address names the format and only the prompts picked', () => {
     const { promptExportUrl } = render;
     assert.equal(promptExportUrl('csv'), '/api/templates/export?format=csv');

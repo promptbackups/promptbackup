@@ -4044,6 +4044,11 @@ function promptExportClick({ busy, warnedOf, shownAt }, format, clicks, now) {
     return clicks > 1 || now - shownAt < 600 ? 'ignore' : 'export';
 }
 
+/** A held Enter repeats a button's click, and a click of the keyboard has no count to tell it by: the key is stopped. */
+function ignoreHeldEnter(event) {
+    if (event.key === 'Enter' && event.repeat) event.preventDefault();
+}
+
 /** "10 prompts added; 2 already there; 10 not added: the library keeps at most 200 prompts". */
 function promptImportSummary({ added, alreadyThere, notImportable, overLimit, limit }) {
     const parts = [`${plural(added, 'prompt')} added`];
@@ -4184,6 +4189,7 @@ function openPromptExport(prompts) {
         link.remove();
         await backToLibrary();
     });
+    save.addEventListener('keydown', ignoreHeldEnter);
     const nodes = [...body.children];
     nodes.forEach(n => n.addEventListener('change', () => {
         asked.warnedOf = null;
@@ -4196,7 +4202,7 @@ function openPromptExport(prompts) {
 }
 
 // Pure helpers of the prompt library for scripts/test-markdown.js (the browser ignores these exports).
-export { promptExportClick, promptFileProblem };
+export { ignoreHeldEnter, promptExportClick, promptFileProblem };
 export { exportWarningHtml, promptAddText, promptFileListHtml, promptImportSummary, promptExportUrl };
 export { addTagText, charCount, copyAndCount, firstChars, foldText, LIBRARY_FULL_TEXT, LIBRARY_ITEM_KEYS, LIBRARY_MAX,
     LIBRARY_SORT_KEY, LIBRARY_SORTS, LIBRARY_START_MAX, libraryCompare, libraryCountText, libraryEmptyHtml,

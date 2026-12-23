@@ -72,11 +72,13 @@
 
     /**
      * Puts the text after what is in the box, through the box's own input events so the site's editor takes it in.
-     * Never presses Enter or Send. True when the box holds the text once more than before.
+     * Never presses Enter or Send. True when the box holds the text once more than before, and for text that is only
+     * spaces, which cannot be looked for.
      */
     async function insertInto(box, text) {
         const needle = squash(text);
         const times = () => {
+            if (!needle) return 0; // every place holds an empty text: the search below would never end
             const held = squash(box.value ?? box.textContent);
             let found = 0;
             for (let at = held.indexOf(needle); at >= 0; at = held.indexOf(needle, at + needle.length)) found++;
@@ -114,7 +116,7 @@
             }
         }
         await wait(100);
-        return times() > had;
+        return !needle || times() > had;
     }
 
     // ---------------------------------------------------------------- the panel (closed: the page never sees it)

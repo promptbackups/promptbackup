@@ -230,6 +230,39 @@ class TemplateFileApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aCellBeyondTheNamedColumnsIsSaidRatherThanCutOff() {
+        String file = "name,prompt\nGreet,Say hello, then ask\nBye,Say bye,,\n";
+
+        MvcTestResult preview = preview(file);
+
+        assertThat(list(preview, "$.items[*].status")).containsExactly("NOT_IMPORTABLE", "NEW");
+        assertThat((String) read(preview, "$.items[0].reason")).contains("comma", "double quotes");
+        assertThat((Integer) read(importFile(file), "$.added")).isEqualTo(1);
+        assertThat(names()).containsExactly("Bye"); // empty cells at the end are nothing lost
+    }
+
+    @Test
+    void emptyColumnNamesAtTheEndOfTheFirstLineHoldNothing() {
+        MvcTestResult preview = preview("name,prompt,,\nGreet,Say hello, then ask\nBye,Say bye,,\n");
+
+        assertThat(list(preview, "$.items[*].status")).containsExactly("NOT_IMPORTABLE", "NEW");
+    }
+
+    @Test
+    void aQuoteAfterSpacesIsRefusedRatherThanKeptAsText() {
+        for (String cell : List.of(" \"Say hello, then ask\"", "\t\"x\"", "  \"")) {
+            MvcTestResult refused = preview("name,prompt\nGreet," + cell + "\n");
+
+            assertThat(refused).as(cell).hasStatus(400);
+            assertThat((String) read(refused, "$.detail")).contains("line 2", "quote");
+        }
+        assertThat(preview("name, \"prompt\"\nGreet,x\n")).hasStatus(400);
+        // a quote later in a cell is just text, and so are spaces before a word
+        MvcTestResult kept = preview("name,prompt\nGreet,  say \"hi\"\n");
+        assertThat((String) read(kept, "$.items[0].text")).isEqualTo("  say \"hi\"");
+    }
+
+    @Test
     void thePreviewShowsTheTextOfEachPrompt() {
         MvcTestResult preview = preview("name,prompt\nA,\"two\nlines\"\n");
 

@@ -118,11 +118,19 @@ final class TemplateFiles {
             throw new BadRequestException("The first line of a CSV file names its columns, separated by commas: name "
                     + "and prompt, and if you like description and tags");
         }
+        int named = header.size(); // the columns the first line names: empty names at its end are none
+        while (header.get(named - 1).isBlank()) {
+            named--;
+        }
         List<Row> read = new ArrayList<>();
         for (List<String> row : rows.subList(1, rows.size())) {
             String tags = cell(row, columns.get("tags"));
+            // a comma in a cell without quotes splits it: what is past the last column would be lost unsaid
+            String problem = row.stream().skip(named).allMatch(String::isEmpty) ? null
+                    : "This line has more cells than the first line names: put a cell that holds a comma in double "
+                            + "quotes";
             read.add(new Row(new TemplateRequest(cell(row, columns.get("name")), cell(row, columns.get("prompt")),
-                    cell(row, columns.get("description")), tags == null ? null : List.of(tags.split(","))), null));
+                    cell(row, columns.get("description")), tags == null ? null : List.of(tags.split(","))), problem));
         }
         return read;
     }
@@ -162,6 +170,9 @@ final class TemplateFiles {
                 quoted = true;
                 started = true;
                 openedAt = line;
+            } else if (c == '"' && onlySpacesBefore(text, i)) {
+                throw new BadRequestException("A quote follows spaces on line " + line + ": a quoted cell starts with "
+                        + "the quote itself, so take out the spaces after the comma");
             } else if (c == ',') {
                 row.add(cell.toString());
                 cell.setLength(0);
@@ -191,6 +202,15 @@ final class TemplateFiles {
             tooMany(rows.size() - 1);
         }
         return rows;
+    }
+
+    /** Whether the cell that reaches {@code at} holds nothing but spaces and tabs before it, at least one. */
+    private static boolean onlySpacesBefore(String text, int at) {
+        int i = at - 1;
+        while (i >= 0 && (text.charAt(i) == ' ' || text.charAt(i) == '\t')) {
+            i--;
+        }
+        return i < at - 1 && (i < 0 || ",\r\n".indexOf(text.charAt(i)) >= 0);
     }
 
     private static void tooMany(int rows) {
