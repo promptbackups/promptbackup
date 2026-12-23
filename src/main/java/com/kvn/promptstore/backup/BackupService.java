@@ -61,6 +61,7 @@ import tools.jackson.core.ObjectReadContext;
 import tools.jackson.core.StreamReadConstraints;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.StreamWriteFeature;
+import tools.jackson.core.TokenStreamFactory;
 import tools.jackson.core.TokenStreamLocation;
 import tools.jackson.core.exc.StreamConstraintsException;
 import tools.jackson.core.json.JsonFactory;
@@ -253,6 +254,12 @@ public class BackupService {
      */
     static final int MAX_PICTURE_FIELD = 1 << 16;
 
+    /** The most fields one picture of an export may have (PromptBackup writes 6). */
+    static final int MAX_PICTURE_FIELDS = 20;
+
+    /** The longest name a field of a picture may have (PromptBackup's longest is 11 characters). */
+    static final int MAX_PICTURE_NAME = 100;
+
     /**
      * For a backup from another PC: at most one part of its JSON (a name, a value, a bracket) for every this many
      * bytes it may unpack. Small parts take more memory than their bytes (an empty chat is 3 bytes in the file and
@@ -269,10 +276,15 @@ public class BackupService {
     private static final TypeReference<List<TemplateRow>> TEMPLATES = new TypeReference<>() { };
     private static final TypeReference<List<HighlightRow>> HIGHLIGHTS = new TypeReference<>() { };
 
-    /** Reads exports within {@code limits}, and refuses an object with a field twice (no export has one). */
+    /**
+     * Reads exports within {@code limits}, and refuses an object with a field twice (no export has one). Names aren't
+     * kept in a table for the whole file (as Jackson does by default, to share them): one with a new name in each of
+     * a million pictures would fill it.
+     */
     private JsonFactory parsing(StreamReadConstraints limits) {
         return json.tokenStreamFactory().rebuild().streamReadConstraints(limits)
-                .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
+                .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                .disable(TokenStreamFactory.Feature.CANONICALIZE_PROPERTY_NAMES).build();
     }
 
     /**
@@ -356,7 +368,9 @@ public class BackupService {
                             pictures = value == JsonToken.START_ARRAY;
                             long from = offset(p.currentTokenLocation());
                             unpacked.uncounted(true);
-                            p.skipChildren();
+                            if (pictures) {
+                                readPastPictures(p);
+                            }
                             unpacked.uncounted(false);
                             unpacked.leaveOut(offset(p.currentLocation()) - from);
                         }
@@ -491,6 +505,46 @@ public class BackupService {
         return counts;
     }
 
+    /**
+     * Reads past the pictures, each checked as {@link #pictureField} says, their values never built (a string's
+     * characters are skipped as they come): nothing of them is kept, whatever the file holds.
+     */
+    private static void readPastPictures(JsonParser p) {
+        JsonToken next;
+        while ((next = p.nextToken()) != JsonToken.END_ARRAY) {
+            if (next != JsonToken.START_OBJECT) {
+                throw notInOurForm();
+            }
+            int fields = 0;
+            while (p.nextToken() == JsonToken.PROPERTY_NAME) {
+                pictureField(p.currentName(), p.nextToken(), ++fields);
+            }
+        }
+    }
+
+    /**
+     * A picture's field as PromptBackup writes them, or a 400: at most {@link #MAX_PICTURE_FIELDS} of them, each name
+     * at most {@link #MAX_PICTURE_NAME} characters, each value one value (never a list or an object). Read past whole,
+     * a picture with thousands of long names had them all held (the reader keeps an item's names to tell a field
+     * twice), enough to fill the service's memory (re-review M1).
+     */
+    private static void pictureField(String name, JsonToken value, int fields) {
+        if (fields > MAX_PICTURE_FIELDS) {
+            throw notOurs("an attachment in it has more than " + MAX_PICTURE_FIELDS + " fields");
+        }
+        if (name.length() > MAX_PICTURE_NAME) {
+            throw notOurs("an attachment in it has a field name longer than " + MAX_PICTURE_NAME + " characters");
+        }
+        if (value == JsonToken.START_OBJECT || value == JsonToken.START_ARRAY) {
+            throw notOurs("an attachment in it has a list or an object in a field");
+        }
+    }
+
+    private static BadRequestException notOurs(String what) {
+        return new BadRequestException("This file is not a PromptBackup export: " + what
+                + ", which PromptBackup never writes");
+    }
+
     /** One picture, its fields in any order; true when it was new. */
     private boolean restorePicture(JsonParser p, TempFiles scratch) throws IOException {
         String id = null;
@@ -503,10 +557,12 @@ public class BackupService {
         TempFile file = null;
         long size = 0;
         String sha256 = null;
+        int fields = 0;
         try {
             while (p.nextToken() == JsonToken.PROPERTY_NAME) {
                 String field = p.currentName();
                 JsonToken value = p.nextToken();
+                pictureField(field, value, ++fields);
                 boolean none = value == JsonToken.VALUE_NULL;
                 switch (field) {
                     case "id" -> id = none ? null : p.getValueAsString();
@@ -535,7 +591,9 @@ public class BackupService {
                         size = file.size();
                         sha256 = HexFormat.of().formatHex(sha.digest());
                     }
-                    default -> p.skipChildren();
+                    default -> {
+                        // one value (pictureField): a string's characters are skipped as the next field is read
+                    }
                 }
             }
             if (id == null) {

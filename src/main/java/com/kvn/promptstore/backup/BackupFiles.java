@@ -40,7 +40,6 @@ import com.kvn.promptstore.database.DatabaseStatus;
 import com.kvn.promptstore.support.SmallFiles;
 import com.kvn.promptstore.web.BadRequestException;
 import com.kvn.promptstore.web.ErrorText;
-import com.kvn.promptstore.web.InsufficientStorageException;
 
 /**
  * Backup files in {@code promptstore.backup.dir}: written nightly ({@code promptstore.backup.cron}, default 02:30) or on
@@ -94,10 +93,6 @@ public class BackupFiles {
     private static final Pattern HALF_WRITTEN = Pattern.compile("promptbackup-\\d{8}-\\d{6}(-\\d{1,6})?\\.json\\.gz\\.tmp");
 
     /** What a restore reads through the disk (an upload, a picture, a copy): left only by one that was cut off. */
-    /** What restoring an upload must leave free on the drive of the backups folder: the database and Windows need it. */
-    static final long RESERVE = 256L << 20;
-    /** How often the free space is looked at while an upload is written. */
-    private static final long CHECK_EVERY = 8L << 20;
 
     private static final Pattern LEFT_BY_A_RESTORE = Pattern.compile("promptbackup-(import|picture|restore)-[^/\\\\]+\\.tmp");
 
@@ -123,7 +118,7 @@ public class BackupFiles {
     /** Where a restore reads a backup through the disk: temporary files in the backups folder. */
     TempFiles scratch() {
         TempFiles.Through written = through;
-        return new TempFiles(dir, written == null ? TempFiles.AS_IT_IS : written);
+        return new TempFiles(dir, written == null ? TempFiles.AS_IT_IS : written, this::free);
     }
 
     /** How the temporary files of a restore are written (a test fills the drive); {@code null}: as they are. */
@@ -142,42 +137,28 @@ public class BackupFiles {
         return free != null ? free.applyAsLong(dir) : Files.getFileStore(dir).getUsableSpace();
     }
 
-    private InsufficientStorageException almostFull() {
-        return new InsufficientStorageException("The drive of the backups folder (" + dir.toAbsolutePath().normalize()
-                + ") is almost full: this backup would leave less than " + (RESERVE >> 20) + " MB on it, so it wasn't "
-                + "restored; nothing was changed. Free some space on it, then try again.");
-    }
-
     /**
      * Writes an upload of {@code length} bytes (-1: not known) to a new temporary file of the backups folder as it
      * comes (never whole in memory); the caller closes it, which deletes it. What is neither gzip nor JSON is refused
-     * before any of it is written, and so is one that would leave less than {@link #RESERVE} on the drive (checked
-     * before, and as it comes in). Nothing is left of one that couldn't be written, and a full drive is said as such.
+     * before any of it is written, and so is one that would leave less than {@link TempFiles#RESERVE} on the drive
+     * (checked before, and as it comes in: {@link TempFile}). Nothing is left of one that couldn't be written, and a
+     * full drive is said as such.
      */
     TempFile spool(InputStream upload, long length) throws IOException {
         BufferedInputStream in = new BufferedInputStream(upload, 1 << 16);
         lookAt(in);
-        if (length > 0 && free() - length < RESERVE) {
-            throw almostFull();
-        }
         TempFiles scratch = scratch();
+        if (length > 0) {
+            try {
+                scratch.keepReserve(length);
+            } catch (TempFiles.AlmostFull e) {
+                throw scratch.almostFull();
+            }
+        }
         TempFile file = scratch.create("import");
         try {
             try (OutputStream out = new BufferedOutputStream(file.writer(), 1 << 16)) {
-                byte[] buffer = new byte[1 << 16];
-                long written = 0;
-                long checked = 0;
-                int n;
-                while ((n = in.read(buffer)) > 0) {
-                    out.write(buffer, 0, n);
-                    written += n;
-                    if (written - checked >= CHECK_EVERY) {
-                        checked = written;
-                        if (free() < RESERVE) {
-                            throw almostFull();
-                        }
-                    }
-                }
+                in.transferTo(out);
             }
             return file;
         } catch (TempFiles.WriteFailed e) {
@@ -265,9 +246,10 @@ public class BackupFiles {
             Path tmp = dir.resolve(name + ".tmp");
             Path target = dir.resolve(name);
             MessageDigest sha = sha256();
+            TempFiles.keepReserve(this::free, 0); // as a restore does: the database and Windows need it
             try {
-                try (OutputStream out = new DigestOutputStream(
-                        new BufferedOutputStream(Files.newOutputStream(tmp), 1 << 16), sha)) {
+                try (OutputStream out = new DigestOutputStream(new BufferedOutputStream(
+                        TempFiles.keepingReserve(Files.newOutputStream(tmp), this::free), 1 << 16), sha)) {
                     Content writer = content;
                     if (writer == null) {
                         service.writeGzip(out);
@@ -395,7 +377,7 @@ public class BackupFiles {
         if (ErrorText.outOfMemory(e)) {
             return "memory";
         }
-        if (TempFiles.noSpace(e)) {
+        if (TempFiles.noSpace(e) || TempFiles.almostFull(e)) {
             return "disk_full";
         }
         if (ErrorText.databaseOutOfMemory(e)) {
@@ -411,8 +393,11 @@ public class BackupFiles {
                     + "keeps happening, the app's log has the details.";
             case "stopped" -> "PromptBackup stopped while writing it: it may have run out of memory, or the computer "
                     + "was turned off. Choose Back up now to try again.";
-            case "disk_full" -> "The drive of the backups folder (" + dir + ") is full. Free some space on it, then "
-                    + "choose Back up now.";
+            case "disk_full" -> TempFiles.almostFull(e) ? "The drive of the backups folder (" + dir + ") is almost "
+                    + "full: a backup would leave less than " + (TempFiles.RESERVE >> 20) + " MB on it, so it wasn't "
+                    + "written. Free some space on it, then choose Back up now."
+                    : "The drive of the backups folder (" + dir + ") is full. Free some space on it, then choose Back "
+                    + "up now.";
             case "database" -> "PromptBackup's database couldn't be reached. Once it runs again, choose Back up now.";
             case "database_memory" -> "PromptBackup's database ran out of memory while writing it. Choose Back up now "
                     + "to try again; if it keeps happening, the app's log has the details.";

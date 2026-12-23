@@ -29,6 +29,8 @@ public class HighlightService {
     public static final int MAX_CONTEXT = 64;
     public static final int MAX_NOTE = 10_000;
     public static final int MAX_PER_CHAT = 500;
+    /** The lock a restore takes for its highlights, and a highlight added takes shared (see {@link AdvisoryLocks}). */
+    private static final String ALL = "highlights";
     public static final int DEFAULT_SIZE = 20;
     public static final int MAX_SIZE = 100;
     /** The most highlights gathered for one note; more are refused, with what to do instead. */
@@ -73,6 +75,7 @@ public class HighlightService {
         Checked h = check(request.field(), request.quote(), request.prefix(), request.suffix(), request.position(),
                 request.note());
         String kind = checkKind(request.kind());
+        locks.lockShared(ALL); // a restore of a backup is waited for
         locks.lock("highlights:" + promptId); // one at a time per chat, so the limit holds
         requireChat(promptId);
         if (repository.countOfChat(promptId) >= MAX_PER_CHAT) {
@@ -219,7 +222,9 @@ public class HighlightService {
     public boolean restore(long promptId, String field, String quote, String prefix, String suffix, Integer position,
             String note, String kind, Instant outdatedAt, Instant createdAt, Instant updatedAt) {
         Checked h = check(field, quote, prefix, suffix, position, note);
-        locks.lock("highlights:" + promptId);
+        // one lock for all of a restore's highlights (taken again, it is the same one), not one per chat: PostgreSQL's
+        // lock table holds a few thousand (see AdvisoryLocks); a highlight added meanwhile waits for it
+        locks.lock(ALL);
         if (repository.exists(promptId, h.field(), h.position(), h.quote())
                 || repository.countOfChat(promptId) >= MAX_PER_CHAT) {
             return false;

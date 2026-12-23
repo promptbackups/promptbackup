@@ -26,9 +26,12 @@ so a chat saved meanwhile into one of the backup's workspaces waits only while t
 take the workspaces' and chats' locks). Each picture is unpacked into a temporary file in the backups folder (hashed on
 the way, at most 1 GB), checked and sent to the database from that file (`SqlBinaryValue`); one already stored is read
 past, not unpacked (when its id comes before its data, as PromptBackup writes it). Its other fields are read whole, so
-each may have at most 64 KB (stored ones have at most 2,000 characters). An upload is first written to the backups
-folder as it arrives, once its first bytes show gzip or JSON, and only while that leaves at least 256 MB free on the
-drive (the database and Windows need it). The fields of a picture may come in any order.
+each may have at most 64 KB (stored ones have at most 2,000 characters). Both reads walk each picture field by field:
+at most 20 fields, names of at most 100 characters, each value one value (the reader keeps an object's names to tell a
+field twice, so thousands of long names would fill the memory). An upload is first written to the backups folder as it
+arrives, once its first bytes show gzip or JSON. Every file a restore or a backup writes there (an upload, a picture, a
+copy read in, Back up now's file) is written only while that leaves at least 256 MB free on the drive (the database
+and Windows need it): checked when it is made and every 8 MB. The fields of a picture may come in any order.
 
 | Option | For | Against |
 | --- | --- | --- |
@@ -65,9 +68,11 @@ every restore of some 13,000 chats or more failed, since 1.8.0, with "out of sha
 restore) takes each of its workspaces' `chats:<workspace>` lock exclusively, in ascending id order, in one go, before
 it writes to them; a writer of one chat (a save, an edit) takes it shared, then the chat's own lock. A restore also
 takes `restore` first, so two never run at once (pictures, templates and saved searches are shared by every
-workspace). The order every writer keeps (`AdvisoryLocks`): `restore`, the workspaces' own locks, the chats locks, a
-chat's lock, the rest; nothing is written to a workspace or its chats before its chats lock is held, so a save fills a
-workspace's folder after it. The unique `(workspace_id, content_hash)` stays the last guard against twins.
+workspace), and its highlights one `highlights` lock (a highlight added meanwhile takes it shared, then its chat's
+own). The order every writer keeps (`AdvisoryLocks`): `restore`, the workspaces' own locks, the chats locks, a chat's
+lock, the rest; nothing is written to a workspace or its chats before its chats lock is held, so a save fills a
+workspace's folder after it. A move reads where its chats are again once their workspaces are held, and holds any
+workspace one was taken to meanwhile (a held workspace keeps its chats). The unique `(workspace_id, content_hash)` stays the last guard against twins.
 
 | Option | For | Against |
 | --- | --- | --- |
@@ -90,8 +95,8 @@ reason `database_memory`).
   "humongous" object in a 512 MB heap (half of a 1 MB region or more). With 1 MB chunks they were: they went straight
   to the old generation and filled it between collections, and once a collection couldn't move them (an evacuation
   failure, 508 MB to 45 MB of 512 MB, 467 humongous regions) while a backup was written.
-- The backups folder needs free space for the backup being written, an upload being restored (and 256 MB besides) and
-  one picture.
+- The backups folder needs free space for the backup being written, an upload being restored and one picture, and
+  256 MB besides.
 - `BackupLocksApiTest` restores 20,000 chats against a default `postgres:17-alpine`, saves the same chats meanwhile
   (no twin), runs two restores of the same workspaces in opposite orders with a move into one of them (no deadlock),
   and counts the locks each writer of many chats holds.

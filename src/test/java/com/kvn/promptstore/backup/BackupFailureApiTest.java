@@ -253,6 +253,41 @@ class BackupFailureApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aBackupThatWouldLeaveTheDriveAlmostFullIsStoppedAndSaidAsSuch() throws IOException {
+        // re-review: Back up now wrote its file until the drive was full, taking the space the database and Windows
+        // need too; it stops while 256 MB are left, as a restore does
+        String almostFull = "The drive of the backups folder (" + DIR.toAbsolutePath().normalize() + ") is almost "
+                + "full: a backup would leave less than 256 MB on it, so it wasn't written. Free some space on it, "
+                + "then choose Back up now.";
+        try {
+            files.freeSpace(folder -> 255L << 20);
+            MvcTestResult before = backUpNow();
+            assertThat(before).hasStatus(507);
+            assertThat((String) read(before, "$.title")).isEqualTo("Not enough space");
+            assertThat((String) read(before, "$.detail")).isEqualTo("The backup failed. " + almostFull);
+            assertThat(failure().get("reason")).isEqualTo("disk_full");
+            assertThat(failure().get("detail")).isEqualTo(almostFull);
+            assertThat(leftovers()).as("nothing written").isEmpty();
+
+            long[] asked = new long[1]; // the space runs out while it is written
+            files.freeSpace(folder -> asked[0]++ == 0 ? 1L << 40 : 255L << 20);
+            files.contentFrom(out -> {
+                byte[] mb = new byte[1 << 20];
+                for (int i = 0; i < 64; i++) {
+                    out.write(mb);
+                }
+            });
+            MvcTestResult during = backUpNow();
+            assertThat(during).hasStatus(507);
+            assertThat((String) read(during, "$.detail")).isEqualTo("The backup failed. " + almostFull);
+            assertThat(asked[0]).as("checked as it was written").isEqualTo(2);
+            assertThat(leftovers()).as("the half-written file is deleted").isEmpty();
+        } finally {
+            files.freeSpace(null);
+        }
+    }
+
+    @Test
     void aFullDriveIsSaidWithWhatToDoUntilTheNextBackupIsWritten() throws IOException {
         assertThat(failure()).as("nothing failed yet").isNull();
         files.contentFrom(out -> {

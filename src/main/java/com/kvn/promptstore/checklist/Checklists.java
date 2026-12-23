@@ -140,6 +140,33 @@ public final class Checklists {
      * are still its item's, else goes to the first other item with those words that has no tick yet; a tick whose
      * item is gone is dropped.
      */
+    /**
+     * Whether only the start of this answer is read ({@link Batches#head}): the items after it aren't, and their ticks
+     * must stay ({@link #carry(List, List, boolean)}).
+     */
+    public static boolean readInPart(String response) {
+        return response != null && response.length() > Batches.MAX_CHARS;
+    }
+
+    /**
+     * As {@link #carry(List, List)}; of an answer read only in part ({@code cut}), the ticks of items from the last one
+     * read on (it may be cut short) are kept as they are when they name nothing read: nothing tells their items are
+     * gone, and no tick may be lost.
+     */
+    public static List<ChecklistTick> carry(List<Item> items, List<ChecklistTick> ticks, boolean cut) {
+        if (!cut || ticks == null) {
+            return carry(items, ticks);
+        }
+        List<ChecklistTick> past = ticks.stream()
+                .filter(t -> t.position() >= items.size() - 1 && !names(items, t.position(), t.key())).toList();
+        List<ChecklistTick> all = new ArrayList<>(carry(items, ticks.stream().filter(t -> !past.contains(t)).toList()));
+        Set<Integer> taken = new HashSet<>();
+        all.forEach(t -> taken.add(t.position()));
+        past.stream().filter(t -> taken.add(t.position())).forEach(all::add);
+        all.sort(Comparator.comparingInt(ChecklistTick::position));
+        return all;
+    }
+
     public static List<ChecklistTick> carry(List<Item> items, List<ChecklistTick> ticks) {
         List<ChecklistTick> kept = new ArrayList<>();
         if (ticks == null) {
@@ -176,7 +203,13 @@ public final class Checklists {
     /** The same, ticked by the AI tool {@code by} (null: by its user). */
     static List<ChecklistTick> set(List<Item> items, List<ChecklistTick> ticks, int position, boolean done,
             java.time.Instant at, String by) {
-        List<ChecklistTick> next = new ArrayList<>(carry(items, ticks));
+        return set(items, ticks, position, done, at, by, false);
+    }
+
+    /** The same, of an answer read only in part ({@code cut}): the ticks of items after what was read stay. */
+    static List<ChecklistTick> set(List<Item> items, List<ChecklistTick> ticks, int position, boolean done,
+            java.time.Instant at, String by, boolean cut) {
+        List<ChecklistTick> next = new ArrayList<>(carry(items, ticks, cut));
         next.removeIf(t -> t.position() == position);
         Item item = items.get(position);
         if (done != item.written()) {

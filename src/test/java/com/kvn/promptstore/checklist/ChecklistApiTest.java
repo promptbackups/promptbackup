@@ -285,4 +285,29 @@ class ChecklistApiTest extends ApiTestSupport {
         assertThat(listed("")).containsExactly((int) id);
         assertThat(readLong(summary(), "$.open")).isEqualTo(1);
     }
+
+    @Test
+    void noTickOfAVeryLongAnswerIsLostWhenItIsCountedAgainOrAnotherItemIsTicked() throws Exception {
+        // re-review: the items after the first 8,000,000 characters aren't read, and their ticks (from a backup, or
+        // made before that limit) were dropped when the answer was counted in the background or an item was ticked
+        String answer = "- [ ] first\n" + "x".repeat(com.kvn.promptstore.support.Batches.MAX_CHARS)
+                + "\n- [ ] second\n- [ ] third\n";
+        long id = answer("garden", "A very long plan", answer, "2026-12-01T09:00:00Z");
+        java.time.Instant at = java.time.Instant.parse("2026-12-10T09:00:00Z");
+        String past = json.writeValueAsString(List.of(new ChecklistTick(1, Checklists.key("second"), true, at),
+                new ChecklistTick(2, Checklists.key("third"), true, at)));
+        jdbc.sql("update prompt_entry set checklist_ticks = cast(? as jsonb), checklist_version = 0 where id = ?")
+                .params(past, id).update();
+
+        service().countPending(10);
+        assertThat(ticked(id)).as("counted again in the background").containsExactly(1, 2);
+        assertThat(tick(id, 0, true)).hasStatusOk();
+        assertThat(ticked(id)).as("the first item ticked").containsExactly(0, 1, 2);
+    }
+
+    /** The places of the answer's ticks, as stored. */
+    private List<Integer> ticked(long id) {
+        return jdbc.sql("select (t->>'position')::int from prompt_entry, jsonb_array_elements(checklist_ticks) t "
+                + "where id = ? order by 1").param(id).query(Integer.class).list();
+    }
 }

@@ -43,6 +43,11 @@ class BackupLocksApiTest extends ApiTestSupport {
 
     /** An export of {@code chats} chats, spread over these workspaces (in this order in the file). */
     private static byte[] export(int chats, String... workspaces) throws IOException {
+        return export(chats, false, workspaces);
+    }
+
+    /** The same; {@code highlighted}: each chat with a highlight in its answer. */
+    private static byte[] export(int chats, boolean highlighted, String... workspaces) throws IOException {
         StringBuilder doc = new StringBuilder("{\"format\":\"promptbackup-export\",\"version\":2,\"workspaces\":[");
         for (int w = 0; w < workspaces.length; w++) {
             doc.append(w == 0 ? "" : ",").append("{\"id\":").append(w + 1).append(",\"name\":\"").append(workspaces[w])
@@ -54,7 +59,16 @@ class BackupLocksApiTest extends ApiTestSupport {
                     .append(i % workspaces.length + 1).append(",\"prompt\":\"question ").append(i)
                     .append("\",\"response\":\"answer ").append(i).append("\"}");
         }
-        doc.append("]}");
+        doc.append("]");
+        if (highlighted) {
+            doc.append(",\"highlights\":[");
+            for (int i = 0; i < chats; i++) {
+                doc.append(i == 0 ? "" : ",").append("{\"id\":").append(i + 1).append(",\"promptId\":").append(i + 1)
+                        .append(",\"field\":\"response\",\"quote\":\"answer\",\"position\":0}");
+            }
+            doc.append("]");
+        }
+        doc.append("}");
         ByteArrayOutputStream packed = new ByteArrayOutputStream();
         try (GZIPOutputStream gz = new GZIPOutputStream(packed)) {
             gz.write(doc.toString().getBytes(StandardCharsets.UTF_8));
@@ -118,13 +132,15 @@ class BackupLocksApiTest extends ApiTestSupport {
         assertThat(locksHeldBy(() -> getBean(TrashService.class).restore(ids))).as("Recently deleted")
                 .isLessThan(5);
         jdbc.sql("TRUNCATE workspace CASCADE").update();
+        // each chat with a highlight: those took a lock per chat too (re-review)
         assertThat(locksHeldBy(() -> restore(uncheckedExport(chats)))).as("a restore").isLessThan(5);
         assertThat(chats()).isEqualTo(chats);
+        assertThat(jdbc.sql("select count(*) from highlight").query(Long.class).single()).isEqualTo(chats);
     }
 
     private static byte[] uncheckedExport(int chats) {
         try {
-            return export(chats, "three");
+            return export(chats, true, "three");
         } catch (IOException e) {
             throw new java.io.UncheckedIOException(e);
         }

@@ -278,6 +278,73 @@ class MoveApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aChatTakenElsewhereWhileAMoveWaitsIsMovedOnlyOnceItsNewWorkspaceIsHeldToo() throws Exception {
+        // re-review: a move reads where its chats are, then holds those workspaces; a chat another writer took to a
+        // third workspace in between was moved out of it without holding it, so a save there didn't wait for it
+        long chat = chat("alpha", "Wandering question");
+        chat("beta", "Something else");
+        chat("gamma", "Something more");
+        long alpha = workspaceId("alpha");
+        long beta = workspaceId("beta");
+        long gamma = workspaceId("gamma");
+        com.kvn.promptstore.support.AdvisoryLocks locks = getBean(com.kvn.promptstore.support.AdvisoryLocks.class);
+        TransactionTemplate tx = new TransactionTemplate(getBean(PlatformTransactionManager.class));
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch gammaHeld = new CountDownLatch(1);
+        CountDownLatch letGammaGo = new CountDownLatch(1);
+        try {
+            Future<?> holder = pool.submit(() -> tx.executeWithoutResult(status -> { // gamma's chats, held by another
+                locks.chatsOf(List.of(gamma));
+                gammaHeld.countDown();
+                awaitQuietly(letGammaGo);
+            }));
+            assertThat(gammaHeld.await(10, TimeUnit.SECONDS)).isTrue();
+            List<Future<MvcTestResult>> moving = new ArrayList<>();
+            tx.executeWithoutResult(status -> { // another writer holds alpha and takes the chat to gamma
+                locks.chatsOf(List.of(alpha));
+                moving.add(pool.submit(() -> move(Map.of("ids", List.of(chat), "workspaceId", beta))));
+                waitForALock();
+                jdbc.sql("update prompt_entry set workspace_id = ? where id = ?").params(gamma, chat).update();
+            });
+            Thread.sleep(700);
+            assertThat(moving.getFirst()).as("the move waits for gamma, where its chat is now").isNotDone();
+            letGammaGo.countDown();
+            MvcTestResult result = moving.getFirst().get(30, TimeUnit.SECONDS);
+            assertThat(result).hasStatusOk();
+            assertThat(ids(result, "$.moved[*].id")).containsExactly(chat);
+            assertThat(readLong(result, "$.moved[0].from")).isEqualTo(gamma);
+            holder.get(10, TimeUnit.SECONDS);
+        } finally {
+            letGammaGo.countDown();
+            pool.shutdownNow();
+        }
+        assertThat(readLong(get("/api/prompts/{id}", chat), "$.workspaceId")).isEqualTo(beta);
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            latch.await(30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Until a transaction waits for an advisory lock (10 seconds at most). */
+    private void waitForALock() {
+        Instant until = Instant.now().plusSeconds(10);
+        while (jdbc.sql("select count(*) from pg_locks where locktype = 'advisory' and not granted")
+                .query(Long.class).single() == 0) {
+            assertThat(Instant.now()).as("a transaction waits for a lock").isBefore(until);
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    @Test
     void twoMovesAtOnceStillLeaveOneCopyOfAChatInAWorkspace() throws Exception {
         int writers = 4;
         List<Long> copies = new ArrayList<>();

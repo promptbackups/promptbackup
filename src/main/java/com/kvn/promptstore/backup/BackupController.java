@@ -69,13 +69,7 @@ class BackupController {
     @GetMapping("/export")
     void export(@RequestHeader(name = "Sec-Fetch-Site", required = false) String site, HttpServletResponse response)
             throws IOException {
-        if ("cross-site".equalsIgnoreCase(site)) { // a link on another site: a browser sends no Origin for a download
-            ProblemDetail refused = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, "A backup is downloaded only "
-                    + "from PromptBackup's own page: open PromptBackup on this computer and choose Download export "
-                    + "under Backup & restore.");
-            refused.setTitle("Forbidden");
-            throw new ErrorResponseException(HttpStatus.FORBIDDEN, refused, null);
-        }
+        ownPageOnly(site, "Download export");
         String name = "promptbackup-" + LocalDateTime.now().format(BackupFiles.STAMP) + ".json.gz";
         response.setContentType(GZIP.toString());
         response.setHeader(HttpHeaders.CONTENT_DISPOSITION, disposition(name));
@@ -159,7 +153,9 @@ class BackupController {
 
     /** A backup file as it is on disk, read as it is sent. */
     @GetMapping("/files/{name}")
-    ResponseEntity<Resource> file(@PathVariable String name) {
+    ResponseEntity<Resource> file(@RequestHeader(name = "Sec-Fetch-Site", required = false) String site,
+            @PathVariable String name) {
+        ownPageOnly(site, "Download next to it");
         Path path = files.find(name).orElseThrow(() -> notFound(name));
         return ResponseEntity.ok()
                 .contentType(GZIP)
@@ -178,6 +174,21 @@ class BackupController {
             return service.restore(() -> TempFile.from(backup), Long.MAX_VALUE, files.scratch());
         } catch (NoSuchFileException e) {
             throw notFound(name);
+        }
+    }
+
+    /**
+     * A 403 for a download asked by a link on another site ({@code Sec-Fetch-Site: cross-site}): a browser sends no
+     * Origin for a download, so the local-origin guard can't tell; the page's own links, an address typed in and tools
+     * that send no such header pass. {@code choose}: the words of the page's link.
+     */
+    private static void ownPageOnly(String site, String choose) {
+        if ("cross-site".equalsIgnoreCase(site)) {
+            ProblemDetail refused = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, "A backup is downloaded only "
+                    + "from PromptBackup's own page: open PromptBackup on this computer and choose " + choose
+                    + " under Backup & restore.");
+            refused.setTitle("Forbidden");
+            throw new ErrorResponseException(HttpStatus.FORBIDDEN, refused, null);
         }
     }
 
