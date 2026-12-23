@@ -14162,13 +14162,13 @@ function copilotFoundText(picked, plan) {
 
 /** The counts of one import from VS Code, added up over its parts. */
 function copilotTotals(planned) {
-    return { planned, sessions: 0, stopped: false, failure: null, chats: 0, added: 0, alreadyThere: 0, skipped: 0,
-        inProgress: 0,
+    return { planned, sessions: 0, stopped: false, failure: null, chats: 0, added: 0, alreadyThere: 0, completed: 0,
+        skipped: 0, inProgress: 0,
         workspaces: [], unknownFormat: 0, damaged: 0, tooLarge: 0, empty: 0, unreadable: 0, refused: 0, cutShort: 0,
         truncated: 0, problems: [] };
 }
 
-const COPILOT_COUNTS = ['sessions', 'chats', 'added', 'alreadyThere', 'skipped', 'inProgress', 'unknownFormat',
+const COPILOT_COUNTS = ['sessions', 'chats', 'added', 'alreadyThere', 'completed', 'skipped', 'inProgress', 'unknownFormat',
     'damaged', 'tooLarge', 'empty', 'unreadable', 'cutShort', 'truncated'];
 
 function copilotProblem(totals, problem) {
@@ -14231,6 +14231,8 @@ function copilotSummary(t, found) {
         if (t.skipped) counts.push(`${n(t.skipped)} skipped`);
         if (t.inProgress) counts.push(stillInProgress(t.inProgress));
         sentences.push(`${plural(t.chats, 'chat')}${from}: ${counts.join(', ')}.`);
+        if (t.completed) sentences.push(`${plural(t.completed, 'answer')} saved only in part before `
+            + `${t.completed === 1 ? 'is' : 'are'} now complete.`);
     } else {
         sentences.push('No Copilot chats were imported.');
     }
@@ -14364,8 +14366,9 @@ function wireCopilotImport(body) {
         start.disabled = choose.disabled = false;
         if (focusHere) start.focus({ preventScroll: true }); // Stop goes away: back on Import, unless it went elsewhere
         toast(failure ?? (totals.added ? `Added ${plural(totals.added, 'chat')} from VS Code`
-            : 'Nothing new from VS Code'), failure ? 'error' : 'info');
-        if (totals.added) await refreshAll();
+            : totals.completed ? `Completed ${plural(totals.completed, 'answer')} from VS Code`
+                : 'Nothing new from VS Code'), failure ? 'error' : 'info');
+        if (totals.added || totals.completed) await refreshAll();
     });
 }
 

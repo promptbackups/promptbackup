@@ -117,6 +117,14 @@ requests read whole (a pushed one replaces one with its id); a line that was wri
 marks that request as still running, so it waits while the file is fresh, like any running request. A snapshot counts
 as cut when the parser runs out of input, or fails within its last bytes (a word or number cut off); damage earlier in
 the file is still damage. Nothing new is stored to resume an import: running it again skips what is there (content hash
-and `savedDuring`). Temporary copies are deleted when the part ends or fails, and any left by a stopped service when it
-starts. Accepted: an old cut file imports a half answer as far as it got, and a later import of the whole file takes
-that chat for the request and does not add the full answer (as for a request left running today).
+and `savedDuring`).
+
+A snapshot cut short (a `.json`, or a `.jsonl`'s first line) holds only part of its session, so the copies after it are
+read too, up to a whole one, and merged by request id (the finished one where only one is, else the newer copy's) in
+time order; with no whole request it is damaged, so the next copy is read.
+
+A half answer an earlier import saved is completed by a later one (`PromptService.fillInImported`) when the request is
+finished, the stored answer is the start of the new one or empty, and the chat was never edited
+(`updated_at = created_at`, so nothing the person changed or blanked out comes back). Only chats the import saved: an
+AI tool's chat is never rewritten. Temporary copies are deleted when the part ends or fails, and any left by a stopped service when it
+starts.

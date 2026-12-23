@@ -2290,6 +2290,14 @@ test('VS Code: what an import did, in a few sentences', () => {
     assert.equal(copilotSummary(nothing, found), 'No Copilot chats were imported. Skipped 1 session: 1 empty.');
 });
 
+test('VS Code: a half answer an earlier import saved, now complete, is said', () => {
+    const { copilotTotals, addCopilotImport, copilotSummary } = render;
+    const totals = copilotTotals(1);
+    addCopilotImport(totals, { sessions: 1, chats: 2, added: 0, alreadyThere: 2, completed: 1, workspaces: [] });
+    assert.equal(copilotSummary(totals, { count: 1, notShown: 0, noFolder: false }), '2 chats from 1 folder: 0 added, '
+        + '2 already there. 1 answer saved only in part before is now complete.');
+});
+
 test('VS Code: a part PromptBackup turns down is counted, and the parts after it go on', () => {
     const { copilotTotals, addCopilotImport, addCopilotRefusal, copilotSummary } = render;
     const totals = copilotTotals(45);

@@ -978,6 +978,84 @@ class CopilotImportApiTest extends ApiTestSupport {
                 .containsExactly("s-1.json wasn't imported: cut short: VS Code was still writing it");
     }
 
+    // ---------------------------------------------------------------- a half answer, completed later
+
+    /** A log copied while VS Code was writing the answer: {@code half} is in a whole line, the rest was being written. */
+    private static String halfWritten(String half) {
+        String sent = request("r1", "explain the build", half.isEmpty() ? "" : text(half), T0, T0.plusSeconds(1), "")
+                .replace("\"value\":1,", "\"value\":0,");
+        return "{\"kind\":0,\"v\":" + snapshot("s-1", null) + "}\n{\"kind\":2,\"k\":[\"requests\"],\"v\":[" + sent
+                + "]}\n{\"kind\":2,\"k\":[\"requests\",0,\"response\"],\"v\":[{\"value\":\"and the res";
+    }
+
+    private MvcTestResult uploadOne(String name, String file) {
+        return upload(part(Map.of(), List.of(Sent.of(null, name, file, OLD))));
+    }
+
+    private static String finished(String... answer) {
+        String parts = Arrays.stream(answer).map(CopilotImportApiTest::text).collect(Collectors.joining(","));
+        return snapshot("s-1", null, request("r1", "explain the build", parts, T0, T0.plusSeconds(30), ""));
+    }
+
+    private String answer() {
+        return jdbc.sql("select response from prompt_entry").query(String.class).single();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Maven compiles first.", ""})
+    void aHalfAnswerIsCompletedByALaterImportOfTheWholeFile(String half) {
+        assertThat(readLong(uploadOne("s-1.jsonl", halfWritten(half)), "$.added")).isEqualTo(1);
+        assertThat(answer()).isEqualTo(half);
+
+        MvcTestResult later = uploadOne("s-1.json", finished("Maven compiles first.", " Then it tests."));
+
+        assertThat(readLong(later, "$.added")).isZero();
+        assertThat(readLong(later, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(later, "$.completed")).isEqualTo(1);
+        assertThat(answer()).isEqualTo("Maven compiles first. Then it tests.");
+        assertThat(readLong(uploadOne("s-1.json", finished("Maven compiles first.", " Then it tests.")), "$.completed"))
+                .isZero();
+    }
+
+    @Test
+    void anEditedHalfAnswerIsLeftAsThePersonHasIt() {
+        uploadOne("s-1.jsonl", halfWritten("Maven compiles first."));
+        long id = jdbc.sql("select id from prompt_entry").query(Long.class).single();
+        assertThat(putJson("/api/prompts/" + id, Map.of("model", "my own note"))).hasStatusOk();
+
+        MvcTestResult later = uploadOne("s-1.json", finished("Maven compiles first.", " Then it tests."));
+
+        assertThat(readLong(later, "$.completed")).isZero();
+        assertThat(readLong(later, "$.alreadyThere")).isEqualTo(1);
+        assertThat(answer()).isEqualTo("Maven compiles first.");
+    }
+
+    @Test
+    void onlyAFinishedAnswerThatGoesOnFromTheStoredOneCompletesIt() {
+        uploadOne("s-1.jsonl", halfWritten("Maven compiles first."));
+
+        // another answer altogether, then a longer one still being written
+        assertThat(readLong(uploadOne("s-1.json", finished("Gradle, actually.")), "$.completed")).isZero();
+        String running = finished("Maven compiles first.", " Then").replace("\"value\":1,", "\"value\":0,");
+        assertThat(readLong(uploadOne("s-1.json", running), "$.completed")).isZero();
+
+        assertThat(jdbc.sql("select response from prompt_entry where source = 'copilot-import' order by id limit 1")
+                .query(String.class).single()).isEqualTo("Maven compiles first.");
+    }
+
+    @Test
+    void aChatAnAiToolSavedIsNeverRewritten() {
+        assertThat(postJson("/api/prompts", Map.of("workspace", "GitHub Copilot (no folder)", "prompt",
+                "explain the build", "response", "Maven compiles first.", "source", "copilot-mcp", "capturedAt",
+                T0.plusSeconds(10)))).hasStatus(201);
+
+        MvcTestResult result = uploadOne("s-1.json", finished("Maven compiles first.", " Then it tests."));
+
+        assertThat(readLong(result, "$.alreadyThere")).isEqualTo(1);
+        assertThat(readLong(result, "$.completed")).isZero();
+        assertThat(answer()).isEqualTo("Maven compiles first.");
+    }
+
     @Test
     void aFullDriveIsSaidBeforeAnyFileIsCopiedAndNothingIsSaved() throws IOException {
         CopilotImportService service = getBean(CopilotImportService.class);

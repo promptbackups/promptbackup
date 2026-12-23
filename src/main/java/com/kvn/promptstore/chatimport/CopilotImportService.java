@@ -1,6 +1,7 @@
 package com.kvn.promptstore.chatimport;
 
 import com.kvn.promptstore.prompt.BackupResult;
+import com.kvn.promptstore.prompt.PromptEntry;
 import com.kvn.promptstore.prompt.PromptInput;
 import com.kvn.promptstore.prompt.PromptService;
 import com.kvn.promptstore.support.Text;
@@ -59,7 +60,8 @@ import tools.jackson.databind.json.JsonMapper;
  * to a whole one ({@link CopilotSession#merged}). A session imported before keeps its workspace, wherever its copy
  * is now. Each request and its answer is saved like any backed-up chat (same dedupe, automatic tags, the original
  * date), in its own transaction, so importing again adds only what is new; a chat Copilot saved itself through
- * PromptBackup's connection while the request ran is counted, not added again (see {@code savedWhileItRan}). One
+ * PromptBackup's connection while the request ran is counted, not added again (see {@code savedWhileItRan}). A half
+ * answer an earlier import saved, and nobody edited, is completed when the finished one goes on from it. One
  * session that fails is counted as damaged and the others go on.
  */
 @Service
@@ -541,10 +543,35 @@ public class CopilotImportService {
             if (chat.ours() || prompts.claim(chat.id(), ChatService.SOURCES, ChatService.COPILOT.otherTools(),
                     ChatService.COPILOT.source(), request.conversation())) {
                 tally.taken.add(chat.id());
+                if (chat.ours() && !chat.sameAnswer()) {
+                    complete(chat.id(), request, tally);
+                }
                 return Pairing.TAKEN;
             }
         }
         return Pairing.NONE;
+    }
+
+    /**
+     * Completes a chat this import saved when the file then held only part of the answer (VS Code was still writing
+     * it): the request is finished now, the stored answer is the start of this one (or empty), and the chat was never
+     * edited. A chat an AI tool saved is never rewritten.
+     */
+    private void complete(long id, Request request, Tally tally) {
+        CopilotSession.Turn turn = request.turn();
+        if (!turn.finished() || turn.response() == null) {
+            return;
+        }
+        PromptEntry chat = prompts.get(id);
+        if (ChatService.COPILOT.source().equals(chat.source())
+                && request.conversation().equals(chat.conversationId())
+                && chat.updatedAt().equals(chat.createdAt())
+                && turn.response().length() > chat.response().length()
+                && turn.response().startsWith(chat.response())
+                && prompts.fillInImported(id, new PromptService.Imported(chat.source(), chat.conversationId(),
+                        chat.prompt(), chat.response()), chat.prompt(), turn.response())) {
+            tally.completed++;
+        }
     }
 
     /**
@@ -618,6 +645,7 @@ public class CopilotImportService {
         int chats;
         int added;
         int alreadyThere;
+        int completed;
         int skipped;
         int inProgress;
         int unknownFormat;
@@ -645,7 +673,7 @@ public class CopilotImportService {
         }
 
         CopilotImportResult result() {
-            return new CopilotImportResult(sessions, chats, added, alreadyThere, skipped, inProgress,
+            return new CopilotImportResult(sessions, chats, added, alreadyThere, completed, skipped, inProgress,
                     List.copyOf(workspaces), unknownFormat, damaged, tooLarge, empty, unreadable, cutShort,
                     truncated, unknownParts, List.copyOf(problems));
         }
