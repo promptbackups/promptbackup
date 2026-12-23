@@ -46,13 +46,12 @@ class ChatExportReader {
 
     /**
      * What a whole .zip over {@link #largeFrom} that can't be read is answered with: a new download would be written
-     * the same way, so it never says to download it again. The wording waits for the owner (PBACKUP-26).
+     * the same way, so it never says to download it again. It doesn't say to unzip it: on a made-up download of the
+     * reported kind, File Explorer, tar and .NET open nothing. The wording waits for the owner (PBACKUP-26).
      */
     static final String LARGE_UNREADABLE = "This download is over 4 GB and PromptBackup can't read it. Downloading it "
-            + "again would most likely give the same file. To import your chats, unzip it first (in File Explorer, "
-            + "right-click the .zip, then Extract All) and import each conversations file inside (conversations.json, "
-            + "or conversations-000.json, conversations-001.json and so on). Chats come in this way without pictures "
-            + "and voice clips.";
+            + "again would most likely give the same file. You can save the chats you need from chatgpt.com with the "
+            + "PromptBackup browser extension, and keep this .zip: a later version of PromptBackup may read it.";
 
     /**
      * The ChatGPT download inside what OpenAI's Privacy Portal sends, whole or in parts. Only these are ever opened:
@@ -68,6 +67,8 @@ class ChatExportReader {
     private final ImportSpool spool;
     /** From this size a .zip is large; tests lower it. */
     long largeFrom = 4L << 30;
+    /** Where positions wrap in a .zip written without ZIP64; tests lower it. */
+    long wrap = 1L << 32;
 
     /** Hears each conversation, where it came from and the files of its download. */
     @FunctionalInterface
@@ -235,7 +236,7 @@ class ChatExportReader {
                     return null; // the same file twice
                 }
             }
-            ZipArchive zip = ZipArchive.of(part.file());
+            ZipArchive zip = ZipArchive.of(part.file(), wrap);
             List<ZipEntry> conversations = new ArrayList<>();
             for (Enumeration<? extends ZipEntry> all = zip.entries(); all.hasMoreElements();) {
                 ZipEntry entry = all.nextElement();

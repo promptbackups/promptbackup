@@ -19,7 +19,11 @@ interface ZipArchive extends Closeable {
 
     InputStream open(ZipEntry entry) throws IOException;
 
-    static ZipArchive of(Path file) throws IOException {
+    /** {@code wrap}: where positions wrap in a .zip written without ZIP64, 2^32. */
+    static ZipArchive of(Path file, long wrap) throws IOException {
+        if (WrappedZipArchive.isWrapped(file, wrap)) {
+            return new WrappedZipArchive(file, wrap);
+        }
         return of(new ZipFile(file.toFile(), StandardCharsets.UTF_8));
     }
 
