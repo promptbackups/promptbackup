@@ -23,8 +23,8 @@ nothing new declared to sites); (2) an extension iframe, better isolated but nee
 lets sites detect the extension; (3) the toolbar popup, which cannot sit beside the chat box.
 
 - The library is asked for (`GET /api/templates`, by the background worker) only when the button or the shortcut
-  (`commands` in the manifest, Alt+Shift+L; no permission) is used. Alt+Shift+P, the first choice, is left without a key
-  by Chrome (checked with Chrome 159 in an empty profile).
+  (`commands` in the manifest, Alt+Shift+L; no permission) is used. The first choice, P in place of L, is left without a
+  key by Chrome (checked with Chrome 159 in an empty profile).
 - The text goes in as a paste the extension makes itself (the clipboard is not touched), typed in line by line where an
   editor takes no paste. ProseMirror editors also get the lines as paragraphs, or they would drop blank lines. Nothing
   presses Enter or Send. A use is counted only once the box holds the text one more time than before.

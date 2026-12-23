@@ -57,7 +57,7 @@ test('the button\'s tooltip and the README name the shortcut of the manifest', (
 });
 
 // Which key Chrome really gives cannot be seen from here: Chrome 159, in an empty profile, assigned Alt+Shift+L and
-// left Alt+Shift+P, the first choice, without a key.
+// left the first choice, P in place of L, without a key.
 test('the shortcut is a command of the manifest, and the story needs no new permission', () => {
     assert.equal(manifest.commands['insert-prompt'].suggested_key.default, 'Alt+Shift+L');
     assert.deepEqual(manifest.permissions, ['activeTab', 'contextMenus', 'storage', 'notifications']);
