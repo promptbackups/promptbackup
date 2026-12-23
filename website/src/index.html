@@ -73,6 +73,32 @@
         </div>
     </section>
 
+    <section id="install" class="block alt">
+        <div class="wrap">
+            <h2>Start in three steps</h2>
+            <ol class="steps three">
+                <li>
+                    <h3>Run the setup</h3>
+                    <p><a href="/download">Download the setup</a> and open it. Windows asks for permission,
+                        because PromptBackup runs quietly in the background.</p>
+                </li>
+                <li>
+                    <h3>Restart your AI tools</h3>
+                    <p>The setup connects Claude Code, GitHub Copilot and Claude Desktop. New answers are then saved
+                        as you work.</p>
+                </li>
+                <li>
+                    <h3>Search your chats</h3>
+                    <p>Open PromptBackup from the Start menu, or go to <code>http://localhost:18080</code>.</p>
+                </li>
+            </ol>
+            <p class="needs"><strong>For chat sites, add the Chrome extension.</strong> {{CHROME_STEP}}</p>
+            <p class="needs">Needs Windows 10 or 11 (64-bit) and about 300 MB of free space. The extension works in
+                Google Chrome and Microsoft Edge. On Linux or macOS, run it in <a href="/docker">Docker</a> or on
+                <a href="/kubernetes">Kubernetes</a>.</p>
+        </div>
+    </section>
+
     <section id="how" class="block">
         <div class="wrap">
             <h2>How it works</h2>
@@ -259,35 +285,6 @@
                     <dd>Export everything at any time. If you uninstall, it asks before deleting anything.</dd>
                 </div>
             </dl>
-        </div>
-    </section>
-
-    <section id="install" class="block alt">
-        <div class="wrap">
-            <h2>Install</h2>
-            <ol class="steps">
-                <li>
-                    <h3>Run the setup</h3>
-                    <p><a href="/download">Download the setup</a> and open it. Windows asks for permission,
-                        because PromptBackup runs quietly in the background.</p>
-                </li>
-                <li>
-                    <h3>Restart your AI tools</h3>
-                    <p>The setup connects Claude Code, GitHub Copilot and Claude Desktop. Restart them, and new answers are saved from
-                        then on.</p>
-                </li>
-                <li>
-                    <h3>Add the Chrome extension</h3>
-                    <p>{{CHROME_STEP}}</p>
-                </li>
-                <li>
-                    <h3>Open PromptBackup</h3>
-                    <p>From the Start menu, or go to <code>http://localhost:18080</code> in your browser.</p>
-                </li>
-            </ol>
-            <p class="needs">Needs Windows 10 or 11 (64-bit) and about 300 MB of free space. The extension works in
-                Google Chrome and Microsoft Edge. On Linux or macOS, run it in <a href="/docker">Docker</a> or on
-                <a href="/kubernetes">Kubernetes</a>.</p>
         </div>
     </section>
 

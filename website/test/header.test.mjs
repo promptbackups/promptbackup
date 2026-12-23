@@ -41,9 +41,9 @@ describe('one header for every page', () => {
     it('the same entries in the same order: the site, its pages, then Open source, Download and the account', () => {
         assert.deepEqual(row(HEADER), [
             ['/', 'PromptBackup home'],
+            ['/#install', 'Install'],
             ['/#how', 'How it works'],
             ['/#specs', 'Features'],
-            ['/#install', 'Install'],
             ['/#faq', 'Questions'],
             ['/docker', 'Docker'],
             ['/ideas', 'Ideas'],
