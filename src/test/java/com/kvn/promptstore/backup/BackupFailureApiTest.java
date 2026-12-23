@@ -2,7 +2,13 @@ package com.kvn.promptstore.backup;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
@@ -11,14 +17,18 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.stream.Stream;
+import java.util.zip.GZIPInputStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import com.kvn.promptstore.ApiTestSupport;
 import com.kvn.promptstore.web.ErrorText;
+import tools.jackson.databind.JsonNode;
 
 /** A backup that fails is said on Backup & restore, in plain words, until one is written again (PBACKUP-30). */
 class BackupFailureApiTest extends ApiTestSupport {
@@ -27,6 +37,9 @@ class BackupFailureApiTest extends ApiTestSupport {
     private static final Path DIR = Path.of("target/test-backups");
 
     private BackupFiles files;
+
+    @LocalServerPort
+    int port;
 
     @BeforeEach
     void cleanDir() throws IOException {
@@ -59,6 +72,74 @@ class BackupFailureApiTest extends ApiTestSupport {
         try (Stream<Path> all = Files.list(DIR)) {
             return all.map(p -> p.getFileName().toString()).filter(n -> n.endsWith(".tmp")).toList();
         }
+    }
+
+    /** Runs {@code step} while a query a backup makes late (the templates) fails: its table is gone meanwhile. */
+    private <T> T withTemplatesGone(Callable<T> step) throws Exception {
+        jdbc.sql("ALTER TABLE prompt_template RENAME TO prompt_template_gone").update();
+        try {
+            return step.call();
+        } finally {
+            jdbc.sql("ALTER TABLE prompt_template_gone RENAME TO prompt_template").update();
+        }
+    }
+
+    /** A stored picture of {@code mb} MB of random bytes (they don't pack). */
+    private void storePicture(int mb) {
+        jdbc.sql("""
+                insert into attachment(sha256, content_type, filename, size_bytes, data)
+                select encode(sha256(d), 'hex'), 'image/png', 'big.png', length(d), d
+                from (select decode(string_agg(md5(random()::text || g::text), ''), 'hex') d
+                      from generate_series(1, ?) g) x""").param(mb * (1 << 20) / 16).update();
+    }
+
+    /** Whether these bytes are a whole backup: gzip to its end, and JSON with everything a backup has at its end. */
+    private boolean aWholeBackup(byte[] body) {
+        try (InputStream in = new GZIPInputStream(new ByteArrayInputStream(body))) {
+            JsonNode doc = json.readTree(in.readAllBytes());
+            return doc.has("templates") && doc.has("highlights");
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private HttpRequest download() {
+        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/backup/export")).GET().build();
+    }
+
+    @Test
+    void aDownloadThatFailsPartWayIsCutOffNeverAWholeLookingBackup() throws Exception {
+        storePicture(2); // part of the backup is on its way to the browser before the templates are read
+        HttpClient http = HttpClient.newHttpClient();
+        Object outcome = withTemplatesGone(() -> {
+            try {
+                return http.send(download(), HttpResponse.BodyHandlers.ofByteArray());
+            } catch (IOException e) {
+                return e; // read to its end while the table is gone: the browser's download fails
+            }
+        });
+        assertThat(outcome).as("the download breaks off, so the browser marks it failed").isInstanceOf(IOException.class);
+    }
+
+    @Test
+    void aDownloadThatFailsBeforeAnyOfItIsSentIsAnErrorNotABackup() throws Exception {
+        HttpResponse<byte[]> answered = withTemplatesGone(() -> HttpClient.newHttpClient().send(download(),
+                HttpResponse.BodyHandlers.ofByteArray()));
+        assertThat(answered.statusCode()).isEqualTo(500);
+        assertThat(answered.headers().firstValue("Content-Disposition")).as("not offered as a file").isEmpty();
+        assertThat(aWholeBackup(answered.body())).isFalse();
+        assertThat(json.readTree(answered.body()).get("detail").asString())
+                .startsWith("PromptBackup's database could not complete this request.");
+    }
+
+    @Test
+    void aBackupThatFailsPartWayIsNeverPutInPlace() throws Exception {
+        storePicture(2);
+        MvcTestResult answered = withTemplatesGone(this::backUpNow);
+        assertThat(answered).hasStatus(500);
+        assertThat(files.list()).as("no backup with data missing among the backups").isEmpty();
+        assertThat(leftovers()).as("the half-written file is deleted").isEmpty();
+        assertThat(failure().get("reason")).isEqualTo("failed");
     }
 
     @Test

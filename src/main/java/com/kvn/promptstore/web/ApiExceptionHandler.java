@@ -1,6 +1,7 @@
 package com.kvn.promptstore.web;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.sql.SQLException;
 import java.util.Collection;
@@ -91,6 +92,11 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
      * contended database → 503 "Database unavailable"; anything else → 500 "Database error" (logged with its cause).
      */
     @ExceptionHandler(DataAccessException.class)
+    ProblemDetail database(DataAccessException e, HttpServletResponse response) {
+        breakOffWhenStarted(e, response);
+        return database(e);
+    }
+
     public ProblemDetail database(DataAccessException e) {
         String state = sqlState(e);
         if (state != null && state.startsWith("22")) {
@@ -113,8 +119,13 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return problem;
     }
 
-    /** A transaction that can't start (no connection) or can't commit: the database, not the request. */
     @ExceptionHandler(TransactionException.class)
+    ProblemDetail transaction(TransactionException e, HttpServletResponse response) {
+        breakOffWhenStarted(e, response);
+        return transaction(e);
+    }
+
+    /** A transaction that can't start (no connection) or can't commit: the database, not the request. */
     ProblemDetail transaction(TransactionException e) {
         if (ErrorText.outOfMemory(e)) {
             return outOfMemory(e);
@@ -149,8 +160,26 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return problem;
     }
 
-    /** Anything not handled above is a bug or an unexpected failure: logged in full, answered in plain words. */
     @ExceptionHandler(Exception.class)
+    ProblemDetail unexpected(Exception e, HttpServletRequest request, HttpServletResponse response) throws Exception {
+        if (!clientGone(e)) {
+            breakOffWhenStarted(e, response);
+        }
+        return unexpected(e, request);
+    }
+
+    /**
+     * An answer already on its way (part of a download sent) can't become an error any more: the failure goes on to
+     * the server, which logs it and ends the connection, so the browser or tool sees the answer broke off instead of
+     * keeping what came as if it were whole.
+     */
+    private static <E extends Exception> void breakOffWhenStarted(E e, HttpServletResponse response) throws E {
+        if (response.isCommitted()) {
+            throw e;
+        }
+    }
+
+    /** Anything not handled above is a bug or an unexpected failure: logged in full, answered in plain words. */
     ProblemDetail unexpected(Exception e, HttpServletRequest request) {
         if (clientGone(e)) {
             log.debug("The client went away during {} {}", request.getMethod(), request.getRequestURI());

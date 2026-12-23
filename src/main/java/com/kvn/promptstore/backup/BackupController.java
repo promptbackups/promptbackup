@@ -51,13 +51,24 @@ class BackupController {
     record Written(String name, long size, Instant createdAt, BackupCopies.Status copies) {
     }
 
-    /** A backup made now, written to the browser as it is made (never whole in memory). */
+    /**
+     * A backup made now, written to the browser as it is made (never whole in memory). When it fails before any of it
+     * was sent, the answer is an error, not a file; once part of it is on its way, the server ends the connection
+     * (the backup is left unfinished: see {@link BackupService#writeGzip}), so the browser says the download failed.
+     */
     @GetMapping("/export")
     void export(HttpServletResponse response) throws IOException {
         String name = "promptbackup-" + LocalDateTime.now().format(BackupFiles.STAMP) + ".json.gz";
         response.setContentType(GZIP.toString());
         response.setHeader(HttpHeaders.CONTENT_DISPOSITION, disposition(name));
-        service.writeGzip(response.getOutputStream());
+        try {
+            service.writeGzip(response.getOutputStream());
+        } catch (IOException | RuntimeException | Error e) {
+            if (!response.isCommitted()) {
+                response.reset(); // nothing was sent: answered as an error, not offered as a file
+            }
+            throw e;
+        }
     }
 
     /**
