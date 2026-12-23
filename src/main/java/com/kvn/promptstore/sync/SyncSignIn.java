@@ -1,5 +1,6 @@
 package com.kvn.promptstore.sync;
 
+import com.kvn.promptstore.web.BadRequestException;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -52,14 +53,18 @@ public class SyncSignIn {
         this.defaultCloud = defaultCloud;
     }
 
+    /** The configured cloud, the only one a sign-in ever goes to. */
+    String cloud() {
+        return SyncService.address(defaultCloud);
+    }
+
     /**
      * The cloud page to open. {@code host} and {@code port} are where the browser reaches this app; only this computer's
      * two names are passed on, so the cloud can never be told to send the code elsewhere. What it needs travels after
      * the {@code #}, which the browser does not send to any server.
      */
     public synchronized String start(String host, int port) {
-        String cloud = sync.status().url() == null ? defaultCloud : sync.status().url();
-        SyncService.address(cloud);
+        String cloud = cloud();
         pending = new Pending(secret(), secret(), cloud, Instant.now().plus(WAIT));
         return cloud + "/connect.html#challenge=" + challenge(pending.verifier()) + "&state=" + pending.state()
                 + "&host=" + ("localhost".equalsIgnoreCase(host) ? "localhost" : "127.0.0.1") + "&port=" + port
@@ -87,7 +92,7 @@ public class SyncSignIn {
             JsonNode answer = json.readTree(response.body());
             sync.signedIn(mine.cloud(), answer.path("token").asString(), answer.path("email").asString());
             return true;
-        } catch (IOException | tools.jackson.core.JacksonException e) {
+        } catch (IOException | tools.jackson.core.JacksonException | BadRequestException e) {
             log.warn("The sign-in could not be finished: {}", e.toString());
             return false;
         } catch (InterruptedException e) {

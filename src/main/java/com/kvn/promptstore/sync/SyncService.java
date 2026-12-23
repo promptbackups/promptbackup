@@ -1,7 +1,9 @@
 package com.kvn.promptstore.sync;
 
+import com.kvn.promptstore.prompt.PromptService;
 import com.kvn.promptstore.secret.Secrets;
 import com.kvn.promptstore.support.RestartLoop;
+import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.web.BadRequestException;
 import java.io.IOException;
 import java.net.URI;
@@ -17,9 +19,14 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
@@ -53,6 +60,12 @@ public class SyncService {
                        n.tags)::text)
             from note n join workspace w on w.id = n.workspace_id join notebook b on b.id = n.notebook_id
             where w.ai_hidden_at is null""";
+
+    /** A token as the cloud makes them. Nothing else goes into a request header: the complaint about it quotes it. */
+    private static final Pattern TOKEN = Pattern.compile("pbk_[A-Za-z0-9_-]{1,200}");
+
+    /** How many "Turn off", "Sign out" and "Remove the cloud copy" wait for a running upload to stop. */
+    private final AtomicInteger stopping = new AtomicInteger();
 
     /** After the cloud said its plan is full, the clock leaves new chats alone until then. */
     private long newChatsHeldUntil;
@@ -111,6 +124,7 @@ public class SyncService {
      * to an account before the person has seen which one and what.
      */
     public synchronized void signedIn(String url, String token, String email) {
+        requireToken(token);
         rememberPastedAccount();
         signOut(); // the token there was, if it was a sign-in's, is not left alive
         String untold = setting().lastError();
@@ -164,7 +178,30 @@ public class SyncService {
      * Forgets the token and turns sync off; a sign-in's token is revoked in the cloud too (a pasted one may be in use by
      * AI tools). What was sent stays in the cloud, what is here stays here.
      */
-    public synchronized void signOut() {
+    public void signOut() {
+        afterStoppingUploads(this::endSignIn);
+    }
+
+    /** Runs {@code work} once no upload runs; a running one stops before its next request. */
+    private void afterStoppingUploads(Runnable work) {
+        stopping.incrementAndGet();
+        synchronized (this) {
+            stopping.decrementAndGet();
+            work.run();
+        }
+    }
+
+    private boolean stopped() {
+        return stopping.get() > 0;
+    }
+
+    private static void requireToken(String token) {
+        if (token == null || !TOKEN.matcher(token).matches()) {
+            throw new BadRequestException("That is not a token from PromptBackup Cloud.");
+        }
+    }
+
+    private void endSignIn() {
         Setting s = setting();
         if (s.token() == null) {
             return;
@@ -212,12 +249,28 @@ public class SyncService {
         paymentAsked = 0;
     }
 
-    /** A blank {@code token} keeps the stored one. A new address or token sends everything again. */
-    public synchronized void configure(boolean enabled, String url, String token) {
+    /**
+     * A blank {@code token} keeps the stored one. A new address or token sends everything again. The HTTP API passes
+     * neither an address nor a token: those come from a sign-in only.
+     */
+    public void configure(boolean enabled, String url, String token) {
+        if (enabled) {
+            synchronized (this) {
+                change(true, url, token);
+            }
+        } else {
+            afterStoppingUploads(() -> change(false, url, token));
+        }
+    }
+
+    private void change(boolean enabled, String url, String token) {
         Setting old = setting();
         String address = url == null || url.isBlank() ? old.url() : address(url.strip());
-        boolean moved = !java.util.Objects.equals(address, old.url());
+        boolean moved = !Objects.equals(address, old.url());
         boolean typed = token != null && !token.isBlank();
+        if (typed) {
+            requireToken(token.strip());
+        }
         if (moved && !typed && old.token() != null) {
             // the saved token belongs to the old address: it is never sent to another one
             throw new BadRequestException("A new cloud address needs its token pasted again.");
@@ -279,9 +332,13 @@ public class SyncService {
         sync(true);
     }
 
+    /**
+     * One run. "Turn off", "Sign out" and "Remove the cloud copy" do not wait for the end of it: it stops before its
+     * next request to the cloud.
+     */
     private synchronized void sync(boolean asked) {
         Setting s = setting();
-        if (!s.enabled()) {
+        if (!s.enabled() || stopped()) {
             return;
         }
         try {
@@ -298,7 +355,7 @@ public class SyncService {
             // asked before anything is sent: a computer revoked on the account page sends nothing more
             boolean news = !gone.isEmpty() || !changed.isEmpty();
             JsonNode plan = news ? askPlan(s) : null;
-            delete(s, gone);
+            delete(s, gone, this::stopped);
             boolean held = !asked && System.currentTimeMillis() < newChatsHeldUntil
                     && changed.stream().anyMatch(Change::newChat);
             // an upgrade, or room made in the cloud, is noticed at the next tick, not when the hold runs out
@@ -308,6 +365,9 @@ public class SyncService {
             }
             boolean skipped = held && changed.removeIf(Change::newChat);
             String problem = send(s, changed);
+            if (stopped()) {
+                return; // what stops it says how sync stands now
+            }
             if (problem == null && skipped) {
                 problem = fullMessage(s);
             }
@@ -321,6 +381,9 @@ public class SyncService {
             failed(e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return;
+        }
+        if (stopped()) {
             return;
         }
         // also when sending failed: a failed payment may well be why
@@ -366,13 +429,18 @@ public class SyncService {
     }
 
     /** Deletes from the cloud everything sync sent, then turns sync off and forgets the token. */
-    public synchronized void removeCloudCopy() {
+    public void removeCloudCopy() {
+        afterStoppingUploads(this::removeSent);
+    }
+
+    private void removeSent() {
         Setting s = setting();
         if (s.token() == null) {
             return;
         }
         try {
-            delete(s, jdbc.sql("select sync_id from sync_sent").query(UUID.class).list());
+            // to the end, whoever else waits: it is what takes chats out of the cloud
+            delete(s, jdbc.sql("select sync_id from sync_sent").query(UUID.class).list(), () -> false);
         } catch (IOException e) {
             throw new BadRequestException("The cloud could not be reached. Nothing was turned off; try again.");
         } catch (SignedOut e) {
@@ -390,8 +458,8 @@ public class SyncService {
         jdbc.sql("update sync_setting set last_error = ?").params(message).update();
     }
 
-    private void delete(Setting s, List<UUID> ids) throws IOException, InterruptedException {
-        for (int from = 0; from < ids.size(); from += BATCH_ITEMS) {
+    private void delete(Setting s, List<UUID> ids, BooleanSupplier stop) throws IOException, InterruptedException {
+        for (int from = 0; from < ids.size() && !stop.getAsBoolean(); from += BATCH_ITEMS) {
             List<UUID> batch = ids.subList(from, Math.min(ids.size(), from + BATCH_ITEMS));
             for (UUID id : post(s, "/api/sync/bulk-delete", json.writeValueAsString(batch)).done()) {
                 jdbc.sql("delete from sync_sent where sync_id = ?").params(id).update();
@@ -409,8 +477,8 @@ public class SyncService {
         List<Change> inBatch = new ArrayList<>();
         int bytes = 0;
         for (Change change : changes) {
-            if (sent.full && change.newChat()) {
-                break; // only new chats are left
+            if (stopped() || sent.full && change.newChat()) {
+                break; // asked to stop, or only new chats are left
             }
             var tooLarge = tooLargeIn(change);
             if (tooLarge.isPresent()) {
@@ -459,7 +527,7 @@ public class SyncService {
 
     private void flush(Setting s, List<String> batch, List<Change> inBatch, Sent sent)
             throws IOException, InterruptedException {
-        if (batch.isEmpty()) {
+        if (batch.isEmpty() || stopped()) {
             return;
         }
         SyncResult result = post(s, "/api/sync", "[" + String.join(",", batch) + "]");
@@ -508,34 +576,77 @@ public class SyncService {
                 .query(String.class).optional();
     }
 
+    /**
+     * The chat or note as it goes to the cloud, with every key and password PromptBackup recognises blanked; null when
+     * it is gone, or was hidden from AI tools after the run listed what to send.
+     */
     private SyncItem read(Change change) {
         if (change.kind().equals("chat")) {
             return jdbc.sql("""
                     select p.*, w.name as workspace from prompt_entry p join workspace w on w.id = p.workspace_id
-                    where p.sync_id = ?""").params(change.id())
-                    .query((rs, n) -> new SyncItem("chat", change.id(), rs.getString("workspace"), null, null,
-                            blanked(rs.getString("prompt")), blanked(rs.getString("response")), null,
-                            rs.getString("model"), rs.getString("source"), rs.getString("conversation_id"),
-                            blanked(rs.getString("conversation_title")), tags(rs), created(rs)))
-                    .optional().orElse(null);
+                    where p.sync_id = ? and p.ai_hidden_at is null and w.ai_hidden_at is null""").params(change.id())
+                    .query((rs, n) -> chat(change.id(), rs)).optional().orElse(null);
         }
         return jdbc.sql("""
                 select n.*, w.name as workspace, b.name as notebook from note n
                 join workspace w on w.id = n.workspace_id join notebook b on b.id = n.notebook_id
-                where n.sync_id = ?""").params(change.id())
-                .query((rs, n) -> new SyncItem("note", change.id(), rs.getString("workspace"),
-                        rs.getString("notebook"), blanked(rs.getString("title")), null, null,
-                        blanked(rs.getString("content")), rs.getString("model"), rs.getString("source"), null, null,
-                        tags(rs), created(rs)))
-                .optional().orElse(null);
+                where n.sync_id = ? and w.ai_hidden_at is null""").params(change.id())
+                .query((rs, n) -> note(change.id(), rs)).optional().orElse(null);
     }
 
-    private static String blanked(String text) {
-        return text == null ? null : Secrets.redact(text);
+    private static SyncItem chat(UUID id, ResultSet rs) throws SQLException {
+        String prompt = rs.getString("prompt");
+        String response = rs.getString("response");
+        String name = rs.getString("conversation_title");
+        var found = Secrets.found(prompt, response, name);
+        String sentPrompt = Secrets.redact(prompt, found);
+        String sentResponse = Secrets.redact(response, found);
+        String sentName = name == null ? null : Secrets.redactTitle(name, found, cut(name));
+        boolean blanked = !Objects.equals(sentPrompt, prompt) || !Objects.equals(sentResponse, response)
+                || !Objects.equals(sentName, name);
+        return new SyncItem("chat", id, rs.getString("workspace"), null, null, sentPrompt, sentResponse, null,
+                rs.getString("model"), rs.getString("source"), rs.getString("conversation_id"), sentName,
+                tags(rs, found, blanked), created(rs));
     }
 
-    private static List<String> tags(ResultSet rs) throws SQLException {
-        Array array = rs.getArray("tags");
+    private static SyncItem note(UUID id, ResultSet rs) throws SQLException {
+        String title = rs.getString("title");
+        String content = rs.getString("content");
+        String from = rs.getString("source_prompt");
+        var found = Secrets.found(from, content, title);
+        String sentContent = Secrets.redact(content, found);
+        // a title taken from the text is taken again from the blanked text, where the key is still whole: taking it
+        // drops *, _ and backticks and cuts it to fit
+        String base = title.equals(Text.deriveTitle(from, content))
+                ? Text.deriveTitle(Secrets.redact(from, found), sentContent) : title;
+        String sentTitle = Secrets.redactTitle(base, found, cut(base));
+        boolean blanked = !sentTitle.equals(title) || !Objects.equals(sentContent, content);
+        return new SyncItem("note", id, rs.getString("workspace"), rs.getString("notebook"), sentTitle, null, null,
+                sentContent, rs.getString("model"), rs.getString("source"), null, null, tags(rs, found, blanked),
+                created(rs));
+    }
+
+    /** Whether a title may have been cut to fit: an import cuts a conversation's name without saying so with "…". */
+    private static boolean cut(String title) {
+        return title.endsWith("…")
+                || title.codePointCount(0, title.length()) >= PromptService.MAX_CONVERSATION_TITLE;
+    }
+
+    /**
+     * The tags to send. Where something was blanked, those the app took from the text are left out, as they can be
+     * pieces of a key (the cloud tags the blanked text itself), and so is any tag that holds a value found.
+     */
+    private static List<String> tags(ResultSet rs, Map<String, String> found, boolean blanked) throws SQLException {
+        var tags = new ArrayList<>(strings(rs, "tags"));
+        if (blanked) {
+            tags.removeAll(strings(rs, "auto_tags"));
+        }
+        tags.removeIf(tag -> found.keySet().stream().anyMatch(value -> tag.contains(value.toLowerCase(Locale.ROOT))));
+        return tags;
+    }
+
+    private static List<String> strings(ResultSet rs, String column) throws SQLException {
+        Array array = rs.getArray(column);
         return array == null ? List.of() : List.of((String[]) array.getArray());
     }
 

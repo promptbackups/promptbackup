@@ -1,9 +1,11 @@
 package com.kvn.promptstore.sync;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.kvn.promptstore.ApiTestSupport;
 import com.kvn.promptstore.support.RestartLoops;
+import com.kvn.promptstore.web.BadRequestException;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -12,6 +14,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,6 +31,10 @@ class SyncQuietTest extends ApiTestSupport {
     private final List<String> requests = Collections.synchronizedList(new ArrayList<>());
     private HttpServer cloud;
     private String url;
+    /** What happens while the cloud is answering, set by a test. */
+    private volatile Runnable whileAsked = () -> { };
+    private volatile Runnable whileReceiving = () -> { };
+    private volatile String givenToken = "pbk_x";
 
     @Autowired
     SyncService sync;
@@ -39,8 +47,15 @@ class SyncQuietTest extends ApiTestSupport {
             String path = exchange.getRequestURI().getPath();
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             requests.add(exchange.getRequestMethod() + " " + path + " " + body);
-            byte[] answer = (path.equals("/api/sync/plan") ? "{}" : "{\"done\":[],\"failed\":[]}")
-                    .getBytes(StandardCharsets.UTF_8);
+            if (path.equals("/api/sync/plan")) {
+                whileAsked.run();
+            } else if (path.equals("/api/sync")) {
+                whileReceiving.run();
+            }
+            byte[] answer = (path.equals("/api/sync/plan") ? "{}"
+                    : path.equals("/api/desktop/token")
+                            ? "{\"token\":\"" + givenToken + "\",\"email\":\"a@b.test\"}"
+                            : "{\"done\":[],\"failed\":[]}").getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, answer.length);
             exchange.getResponseBody().write(answer);
             exchange.close();
@@ -110,6 +125,102 @@ class SyncQuietTest extends ApiTestSupport {
 
         paused.syncNow();
         assertThat(requests).as("asked for by hand").anyMatch(r -> r.contains("stays here"));
+    }
+
+    /** Hidden from AI tools after the run listed what to send, before it read it: it stays here all the same. */
+    @Test
+    void whatIsHiddenWhileASyncRunsIsNotSent() {
+        postJson("/api/prompts", java.util.Map.of("workspace", "quiet-hidden", "prompt", "in a workspace to hide",
+                "response", "a"));
+        postJson("/api/prompts", java.util.Map.of("workspace", "quiet", "prompt", "a chat to hide", "response", "a"));
+        whileAsked = () -> {
+            jdbc.sql("update prompt_entry set ai_hidden_at = now() where prompt = 'a chat to hide'").update();
+            jdbc.sql("update workspace set ai_hidden_at = now() where name = 'quiet-hidden'").update();
+        };
+        sync.configure(true, url, "pbk_x");
+
+        sync.syncNow();
+
+        assertThat(requests).anyMatch(r -> r.contains("stays here"));
+        assertThat(requests).noneMatch(r -> r.contains("a chat to hide") || r.contains("in a workspace to hide"));
+    }
+
+    @Test
+    void turningOffStopsARunningUploadBeforeItsNextBatch() throws Exception {
+        sync.configure(true, url, "pbk_x");
+
+        assertStopsTheUpload(() -> sync.configure(false, url, null));
+    }
+
+    @Test
+    void signingOutStopsARunningUploadBeforeItsNextBatch() throws Exception {
+        sync.signedIn(url, "pbk_x", "a@b.test");
+        sync.confirm("a@b.test");
+
+        assertStopsTheUpload(sync::signOut);
+    }
+
+    @Test
+    void removingTheCloudCopyStopsARunningUploadBeforeItsNextBatch() throws Exception {
+        sync.configure(true, url, "pbk_x");
+
+        assertStopsTheUpload(sync::removeCloudCopy);
+    }
+
+    /** With two batches to send, {@code stop} is pressed while the first is on its way: the second is never sent. */
+    private void assertStopsTheUpload(Runnable stop) throws Exception {
+        for (int i = 0; i < 60; i++) {
+            postJson("/api/prompts", java.util.Map.of("workspace", "quiet", "prompt", "chat " + i, "response", "a"));
+        }
+        var arrived = new CountDownLatch(1);
+        var answer = new CountDownLatch(1);
+        whileReceiving = () -> {
+            arrived.countDown();
+            try {
+                answer.await(20, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        var upload = new Thread(sync::syncNow);
+        var stopper = new Thread(stop);
+        upload.start();
+        assertThat(arrived.await(20, TimeUnit.SECONDS)).isTrue();
+        stopper.start();
+        long until = System.currentTimeMillis() + 10_000;
+        while (stopper.getState() != Thread.State.BLOCKED && System.currentTimeMillis() < until) {
+            Thread.sleep(10);
+        }
+        answer.countDown();
+        upload.join(20_000);
+        stopper.join(20_000);
+
+        assertThat(upload.isAlive() || stopper.isAlive()).isFalse();
+        assertThat(requests).filteredOn(r -> r.startsWith("POST /api/sync [")).hasSize(1);
+        assertThat(sync.status().enabled()).isFalse();
+    }
+
+    /** The HTTP client's complaint about a bad header value quotes it, and complaints are logged. */
+    @Test
+    void aTokenOfAnotherShapeIsRefusedWithoutQuotingIt() {
+        for (String bad : new String[] {"pbk_part1\npbk_part2", "pbk_part1\u00e9", "part1 part2", ""}) {
+            assertThatThrownBy(() -> sync.signedIn(url, bad, "a@b.test")).isInstanceOf(BadRequestException.class)
+                    .hasMessageNotContaining("part1");
+        }
+        assertThatThrownBy(() -> sync.configure(true, url, "pbk_part1\npbk_part2"))
+                .isInstanceOf(BadRequestException.class).hasMessageNotContaining("part1");
+        assertThat(sync.status().hasToken()).isFalse();
+    }
+
+    @Test
+    void aSignInAnsweredWithSomethingElseThanATokenFails() {
+        givenToken = "pbk_part1\\npbk_part2";
+        var signIn = new SyncSignIn(sync, url);
+        String page = signIn.start("localhost", 1);
+        String state = page.substring(page.indexOf("&state=") + 7, page.indexOf("&host="));
+
+        assertThat(signIn.finish("code", state)).isFalse();
+        assertThat(sync.status().hasToken()).isFalse();
     }
 
     @Test

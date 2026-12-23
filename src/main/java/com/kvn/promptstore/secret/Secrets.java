@@ -153,9 +153,7 @@ public final class Secrets {
                 int start = m.start(rule.group());
                 int end = m.end(rule.group());
                 String value = text.substring(start, end);
-                String kind = rule.kind().equals("password|secret")
-                        ? (m.group(1).toLowerCase(Locale.ROOT).matches(".*(pass|pwd).*") ? "password" : "secret")
-                        : rule.kind();
+                String kind = rule.kind().equals("password|secret") ? typed(m.group(1)) : rule.kind();
                 var before = taken.lowerEntry(end);
                 if (looksReal(kind, value) && (before == null || before.getValue() <= start)) {
                     found.add(new Finding(kind, start, end));
@@ -315,6 +313,123 @@ public final class Secrets {
             b.append(text, at, to);
         }
         return b.toString();
+    }
+
+    /**
+     * Keys as a title taken from a text holds them, without *, _ and backticks ({@link Text#deriveTitle}), for a title
+     * whose text no longer holds the key. A digit is asked for, so that no long name in code is taken for one.
+     */
+    private static final List<Rule> UNMARKED = List.of(
+            rule("github-token", "\\b(?:gh[pousr](?=[A-Za-z0-9]*\\d)[A-Za-z0-9]{36,255}+"
+                    + "|githubpat(?=[A-Za-z0-9]*\\d)[A-Za-z0-9]{50,255}+)(?![A-Za-z0-9])", 0),
+            rule("promptbackup-token", "\\bpbk(?=[A-Za-z0-9-]*\\d)[A-Za-z0-9-]{30,60}+(?![A-Za-z0-9-])", 0),
+            rule("stripe-key", "\\b(?:sk|rk)live(?=[A-Za-z0-9]*\\d)[A-Za-z0-9]{16,200}+(?![A-Za-z0-9])", 0),
+            rule("huggingface-token", "\\bhf(?=[A-Za-z0-9]*\\d)[A-Za-z0-9]{30,100}+(?![A-Za-z0-9])", 0),
+            rule("npm-token", "\\bnpm(?=[A-Za-z0-9]*\\d)[A-Za-z0-9]{36}(?![A-Za-z0-9])", 0),
+            rule("google-api-key", "\\bAIza(?=[A-Za-z0-9-]*\\d)[A-Za-z0-9-]{28,35}+(?![A-Za-z0-9-])", 0),
+            rule("gitlab-token", "\\bglpat-(?=[A-Za-z0-9-]*\\d)[A-Za-z0-9-]{14,64}+(?![A-Za-z0-9-])", 0),
+            rule("sendgrid-key", "\\bSG\\.[A-Za-z0-9-]{16,22}+\\.[A-Za-z0-9-]{30,43}+(?![A-Za-z0-9-])", 0));
+
+    /** What is left of a key or password at the end of a title that was cut in the middle of it. */
+    private static final List<Rule> CUT_OFF = List.of(
+            rule("api-key", "\\b(?:gh[pousr]_?|github_?pat_?|pbk_?|(?:sk|rk)_?live_?|hf_?|npm_?|glpat-|sk-|AIza"
+                    + "|xox[abposr]-|SG\\.|eyJ|AKIA|ASIA|ABIA|ACCA)(?=[A-Za-z_.-]*+\\d)[A-Za-z0-9_.-]{4,}+(?=…?$)", 0),
+            rule("password|secret", "(?i)" + KEY_NAME + "\\d*[\"']?[ \\t]*(?::=|=>|=|:)[ \\t]*[\"']?"
+                    + "([^\\s\"'`#\\[…]{3,200}+)(?=…?$)", 2),
+            rule("connection-password", "(?i)://[^\\s:/@'\"<>]{1,100}+:(?!\\d*+…?$)([^\\s@/'\"<>\\[…]{3,200}+)(?=…?$)",
+                    1));
+
+    /** The least of a value left by a cut that is blanked; the app's own hint shows as much of a short value. */
+    private static final int SHOWN_PREFIX = 3;
+
+    /**
+     * The keys and passwords in these texts, each with the note it becomes. Reads all of them, however long; a null
+     * text holds none.
+     */
+    public static Map<String, String> found(String... texts) {
+        Map<String, String> found = new TreeMap<>(Comparator.comparingInt(String::length).reversed()
+                .thenComparing(Comparator.naturalOrder())); // longest first: one value may stand inside another
+        for (String text : texts) {
+            if (text != null) {
+                scan(text).forEach(f -> found.putIfAbsent(text.substring(f.start(), f.end()), replacement(f.kind())));
+            }
+        }
+        return found;
+    }
+
+    /** As {@link #redact(String)}, and every other copy of a value found elsewhere is blanked with it. */
+    public static String redact(String text, Map<String, String> found) {
+        String clean = redact(text);
+        if (clean != null) {
+            for (var value : found.entrySet()) {
+                clean = clean.replace(value.getKey(), value.getValue());
+            }
+        }
+        return clean;
+    }
+
+    /**
+     * A title blanked. It is often taken from a text, without *, _ and backticks and cut to fit, so a key can stand in
+     * it changed, or in part, where the rules for whole keys do not find it.
+     *
+     * @param found what was found in the texts the title may have been taken from
+     * @param cut   whether the title was cut to fit
+     */
+    public static String redactTitle(String title, Map<String, String> found, boolean cut) {
+        String clean = redact(title, found);
+        if (clean == null) {
+            return null;
+        }
+        for (var value : found.entrySet()) {
+            String unmarked = unmarked(value.getKey());
+            if (!unmarked.isEmpty()) {
+                clean = clean.replace(unmarked, value.getValue());
+            }
+        }
+        clean = blank(clean, UNMARKED);
+        return cut ? blank(cutValue(clean, found), CUT_OFF) : clean;
+    }
+
+    private static String unmarked(String value) {
+        return value.replace("*", "").replace("_", "").replace("`", "");
+    }
+
+    /** The beginning of a value found, where the title was cut in the middle of it. */
+    private static String cutValue(String title, Map<String, String> found) {
+        int end = title.endsWith("…") ? title.length() - 1 : title.length();
+        int longest = SHOWN_PREFIX - 1;
+        String note = null;
+        for (var value : found.entrySet()) {
+            for (String form : new String[] {value.getKey(), unmarked(value.getKey())}) {
+                for (int n = Math.min(form.length() - 1, end); n > longest; n--) {
+                    if (title.regionMatches(end - n, form, 0, n)) {
+                        longest = n;
+                        note = value.getValue();
+                    }
+                }
+            }
+        }
+        return note == null ? title : title.substring(0, end - longest) + note + title.substring(end);
+    }
+
+    private static String blank(String text, List<Rule> rules) {
+        for (Rule rule : rules) {
+            Matcher m = rule.pattern().matcher(text);
+            StringBuilder clean = new StringBuilder();
+            int at = 0;
+            while (m.find()) {
+                String kind = rule.kind().equals("password|secret") ? typed(m.group(1)) : rule.kind();
+                clean.append(text, at, m.start(rule.group())).append(replacement(kind));
+                at = m.end(rule.group());
+            }
+            text = clean.append(text, at, text.length()).toString();
+        }
+        return text;
+    }
+
+    /** Whether a key's name, such as {@code DB_PWD} or {@code client_secret}, names a password or another secret. */
+    private static String typed(String name) {
+        return name.toLowerCase(Locale.ROOT).matches(".*(pass|pwd).*") ? "password" : "secret";
     }
 
     /**
