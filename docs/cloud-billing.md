@@ -61,6 +61,6 @@ already recorded stays until it runs out.
 ## Legal pages
 
 Razorpay asks for them before live payments, and live keys sell nothing until they are published. The wording is in
-`docs/legal/drafts/cloud-*.md`. Once the owner has approved it: fill every `[OWNER: ...]`, remove the DRAFT notes, then
-deploy once with `-PublishLegal`. They are then at `https://app.promptbackups.com/legal/<pricing|terms|refunds|delivery|
+`docs/legal/drafts/cloud-*.md`. Once the owner has approved it: fill every `[OWNER TO FILL IN: ...]`, remove the DRAFT
+notes, then deploy once with `-PublishLegal`. They are then at `https://app.promptbackups.com/legal/<pricing|terms|refunds|delivery|
 privacy|about|contact>`.

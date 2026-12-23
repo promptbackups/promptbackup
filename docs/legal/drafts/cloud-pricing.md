@@ -2,20 +2,25 @@
 
 **DRAFT, not published, waiting for the owner's approval.**
 
-PromptBackup Cloud keeps your AI chats and notes in your own account, to search from any computer. The PromptBackup
-app for your own computer is free software and is not affected by these prices.
+PromptBackup Cloud keeps your AI chats and notes in your own account, to search from any computer. It is a beta, open
+by invitation only. The PromptBackup app for your own computer is free software and is not affected by these prices.
+
+**Pro is not on sale until the Upgrade to Pro button shows on your account page.** Until then nothing can be charged,
+and there is no limit on the number of chats; the 200 MB storage limit applies.
 
 | | Free | Pro |
 |---|---|---|
-| Price | Rs 0 | Rs 499 a month [OWNER: "taxes included", or how GST applies] |
-| Chats | 1,000, counting those in Recently deleted | Any number |
+| Price | Rs 0 | Rs 499 a month [OWNER TO FILL IN: "taxes included", or how GST applies] |
+| Chats | 1,000 | Any number |
 | Storage | 200 MB | 2 GB |
 | Largest file | 4 MB | 4 MB |
 
+- Chats and storage include what is in Recently deleted. Storage counts your chats, notes and files.
+- One chat or note can be at most 4 MB when it is saved, and 3 MB when it comes through Sync to cloud.
 - Prices are in Indian rupees. Payment is taken by Razorpay.
 - Pro renews every month until you cancel, for at most 120 months; after that you can subscribe again.
-- At a free limit only new saves stop. Nothing is deleted or locked: you can read, search and download everything.
-
-[OWNER: is the cloud still by invitation only? If so, say it here.]
+- At the chat limit new chats are not saved; what you have can still be read, searched, changed, downloaded and
+  deleted. At a storage limit nothing can be added or changed; you can still read, search, download and delete.
+  Nothing is deleted for reaching a limit.
 
 See also: [Terms](/legal/terms) and [Cancellation and refunds](/legal/refunds).

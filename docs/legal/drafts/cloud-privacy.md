@@ -3,86 +3,131 @@
 **DRAFT, not published, waiting for the owner's approval.** Not legal advice.
 
 This adds to the [privacy policy of the app and website](https://promptbackups.com/privacy). It covers PromptBackup
-Cloud (https://app.promptbackups.com) and what the app on your computer exchanges with it. Who we are and how to reach
-us: [Contact](/legal/contact).
+Cloud (https://app.promptbackups.com) and what is sent to it from your computer. Where that policy says your chats stay
+on your computer, or go only to it, this page says what changes when you choose to use the cloud. Who we are and how to
+reach us: [Contact](/legal/contact).
 
 ## When the app on your computer contacts the cloud
 
-The app sends nothing to the cloud until you choose **Sign in**. After that:
+This is about versions of the app that have **Sync to cloud**; a version without it sends nothing to the cloud. The app
+sends nothing until you choose **Sign in**. After that:
 
 - **Signing in** opens the cloud in your browser, where you sign in and see your computer's name. When you choose
   Allow, the name is sent to us and your browser gets a one-time code. The app trades the code for a token of its own
-  and learns your account's email address. It keeps both on your computer. If you had pasted a token before and chats
-  were sent with it, the app asks the cloud which account it belonged to, so that it can name it. Signing in does not
-  upload your chats or notes.
-- **With Sync to cloud on** (it is off until you confirm the account) your chats and notes are sent: new ones, edits
-  and deletions. With each go its workspace, notebook, title, tags, AI model and tool, and date. Pictures and other
-  files are not sent. Keys and passwords we recognise in the text and titles are blanked on your computer first. Chats
-  and notes hidden from AI tools are not sent. A chat or note you delete or hide on your computer is also removed from
-  the cloud: a chat waits there in Recently deleted, a note is deleted at once. While sync is on, the app also asks the
-  cloud whether your account has room and whether a payment failed, about once an hour even when there is nothing to
-  send.
+  and learns your account's email address. It keeps both on your computer. Signing in does not upload your chats or
+  notes.
+- **With Sync to cloud on** (it is off until you confirm the account) your chats and notes are sent, and then what you
+  add or edit, every few minutes and when you choose **Sync now**. With a chat go its workspace, conversation (its
+  identifier and name), tags, AI model and tool, and date; with a note its workspace, notebook, title, tags, AI model
+  and tool, and date. Pictures and other files, stars and highlights are not sent. Keys and passwords we recognise in
+  the text, titles and conversation names are blanked on your computer first.
+- **Hidden from AI tools:** a chat you hid (by its conversation or its workspace) is not sent, nor is a note in a
+  hidden workspace. A note you made from a hidden chat is sent unless the note's workspace is hidden.
+- **Deleting and hiding:** while sync is on, when you delete or hide a chat or note on your computer, the copy sync
+  sent is removed from the cloud at the next run: a chat waits there in Recently deleted, a note is deleted at once.
+  Sync does not change or delete what was saved straight to the cloud. Changes made in the cloud don't come back to
+  your computer.
+- While sync is on, the app also asks the cloud whether your account has room for new chats and whether a payment
+  failed, about once an hour even when there is nothing to send.
 - **Signing out** tells the cloud to revoke the token, even if sync is off. What was already sent stays in your cloud
   account. If the cloud cannot be reached, the app forgets the token and asks you to revoke the computer on your
-  account page. Signing in again revokes the earlier sign-in too. A token you pasted yourself is not revoked by
-  signing out.
+  account page. Signing in again revokes the earlier sign-in too.
 - **Removing the cloud copy** deletes from the cloud what this computer sent (chats go to Recently deleted), then signs
   out.
+
+## Your AI tools and the browser extension
+
+These send to the cloud directly, without sync, once you give them a token from your account page:
+
+- **AI tools** you connect save your chats and notes there, and can search and read them. What a tool reads goes to the
+  company that runs it, under its own privacy policy. The tools PromptBackup offers them leave out what you hid from AI
+  tools, but the token itself opens all your chats and notes: treat it like a password.
+- **The browser extension**, when you set its server to the cloud and paste a token: what you choose to save (an answer
+  with the question before it and the links and media in it, or the text you selected) is sent to the cloud, and
+  Insert prompt reads your prompt library from there. The extension keeps the token in the browser's storage on your
+  computer.
 
 ## What we store
 
 | What | Why | Kept until | When you delete your account |
 |---|---|---|---|
-| Email address and account identifier from the sign-in service, and an account number | To know it is you | You delete your account | Removed from our database at once |
+| Email address and account identifier from the sign-in service, an account number, and when the account was made | To know it is you | You delete your account | Removed from our database at once |
 | Mobile number, only if you verify one | To confirm your number | You delete your account | Removed at once |
-| Chats, notes, files and everything you add to them | The service itself | You delete them (a deleted chat waits 30 days in Recently deleted, and counts toward the free limit meanwhile) or your account | Removed at once |
+| Chats, notes, files and everything you add to them | The service itself | You delete them (a deleted chat waits 30 days in Recently deleted, and counts toward your plan's limits meanwhile) or your account. A file is removed by an hourly clean-up once nothing uses it and it is at least a day old | Removed at once |
+| A list of what your AI tools read: the tool, what it asked, and which chats and notes it was given | So you can see it | 30 days, or until you clear it | Removed at once |
 | Tokens and signed-in computers: the name (for a computer, its name), a fingerprint, what it may reach, when made, last used and revoked | So your tools and computers can connect, and you can stop them | You delete your account, also after revoking | Removed at once |
-| One-time sign-in codes: a fingerprint of the code, your account number, a check value from your computer, its name | To sign a computer in | Used once; lasts 5 minutes. An unused one is cleared at the next sign-in by anyone | Removed at once |
+| One-time sign-in codes: a fingerprint of the code, your account number, a check value from your computer, its name | To sign a computer in | Used once; lasts 5 minutes. An unused one is cleared when anyone next approves a computer | Removed at once |
 | Sign-in sessions in the browser: a fingerprint and an end date | To keep you signed in | 7 days, or when you sign out; an ended one is cleared at a later sign-in | Removed at once |
 | Your subscription: Razorpay's subscription number, its state, how many payments it has had, when paid time ends, the next charge and start dates, whether it is cancelled, Razorpay's link for fixing a payment, when made and changed | To give you Pro and let you cancel | You delete your account | Removed from our database at once. Razorpay keeps its own records |
 | Payment notices from Razorpay: their identifier and time | To act on each only once | 30 days | Not linked to you |
-| Your sign-in record at Google Firebase: email, sign-in method, mobile number if verified | To sign you in; the same sign-in serves promptbackups.com | You ask us to remove it | **Not removed automatically.** Ask us and we remove it |
-| Server logs: time, internet address, browser or app, page and result; in error messages an account number or subscription number | To keep the service working and secure, and because Indian rules (CERT-In) require logs to be kept | 180 days [OWNER: today they are kept 30 days; change the setting before publishing] | Expire after 180 days |
+| Your sign-in record at Google Firebase: email, sign-in method, mobile number if verified, and with Google sign-in your name and picture link (we don't use them) | To sign you in; the same sign-in serves promptbackups.com | You ask us to remove it, or you delete your account on promptbackups.com | **Not removed** with your cloud account. Ask us and we remove it |
+| The invitation list: the email addresses invited to the beta, in the settings of the service at Google Cloud | To let only invited people in | We take you off the list | **Not removed automatically.** Ask us and we take you off the list. The settings of earlier releases keep it until we delete those releases, and Google Cloud's own record of each release keeps it for 400 days, which we cannot delete |
+| Server logs: time, internet address, browser or app, the address of each page or request (which includes what you type in a search and the names of files you open) and the result. Error messages can add account, subscription, chat or note numbers, technical details and a little of what was being saved | To keep the service working and secure | 30 days | Expire after 30 days |
 
-**We keep no backups of the cloud database.** If it is lost or damaged, what you saved in the cloud may be lost and we
-cannot bring it back. Keep your own copy.
+[OWNER TO FILL IN: an earlier draft said Indian rules (CERT-In) require these logs to be kept for 180 days. They are
+kept 30 days, in storage that is not fixed to India. Ask a lawyer. If the rule applies, change the log settings before
+publishing and then change the table and "Who else handles it".]
 
-[OWNER: backups made on or before 23 December 2026 still exist, in Google's "asia" location, some of them made by hand,
-which do not expire. Delete them before publishing, or say here what they hold, how long they are kept and that deleting
-an account does not remove it from them.]
+**We make no new backups of the cloud database.** If it is lost or damaged, what you saved in the cloud may be lost and
+we cannot bring it back. Keep your own copy.
 
-[OWNER: must invoices or payment records be kept longer for tax or accounting, and for how long? Say it here.]
+Five copies of the database made on 22 and 23 December 2026, before backups were switched off, still exist, in Google's
+"asia" location. If your account existed then, they can hold your data, and deleting your account does not remove it
+from them.
+
+[OWNER TO FILL IN: delete those five copies before publishing, then remove the paragraph above and "the old copies of
+the database" under "Your choices and rights". If you keep them, say for how long. Three were made by hand and do not
+expire.]
+
+[OWNER TO FILL IN: must invoices or payment records be kept longer for tax or accounting, and for how long? Say it
+here.]
 
 What you save is stored on our server so you can reach it from any computer. **We run that server, so we are
 technically able to read it.** We don't, unless you ask us to help with a problem or the law requires it.
 
+## In your browser
+
+Signing in sets one cookie that keeps you signed in for up to 7 days, and Google Firebase keeps a sign-in token in your
+browser's storage. The pages also keep your display settings there. We use no advertising or analytics cookies. Google
+and Razorpay may store their own data when their parts are used (sign-in, the SMS check, payment).
+
 ## Payments
-Payments are processed by **Razorpay**, which handles them under its own privacy policy (https://razorpay.com/privacy/).
-You give your card, UPI or bank details to Razorpay on its own screen. **We never see or store them.** We send Razorpay
-our account number for you, so a subscription can be matched to it, and your email address is filled in on its payment
-screen. Razorpay's script is loaded on your account page only when you choose to pay; Razorpay then sees your internet
-address and browser and may store data in your browser. Your receipts are read from Razorpay when you open your account
-page; we keep no copy.
+Nothing about you is sent to Razorpay until you choose to pay. Payments are processed by **Razorpay**, which handles
+them under its own privacy policy (https://razorpay.com/privacy/). You give your card, UPI or bank details to Razorpay
+on its own screen. **We never see or store them.** We send Razorpay our account number for you, so a subscription can
+be matched to it, and your email address is filled in on its payment screen. Razorpay's script is loaded on your
+account page only when you choose to pay; Razorpay then sees your internet address and browser and may store data in
+your browser. Your receipts are read from Razorpay when you open your account page; we keep no copy.
 
 ## Keys and passwords
-API keys, tokens and passwords we recognise are replaced before your text is saved. The check can miss some: don't
-rely on it for secrets.
+API keys, tokens and passwords we recognise in text you save are replaced before it is stored. The check can miss some:
+don't rely on it for secrets. Files are not checked. Neither is what you type in search, which is also in our server
+logs.
 
 ## Who else handles it, and where
-- Google Cloud, Mumbai region (India): the server and database. [OWNER: logs use Google's default location, which may be
-  outside India; confirm or change.]
-- Google Firebase: sign-in, text messages and the delivery of the pages. Google keeps sign-in records in the United
+- Google Cloud, Mumbai region (India): the server and database. Server logs are in Google's "global" log storage, which
+  may be outside India.
+- Google Firebase: sign-in, text messages, and Firebase Hosting, through whose worldwide network every request and
+  answer, your chats included, passes on its way to and from our server. Google keeps sign-in records in the United
   States.
+- Google's scripts for sign-in and, when you verify a mobile number, its reCAPTCHA check: Google sees your internet
+  address and browser.
 - Razorpay: payments.
 
 We don't sell your data, use it for advertising or train models on it.
 
 ## Your choices and rights
-- **Download everything** and **delete your account** from your account page. Deleting removes your chats at once and
-  cancels a subscription first.
+- **Download** your chats, notes and files from your account page. What is in Recently deleted is not in the download:
+  restore it first. Neither is the list of what AI tools read.
+- **Delete your account** there. Deleting removes your chats at once and cancels a subscription first. What stays is
+  in the table above (the sign-in record, the invitation list, logs, Razorpay's records) and, for now, in the old
+  copies of the database.
+- **Deleting your account on promptbackups.com is not the same.** It removes the sign-in the cloud shares, but not your
+  cloud account, its chats or a subscription. Delete the cloud account first; if you already deleted the other one, ask
+  us.
 - You can ask us for a copy of what we hold about you, or to correct or delete it, under India's Digital Personal Data
   Protection Act, 2023, and, in the European Union or the United Kingdom, under the GDPR.
 - Questions and complaints: [Contact](/legal/contact).
 
 ## Changes
-If we change this text, we change its date and say what changed. Last updated: [OWNER: date of publishing].
+If we change this text, we change its date and say what changed. Last updated: [OWNER TO FILL IN: date of publishing].

@@ -38,7 +38,7 @@ class LegalPublishedTest {
             assertThat(text.statusCode()).as(page).isEqualTo(200);
             assertThat(text.body()).startsWith("# ");
         }
-        assertThat(get("/legal/privacy.md").body()).contains("Razorpay", "Sync", "180 days", "Recently deleted");
+        assertThat(get("/legal/privacy.md").body()).contains("Razorpay", "Sync", "30 days", "Recently deleted");
         assertThat(get("/legal/nothing").statusCode()).isEqualTo(404);
         assertThat(get("/actuator/info").body()).contains("\"legal\":\"true\"");
     }
