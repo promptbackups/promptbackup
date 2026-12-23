@@ -2,7 +2,9 @@
 param([Parameter(Mandatory)][string]$Invited, [string]$Service = 'promptbackup-cloud',
       [string]$HostName = 'app.promptbackups.com',
       # billing (docs/cloud-billing.md): given once, later releases keep it; -NoBilling stops selling
-      [string]$RazorpayKeyId = '', [string]$RazorpayPlanId = '', [switch]$AllowLive, [switch]$NoBilling)
+      [string]$RazorpayKeyId = '', [string]$RazorpayPlanId = '', [switch]$AllowLive, [switch]$NoBilling,
+      # legal pages (docs/legal/drafts): off until the owner approves the wording; kept by later releases
+      [switch]$PublishLegal, [switch]$UnpublishLegal)
 $ErrorActionPreference = 'Continue'  # gcloud reports success on stderr; exit codes are checked
 $p = 'promptbackups'; $r = 'asia-south1'
 Set-Location (Split-Path $PSScriptRoot)
@@ -14,7 +16,8 @@ $existing = @{}
 $running = $listed | Out-String | ConvertFrom-Json
 if ($running) { foreach ($v in $running.spec.template.spec.containers[0].env) { $existing[$v.name] = $v.value } }
 $billing = Get-BillingSettings -Existing $existing -KeyId $RazorpayKeyId -PlanId $RazorpayPlanId `
-  -AllowLive:$AllowLive -NoBilling:$NoBilling
+  -AllowLive:$AllowLive -NoBilling:$NoBilling -PublishLegal:$PublishLegal -UnpublishLegal:$UnpublishLegal
+if ($billing.Env -like '*PROMPTSTORE_LEGAL_PUBLISHED*') { Assert-LegalComplete .\docs\legal\drafts }
 $secrets = 'DB_PASSWORD=promptbackup-db-password:latest' + $billing.Secrets
 mvn -q -Prelease package
 if ($LASTEXITCODE) { throw 'build or tests failed: nothing deployed' }

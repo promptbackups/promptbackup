@@ -30,4 +30,20 @@ Test-Case '-NoBilling stops selling but keeps the keys, so subscribers can still
 Test-Case 'a key without a plan the first time is refused' {
   try { Get-BillingSettings -Existing @{} -KeyId 'rzp_test_a' | Out-Null; $false } catch { $true }
 }
+Test-Case 'legal pages stay off unless published, and once published stay so' {
+  $off = Get-BillingSettings -Existing @{}
+  $on = Get-BillingSettings -Existing @{} -PublishLegal
+  $kept = Get-BillingSettings -Existing @{ PROMPTSTORE_LEGAL_PUBLISHED = 'true' }
+  $back = Get-BillingSettings -Existing @{ PROMPTSTORE_LEGAL_PUBLISHED = 'true' } -UnpublishLegal
+  $off.Env -eq '' -and $on.Env -eq ';PROMPTSTORE_LEGAL_PUBLISHED=true' -and $kept.Env -eq $on.Env -and $back.Env -eq ''
+}
+Test-Case 'a draft with a gap left in it cannot be published' {
+  $dir = Join-Path $env:TEMP "pb-legal-$(Get-Random)"; New-Item -ItemType Directory $dir | Out-Null
+  Set-Content "$dir\cloud-terms.md" 'Operator: [OWNER: address]'
+  $refused = try { Assert-LegalComplete $dir; $false } catch { $true }
+  Set-Content "$dir\cloud-terms.md" 'Operator: someone'
+  Assert-LegalComplete $dir
+  Remove-Item -Recurse -Force $dir
+  $refused
+}
 if ($failed) { throw "$failed failed" }
