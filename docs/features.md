@@ -276,6 +276,51 @@ Back to the [README](../README.md).
   `http://localhost:18080/sse` (+ `/mcp/message`)
 - **REST API** — `http://localhost:18080/api/...`; **Actuator** — `/actuator/health`, `/actuator/info`
 
+## Sync to cloud
+
+Copies your chats and notes to your PromptBackup Cloud account, which is invite-only for now. It is off until you turn
+it on, and nothing is sent while it is off.
+
+**Turn it on:** in **Backup & restore**, under **Sync to cloud**, choose **Sign in**. Your browser opens the cloud,
+where you approve this computer; back here you see the account and how many chats and notes would go. Nothing is
+uploaded until you choose **Upload and turn on sync**.
+
+**What follows:** chats and notes you add, edit or delete, about every five minutes, and at once with **Sync now**. A
+chat deleted here goes to the cloud's Recently deleted; a note deleted here is deleted there.
+
+**What is sent:** the text of each chat and note with its workspace, notebook, title or conversation name, tags, model,
+AI tool and date. The keys and passwords PromptBackup recognises are blanked in the question, the answer, the titles and
+the note's text; the check can miss some. Where something was blanked, the tags PromptBackup added from the text are
+left out. Workspace and notebook names, and your own tags, go as they are.
+
+**What stays on this computer:** pictures, videos and sound (their links are part of the text), stars, highlights, the
+Prompt library, saved searches, and everything hidden from AI tools. Hiding a chat after it was sent moves its cloud
+copy to the cloud's Recently deleted; hiding a workspace deletes the cloud copies of its notes too.
+
+**One way only:** changes made in the cloud don't come back, and sync never changes or deletes what was saved straight
+into the cloud.
+
+**What does not go:** a chat or note too large to send (about 3 MB); the line names its workspace. When a free cloud
+plan is full, new chats wait; edits and deletions still go.
+
+**Stop:**
+
+- **Turn off** pauses sync. An upload that is running stops before its next request.
+- **Sign out** also forgets this computer's token and revokes it. If the cloud can't be told, you are asked to revoke
+  the computer on your account page.
+- **Remove the cloud copy** deletes what sync sent, then signs out. The chats wait 30 days in the cloud's Recently
+  deleted.
+- Revoking the computer on your account page stops sync when it next runs.
+
+Signing in to another account asks before anything is uploaded to it, and the first account keeps its copy.
+
+**After a restore into a new installation** sync does not know what it sent before. Chats already in the cloud are not
+added again, but notes are added twice, a chat you edit appears twice, and deleting a chat there leaves its old copy in
+the cloud.
+
+**Other computers:** signing in works where the app is opened as `localhost` or `127.0.0.1`. A PromptBackup that other
+computers open over the network (a LAN or Kubernetes install) can't be signed in from them.
+
 ## Search
 
 | Mode | What it does |
