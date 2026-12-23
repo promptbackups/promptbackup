@@ -98,10 +98,7 @@ class BearerAuthFilter extends OncePerRequestFilter {
             return;
         }
         long id = account.get().id();
-        if (!ready.contains(id)) {
-            schemas.create(id); // once per start: also brings an older account up to date
-            ready.add(id);
-        }
+        prepare(id);
         try {
             Tenant.call(AccountSchemas.name(id), () -> {
                 try {
@@ -116,6 +113,22 @@ class BearerAuthFilter extends OncePerRequestFilter {
                 throw io;
             }
             throw (ServletException) e.getCause();
+        }
+    }
+
+    /**
+     * Once per start: also brings an older account up to date. One migration at a time: several requests of a new
+     * instance migrating at once would take every connection in the pool and fail together.
+     */
+    private void prepare(long account) {
+        if (ready.contains(account)) {
+            return;
+        }
+        synchronized (ready) {
+            if (!ready.contains(account)) {
+                schemas.create(account);
+                ready.add(account);
+            }
         }
     }
 
