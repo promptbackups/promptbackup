@@ -7,14 +7,19 @@ import static org.mockito.Mockito.mock;
 import com.kvn.promptstore.Editions;
 import com.kvn.promptstore.TestcontainersConfiguration;
 import com.kvn.promptstore.support.RestartLoop;
+import com.kvn.promptstore.cloud.AccountSchemas;
 import com.kvn.promptstore.cloud.AccountStore;
 import com.kvn.promptstore.cloud.TokenService;
 import com.kvn.promptstore.web.BadRequestException;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -42,6 +47,8 @@ class SyncEndToEndTest {
     TokenService tokens;
     @Autowired
     PostgreSQLContainer postgres;
+    @Autowired
+    JdbcClient cloudDb;
 
     private final HttpClient http = HttpClient.newHttpClient();
     private JdbcClient desk;
@@ -196,6 +203,82 @@ class SyncEndToEndTest {
         sync.syncNow();
         assertThat(sync.status().lastError()).containsIgnoringCase("token");
         assertThat(sync.status().pending()).isEqualTo(1);
+    }
+
+    /** The connection drops after the cloud saved what was sent: the next run sends it again, and nothing doubles. */
+    @Test
+    void anAnswerLostOnTheWayIsSentAgainWithoutDuplicates() throws Exception {
+        chat("p", "tapir question", "a");
+        note("tapir note", "about tapirs");
+        var lose = new AtomicBoolean(true);
+        HttpServer between = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        between.createContext("/", exchange -> {
+            var forward = HttpRequest.newBuilder(URI.create(url() + exchange.getRequestURI()))
+                    .header("Authorization", exchange.getRequestHeaders().getFirst("Authorization"))
+                    .header("Content-Type", "application/json")
+                    .method(exchange.getRequestMethod(),
+                            HttpRequest.BodyPublishers.ofByteArray(exchange.getRequestBody().readAllBytes()));
+            HttpResponse<byte[]> answer;
+            try {
+                answer = http.send(forward.build(), HttpResponse.BodyHandlers.ofByteArray());
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            if (!exchange.getRequestURI().getPath().equals("/api/sync") || !lose.getAndSet(false)) {
+                exchange.sendResponseHeaders(answer.statusCode(), answer.body().length);
+                exchange.getResponseBody().write(answer.body());
+            }
+            exchange.close(); // without an answer when it is the one to lose
+        });
+        between.start();
+        try {
+            sync.configure(true, "http://127.0.0.1:" + between.getAddress().getPort(), token);
+
+            sync.syncNow();
+            assertThat(lose).as("the answer was lost").isFalse();
+            assertThat(cloud("GET", "/api/prompts?q=tapir", null)).as("after the cloud saved it")
+                    .contains("tapir question");
+            assertThat(sync.status().pending()).as("not known to have arrived").isEqualTo(2);
+            assertThat(sync.status().lastError()).isNotNull();
+
+            sync.syncNow();
+            assertThat(sync.status().lastError()).isNull();
+            assertThat(sync.status().pending()).isZero();
+            assertThat(cloud("GET", "/api/prompts?q=tapir", null)).containsOnlyOnce("tapir question");
+            assertThat(cloud("GET", "/api/notes/search?q=tapirs", null)).containsOnlyOnce("tapir note");
+        } finally {
+            between.stop(0);
+        }
+    }
+
+    /** The cloud fails between saving an item and marking it as synced: nothing of it may stay, or the next run doubles it. */
+    @Test
+    void anItemTheCloudFailsOnHalfWayLeavesNothingBehind() throws Exception {
+        String schema = AccountSchemas.name(accounts.signedIn("sub-sync", "sync@b.test").id());
+        chat("p", "okapi question", "a");
+        note("okapi note", "about okapis");
+        on();
+        cloudDb.sql("create or replace function public.pb_test_fail() returns trigger language plpgsql "
+                + "as $$ begin raise exception 'test failure'; end $$").update();
+        for (String table : List.of("prompt_entry", "note")) {
+            cloudDb.sql("create trigger pb_test_fail before update of sync_id on " + schema + "." + table
+                    + " for each row execute function public.pb_test_fail()").update();
+        }
+        try {
+            sync.syncNow();
+        } finally {
+            for (String table : List.of("prompt_entry", "note")) {
+                cloudDb.sql("drop trigger pb_test_fail on " + schema + "." + table).update();
+            }
+        }
+        assertThat(sync.status().pending()).isEqualTo(2);
+        assertThat(cloud("GET", "/api/prompts?q=okapi", null)).doesNotContain("okapi question");
+        assertThat(cloud("GET", "/api/notes/search?q=okapis", null)).doesNotContain("okapi note");
+
+        sync.syncNow();
+        assertThat(sync.status().pending()).isZero();
+        assertThat(cloud("GET", "/api/prompts?q=okapi", null)).containsOnlyOnce("okapi question");
+        assertThat(cloud("GET", "/api/notes/search?q=okapis", null)).containsOnlyOnce("okapi note");
     }
 
     @Test

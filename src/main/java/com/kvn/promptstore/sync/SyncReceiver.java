@@ -17,6 +17,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -43,9 +44,11 @@ class SyncReceiver {
 
     private final Subscriptions subscriptions;
     private final SaveRules rules;
+    private final TransactionTemplate transactions;
 
     SyncReceiver(JdbcClient jdbc, PromptService prompts, NoteService notes, WorkspaceService workspaces,
-            Subscriptions subscriptions, SaveRules rules) {
+            Subscriptions subscriptions, SaveRules rules, TransactionTemplate transactions) {
+        this.transactions = transactions;
         this.rules = rules;
         this.subscriptions = subscriptions;
         this.jdbc = jdbc;
@@ -56,14 +59,15 @@ class SyncReceiver {
 
     @PostMapping
     SyncResult receive(@RequestBody List<SyncItem> items) {
+        // each item whole or not at all: saved without its sync id it would be saved a second time on the next run
         return each(items.stream().limit(MAX_ITEMS).toList(), SyncItem::id,
-                item -> {
+                item -> transactions.executeWithoutResult(tx -> {
                     if ("note".equals(item.kind())) {
                         note(item);
                     } else {
                         chat(item);
                     }
-                });
+                }));
     }
 
     @PostMapping("/bulk-delete")
