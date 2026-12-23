@@ -892,13 +892,36 @@ class CopilotImportApiTest extends ApiTestSupport {
         MvcTestResult partway = upload(part(Map.of(), List.of(Sent.of(null, "s-1.json", cut, OLD))));
         assertThat(readLong(partway, "$.added")).isEqualTo(1);
         assertThat(readLong(partway, "$.cutShort")).isEqualTo(1);
-        assertThat(list(partway, "$.problems")).containsExactly(
-                "s-1.json was cut short: VS Code was still writing it. Every complete request and answer was kept");
+        assertThat(list(partway, "$.cutShortFiles")).containsExactly("s-1.json");
+        assertThat(list(partway, "$.problems")).isEmpty();
 
         MvcTestResult again = upload(part(Map.of(), List.of(Sent.of(null, "s-1.json", whole, OLD))));
         assertThat(readLong(again, "$.added")).isEqualTo(1);
         assertThat(readLong(again, "$.alreadyThere")).isEqualTo(1);
         assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isEqualTo(2);
+    }
+
+    @Test
+    void cutFilesAreNamedApartAndNeverCrowdOutWhatElseWentWrong() {
+        List<Sent> files = new ArrayList<>();
+        for (int i = 1; i <= 7; i++) {
+            String whole = snapshot("s-" + i, null, request("a" + i, "first " + i, text("One."), T0,
+                    T0.plusSeconds(1), ""), request("b" + i, "second " + i, text("Two."), T0.plusSeconds(60),
+                    T0.plusSeconds(61), ""));
+            files.add(Sent.of(null, "s-" + i + ".json", whole.substring(0, whole.indexOf("\"requestId\":\"b") + 30),
+                    OLD));
+        }
+        // cut inside its first request: nothing to import, and said
+        String none = snapshot("s-9", null, request("a9", "only", text("One."), T0, T0.plusSeconds(1), ""));
+        files.add(Sent.of(null, "s-9.json", none.substring(0, none.indexOf("\"requestId\"") + 30), OLD));
+
+        MvcTestResult result = upload(part(Map.of(), files));
+
+        assertThat(readLong(result, "$.cutShort")).isEqualTo(7);
+        assertThat(list(result, "$.cutShortFiles")).containsExactly("s-1.json", "s-2.json", "s-3.json", "s-4.json",
+                "s-5.json");
+        assertThat(list(result, "$.problems"))
+                .containsExactly("s-9.json wasn't imported: cut short: VS Code was still writing it");
     }
 
     // ---------------------------------------------------------------- a cut copy and the other copies of its session

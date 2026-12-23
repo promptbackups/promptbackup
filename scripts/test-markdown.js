@@ -2378,15 +2378,21 @@ test('VS Code: sessions VS Code was still writing and texts it shortened, listed
     const { copilotTotals, addCopilotImport, copilotProblems } = render;
     const totals = copilotTotals(3);
     addCopilotImport(totals, { sessions: 3, chats: 9, added: 9, cutShort: 1, truncated: 2, unknownParts: 4,
+        cutShortFiles: ['a.json'],
         problems: ['A chat session wasn\u2019t imported: its data is nested more than 500 levels deep'] });
     assert.deepEqual(copilotProblems(totals), [
-        '1 session was cut short (VS Code was still writing it): every complete request and answer was imported.',
+        '1 session was cut short (VS Code was still writing it): every complete request and answer was imported. '
+            + 'An answer VS Code was still writing may be saved only in part: import again once it has finished to '
+            + 'complete it. File: a.json.',
         'VS Code had already shortened a long text in 2 chats (it says \u201cvalue truncated for persistence\u201d): '
             + 'imported as VS Code left them.',
         'A chat session wasn\u2019t imported: its data is nested more than 500 levels deep']);
-    addCopilotImport(totals, { sessions: 1, chats: 1, added: 1, cutShort: 1, truncated: 0, problems: [] });
+    addCopilotImport(totals, { sessions: 6, chats: 6, added: 6, cutShort: 6, truncated: 0, problems: [],
+        cutShortFiles: ['b.json', 'c.json', 'd.json', 'e.json', 'f.json'] });
     assert.equal(copilotProblems(totals)[0],
-        '2 sessions were cut short (VS Code was still writing them): every complete request and answer was imported.');
+        '7 sessions were cut short (VS Code was still writing them): every complete request and answer was imported. '
+            + 'An answer VS Code was still writing may be saved only in part: import again once they have finished to '
+            + 'complete it. Files: a.json, b.json, c.json, d.json, e.json and 2 more.');
     assert.deepEqual(copilotProblems(copilotTotals(1)), [], 'nothing to say');
     assert.equal(totals.unknownParts, undefined, 'parts of unknown kinds stay in the service\u2019s answer and log');
 });

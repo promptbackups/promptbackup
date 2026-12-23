@@ -14196,7 +14196,7 @@ function copilotTotals(planned) {
     return { planned, sessions: 0, stopped: false, failure: null, chats: 0, added: 0, alreadyThere: 0, completed: 0,
         skipped: 0, inProgress: 0,
         workspaces: [], unknownFormat: 0, damaged: 0, tooLarge: 0, empty: 0, unreadable: 0, refused: 0, cutShort: 0,
-        truncated: 0, problems: [] };
+        cutShortFiles: [], truncated: 0, problems: [] };
 }
 
 const COPILOT_COUNTS = ['sessions', 'chats', 'added', 'alreadyThere', 'completed', 'skipped', 'inProgress', 'unknownFormat',
@@ -14210,6 +14210,9 @@ function addCopilotImport(totals, r) {
     for (const key of COPILOT_COUNTS) totals[key] += r[key] ?? 0;
     for (const name of r.workspaces ?? []) {
         if (!totals.workspaces.includes(name)) totals.workspaces.push(name);
+    }
+    for (const file of r.cutShortFiles ?? []) {
+        if (totals.cutShortFiles.length < 5) totals.cutShortFiles.push(file);
     }
     for (const problem of r.problems ?? []) copilotProblem(totals, problem);
     return totals;
@@ -14235,8 +14238,17 @@ function addCopilotRefusal(totals, part, reason) {
 /** The lines under the summary: sessions VS Code was still writing, texts it had shortened, then the service's own. */
 function copilotProblems(t) {
     const lines = [];
-    if (t.cutShort) lines.push(`${plural(t.cutShort, 'session')} ${t.cutShort === 1 ? 'was' : 'were'} cut short (VS Code `
-        + `was still writing ${t.cutShort === 1 ? 'it' : 'them'}): every complete request and answer was imported.`);
+    if (t.cutShort) {
+        const one = t.cutShort === 1;
+        const files = t.cutShortFiles;
+        const more = t.cutShort - files.length;
+        const named = more > 0 ? `${files.join(', ')} and ${more.toLocaleString('en-US')} more`
+            : nameList(files, files.length);
+        lines.push(`${plural(t.cutShort, 'session')} ${one ? 'was' : 'were'} cut short (VS Code was still writing `
+            + `${one ? 'it' : 'them'}): every complete request and answer was imported. An answer VS Code was still `
+            + `writing may be saved only in part: import again once ${one ? 'it has' : 'they have'} finished to `
+            + `complete it.${files.length ? ` ${one ? 'File' : 'Files'}: ${named}.` : ''}`);
+    }
     if (t.truncated) lines.push(`VS Code had already shortened a long text in ${plural(t.truncated, 'chat')} (it says `
         + `\u201cvalue truncated for persistence\u201d): imported as VS Code left ${t.truncated === 1 ? 'it' : 'them'}.`);
     return [...lines, ...t.problems];

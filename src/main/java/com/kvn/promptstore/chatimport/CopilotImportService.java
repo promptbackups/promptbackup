@@ -439,9 +439,7 @@ public class CopilotImportService {
         }
         CopilotSession.Session session = CopilotSession.merged(readable);
         if (cut != null) {
-            tally.cutShort++;
-            tally.note(cut.name() + " was cut short: VS Code was still writing it. Every complete request and answer "
-                    + "was kept");
+            tally.cutShort(cut.name());
         }
         tally.unknownParts += session.unknownParts();
         if (session.turns().isEmpty()) {
@@ -694,6 +692,15 @@ public class CopilotImportService {
         final List<Request> waiting = new ArrayList<>();
         final List<String> problems = new ArrayList<>();
         private final Set<String> said = new HashSet<>();
+        /** The first of the cut files, told apart from the problems so that they never crowd those out. */
+        private final List<String> cutShortFiles = new ArrayList<>();
+
+        void cutShort(String file) {
+            cutShort++;
+            if (cutShortFiles.size() < MAX_PROBLEMS) {
+                cutShortFiles.add(file);
+            }
+        }
 
         void note(String problem) {
             if (problems.size() < MAX_PROBLEMS && said.add(problem)) {
@@ -704,7 +711,7 @@ public class CopilotImportService {
         CopilotImportResult result() {
             return new CopilotImportResult(sessions, chats, added, alreadyThere, completed, skipped, inProgress,
                     List.copyOf(workspaces), unknownFormat, damaged, tooLarge, empty, unreadable, cutShort,
-                    truncated, unknownParts, List.copyOf(problems));
+                    List.copyOf(cutShortFiles), truncated, unknownParts, List.copyOf(problems));
         }
     }
 }
