@@ -26,12 +26,12 @@ class MigrationV2Test extends ApiTestSupport {
     @Test
     void v1NotesMoveIntoGeneralNotebook() {
         DataSource ds = freshDatabase("migv2");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target("1").load().migrate();
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target("1").load().migrate();
         JdbcClient db = JdbcClient.create(ds);
         long ws = db.sql("insert into workspace(name) values ('legacy') returning id").query(Long.class).single();
         db.sql("insert into note(workspace_id, title, content) values (?, 'Old note', 'kept\r\nverbatim')").param(ws).update();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate();
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate();
 
         var row = db.sql("""
                 select nb.name, nb.workspace_id, n.content from note n join notebook nb on nb.id = n.notebook_id""")

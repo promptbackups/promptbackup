@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- only this server, Firebase (sign-in, the SMS check's reCAPTCHA) and Razorpay's checkout -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self';
+    script-src 'self' https://www.gstatic.com https://apis.google.com https://www.google.com/recaptcha/ https://checkout.razorpay.com https://cdn.razorpay.com;
+    connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://www.google.com/recaptcha/ https://api.razorpay.com https://lumberjack.razorpay.com;
+    frame-src https://promptbackups.firebaseapp.com https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/ https://api.razorpay.com https://checkout.razorpay.com;
+    img-src 'self' data: https://www.gstatic.com https://cdn.razorpay.com;
+    style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Your account · PromptBackup Cloud</title>
+  <link rel="stylesheet" href="/cloud.css">
+</head>
+<body>
+<main>
+  <h1>Your account</h1>
+  <p><span id="who" class="muted"></span> · <a href="/">Open my chats</a></p>
+  <p id="message" role="status" aria-live="polite"></p>
+
+  <section aria-labelledby="plan-title">
+    <h2 id="plan-title">Your plan</h2>
+    <p id="plan-name"></p>
+    <p id="plan-chats"></p>
+    <meter id="plan-meter" aria-labelledby="plan-chats" hidden></meter>
+    <p id="plan-warning" class="bad" role="status" hidden></p>
+    <p id="plan-storage" class="muted"></p>
+    <p id="plan-dates"></p>
+    <p id="plan-failed" class="bad" role="alert" hidden>
+      <span id="plan-failed-text"></span> <a id="plan-fix" target="_blank" rel="noopener noreferrer">Fix the payment</a>
+    </p>
+    <p id="plan-message" role="status" aria-live="polite"></p>
+    <button id="upgrade" type="button" aria-expanded="false" aria-controls="upgrade-terms" hidden>Upgrade to Pro</button>
+    <div id="upgrade-terms" hidden>
+      <h3>Pro</h3>
+      <ul class="points">
+        <li id="upgrade-price"></li>
+        <li id="upgrade-includes"></li>
+        <li>It renews by itself every month until you cancel.</li>
+        <li>Cancel any time here, under Your plan. Pro then stays until the paid month ends.</li>
+        <li>You pay on Razorpay's page. Your card or UPI details stay with Razorpay.</li>
+      </ul>
+      <button id="pay" type="button">Continue to payment</button>
+      <button id="not-now" type="button" class="plain">Not now</button>
+    </div>
+    <button id="cancel" type="button" class="danger" hidden>Cancel Pro</button>
+    <div id="payments-part" hidden>
+      <h3>Payments</h3>
+      <ul id="payments"></ul>
+    </div>
+  </section>
+
+  <section aria-labelledby="connect-title">
+    <h2 id="connect-title">Connect your AI tool in 3 steps</h2>
+    <form id="token-form">
+      <label for="token-name">1. Name a token (for example: my laptop)</label>
+      <input id="token-name" maxlength="60" required>
+      <button type="submit">Create token</button>
+    </form>
+    <div id="made" hidden>
+      <p>2. Copy this command and run it in a terminal. The token is shown only now.</p>
+      <pre id="command" tabindex="0"></pre>
+      <button id="copy" type="button">Copy command</button>
+      <p>3. Start Claude Code and ask it anything. The chat appears under <a href="/">my chats</a>.</p>
+    </div>
+    <ul id="tokens" aria-label="Your tokens"></ul>
+  </section>
+
+  <section aria-labelledby="phone-title">
+    <h2 id="phone-title">Mobile number (optional)</h2>
+    <p id="phone-now" class="muted"></p>
+    <form id="phone-form">
+      <label for="phone">Number with country code (India: +91…)</label>
+      <input id="phone" type="tel" autocomplete="tel" pattern="\+91[0-9]{10}" required>
+      <button id="send" type="submit">Send code</button>
+    </form>
+    <form id="code-form" hidden>
+      <label for="code">Code from the SMS</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" required>
+      <button type="submit">Verify</button>
+    </form>
+    <div id="recaptcha"></div>
+  </section>
+
+  <section aria-labelledby="data-title">
+    <h2 id="data-title">Your data</h2>
+    <p><a href="/api/account/export" download>Download everything</a> (the desktop app can restore it).</p>
+    <button id="signout" type="button" class="plain">Sign out</button>
+    <button id="delete" type="button" class="danger">Delete my account</button>
+  </section>
+</main>
+<script type="module" src="/profile.js"></script>
+</body>
+</html>

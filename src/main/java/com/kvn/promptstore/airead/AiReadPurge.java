@@ -11,6 +11,7 @@ import com.kvn.promptstore.database.DatabaseStatus;
  * Keeps the list of what AI tools read to its last {@value AiReadService#KEEP_DAYS} days: a minute after the start,
  * then every hour. When nothing is that old, each run is one indexed query that finds nothing.
  */
+@org.springframework.context.annotation.Profile("!cloud")
 @Component
 class AiReadPurge {
 

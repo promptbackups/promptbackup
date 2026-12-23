@@ -237,7 +237,8 @@ class BackupFailureApiTest extends ApiTestSupport {
         files.writeThrough((file, channel) -> {
             if (file.getFileName().toString().startsWith("promptbackup-picture-")) {
                 held.add(jdbc.sql("""
-                        select count(*) from pg_locks, (select hashtextextended('restore', 0) as k) restore
+                        select count(*) from pg_locks,
+                               (select hashtextextended(current_schema() || ':restore', 0) as k) restore
                         where locktype = 'advisory' and not (classid::bigint = (restore.k >> 32) & 4294967295
                                                              and objid::bigint = restore.k & 4294967295)""")
                         .query(Long.class).single());

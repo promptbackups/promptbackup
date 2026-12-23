@@ -62,6 +62,14 @@ export function siteForHost(hostname) {
  * The extension talks only to a PromptBackup server on this computer or on the user's local network (a private
  * address or a local name, such as a home server), never to one on the internet: notes don't leave the network.
  */
+export const CLOUD_URL = 'https://app.promptbackups.com';
+
+/** The sign-in token goes to PromptBackup Cloud only, never to a server on this computer or the local network. */
+export function authHeaders(serverUrl, token) {
+    const value = String(token ?? '').trim();
+    return value && normalizeServerUrl(serverUrl) === CLOUD_URL ? { Authorization: `Bearer ${value}` } : {};
+}
+
 export function normalizeServerUrl(value) {
     let url;
     try {
@@ -73,6 +81,9 @@ export function normalizeServerUrl(value) {
         throw new Error('Server URL must start with http:// or https://');
     }
     const host = url.hostname.toLowerCase();
+    if (url.origin === CLOUD_URL) {
+        return CLOUD_URL;
+    }
     if (!LOCAL_HOSTS.has(host) && !isOnLocalNetwork(host)) {
         throw new Error('Server URL must be on this computer or your local network '
             + '(localhost, 192.168.x.x, 10.x.x.x, 172.16-31.x.x, or a .local / .lan name)');

@@ -24,6 +24,7 @@ import tools.jackson.databind.json.JsonMapper;
  * SSE provider for removal. It stays for AI tools that only speak SSE (the setup moves the tools it connects to
  * {@code /mcp}); remove this class, and {@code /sse} from DatabaseReadyFilter, when Spring AI drops the provider.
  */
+@org.springframework.context.annotation.Profile("!cloud")
 @Configuration(proxyBeanMethods = false)
 @SuppressWarnings("removal")
 class SseMcpServerConfig {

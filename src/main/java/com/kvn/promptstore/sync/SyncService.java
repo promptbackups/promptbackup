@@ -1,0 +1,583 @@
+package com.kvn.promptstore.sync;
+
+import com.kvn.promptstore.secret.Secrets;
+import com.kvn.promptstore.support.RestartLoop;
+import com.kvn.promptstore.web.BadRequestException;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.sql.Array;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Profile;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * The desktop's side of sync. Off until the user turns it on: the one place this app talks to another computer.
+ * The desktop is the master: what was added, edited or deleted here follows in the cloud, never the other way.
+ */
+@Service
+@Profile("!cloud")
+public class SyncService {
+
+    private static final Logger log = LoggerFactory.getLogger(SyncService.class);
+    private static final int BATCH_ITEMS = 50;
+    private static final int BATCH_BYTES = 3 * 1024 * 1024; // the cloud takes 4 MB a request
+    private static final Set<String> THIS_COMPUTER = Set.of("localhost", "127.0.0.1", "[::1]");
+
+    /** Every chat and note that may be sent, with a fingerprint of everything sync carries. */
+    private static final String CURRENT = """
+            select p.sync_id, 'chat' as kind, md5(json_build_array(w.name, p.prompt, p.response, p.model, p.source,
+                       p.conversation_id, p.conversation_title, p.tags)::text) as fingerprint
+            from prompt_entry p join workspace w on w.id = p.workspace_id
+            where p.ai_hidden_at is null and w.ai_hidden_at is null
+            union all
+            select n.sync_id, 'note', md5(json_build_array(w.name, b.name, n.title, n.content, n.model, n.source,
+                       n.tags)::text)
+            from note n join workspace w on w.id = n.workspace_id join notebook b on b.id = n.notebook_id
+            where w.ai_hidden_at is null""";
+
+    /** After the cloud said its plan is full, the clock leaves new chats alone until then. */
+    private long newChatsHeldUntil;
+    private volatile boolean paymentFailed;
+    private volatile long paymentAsked;
+
+    private final JdbcClient jdbc;
+    private final RestartLoop loop;
+    private final JsonMapper json = JsonMapper.builder().build();
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+
+    public SyncService(JdbcClient jdbc, RestartLoop loop) {
+        this.jdbc = jdbc;
+        this.loop = loop;
+    }
+
+    private record Setting(boolean enabled, String url, String token, OffsetDateTime lastSyncedAt, String lastError,
+            String email, String syncedEmail) {
+    }
+
+    private record Change(UUID id, String kind, String fingerprint, boolean sentBefore) {
+
+        boolean newChat() {
+            return !sentBefore && kind.equals("chat");
+        }
+    }
+
+    private Setting setting() {
+        return jdbc.sql("select enabled, url, token, last_synced_at, last_error, account_email, synced_email "
+                + "from sync_setting")
+                .query((rs, n) -> new Setting(rs.getBoolean(1), rs.getString(2), rs.getString(3),
+                        rs.getObject(4, OffsetDateTime.class), rs.getString(5), rs.getString(6), rs.getString(7)))
+                .optional().orElse(new Setting(false, null, null, null, null, null, null));
+    }
+
+    public SyncStatus status() {
+        Setting s = setting();
+        long pending = s.token() == null ? 0 : jdbc.sql("with c as (" + CURRENT + ") "
+                + "select (select count(*) from c left join sync_sent s using (sync_id) "
+                + "        where s.fingerprint is distinct from c.fingerprint) "
+                + "     + (select count(*) from sync_sent s where not exists "
+                + "        (select 1 from c where c.sync_id = s.sync_id))").query(Long.class).single();
+        return new SyncStatus(s.enabled(), s.url(), s.token() != null, pending,
+                s.lastSyncedAt() == null ? null : s.lastSyncedAt().toInstant(), s.lastError(),
+                s.enabled() && paymentFailed ? s.url() + "/profile.html" : null, s.email(), s.syncedEmail(),
+                upload(s, "chat"), upload(s, "note"));
+    }
+
+    private long upload(Setting s, String kind) {
+        return s.enabled() || s.token() == null ? 0 : jdbc.sql("with c as (" + CURRENT + ") "
+                + "select count(*) from c where kind = ?").param(kind).query(Long.class).single();
+    }
+
+    /**
+     * A sign-in in the browser gave this computer a token. Sync stays off until {@link #confirm}: nothing is uploaded
+     * to an account before the person has seen which one and what.
+     */
+    public synchronized void signedIn(String url, String token, String email) {
+        rememberPastedAccount();
+        signOut(); // the token there was, if it was a sign-in's, is not left alive
+        String untold = setting().lastError();
+        fresh();
+        jdbc.sql("""
+                insert into sync_setting (enabled, url, token, account_email) values (false, ?, ?, ?)
+                on conflict (one) do update set enabled = false, url = excluded.url, token = excluded.token,
+                    account_email = excluded.account_email, last_error = ?""")
+                .params(address(url), token, email, untold).update();
+    }
+
+    /** Before a pasted token is replaced: whose it was, if chats went there and the cloud still says. */
+    private void rememberPastedAccount() {
+        Setting s = setting();
+        if (s.token() == null || s.email() != null || s.syncedEmail() != null
+                || jdbc.sql("select count(*) from sync_sent").query(Long.class).single() == 0) {
+            return;
+        }
+        try {
+            String email = askPlan(s).path("email").asString("");
+            if (!email.isEmpty()) {
+                jdbc.sql("update sync_setting set synced_email = ?").params(email).update();
+            }
+        } catch (SignedOut e) {
+            log.debug("The pasted token's account is no longer known");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Yes, upload to the account signed in to. */
+    public synchronized void confirm(String shown) {
+        Setting s = setting();
+        if (s.token() == null || s.email() == null) {
+            throw new BadRequestException("Sign in first.");
+        }
+        if (!s.email().equalsIgnoreCase(shown)) {
+            throw new BadRequestException("You are now signed in as " + s.email() + ". Check the account and confirm "
+                    + "again.");
+        }
+        if (s.syncedEmail() != null && !s.syncedEmail().equalsIgnoreCase(s.email())) {
+            jdbc.sql("delete from sync_sent").update(); // nothing has been sent to this account
+        } else {
+            jdbc.sql("update sync_sent set fingerprint = ''").update();
+        }
+        fresh();
+        jdbc.sql("update sync_setting set enabled = true, synced_email = account_email, last_error = null").update();
+    }
+
+    /**
+     * Forgets the token and turns sync off; a sign-in's token is revoked in the cloud too (a pasted one may be in use by
+     * AI tools). What was sent stays in the cloud, what is here stays here.
+     */
+    public synchronized void signOut() {
+        Setting s = setting();
+        if (s.token() == null) {
+            return;
+        }
+        String untold = null;
+        if (s.email() != null) {
+            var request = HttpRequest.newBuilder(URI.create(s.url() + "/api/desktop/token"))
+                    .timeout(Duration.ofSeconds(20)).header("Authorization", "Bearer " + s.token()).DELETE().build();
+            boolean revoked = false;
+            try {
+                revoked = http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() == 204;
+            } catch (IOException e) {
+                log.warn("The cloud could not be told of the sign-out: {}", e.toString());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (!revoked) {
+                untold = "Signed out on this PC, but the cloud could not be told. Revoke this computer on the account "
+                        + "page of " + s.email() + ": " + s.url() + "/profile.html";
+            }
+        }
+        forget(untold);
+    }
+
+    /** A sign-in's token that stopped working turns sync off; a pasted one is only reported. */
+    private void refused(Setting s) {
+        if (s.email() == null) {
+            failed("The cloud refused the token. Sign in to sync again.");
+            return;
+        }
+        forget("This computer was signed out of your cloud account. Nothing more is sent, and both copies stay. "
+                + "Sign in to sync again.");
+    }
+
+    private void forget(String why) {
+        fresh();
+        jdbc.sql("update sync_setting set enabled = false, token = null, account_email = null, last_synced_at = null, "
+                + "last_error = ?").params(why).update();
+    }
+
+    /** What was learnt from the cloud belongs to the account it was learnt from. */
+    private void fresh() {
+        newChatsHeldUntil = 0;
+        paymentFailed = false;
+        paymentAsked = 0;
+    }
+
+    /** A blank {@code token} keeps the stored one. A new address or token sends everything again. */
+    public synchronized void configure(boolean enabled, String url, String token) {
+        Setting old = setting();
+        String address = url == null || url.isBlank() ? old.url() : address(url.strip());
+        boolean moved = !java.util.Objects.equals(address, old.url());
+        boolean typed = token != null && !token.isBlank();
+        if (moved && !typed && old.token() != null) {
+            // the saved token belongs to the old address: it is never sent to another one
+            throw new BadRequestException("A new cloud address needs its token pasted again.");
+        }
+        String key = typed ? token.strip() : old.token();
+        if (enabled && (address == null || key == null)) {
+            throw new BadRequestException("Sync needs the cloud address and a token.");
+        }
+        boolean newToken = typed && !key.equals(old.token());
+        if (enabled && !newToken && old.email() != null && !old.email().equalsIgnoreCase(old.syncedEmail())) {
+            // a page opened before the sign-in must not upload to an account nobody has been shown
+            throw new BadRequestException("Signed in as " + old.email() + ". Open Backup & restore again and confirm "
+                    + "that account first.");
+        }
+        fresh(); // another account, maybe: ask again
+        if (key != null && (moved || !key.equals(old.token()))) {
+            jdbc.sql("update sync_sent set fingerprint = ''").update(); // kept, so deletes still follow
+        }
+        jdbc.sql("""
+                insert into sync_setting (enabled, url, token) values (?, ?, ?)
+                on conflict (one) do update set enabled = excluded.enabled, url = excluded.url,
+                    token = excluded.token, last_error = null""").params(enabled, address, key).update();
+        if (newToken) {
+            jdbc.sql("update sync_setting set account_email = null").update(); // a pasted token: whose isn't known
+        }
+    }
+
+    static String address(String url) {
+        URI uri;
+        try {
+            uri = URI.create(url);
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException("That is not a web address.");
+        }
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        boolean safe = "https".equalsIgnoreCase(uri.getScheme())
+                || "http".equalsIgnoreCase(uri.getScheme()) && THIS_COMPUTER.contains(host);
+        if (host.isEmpty() || !safe || uri.getUserInfo() != null) {
+            throw new BadRequestException("The cloud address must start with https://");
+        }
+        return uri.getScheme() + "://" + uri.getRawAuthority();
+    }
+
+    @Scheduled(initialDelayString = "${promptstore.sync.first-ms:30000}",
+            fixedDelayString = "${promptstore.sync.every-ms:300000}")
+    void onTheClock() {
+        if (loop.paused()) { // it reads every chat: paused with the other such jobs (RestartLoop); "Sync now" still works
+            return;
+        }
+        try {
+            sync(false);
+        } catch (RuntimeException e) {
+            log.warn("Sync did not run: {}", e.toString()); // the database may not be up yet
+        }
+    }
+
+    /** Asked for by hand: everything is tried, held back or not. */
+    public synchronized void syncNow() {
+        sync(true);
+    }
+
+    private synchronized void sync(boolean asked) {
+        Setting s = setting();
+        if (!s.enabled()) {
+            return;
+        }
+        try {
+            List<UUID> gone = jdbc.sql("with c as (" + CURRENT + ") select s.sync_id from sync_sent s "
+                    + "where not exists (select 1 from c where c.sync_id = s.sync_id)").query(UUID.class).list();
+            List<Change> changed = jdbc.sql("with c as (" + CURRENT + ") "
+                    + "select c.sync_id, c.kind, c.fingerprint, s.sync_id is not null from c "
+                    + "left join sync_sent s using (sync_id) where s.fingerprint is distinct from c.fingerprint "
+                    // what needs no room in the cloud goes first
+                    + "order by (s.sync_id is null and c.kind = 'chat')")
+                    .query((rs, n) -> new Change(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
+                            rs.getBoolean(4)))
+                    .list();
+            // asked before anything is sent: a computer revoked on the account page sends nothing more
+            boolean news = !gone.isEmpty() || !changed.isEmpty();
+            JsonNode plan = news ? askPlan(s) : null;
+            delete(s, gone);
+            boolean held = !asked && System.currentTimeMillis() < newChatsHeldUntil
+                    && changed.stream().anyMatch(Change::newChat);
+            // an upgrade, or room made in the cloud, is noticed at the next tick, not when the hold runs out
+            if (held && plan.path("room").asBoolean(false)) {
+                held = false;
+                newChatsHeldUntil = 0;
+            }
+            boolean skipped = held && changed.removeIf(Change::newChat);
+            String problem = send(s, changed);
+            if (problem == null && skipped) {
+                problem = fullMessage(s);
+            }
+            jdbc.sql("update sync_setting set last_synced_at = now(), last_error = ?").params(problem).update();
+        } catch (IOException e) {
+            failed("The cloud could not be reached. It will be tried again.");
+        } catch (SignedOut e) {
+            refused(s);
+            return;
+        } catch (Refused e) {
+            failed(e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        // also when sending failed: a failed payment may well be why
+        try {
+            askAboutPayment(s);
+        } catch (SignedOut e) {
+            refused(s);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Whether the cloud account's last payment failed. Asked at most hourly while all is well, so an idle PC doesn't
+     * keep the cloud awake; an older cloud, or no answer, changes nothing.
+     */
+    private void askAboutPayment(Setting s) throws InterruptedException {
+        if (!paymentFailed && System.currentTimeMillis() - paymentAsked < Duration.ofHours(1).toMillis()) {
+            return;
+        }
+        askPlan(s);
+    }
+
+    /** The cloud's plan notice; empty from an older cloud or without an answer. */
+    private JsonNode askPlan(Setting s) throws InterruptedException {
+        var request = HttpRequest.newBuilder(URI.create(s.url() + "/api/sync/plan")).timeout(Duration.ofSeconds(20))
+                .header("Authorization", "Bearer " + s.token()).GET().build();
+        try {
+            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 401) {
+                throw new SignedOut();
+            }
+            if (response.statusCode() == 200) {
+                JsonNode plan = json.readTree(response.body());
+                paymentFailed = plan.path("paymentFailed").asBoolean(false);
+                paymentAsked = System.currentTimeMillis();
+                return plan;
+            }
+        } catch (IOException | tools.jackson.core.JacksonException e) {
+            log.debug("The cloud's plan could not be read: {}", e.toString());
+        }
+        return json.createObjectNode();
+    }
+
+    /** Deletes from the cloud everything sync sent, then turns sync off and forgets the token. */
+    public synchronized void removeCloudCopy() {
+        Setting s = setting();
+        if (s.token() == null) {
+            return;
+        }
+        try {
+            delete(s, jdbc.sql("select sync_id from sync_sent").query(UUID.class).list());
+        } catch (IOException e) {
+            throw new BadRequestException("The cloud could not be reached. Nothing was turned off; try again.");
+        } catch (SignedOut e) {
+            throw new BadRequestException("The cloud no longer accepts this computer. Sign in again.");
+        } catch (Refused e) {
+            throw new BadRequestException(e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        signOut();
+    }
+
+    private void failed(String message) {
+        jdbc.sql("update sync_setting set last_error = ?").params(message).update();
+    }
+
+    private void delete(Setting s, List<UUID> ids) throws IOException, InterruptedException {
+        for (int from = 0; from < ids.size(); from += BATCH_ITEMS) {
+            List<UUID> batch = ids.subList(from, Math.min(ids.size(), from + BATCH_ITEMS));
+            for (UUID id : post(s, "/api/sync/bulk-delete", json.writeValueAsString(batch)).done()) {
+                jdbc.sql("delete from sync_sent where sync_id = ?").params(id).update();
+            }
+        }
+    }
+
+    /**
+     * Sends in batches; returns the first thing that could not be sent, or null. Once the cloud says its plan is full,
+     * the rest of the new chats wait for the next run instead of all being uploaded only to be refused.
+     */
+    private String send(Setting s, List<Change> changes) throws IOException, InterruptedException {
+        var sent = new Sent();
+        List<String> batch = new ArrayList<>();
+        List<Change> inBatch = new ArrayList<>();
+        int bytes = 0;
+        for (Change change : changes) {
+            if (sent.full && change.newChat()) {
+                break; // only new chats are left
+            }
+            var tooLarge = tooLargeIn(change);
+            if (tooLarge.isPresent()) {
+                sent.problem(tooLargeMessage(change, tooLarge.get()));
+                continue;
+            }
+            SyncItem item = read(change);
+            if (item == null) {
+                continue; // deleted since the list was made: the next run sees it
+            }
+            String text = json.writeValueAsString(item);
+            int size = text.getBytes(StandardCharsets.UTF_8).length;
+            if (size > BATCH_BYTES) {
+                sent.problem(tooLargeMessage(change, item.workspace()));
+                continue;
+            }
+            if (batch.size() == BATCH_ITEMS || bytes + size > BATCH_BYTES) {
+                flush(s, batch, inBatch, sent);
+                bytes = 0;
+                if (sent.full && change.newChat()) {
+                    break;
+                }
+            }
+            batch.add(text);
+            inBatch.add(change);
+            bytes += size;
+        }
+        flush(s, batch, inBatch, sent);
+        if (sent.full) {
+            newChatsHeldUntil = System.currentTimeMillis() + Duration.ofHours(1).toMillis();
+        } else if (changes.stream().anyMatch(Change::newChat)) {
+            newChatsHeldUntil = 0; // there is room again
+        }
+        return sent.problem;
+    }
+
+    /** What one run has learnt so far. */
+    private static final class Sent {
+        String problem;
+        boolean full;
+
+        void problem(String message) {
+            problem = problem == null ? message : problem;
+        }
+    }
+
+    private void flush(Setting s, List<String> batch, List<Change> inBatch, Sent sent)
+            throws IOException, InterruptedException {
+        if (batch.isEmpty()) {
+            return;
+        }
+        SyncResult result = post(s, "/api/sync", "[" + String.join(",", batch) + "]");
+        for (Change c : inBatch) {
+            if (result.done().contains(c.id())) {
+                jdbc.sql("""
+                        insert into sync_sent (sync_id, kind, fingerprint) values (?, ?, ?)
+                        on conflict (sync_id) do update set fingerprint = excluded.fingerprint""")
+                        .params(c.id(), c.kind(), c.fingerprint()).update();
+            }
+        }
+        batch.clear();
+        inBatch.clear();
+        for (SyncResult.Failed failed : result.failed()) {
+            boolean full = "chat_limit".equals(failed.code());
+            sent.full = sent.full || full;
+            sent.problem(full ? fullMessage(s) : failed.message());
+        }
+    }
+
+    /**
+     * In the desktop's own words: the cloud's would read here as "delete your chats", and deleting on this PC only
+     * moves the cloud copy to the cloud's Recently deleted, which still counts.
+     */
+    private static String fullMessage(Setting s) {
+        return "Your free cloud plan is full, so new chats are waiting on this PC. To make room, delete chats in your "
+                + "cloud account and empty Recently deleted there, or upgrade to Pro at " + s.url() + "/profile.html. "
+                + "Keep your chats here: deleting them on this PC does not make room.";
+    }
+
+    private static String tooLargeMessage(Change change, String workspace) {
+        return "A " + change.kind() + " in \"" + workspace + "\" is too large to sync.";
+    }
+
+    /**
+     * The workspace of a chat or note far too large to send, found from its stored size: a chat can be many megabytes,
+     * and reading, blanking and writing one out as JSON every few minutes would run the app out of memory. Twice the
+     * most a request takes, as blanking a key can make a text shorter.
+     */
+    private Optional<String> tooLargeIn(Change change) {
+        String sizes = change.kind().equals("chat")
+                ? "prompt_entry t join workspace w on w.id = t.workspace_id "
+                        + "where t.sync_id = ? and octet_length(t.prompt) + octet_length(t.response) > ?"
+                : "note t join workspace w on w.id = t.workspace_id where t.sync_id = ? and octet_length(t.content) > ?";
+        return jdbc.sql("select w.name from " + sizes).params(change.id(), 2L * BATCH_BYTES)
+                .query(String.class).optional();
+    }
+
+    private SyncItem read(Change change) {
+        if (change.kind().equals("chat")) {
+            return jdbc.sql("""
+                    select p.*, w.name as workspace from prompt_entry p join workspace w on w.id = p.workspace_id
+                    where p.sync_id = ?""").params(change.id())
+                    .query((rs, n) -> new SyncItem("chat", change.id(), rs.getString("workspace"), null, null,
+                            blanked(rs.getString("prompt")), blanked(rs.getString("response")), null,
+                            rs.getString("model"), rs.getString("source"), rs.getString("conversation_id"),
+                            blanked(rs.getString("conversation_title")), tags(rs), created(rs)))
+                    .optional().orElse(null);
+        }
+        return jdbc.sql("""
+                select n.*, w.name as workspace, b.name as notebook from note n
+                join workspace w on w.id = n.workspace_id join notebook b on b.id = n.notebook_id
+                where n.sync_id = ?""").params(change.id())
+                .query((rs, n) -> new SyncItem("note", change.id(), rs.getString("workspace"),
+                        rs.getString("notebook"), blanked(rs.getString("title")), null, null,
+                        blanked(rs.getString("content")), rs.getString("model"), rs.getString("source"), null, null,
+                        tags(rs), created(rs)))
+                .optional().orElse(null);
+    }
+
+    private static String blanked(String text) {
+        return text == null ? null : Secrets.redact(text);
+    }
+
+    private static List<String> tags(ResultSet rs) throws SQLException {
+        Array array = rs.getArray("tags");
+        return array == null ? List.of() : List.of((String[]) array.getArray());
+    }
+
+    private static java.time.Instant created(ResultSet rs) throws SQLException {
+        return rs.getObject("created_at", OffsetDateTime.class).toInstant();
+    }
+
+    /** The cloud no longer takes the token: revoked, or the account is gone. */
+    private static final class SignedOut extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    /** The cloud said no: the message is for the user. */
+    private static final class Refused extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        Refused(String message) {
+            super(message);
+        }
+    }
+
+    private SyncResult post(Setting s, String path, String body) throws IOException, InterruptedException {
+        var request = HttpRequest.newBuilder(URI.create(s.url() + path)).timeout(Duration.ofSeconds(60))
+                .header("Authorization", "Bearer " + s.token()).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        int status = response.statusCode();
+        if (status == 200) {
+            return json.readValue(response.body(), SyncResult.class);
+        }
+        if (status == 401) {
+            throw new SignedOut();
+        }
+        if (status == 429) {
+            throw new Refused("The cloud asked to slow down. The rest goes next time.");
+        }
+        String detail = null;
+        try {
+            detail = json.readTree(response.body()).path("detail").asString(null);
+        } catch (RuntimeException e) {
+            // not JSON: the status says enough
+        }
+        throw new Refused(detail != null ? detail : "The cloud answered with error " + status + ".");
+    }
+}

@@ -53,7 +53,8 @@ python scripts/mcp-smoke-test.py           # /mcp and /sse handshakes, 18 tools,
 
 The scripts create their own workspaces and delete them afterwards. Layout: `workspace`, `prompt`, `notebook`, `note`,
 `search` (query parser, SQL builder, snippets), `mcp` (tools + SSE server), `web` (errors, origin guard); schema in
-`src/main/resources/db/migration`; UI in `src/main/resources/static`.
+`src/main/resources/db/migration` and, for the numbers the desktop and cloud editions gave different changes,
+`src/main/resources/db/edition`; UI in `src/main/resources/static`.
 
 ## Contributing and license
 

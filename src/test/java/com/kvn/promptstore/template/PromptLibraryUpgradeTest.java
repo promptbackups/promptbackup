@@ -10,6 +10,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import com.kvn.promptstore.ApiTestSupport;
+import com.kvn.promptstore.Editions;
 
 /**
  * An update keeps every prompt template exactly as it was (PBACKUP-27, like UpgradeKeepsDataTest): the prompt
@@ -34,7 +35,7 @@ class PromptLibraryUpgradeTest extends ApiTestSupport {
     @Test
     void templatesSavedBeforeTheLibraryStayByteForByteAndJoinIt() {
         DataSource ds = freshDatabase("upgrade_library");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_LIBRARY).load().migrate();
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BEFORE_LIBRARY).load().migrate();
         JdbcClient db = JdbcClient.create(ds);
         db.sql("""
                 insert into prompt_template(name, command, body, created_at, updated_at)
@@ -45,7 +46,7 @@ class PromptLibraryUpgradeTest extends ApiTestSupport {
         String old = "select id, name, command, body, created_at, updated_at from prompt_template order by id";
         String before = db.sql(old).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // what an update does
 
         assertThat(db.sql(old).query().listOfRows().toString()).isEqualTo(before);
         assertThat(db.sql("""

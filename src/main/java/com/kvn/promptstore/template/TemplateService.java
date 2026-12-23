@@ -15,6 +15,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import com.kvn.promptstore.secret.SaveRules;
 import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.web.BadRequestException;
 import com.kvn.promptstore.web.ConflictException;
@@ -54,10 +55,12 @@ public class TemplateService {
 
     private final TemplateRepository repository;
     private final ApplicationEventPublisher events;
+    private final SaveRules rules;
 
-    TemplateService(TemplateRepository repository, ApplicationEventPublisher events) {
+    TemplateService(TemplateRepository repository, ApplicationEventPublisher events, SaveRules rules) {
         this.repository = repository;
         this.events = events;
+        this.rules = rules;
     }
 
     public List<PromptTemplate> list() {
@@ -176,7 +179,7 @@ public class TemplateService {
         int refused = 0;
         int overLimit = 0;
         for (TemplateFiles.Row row : prompts) {
-            TemplateRequest request = row.request();
+            TemplateRequest request = cleaned(row.request());
             Checked t;
             try {
                 if (row.problem() != null) {
@@ -218,6 +221,15 @@ public class TemplateService {
             }
         }
         return new TemplateImport(items, added, there, refused, overLimit, MAX_TEMPLATES);
+    }
+
+    /**
+     * A file isn't a JSON request body, so the cloud's check of those never reads it: keys and passwords are taken out
+     * of its prompts here (the desktop keeps them word for word).
+     */
+    private TemplateRequest cleaned(TemplateRequest r) {
+        return new TemplateRequest(rules.clean(r.name()), rules.clean(r.body()), rules.clean(r.description()),
+                r.tags() == null ? null : r.tags().stream().map(rules::clean).toList());
     }
 
     /** The prompt named "name (n)", the name cut short where needed so the number stays in name and command. */

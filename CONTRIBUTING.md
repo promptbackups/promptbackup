@@ -5,8 +5,9 @@ Thanks for helping. A few rules keep PromptBackup what it is:
 - **Private by design.** The app never connects to the internet and never sends anyone's chats anywhere. The browser
   extension sends nothing without a click. A change that breaks this won't be merged.
 - **Nothing gets lost.** Updates keep every chat and setting. Database changes go in a new Flyway file
-  (`src/main/resources/db/migration/V<n>__*.sql`) that only adds; a migration that has shipped is never edited. Chats
-  are stored byte for byte: never trim or normalise them.
+  (`src/main/resources/db/migration/V<n>__*.sql`, numbered V49 or later: [why](docs/adr/0009-migrations-per-edition.md))
+  that only adds; a migration that has shipped is never edited. Chats are stored byte for byte: never trim or normalise
+  them.
 - **Plain words.** Buttons, messages and documentation say what happens in everyday language.
 
 > [!TIP]

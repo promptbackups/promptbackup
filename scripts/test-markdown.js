@@ -648,7 +648,7 @@ test('filling a template replaces every spelling, keeps empty fields and inserts
     assert.equal(fillTemplate('{{constructor}} {{ hasOwnProperty }}', {}), '{{constructor}} {{ hasOwnProperty }}');
 });
 
-test('"Save as template" suggests the first line of the prompt, cut at a word', () => {
+test('"Save to library" suggests the first line of the prompt, cut at a word', () => {
     const { defaultTemplateName } = render;
     assert.equal(defaultTemplateName('\n\n  Explain   {{topic}}  simply\nmore'), 'Explain {{topic}} simply');
     assert.equal(defaultTemplateName('Review this pull request for security issues and list every one with a fix'),
@@ -2441,7 +2441,7 @@ test('VS Code: the import in Backup & restore, after Import from Claude Code, wi
     assert.ok(help.includes('Stay on this tab while the browser lists the files; with many VS Code folders this can '
         + 'take a minute.'));
     assert.ok(help.includes('When it asks to upload the files to this site, click Upload (Enter cancels): they go '
-        + 'only to PromptBackup on this PC, and nothing leaves it.'));
+        + 'only to PromptBackup on this PC, and nothing leaves it unless you turn on Sync to cloud.'));
     assert.ok(!help.includes('folder box of the window that opens. Your browser asks before this page may read the '
         + 'folder; only the chat files'), 'the old Copilot steps are gone');
     assert.match(dialog, /wireClaudeCodeImport\(body\);\s*wireCopilotImport\(body\);/);
@@ -2649,6 +2649,12 @@ test('Quick actions: the places, filters and actions offered for what is on scre
     assert.deepEqual(labels('Saved searches'), ['Kafka retries']);
     assert.deepEqual(entry('Kafka retries').action, { saved: 7 });
     assert.deepEqual(labels('Prompt library'), ['Code review']);
+    // the old word still finds the saved prompts and the way to add one
+    for (const label of ['Code review', 'New prompt in the library']) {
+        for (const typed of ['template', 'templates', 'library']) {
+            assert.ok(render.finderMatch(typed, entry(label)), `${typed} finds ${label}`);
+        }
+    }
     assert.deepEqual(entry('Code review').action, { template: 3 });
     assert.deepEqual(labels('Create'), ['Add a prompt and response', 'New note', 'New workspace',
         'New prompt in the library']);
@@ -8348,7 +8354,7 @@ test('Sidebar folds: the five headings are buttons that fold their own list away
             + `class="side-fold-name">${name}</span><span class="count" hidden></span></button>`), fold);
     }
     assert.equal(page.match(/class="side-fold"/g).length, 5, 'Filters stays open');
-    assert.ok(!/<span>(Pinned|Workspaces|Saved searches|Templates|My Notes)<\/span>/.test(page), 'no plain titles left');
+    assert.ok(!/<span>(Pinned|Workspaces|Saved searches|Prompt library|My Notes)<\/span>/.test(page), 'no plain titles left');
 
     const folds = functionSource(app, 'function renderFolds(');
     assert.match(folds, /const s = sideFoldState\(name, shut, counts\[name\] \?\? 0\);/);
@@ -9106,8 +9112,8 @@ test('Copies: the section in Backup & restore, labelled for screen readers, with
         + 'unless you keep only the newest copies: then, after each new copy, only older copies this PC made are deleted. '
         + 'Other PCs\\u2019 backups and every other file there are never touched. About synced folders: if OneDrive, Google Drive or a similar app syncs the folder, '
         + 'that app uploads each copy to its cloud. A backup holds every chat and note word for word, so choose a '
-        + 'synced folder only if you\\u2019re happy for your chats to be kept there. PromptBackup itself never connects '
-        + 'to the internet: it only writes the file to the folder.');
+        + 'synced folder only if you\\u2019re happy for your chats to be kept there. PromptBackup itself only writes '
+        + 'the file to the folder.');
     assert.match(dialog, /wireBackupCopies\(body, \{ typed, caret: keyboard\?\.caret \}\);\s*wireClaudeCodeKeeping\(body\);/);
     assert.match(dialog, /button\('Back up now', 'btn btn-primary', event => backUpNow\(event\.currentTarget\)\)/);
 });
@@ -9894,4 +9900,51 @@ test('Popup: an Escape the browser won\'t let be stopped never loses what was ty
     assert.match(functionSource(app, 'function keepOpen('), /showAgain\(el\.modal, el\.modalBody, kept\);\s+toast\(/);
     assert.match(functionSource(app, 'function closeModal('), /modal\.keep = null;\s+modal\.after = null;/);
 });
+
+test('Sync to cloud: why sync stopped is said while it is off, and another cloud is named', () => {
+    const { syncText, syncAskText } = render;
+    const off = { enabled: false, pending: 0, lastError: 'This computer was signed out of your cloud account.' };
+    assert.equal(syncText(off), 'Sync is off. Nothing leaves this PC. This computer was signed out of your cloud account.');
+    assert.equal(syncText({ enabled: false, lastError: null }), 'Sync is off. Nothing leaves this PC.');
+    const asked = { enabled: false, email: 'a@b.test', chats: 1, notes: 0, url: 'https://app.promptbackups.com' };
+    assert.ok(syncAskText(asked).startsWith('Signed in as a@b.test.'));
+    assert.ok(syncAskText({ ...asked, url: 'https://other.example' }).startsWith('Signed in as a@b.test on other.example.'));
+});
+
+test('Prompt library in the cloud: it never says that a file or a count stays on this PC', () => {
+    const desktop = render.libraryNotes(false);
+    assert.equal(desktop.file, 'At most 5 MB. The file stays on this PC.');
+    assert.equal(desktop.uses, 'Uses are counted on this PC only: Copy, Use, and each run of a slash command.');
+    const cloud = render.libraryNotes(true);
+    assert.equal(cloud.file, 'At most 4 MB.');
+    assert.equal(cloud.uses, 'Uses are counted in your cloud account: Copy and Use.');
+});
+
+await testAsync('Sync to cloud: when the button pressed goes away, the keyboard goes to the status line', async () => {
+    const node = () => ({ hidden: false, textContent: '', innerHTML: '', focused: 0, listeners: {},
+        addEventListener(type, fn) { this.listeners[type] = fn; }, focus() { this.focused++; },
+        press() { return (this.onclick ?? this.listeners.click)(); } });
+    const parts = Object.fromEntries(['.sync-status', '[data-sync-ask]', '[data-sync-payment]',
+        ...['signin', 'on', 'now', 'off', 'signout', 'remove'].map(n => `[data-sync-${n}]`)].map(s => [s, node()]));
+    const [status, now, off, out] = ['.sync-status', '[data-sync-now]', '[data-sync-off]', '[data-sync-signout]']
+        .map(s => parts[s]);
+    const account = { hasToken: true, email: 'a@b.test', syncedEmail: 'a@b.test', pending: 0, chats: 1, notes: 0 };
+    const on = { ...account, enabled: true };
+    await render.showSync({ querySelector: s => parts[s] }, { syncStatus: async () => on, syncNow: async () => on,
+        syncSave: async () => ({ ...account, enabled: false }),
+        syncSignOut: async () => ({ enabled: false, hasToken: false }) });
+    assert.equal(status.focused, 0, 'opening the dialog moves nothing');
+
+    await now.press();
+    assert.equal(status.focused, 0, 'Sync now is still there: the keyboard stays on it');
+
+    await off.press();
+    assert.equal(off.hidden, true);
+    assert.equal(status.focused, 1, 'Turn off went away: the line has the keyboard');
+
+    await out.press();
+    assert.equal(out.hidden, true);
+    assert.equal(status.focused, 2, 'and so for Sign out');
+});
+
 console.log(`\n${passed} passed`);

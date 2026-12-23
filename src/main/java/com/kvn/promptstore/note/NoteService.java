@@ -1,5 +1,6 @@
 package com.kvn.promptstore.note;
 
+import com.kvn.promptstore.secret.SaveRules;
 import com.kvn.promptstore.tagging.Tagging;
 import java.time.Instant;
 import java.util.List;
@@ -44,10 +45,12 @@ public class NoteService {
     private final NotebookService notebooks;
     private final PromptService prompts;
     private final Tagging tagging;
+    private final SaveRules rules;
     private final ApplicationEventPublisher events;
 
     NoteService(NoteRepository repository, WorkspaceService workspaces, NotebookService notebooks, PromptService prompts,
-            Tagging tagging, ApplicationEventPublisher events) {
+            Tagging tagging, ApplicationEventPublisher events, SaveRules rules) {
+        this.rules = rules;
         this.repository = repository;
         this.workspaces = workspaces;
         this.notebooks = notebooks;
@@ -61,8 +64,16 @@ public class NoteService {
         return create(in, PromptService.DEFAULT_SOURCE);
     }
 
+    private NoteInput cleaned(NoteInput in) {
+        return new NoteInput(in.workspace(), in.workspaceId(), in.notebook(), in.notebookId(),
+                rules.clean(in.title()), rules.clean(in.content()), in.tags(), in.source(), in.model(),
+                in.sourcePromptId(), rules.clean(in.sourcePrompt()));
+    }
+
     @Transactional
     public Note create(NoteInput in, String defaultSource) {
+        rules.requireRoom();
+        in = cleaned(in);
         String content = requireContent(in.content());
         Text.requireNoNul(in.title(), "title");
         Text.requireNoNul(in.sourcePrompt(), "sourcePrompt");
@@ -127,6 +138,7 @@ public class NoteService {
      */
     @Transactional
     public Note update(long id, NoteInput in) {
+        in = cleaned(in);
         Note current = get(id);
         String title = in.title() != null ? requireTitle(in.title()) : current.title();
         String content = in.content() != null ? requireContent(in.content()) : current.content();

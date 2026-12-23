@@ -23,8 +23,9 @@ import org.springframework.stereotype.Component;
  * out of memory, it would end and start for ever. So each start is written down ({@value #FILE} in the backups folder:
  * when, which process, whether it stopped normally), and when each of the last {@value #STARTS} starts ended without
  * stopping normally, each within {@link #WITHIN} of the next, this start leaves the background jobs that read every
- * chat paused (the code library, the keys and passwords check, checklists, automatic tags), and the page and the log say
- * so. The next start after a normal stop (a restart of the computer, an update) runs them again.
+ * chat paused (the code library, the keys and passwords check, checklists, automatic tags, sync to cloud on its clock),
+ * and the page and the log say so. The next start after a normal stop (a restart of the computer, an update) runs them
+ * again.
  */
 @Component
 public class RestartLoop {
@@ -44,9 +45,9 @@ public class RestartLoop {
 
     static final String PAUSED = "PromptBackup stopped unexpectedly " + STARTS + " times in a row soon after starting,"
             + " so its background work is paused: filling the code library, checking chats for keys and passwords,"
-            + " counting checklists and adding automatic tags. Everything else works as usual. The work starts again"
-            + " the next time PromptBackup starts after a normal stop, such as a restart of the computer. If this keeps"
-            + " happening, the app's log has the details.";
+            + " counting checklists, adding automatic tags and, if it is on, Sync to cloud. Everything else works as"
+            + " usual. The work starts again the next time PromptBackup starts after a normal stop, such as a restart"
+            + " of the computer. If this keeps happening, the app's log has the details.";
 
     /** One start: when, the process, and whether it stopped normally. */
     record Start(Instant at, long pid, boolean stopped) {

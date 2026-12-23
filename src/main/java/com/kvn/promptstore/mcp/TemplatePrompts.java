@@ -34,6 +34,7 @@ import com.kvn.promptstore.template.TemplatesChanged;
  * not. A template's own description, when it has one, is what the slash-command menu shows: its first line, cut to 120
  * characters, as for the text (a menu shows one short line next to the name; the page shows the whole description).
  */
+@org.springframework.context.annotation.Profile("!cloud")
 @Component
 class TemplatePrompts implements SmartInitializingSingleton {
 

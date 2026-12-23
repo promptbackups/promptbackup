@@ -57,7 +57,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
     @Test
     void aDatabaseWrittenBy13KeepsEveryRowByteForByteWhenUpdated() {
         DataSource ds = freshDatabase("upgrade13");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(RELEASED_1_3).load().migrate();
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(RELEASED_1_3).load().migrate();
         JdbcClient db = JdbcClient.create(ds);
         long ws = db.sql("insert into workspace(name, description, path) values ('prompt-store', 'mine', 'C:/code/ps') returning id")
                 .query(Long.class).single();
@@ -88,7 +88,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 values (repeat('a', 64), 'image/png', 'diagram.png', 3, '\\x010203')""").update();
         Map<String, String> before = fingerprints(db);
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // what an update does
 
         assertThat(fingerprints(db)).isEqualTo(before);
         assertThat(db.sql("select count(*) from prompt_entry where starred_at is not null").query(Long.class).single())
@@ -107,7 +107,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
     @Test
     void marksMadeBeforeDeadEndsKeepTheirKindsWhenUpdated() {
         DataSource ds = freshDatabase("upgrade26");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_DEAD_ENDS).load().migrate();
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BEFORE_DEAD_ENDS).load().migrate();
         JdbcClient db = JdbcClient.create(ds);
         long ws = db.sql("insert into workspace(name) values ('shop') returning id").query(Long.class).single();
         long chat = db.sql("""
@@ -124,7 +124,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 + "updated_at from highlight order by id";
         String before = db.sql(select).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // what an update does
 
         assertThat(db.sql(select).query().listOfRows().toString()).isEqualTo(before);
         // a mark made before can now be a dead end, and a word no version knows is still refused
@@ -141,7 +141,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
     @Test
     void readsListedBeforeMarksWentAlongStayAsTheyWereWhenUpdated() {
         DataSource ds = freshDatabase("upgrade28");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_MARKS_GIVEN).load()
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BEFORE_MARKS_GIVEN).load()
                 .migrate();
         JdbcClient db = JdbcClient.create(ds);
         db.sql("""
@@ -152,7 +152,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 + "note_ids::text from ai_read order by id";
         String before = db.sql(select).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // what an update does
 
         assertThat(db.sql(select).query().listOfRows().toString()).isEqualTo(before);
         assertThat(db.sql("select marks::text from ai_read").query(String.class).single()).isEqualTo("{}");
@@ -164,7 +164,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
     @Test
     void marksMadeBeforeAllStillHoldWhenUpdated() {
         DataSource ds = freshDatabase("upgrade29");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_NO_LONGER_HOLDS).load()
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BEFORE_NO_LONGER_HOLDS).load()
                 .migrate();
         JdbcClient db = JdbcClient.create(ds);
         long ws = db.sql("insert into workspace(name) values ('shop') returning id").query(Long.class).single();
@@ -182,7 +182,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 + "updated_at from highlight order by id";
         String before = db.sql(select).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // what an update does
 
         assertThat(db.sql(select).query().listOfRows().toString()).isEqualTo(before);
         assertThat(db.sql("select count(*) from highlight where outdated_at is not null").query(Long.class).single())
@@ -196,7 +196,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
     @Test
     void suggestionsWaitingBeforeStayAsTheyWereWhenUpdated() {
         DataSource ds = freshDatabase("upgrade30");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_SUGGESTED_MARKS).load()
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BEFORE_SUGGESTED_MARKS).load()
                 .migrate();
         JdbcClient db = JdbcClient.create(ds);
         db.sql("""
@@ -208,7 +208,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 + "from suggestion order by id";
         String before = db.sql(select).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // what an update does
 
         assertThat(db.sql(select).query().listOfRows().toString()).isEqualTo(before);
         assertThat(db.sql("select count(*) from suggestion where kind is null and field is null and quote is null "
@@ -225,7 +225,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
     @Test
     void workspacesMadeBeforeColoursStayAsTheyWereWhenUpdated() {
         DataSource ds = freshDatabase("upgrade31");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_WORKSPACE_COLORS).load()
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BEFORE_WORKSPACE_COLORS).load()
                 .migrate();
         JdbcClient db = JdbcClient.create(ds);
         db.sql("""
@@ -236,7 +236,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 + "from workspace order by id";
         String before = db.sql(select).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // what an update does
 
         assertThat(db.sql(select).query().listOfRows().toString()).isEqualTo(before);
         assertThat(db.sql("select count(*) from workspace where color is null").query(Long.class).single())
@@ -253,7 +253,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
     @Test
     void notebooksMadeBeforeNoteOrdersStayAsTheyWereWhenUpdated() {
         DataSource ds = freshDatabase("upgrade32");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_NOTE_ORDER).load()
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BEFORE_NOTE_ORDER).load()
                 .migrate();
         JdbcClient db = JdbcClient.create(ds);
         db.sql("insert into workspace(name) values ('study')").update();
@@ -271,7 +271,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
         String before = db.sql(select).query().listOfRows().toString();
         String notesBefore = db.sql(notes).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // what an update does
 
         assertThat(db.sql(select).query().listOfRows().toString()).isEqualTo(before);
         assertThat(db.sql(notes).query().listOfRows().toString()).as("no note changes").isEqualTo(notesBefore);
@@ -293,7 +293,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
     @Test
     void chatsSavedBeforeConversationsCouldBeHiddenStayAsTheyWereAndInSightWhenUpdated() {
         DataSource ds = freshDatabase("upgrade33");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_CONVERSATIONS_HIDDEN)
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BEFORE_CONVERSATIONS_HIDDEN)
                 .load().migrate();
         JdbcClient db = JdbcClient.create(ds);
         db.sql("insert into workspace(name) values ('research')").update();
@@ -308,7 +308,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 + "order by id";
         String before = db.sql(select).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // what an update does
 
         assertThat(db.sql(select).query().listOfRows().toString()).as("no chat changes").isEqualTo(before);
         assertThat(db.sql("select count(*) from prompt_entry where ai_hidden_at is null").query(Long.class).single())
@@ -321,7 +321,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
     @Test
     void chatsSavedBeforeConversationsCouldBePinnedStayAsTheyWereAndUnpinnedWhenUpdated() {
         DataSource ds = freshDatabase("upgrade34");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_CONVERSATIONS_PINNED)
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BEFORE_CONVERSATIONS_PINNED)
                 .load().migrate();
         JdbcClient db = JdbcClient.create(ds);
         db.sql("insert into workspace(name) values ('research')").update();
@@ -337,7 +337,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 + "from prompt_entry order by id";
         String before = db.sql(select).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // what an update does
 
         assertThat(db.sql(select).query().listOfRows().toString()).as("no chat changes").isEqualTo(before);
         assertThat(db.sql("select count(*) from prompt_entry where ai_pinned_at is null").query(Long.class).single())
@@ -350,7 +350,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
     @Test
     void notesWrittenBeforeNotesCouldBePinnedStayAsTheyWereAndUnpinnedWhenUpdated() {
         DataSource ds = freshDatabase("upgrade35");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_NOTES_PINNED).load()
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BEFORE_NOTES_PINNED).load()
                 .migrate();
         JdbcClient db = JdbcClient.create(ds);
         db.sql("insert into workspace(name) values ('shop-api')").update();
@@ -364,7 +364,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 + "updated_at, auto_tags, tagged_version from note order by id";
         String before = db.sql(select).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // what an update does
 
         assertThat(db.sql(select).query().listOfRows().toString()).as("no note changes").isEqualTo(before);
         assertThat(db.sql("select count(*) from note where ai_pinned_at is null").query(Long.class).single())
@@ -377,7 +377,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
     @Test
     void chatsSavedBeforeQuestionsCouldBeNamedStayAsTheyWereAndUnnamedWhenUpdated() {
         DataSource ds = freshDatabase("upgrade36");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_QUESTION_NAMES).load()
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BEFORE_QUESTION_NAMES).load()
                 .migrate();
         JdbcClient db = JdbcClient.create(ds);
         db.sql("insert into workspace(name) values ('research')").update();
@@ -393,7 +393,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 + "ai_pinned_at from prompt_entry order by id";
         String before = db.sql(select).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // what an update does
 
         assertThat(db.sql(select).query().listOfRows().toString()).as("no chat changes").isEqualTo(before);
         assertThat(db.sql("select count(*) from prompt_entry where question_name is null").query(Long.class).single())
@@ -406,7 +406,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
     @Test
     void chatsSavedBeforeConversationsCouldBePinnedToTheTopStayAsTheyWereAndUnpinnedWhenUpdated() {
         DataSource ds = freshDatabase("upgrade37");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_PINS_TO_TOP).load()
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BEFORE_PINS_TO_TOP).load()
                 .migrate();
         JdbcClient db = JdbcClient.create(ds);
         db.sql("insert into workspace(name) values ('garden')").update();
@@ -423,7 +423,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 + "ai_pinned_at, question_name from prompt_entry order by id";
         String before = db.sql(select).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // what an update does
 
         assertThat(db.sql(select).query().listOfRows().toString()).as("no chat changes").isEqualTo(before);
         assertThat(db.sql("select count(*) from prompt_entry where pinned_at is null").query(Long.class).single())
@@ -436,7 +436,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
     @Test
     void chatsSavedBeforeChecklistsCouldBeTickedStayAsTheyWereAndAreReadAfterTheUpdate() {
         DataSource ds = freshDatabase("upgrade38");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_CHECKLISTS).load()
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BEFORE_CHECKLISTS).load()
                 .migrate();
         JdbcClient db = JdbcClient.create(ds);
         db.sql("insert into workspace(name) values ('garden')").update();
@@ -453,7 +453,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 + "ai_pinned_at, question_name, pinned_at from prompt_entry order by id";
         String before = db.sql(select).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // what an update does
 
         assertThat(db.sql(select).query().listOfRows().toString()).as("no chat changes").isEqualTo(before);
         assertThat(db.sql("""
@@ -469,7 +469,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
     @Test
     void conversationsPinnedBeforeThereWasAnOrderStayPinnedNewestPinFirst() {
         DataSource ds = freshDatabase("upgrade39");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_PIN_ORDER).load()
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BEFORE_PIN_ORDER).load()
                 .migrate();
         JdbcClient db = JdbcClient.create(ds);
         db.sql("insert into workspace(name) values ('garden')").update();
@@ -489,7 +489,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 + "checklist_version from prompt_entry order by id";
         String before = db.sql(select).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // what an update does
 
         assertThat(db.sql(select).query().listOfRows().toString()).as("no chat changes").isEqualTo(before);
         assertThat(db.sql("select count(*) from prompt_entry where pin_rank is null").query(Long.class).single())
@@ -502,7 +502,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
     @Test
     void workspacesFromBeforeThereWasAnOrderStayAsTheyWereListedByName() {
         DataSource ds = freshDatabase("upgrade40");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_WORKSPACE_ORDER).load()
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BEFORE_WORKSPACE_ORDER).load()
                 .migrate();
         JdbcClient db = JdbcClient.create(ds);
         db.sql("""
@@ -518,7 +518,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
                 + "from workspace order by id";
         String before = db.sql(select).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // what an update does
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // what an update does
 
         assertThat(db.sql(select).query().listOfRows().toString()).as("no workspace changes").isEqualTo(before);
         assertThat(db.sql("select count(*) from workspace where list_rank is null").query(Long.class).single())
@@ -534,7 +534,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
     @Test
     void anUpdateAddsTheCopiesSettingEmptyAndKeepsItOnceChosen() {
         DataSource ds = freshDatabase("upgrade42");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BEFORE_BACKUP_COPIES).load()
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BEFORE_BACKUP_COPIES).load()
                 .migrate();
         JdbcClient db = JdbcClient.create(ds);
         db.sql("insert into workspace(name) values ('garden')").update();
@@ -547,7 +547,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
         String chatsBefore = db.sql(chats).query().listOfRows().toString();
         String keepingBefore = db.sql(keeping).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(BACKUP_COPIES).load().migrate();
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).target(BACKUP_COPIES).load().migrate();
 
         assertThat(db.sql(chats).query().listOfRows().toString()).as("no chat changes").isEqualTo(chatsBefore);
         assertThat(db.sql(keeping).query().listOfRows().toString()).isEqualTo(keepingBefore);
@@ -569,7 +569,7 @@ class UpgradeKeepsDataTest extends ApiTestSupport {
         String settingBefore = db.sql(setting).query().listOfRows().toString();
         String madeBefore = db.sql(made).query().listOfRows().toString();
 
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate(); // every later update
+        Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate(); // every later update
 
         assertThat(db.sql(setting).query().listOfRows().toString()).as("the folder stays chosen")
                 .isEqualTo(settingBefore);

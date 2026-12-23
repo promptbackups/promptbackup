@@ -52,5 +52,5 @@ static UI at http://localhost:18080 (loopback only). Free software under GPL-3.0
   is drawn), `styles.css`, `math.js` (LaTeX → MathML for the math in answers; null for anything it does not read),
   `markdown.js` (dependency-free renderer) and `app.js` (one vanilla ES module; the Inter font comes from a webjar). Colours are CSS variables: a new colour of `:root` needs its dark value in
   `:root[data-theme="dark"]` too (`scripts/test-markdown.js` checks it and the contrast).
-- Keep the promises in `docs/legal/README.md`: the app never connects to the internet, the browser extension sends
+- Keep the promises in `docs/legal/README.md`: the app connects to the internet only when the user turns on Sync to cloud, the browser extension sends
   nothing without a click, and the website collects only what the privacy policy lists.

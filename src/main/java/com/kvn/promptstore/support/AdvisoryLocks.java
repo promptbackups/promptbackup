@@ -13,6 +13,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 /**
  * Transaction-scoped PostgreSQL advisory locks ({@code pg_advisory_xact_lock(hashtextextended(key, 0))}) so that
  * concurrent identical backups serialise on the same workspace / content identity. Released at commit or rollback.
+ * A key is that of the schema in use ({@code current_schema()}): the cloud edition keeps every account in its own, so
+ * two accounts never wait for each other (the desktop app has one, {@code public}).
  *
  * <p>Writers that put chats into a workspace (the unique {@code (workspace_id, content_hash)} is the final guard
  * against twins) take one of two kinds of locks, so that they converge on one chat instead of failing on that
@@ -47,14 +49,15 @@ public class AdvisoryLocks {
 
     public void lock(String key) {
         requireTransaction();
-        jdbc.sql("select pg_advisory_xact_lock(hashtextextended(?, 0))::text").param(key).query(String.class).single();
+        jdbc.sql("select pg_advisory_xact_lock(hashtextextended(current_schema() || ':' || ?, 0))::text").param(key)
+                .query(String.class).single();
     }
 
     /** The key shared: held alongside others who share it, waited for by (and waiting for) one who {@link #lock}s it. */
     public void lockShared(String key) {
         requireTransaction();
-        jdbc.sql("select pg_advisory_xact_lock_shared(hashtextextended(?, 0))::text").param(key).query(String.class)
-                .single();
+        jdbc.sql("select pg_advisory_xact_lock_shared(hashtextextended(current_schema() || ':' || ?, 0))::text")
+                .param(key).query(String.class).single();
     }
 
     /**

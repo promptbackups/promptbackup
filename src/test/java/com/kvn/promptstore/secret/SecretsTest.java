@@ -9,6 +9,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import com.kvn.promptstore.support.Batches;
 import com.kvn.promptstore.support.Text;
 
 /**
@@ -238,6 +239,16 @@ class SecretsTest {
         String before = Secrets.around(text, List.of(f), f).before();
         assertThat(before.codePoints().noneMatch(c -> c >= 0xD800 && c <= 0xDFFF)).isTrue();
         assertThat(before).startsWith("…🙂").endsWith("🙂 ");
+    }
+
+    /** The check of the chats reads only the first 8 million characters; blanking out, before it leaves, all of it. */
+    @Test
+    void redactingReadsAllOfAVeryLongText() {
+        String github = "ghp_" + made(36);
+        String text = "x ".repeat(Batches.MAX_CHARS / 2 + 10) + "token " + github + " end";
+        assertThat(Secrets.find(text)).isEmpty();
+        assertThat(Secrets.redact(text)).doesNotContain(github).endsWith("token [GitHub token removed] end")
+                .hasSize(text.length() - github.length() + "[GitHub token removed]".length());
     }
 
     @Test

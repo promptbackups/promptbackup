@@ -39,11 +39,12 @@ flowchart LR
 ```
 
 PromptBackup runs on the person's own computer and talks only to programs on that computer: the browser, AI tools
-over MCP and the Chrome extension. It has no accounts and never connects to the internet
-([the promises](legal/README.md)). Imports are files the person picks in the page; the browser asks before the page
-may read a folder, and the page sends the files only to PromptBackup. Dotted lines are traffic PromptBackup does not
-make. If the person picks a synced folder for the second copy of the backups, the sync app uploads those copies; the
-[privacy policy](legal/privacy-policy.md) says so under "The PromptBackup app".
+over MCP and the Chrome extension. The app itself has no accounts and connects to the internet only when its user turns
+on [Sync to cloud](cloud.md) ([the promises](legal/README.md)); it is off until then. Imports are files the person picks
+in the page; the browser asks before the page may read a folder, and the page sends the files only to PromptBackup.
+Dotted lines are traffic PromptBackup does not make. If the person picks a synced folder for the second copy of the
+backups, the sync app uploads those copies; the [privacy policy](legal/privacy-policy.md) says so under "The
+PromptBackup app".
 
 ## Building blocks
 
@@ -541,6 +542,22 @@ the library unchanged.
 | `use_count`, `last_used_at` | How often it was used on this PC, and when last. |
 
 Backups (format version 2, as before) carry these five with each prompt.
+
+## Data: what Sync to cloud adds
+
+`V47__sync.sql` and `V48__sync_sign_in.sql` in the desktop's folder (`db/edition/desktop`; the cloud runs the same
+changes as V45 and V46, [ADR 0009](adr/0009-migrations-per-edition.md)) give every chat and note a `sync_id` and add
+two tables. They rewrite the chats and notes once, so an update needs free disk space about the size of them.
+
+| Table or column | What it holds |
+|-----------------|---------------|
+| `prompt_entry.sync_id`, `note.sync_id` | An id that means the same on this computer and in the cloud. |
+| `sync_setting` | One row, or none: off until the person signs in (or pastes a token) and turns it on. The cloud's address, this computer's token, whose it is, and how the last run went. |
+| `sync_sent` | A fingerprint of each chat and note as last sent, so new, edited and deleted ones are found by comparing. |
+
+Backups don't carry `sync_id`, `sync_setting` or `sync_sent`, so what is restored gets new ids. Syncing to the same
+account after a restore on a new computer, a chat the cloud already has is not added again, but a later edit of it adds a
+second one, and notes are added a second time.
 
 ## Deployment
 

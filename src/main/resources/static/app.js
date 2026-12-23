@@ -803,6 +803,13 @@ const api = {
     pinNoteForAi: id => request('PUT', `/api/notes/${id}/ai-pinned`),
     unpinNoteForAi: id => request('DELETE', `/api/notes/${id}/ai-pinned`),
 
+    syncStatus: () => request('GET', '/api/sync'),
+    syncSave: body => request('PUT', '/api/sync', body),
+    syncNow: () => request('POST', '/api/sync/now'),
+    syncRemoveCopy: () => request('POST', '/api/sync/remove-copy'),
+    syncSignIn: () => request('POST', '/api/sync/signin'),
+    syncConfirm: email => request('POST', '/api/sync/confirm', { email }),
+    syncSignOut: () => request('POST', '/api/sync/signout'),
     backupFiles: () => request('GET', '/api/backup/files'),
     space: () => request('GET', '/api/space'),
     runBackup: () => request('POST', '/api/backup/run'),
@@ -1323,7 +1330,7 @@ const state = {
     page: 0,
     workspaces: [],
     savedSearches: [],      // sidebar "Saved searches", sorted by name
-    templates: [],          // sidebar "Templates" (prompts to reuse), sorted by name
+    templates: [],          // sidebar "Prompt library" (prompts to reuse), sorted by name
     secrets: null,          // sidebar "Keys and passwords": { count, answers, pending } or null before the first look
     trash: null,            // sidebar "Recently deleted": { count, keepDays } or null before the first look
     reminders: null,        // sidebar "Reminders": { count, due } or null before the first look
@@ -2839,7 +2846,8 @@ async function openSecrets({ focus = null, notice = null } = {}) {
     intro.className = 'secrets-intro';
     intro.textContent = 'Keys, tokens and passwords pasted into a chat stay in it, and go wherever the chat goes: '
         + 'exports, copies, other AI tools. Blank out the real ones: only the value changes, the rest of the chat stays '
-        + 'as it is. Nothing leaves this PC.';
+        + 'as it is.' + (cloudEdition ? '' : ' Nothing leaves this PC unless you turn on Sync to cloud, and then keys '
+            + 'are blanked first.');
     const body = [intro];
     if (notice) body.push(secretNotice(notice));
     const headline = document.createElement('p');
@@ -3884,7 +3892,7 @@ async function openLibrary({ focus = null, show = null, load = true } = {}) {
         <ul class="lib-list" aria-label="Prompts" aria-describedby="lib-keys"></ul>
         <div class="lib-empty" hidden></div>
         <p class="muted small lib-note"><span id="lib-keys">Up and Down move to the prompt above or below.</span>
-            Uses are counted on this PC only: Copy, Use, and each run of a slash command.</p>`);
+            ${libraryNotes(cloudEdition).uses}</p>`);
     // the library full: New prompt is off, and says why where it is
     const fullNote = document.createElement('p');
     fullNote.className = 'lib-full-note';
@@ -4130,11 +4138,18 @@ function exportWarningHtml({ secrets, formulas }, format) {
 /** Back from Import or Export to the library, its search box taking the keys. */
 const backToLibrary = () => openLibrary({ load: false });
 
+/** What the prompt library says about where it works: the cloud edition reads the file and counts on the server. */
+function libraryNotes(cloud) {
+    return cloud ? { file: 'At most 4 MB.', uses: 'Uses are counted in your cloud account: Copy and Use.' }
+        : { file: 'At most 5 MB. The file stays on this PC.',
+            uses: 'Uses are counted on this PC only: Copy, Use, and each run of a slash command.' };
+}
+
 /** Import: choose a file, see what becomes of each prompt in it, then confirm. */
 function openPromptImport() {
     const body = fragment(`
         <p>A CSV file with the columns name, prompt, description and tags (the first two are enough), or a JSON file
-            exported from a prompt library. At most 5 MB. The file stays on this PC.</p>
+            exported from a prompt library. ${libraryNotes(cloudEdition).file}</p>
         <input type="file" accept=".csv,.json,text/csv,application/json" class="form-field" aria-label="Prompt file">
         <p class="lib-file-status" role="status"></p>
         <ul class="lib-file-list" aria-label="Prompts in the file" tabindex="0" hidden></ul>`);
@@ -4625,7 +4640,13 @@ function suggestion(label, action) {
 }
 
 /** The first screen, before anything is saved: how to connect the AI tools (a Microsoft Store install leaves it out). */
-function nothingBackedUpHtml(origin) {
+function nothingBackedUpHtml(origin, cloud = false) {
+    if (cloud) {
+        return `<div class="empty-state"><h3>Nothing backed up yet</h3>
+        <p>Connect your AI tool in three steps on <a href="/profile.html">your account page</a>: create a token, run one
+        command, and every answer is saved from then on. Or save an exchange by hand.</p>
+        <div class="suggestions">${suggestion('Add prompt & response', 'add')}</div></div>`;
+    }
     return `<div class="empty-state"><h3>Nothing backed up yet</h3>
         <p>On Windows, open <strong>PromptBackup - Connect AI tools</strong> from the Start menu: it connects Claude
         Code, GitHub Copilot and Claude Desktop, and every answer is saved from then on. Other AI tools can use the MCP
@@ -4638,7 +4659,7 @@ function nothingBackedUpHtml(origin) {
 function emptyState() {
     const totalPrompts = state.workspaces.reduce((n, w) => n + w.promptCount, 0);
     if (state.view === 'prompts' && totalPrompts === 0 && !hasFilters()) {
-        return nothingBackedUpHtml(location.origin);
+        return nothingBackedUpHtml(location.origin, cloudEdition);
     }
     if (state.view === 'notes' && !hasFilters()) {
         return `<div class="empty-state"><h3>No notes here yet</h3>
@@ -15034,6 +15055,108 @@ function backupFailedText(failure) {
     return `The backup on ${formatDate(failure.at)} failed. ${failure.detail}`;
 }
 
+/** The line under "Sync to cloud". */
+function syncText(state) {
+    // why it stopped (signed out, not revoked) is said while it is off too
+    if (!state.enabled) return `Sync is off. Nothing leaves this PC.${state.lastError ? ` ${state.lastError}` : ''}`;
+    const waiting = state.pending ? `${plural(state.pending, 'change')} waiting` : 'Everything is in the cloud';
+    const last = state.lastSyncedAt ? `last synced ${agoText(Date.now() - new Date(state.lastSyncedAt))}`
+        : 'not synced yet';
+    return `${waiting}; ${last}.${state.lastError ? ` ${state.lastError}` : ''}`;
+}
+
+/** The warning under "Sync to cloud" while the cloud account's last Pro payment failed; '' when it didn't. */
+function paymentFailedHtml(state) {
+    if (!state.fixPaymentUrl) return '';
+    return `Your last Pro payment failed. <a href="${escapeHtml(state.fixPaymentUrl)}" target="_blank"
+        rel="noopener noreferrer">Fix the payment on your account page</a>.`;
+}
+
+/** " on host" when the cloud isn't the usual one, else ''. */
+function syncHost(state) {
+    const host = state.url ? new URL(state.url).host : 'app.promptbackups.com';
+    return host === 'app.promptbackups.com' ? '' : ` on ${host}`;
+}
+
+/** What to ask before the first upload to the account signed in to; '' when there is nothing to ask. */
+function syncAskText(state) {
+    if (state.enabled || !state.email) return '';
+    const before = state.syncedEmail && state.syncedEmail.toLowerCase() !== state.email.toLowerCase()
+        ? `This computer synced to ${state.syncedEmail} before; that copy stays there. ` : '';
+    return `Signed in as ${state.email}${syncHost(state)}. ${before}Upload ${plural(state.chats, 'chat')} and `
+        + `${plural(state.notes, 'note')} to this account, and keep them up to date?`;
+}
+
+/** Fills and wires the Sync to cloud part of Backup & restore. `calls` (tests): the calls to the server. */
+async function showSync(box, calls = api) {
+    const status = box.querySelector('.sync-status');
+    const [signIn, on, now, off, out, remove] = ['signin', 'on', 'now', 'off', 'signout', 'remove']
+        .map(n => box.querySelector(`[data-sync-${n}]`));
+    const ask = box.querySelector('[data-sync-ask]');
+
+    const show = state => {
+        status.textContent = syncText(state)
+            + (state.enabled && state.email ? ` Signed in as ${state.email}${syncHost(state)}.` : '');
+        const payment = box.querySelector('[data-sync-payment]');
+        payment.innerHTML = paymentFailedHtml(state);
+        payment.hidden = !state.fixPaymentUrl;
+        ask.textContent = syncAskText(state);
+        ask.hidden = !ask.textContent;
+        signIn.hidden = state.hasToken && !!state.email; // a pasted token can be replaced by a sign-in
+        on.hidden = state.enabled || !state.hasToken;
+        on.textContent = state.email ? 'Upload and turn on sync' : 'Turn on sync';
+        on.onclick = () => run('Syncing\u2026', state.email ? () => calls.syncConfirm(state.email) : async () => {
+            await calls.syncSave({ enabled: true });
+            return calls.syncNow();
+        }, on);
+        now.hidden = off.hidden = !state.enabled;
+        out.hidden = !state.hasToken;
+        // only the account this computer's chats went to can have them removed
+        remove.hidden = !state.hasToken || (!!state.email && state.email !== state.syncedEmail);
+    };
+    const run = async (working, call, pressed) => {
+        status.textContent = working;
+        try {
+            show(await call());
+        } catch (e) {
+            // the page may be out of date (another tab signed in): show what is so now, then why it was refused
+            await calls.syncStatus().then(show, () => {});
+            status.textContent = e.message;
+        }
+        // a button that went away takes the focus with it: to the line, which says what happened
+        if (pressed?.hidden) status.focus();
+    };
+    signIn.addEventListener('click', async () => {
+        status.textContent = 'Opening your cloud account\u2026';
+        try {
+            location.assign((await calls.syncSignIn()).url);
+        } catch (e) {
+            status.textContent = e.message;
+        }
+    });
+    now.addEventListener('click', () => run('Syncing\u2026', calls.syncNow, now));
+    off.addEventListener('click', () => run('Turning off\u2026', () => calls.syncSave({ enabled: false }), off));
+    out.addEventListener('click', () => run('Signing out\u2026', calls.syncSignOut, out));
+    remove.addEventListener('click', async () => {
+        if (!await confirmDialog('Remove from the cloud everything sync sent there, and sign this PC out? '
+            + 'Your chats on this PC stay. In the cloud they wait in Recently deleted for 30 days, and count toward '
+            + 'a free plan until you empty it there.', 'Remove')) return;
+        await run('Removing\u2026', calls.syncRemoveCopy, remove);
+    });
+    await run('Checking\u2026', calls.syncStatus);
+}
+
+/** Back from signing in to the cloud: open Backup & restore on it, and take the note out of the address. */
+function afterSignIn() {
+    const params = new URLSearchParams(location.search);
+    const result = params.get('signin');
+    if (!result) return;
+    params.delete('signin');
+    history.replaceState(history.state, '', location.pathname + (params.size ? `?${params}` : ''));
+    if (result !== 'done') toast('The sign-in was not finished. Choose Sign in to try again.', 'error');
+    openBackupDialog().then(() => document.getElementById('sync-label')?.scrollIntoView());
+}
+
 /**
  * Backup & restore. `typed`: what was typed in "Also keep a copy in…" and not saved yet; `keyboard`: where the keyboard
  * was when Back up now drew the dialog again ({ caret } in the folder box, else on Back up now), so it stays there.
@@ -15079,10 +15202,30 @@ async function openBackupDialog(typed = null, keyboard = null) {
                     never touched.</p>
                 <p>About synced folders: if OneDrive, Google Drive or a similar app syncs the folder, that app uploads
                     each copy to its cloud. A backup holds every chat and note word for word, so choose a synced folder
-                    only if you\u2019re happy for your chats to be kept there. PromptBackup itself never connects to
-                    the internet: it only writes the file to the folder.</p>
+                    only if you\u2019re happy for your chats to be kept there. PromptBackup itself only writes the
+                    file to the folder.</p>
             </div>
             <div class="copies-files" hidden></div>
+        </div>
+        <div class="section-label" id="sync-label">Sync to cloud</div>
+        <div class="sync copies" role="group" aria-labelledby="sync-label">
+            <p class="sync-status" role="status" tabindex="-1">Checking\u2026</p>
+            <p class="backup-failed" role="alert" data-sync-payment hidden></p>
+            <p data-sync-ask hidden></p>
+            <div class="file-row">
+                <button type="button" class="btn btn-outline" data-sync-signin hidden>Sign in</button>
+                <button type="button" class="btn btn-outline" data-sync-on hidden>Turn on sync</button>
+                <button type="button" class="btn btn-outline" data-sync-now hidden>Sync now</button>
+                <button type="button" class="text-btn" data-sync-off hidden>Turn off</button>
+                <button type="button" class="text-btn" data-sync-signout hidden>Sign out</button>
+                <button type="button" class="text-btn" data-sync-remove hidden>Remove the cloud copy</button>
+            </div>
+            <div class="note-box">
+                <p>Off until you sign in and confirm. Then your chats and notes are sent to your cloud account every few
+                    minutes: new ones, edits and deletions. Keys and passwords are blanked before sending, and anything
+                    hidden from AI tools stays here. Changes made in the cloud don\u2019t come back to this PC, and
+                    attachments, stars and highlights are not sent yet.</p>
+            </div>
         </div>
         <div class="section-label" id="space-label">Space used</div>
         <div class="space-used" role="region" aria-labelledby="space-label" aria-busy="true">
@@ -15142,7 +15285,7 @@ async function openBackupDialog(typed = null, keyboard = null) {
                 <button type="button" class="text-btn" data-copy-code-folder
                     aria-label="Copy the Claude Code folder path">Copy</button><br>
                 Paste it into the folder box of the window that opens. Your browser asks before this page may read the
-                folder; nothing leaves this PC.</p>
+                folder; nothing leaves this PC unless you turn on Sync to cloud.</p>
         </div>
         <div class="copilot-import">
             <div class="section-label">Import from VS Code (GitHub Copilot)</div>
@@ -15175,7 +15318,7 @@ async function openBackupDialog(typed = null, keyboard = null) {
                     Upload with no subfolder selected (a selected subfolder would be picked instead). Stay on this tab
                     while the browser lists the files; with many VS Code folders this can take a minute. When it asks
                     to upload the files to this site, click Upload (Enter cancels): they go only to PromptBackup on
-                    this PC, and nothing leaves it. Only the chat files and each folder's workspace.json are read.</p>
+                    this PC, and nothing leaves it unless you turn on Sync to cloud. Only the chat files and each folder's workspace.json are read.</p>
                 <p>If your browser won't open that folder, copy its <code>workspaceStorage</code> folder, and the
                     <code>emptyWindowChatSessions</code> folder inside <code>globalStorage</code>, into a new folder in
                     Documents and choose that one.</p>
@@ -15188,6 +15331,7 @@ async function openBackupDialog(typed = null, keyboard = null) {
         failed.textContent = backupFailedText(info.failure);
         failed.hidden = false;
     }
+    showSync(body.querySelector('.sync'));
     const space = body.querySelector('.space-used');
     space.addEventListener('click', event => {
         const open = event.target.closest('[data-act="space-open"]');
@@ -16665,6 +16809,25 @@ function placeIcons() {
     el.sideFooter.append(button('Backup & restore', 'text-btn', () => openBackupDialog()), feedback);
 }
 
+/** True in the hosted edition, which has accounts and none of the features about this PC's folders. */
+let cloudEdition = false;
+
+async function readEdition() {
+    try {
+        const res = await fetch('/actuator/info', { headers: { Accept: 'application/json' } });
+        cloudEdition = (await res.json()).app?.edition === 'cloud';
+    } catch {
+        return; // not reachable: the health check says so
+    }
+    if (!cloudEdition) return;
+    const account = document.createElement('a');
+    account.className = 'text-btn';
+    account.href = '/profile.html';
+    account.textContent = 'Your account';
+    el.sideFooter.querySelector('button').replaceWith(account);
+    refreshAll();
+}
+
 // ---------------------------------------------------------------- the light and the dark theme
 
 /** Where the theme picked with the top bar's moon is kept on this PC (theme.js reads it before the page is drawn). */
@@ -17195,7 +17358,8 @@ function finderEntries(s) {
     }
     for (const saved of s.savedSearches) add('Saved searches', saved.name, { saved: saved.id }, { icon: 'search' });
     for (const t of s.templates) {
-        add('Prompt library', t.name, { template: t.id }, { words: 'prompt reuse fill in template', icon: 'template' });
+        add('Prompt library', t.name, { template: t.id }, { words: 'prompt library reuse fill in templates',
+            icon: 'template' });
     }
     // the highlights, the bin and the conversations list have none
     const filters = !['highlights', 'trash', 'conversations'].includes(s.view);
@@ -17225,14 +17389,14 @@ function finderEntries(s) {
     add('Create', 'Add a prompt and response', { create: 'chat' }, { words: 'new add chat answer by hand' });
     add('Create', 'New note', { create: 'note' }, { words: 'add write' });
     add('Create', 'New workspace', { create: 'workspace' }, { words: 'add project' });
-    add('Create', 'New prompt in the library', { create: 'template' }, { words: 'add prompt reuse template',
+    add('Create', 'New prompt in the library', { create: 'template' }, { words: 'add prompt reuse templates',
         hint: libraryFull(s.templates ?? []) ? 'the library is full' : '' });
     add('Tags', 'Manage tags', { open: 'tags' }, { words: 'tags labels rename merge delete remove tidy clean up' });
-    add('Backup and import', 'Backup & restore', { open: 'backup' }, { words: 'export download restore copy' });
-    add('Backup and import', 'Import a ChatGPT or Claude export', { open: 'import-chats' },
+    if (!cloudEdition) add('Backup and import', 'Backup & restore', { open: 'backup' }, { words: 'export download restore copy' });
+    if (!cloudEdition) add('Backup and import', 'Import a ChatGPT or Claude export', { open: 'import-chats' },
         { words: 'zip json conversations file' });
-    add('Backup and import', 'Import from Claude Code', { open: 'claude-code' }, { words: 'sessions jsonl folder kept automatically hook' });
-    add('Backup and import', 'Import from VS Code (GitHub Copilot)', { open: 'copilot' },
+    if (!cloudEdition) add('Backup and import', 'Import from Claude Code', { open: 'claude-code' }, { words: 'sessions jsonl folder kept automatically hook' });
+    if (!cloudEdition) add('Backup and import', 'Import from VS Code (GitHub Copilot)', { open: 'copilot' },
         { words: 'copilot vscode chats sessions folder workspace' });
     add('Appearance', s.theme === 'dark' ? 'Light theme' : 'Dark theme', { theme: 'switch' },
         { words: 'dark mode light mode night day theme colours colors look', icon: 'moon' });
@@ -18264,6 +18428,8 @@ if (typeof document !== 'undefined') {
     refreshAll();
     loadTemplates();
     showPausedWork();
+    readEdition();
+    afterSignIn();
     if (linked) reopenPlace(linked);
     else offerContinue(); // the place read last, offered over the list
     // back from the AI tool (a terminal, an editor): the suggestions it made meanwhile show at once, and what it read
@@ -18350,4 +18516,5 @@ export { actionName, addChatImport, isSplitDownload, partsBody, askedLine, backu
     tickedByText,
     checklistsStats, checklistTextHtml, pairChecklist,
     BESIDE_KEY, BESIDE_MAX, BESIDE_MIN, BESIDE_SHEET_QUERY, BESIDE_START, BESIDE_WIDTH_KEY, besideGoneText,
-    besideHeadHtml, besideKept, besideKeyWidth, besideTakesEscape, besideTitle, besideWidth, keepBesideTitle };
+    besideHeadHtml, besideKept, besideKeyWidth, besideTakesEscape, besideTitle, besideWidth, keepBesideTitle, showSync,
+    syncAskText, syncText, libraryNotes };

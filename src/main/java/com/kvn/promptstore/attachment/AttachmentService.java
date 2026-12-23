@@ -41,8 +41,15 @@ public class AttachmentService {
 
     private final AttachmentRepository repository;
     private final DatabaseStatus database;
+    /** Set by Spring; absent when a test builds the service by hand. */
+    private com.kvn.promptstore.secret.SaveRules rules;
     private final long maxBytes;
     private final int graceHours;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setRules(com.kvn.promptstore.secret.SaveRules rules) {
+        this.rules = rules;
+    }
 
     AttachmentService(AttachmentRepository repository, DatabaseStatus database,
             @Value("${promptstore.attachments.max-bytes:104857600}") long maxBytes,
@@ -83,6 +90,10 @@ public class AttachmentService {
                         + (declaredType == null || declaredType.isBlank() ? "an unknown type" : declaredType) + ")"));
         Text.requireNoNul(sourceUrl, "sourceUrl");
         Text.requireNoNul(filename, "filename");
+        if (rules != null) {
+            sourceUrl = rules.clean(sourceUrl);
+            filename = rules.clean(filename);
+        }
         String source = Text.meta(sourceUrl, MAX_SOURCE_URL);
         String id = sha256(data);
         boolean created = repository.insertIfAbsent(id, type, MediaTypes.filename(filename, source, type), source, data);

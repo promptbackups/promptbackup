@@ -41,6 +41,7 @@ import com.kvn.promptstore.web.NotFoundException;
  * workspace hidden, a restore) within {@value #SYNC_SECONDS} seconds. One no longer pinned, or hidden from AI tools,
  * can't be read: MCP's "Resource not found", whatever the reason.
  */
+@org.springframework.context.annotation.Profile("!cloud")
 @Component
 class PinnedResources implements SmartInitializingSingleton {
 
