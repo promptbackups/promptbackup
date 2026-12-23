@@ -2066,6 +2066,13 @@ test('Claude Code: one session chosen as a file says what Claude Code saved itse
         alreadyThere: 0, skipped: 0, problems: [] }), 'Imported from ChatGPT into ChatGPT: 3 exchanges added from 2 chats.');
 });
 
+test('A failed import is read out: its message goes into the live region of the dialog, and an alert', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /<p class="chats-result" role="status" hidden><\/p>/);
+    assert.match(app, /chatsResult\.textContent = e\.message;\r?\n\s*toast\(e\.message, 'error'\);/);
+    assert.match(app, /node\.setAttribute\('role', type === 'error' \? 'alert' : 'status'\)/);
+});
+
 // ---------------------------------------------------------------- Import from VS Code (GitHub Copilot)
 
 test('VS Code: the folder to choose, written for this system', () => {

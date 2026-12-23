@@ -24,6 +24,6 @@ class ChatImportController {
     @PostMapping("/chats")
     ChatImportResult importChats(@RequestParam(required = false) String workspace, HttpServletRequest request)
             throws IOException {
-        return service.importFile(request.getInputStream(), workspace);
+        return service.importFile(request.getInputStream(), request.getContentLengthLong(), workspace);
     }
 }

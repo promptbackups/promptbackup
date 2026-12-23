@@ -100,4 +100,36 @@ class ChatExportReaderTest {
         assertThatThrownBy(() -> read(Files.write(dir.resolve("b.json.gz"), new byte[] {0x1f, (byte) 0x8b, 8, 0})))
                 .hasMessageContaining("Restore from a file");
     }
+
+    @Test
+    void aDownloadCutShortIsStillToBeDownloadedAgainHoweverLargeItIs() throws IOException {
+        Path whole = zip(Map.of("conversations.json", "[" + GPT.formatted("a") + "]"));
+        byte[] bytes = Files.readAllBytes(whole);
+        Path cut = Files.write(dir.resolve("cut.zip"), java.util.Arrays.copyOf(bytes, bytes.length - 40));
+
+        assertThatThrownBy(() -> readAsLarge(cut)).isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("damaged or incomplete").hasMessageContaining("Download it again");
+    }
+
+    @Test
+    void aWholeDownloadOverFourGigabytesThatCannotBeReadSaysWhatToDoInsteadOfDownloadingItAgain() throws IOException {
+        Path whole = zip(Map.of("conversations.json", "[" + GPT.formatted("a") + "]"));
+        byte[] bytes = Files.readAllBytes(whole);
+        bytes[bytes.length - 22 - 4]++; // nothing is where the end record says
+        bytes[bytes.length - 22 + 12] = 0x7f;
+        bytes[bytes.length - 22 + 13] = 0x7f;
+        bytes[bytes.length - 22 + 14] = 0x7f;
+        Path broken = Files.write(dir.resolve("broken.zip"), bytes);
+
+        assertThatThrownBy(() -> readAsLarge(broken)).isInstanceOf(BadRequestException.class)
+                .hasMessage(ChatExportReader.LARGE_UNREADABLE);
+        assertThatThrownBy(() -> read(broken)).hasMessageContaining("Download it again");
+    }
+
+    /** Reads it as a file over the size from which "large" counts. */
+    private void readAsLarge(Path file) {
+        ChatExportReader reader = new ChatExportReader(JsonMapper.builder().build());
+        reader.largeFrom = 0;
+        reader.read(file, (service, conversation) -> { });
+    }
 }

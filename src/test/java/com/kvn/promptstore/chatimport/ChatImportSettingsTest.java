@@ -12,7 +12,7 @@ class ChatImportSettingsTest {
     @Test
     void noBytesOfPicturesStopsTheStartAndSaysWhichSetting() {
         for (long wrong : new long[] {0, -1, Long.MIN_VALUE}) {
-            assertThatThrownBy(() -> new ChatImportService(null, null, null, wrong, 50_000))
+            assertThatThrownBy(() -> new ChatImportService(null, null, null, null, wrong, 50_000))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("promptstore.import.max-media-bytes")
                     .hasMessageContaining("PROMPTSTORE_IMPORT_MAX_MEDIA_BYTES")
@@ -23,7 +23,7 @@ class ChatImportSettingsTest {
     @Test
     void noPictureFilesStopsTheStartAndSaysWhichSetting() {
         for (int wrong : new int[] {0, -1}) {
-            assertThatThrownBy(() -> new ChatImportService(null, null, null, 1L << 34, wrong))
+            assertThatThrownBy(() -> new ChatImportService(null, null, null, null, 1L << 34, wrong))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("promptstore.import.max-media-files")
                     .hasMessageContaining("PROMPTSTORE_IMPORT_MAX_MEDIA_FILES")
@@ -48,8 +48,8 @@ class ChatImportSettingsTest {
 
     @Test
     void anyLimitAboveNothingIsTaken() {
-        assertThatCode(() -> new ChatImportService(null, null, null, 1, 1)).doesNotThrowAnyException();
-        assertThatCode(() -> new ChatImportService(null, null, null, Long.MAX_VALUE, Integer.MAX_VALUE))
+        assertThatCode(() -> new ChatImportService(null, null, null, null, 1, 1)).doesNotThrowAnyException();
+        assertThatCode(() -> new ChatImportService(null, null, null, null, Long.MAX_VALUE, Integer.MAX_VALUE))
                 .doesNotThrowAnyException();
     }
 }

@@ -11,7 +11,6 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -57,6 +56,7 @@ public class ChatImportService {
             + "may be missing.";
 
     private final ChatExportReader reader;
+    private final ImportSpool spool;
     private final PromptService prompts;
     private final AttachmentService attachments;
     private final long mostMediaBytes;
@@ -66,10 +66,11 @@ public class ChatImportService {
      * {@code mostMediaBytes} and {@code mostMediaFiles}: the most bytes of pictures and voice clips one import reads
      * from a download (besides at most about twice the download's size) and the most of those files it keeps.
      */
-    ChatImportService(ChatExportReader reader, PromptService prompts, AttachmentService attachments,
+    ChatImportService(ChatExportReader reader, ImportSpool spool, PromptService prompts, AttachmentService attachments,
             @Value("${promptstore.import.max-media-bytes:17179869184}") long mostMediaBytes,
             @Value("${promptstore.import.max-media-files:50000}") int mostMediaFiles) {
         this.reader = reader;
+        this.spool = spool;
         this.prompts = prompts;
         this.attachments = attachments;
         if (mostMediaBytes < 1) {
@@ -89,7 +90,12 @@ public class ChatImportService {
      * session the name of its project folder.
      */
     public ChatImportResult importFile(InputStream body, String workspace) {
-        return importFile(body, workspace, false);
+        return importFile(body, -1, workspace);
+    }
+
+    /** The same, {@code length} the number of bytes of the file when the request says it (-1 when not). */
+    ChatImportResult importFile(InputStream body, long length, String workspace) {
+        return importFile(body, length, workspace, false);
     }
 
     /**
@@ -97,10 +103,10 @@ public class ChatImportService {
      * of its project folder; anything else is refused.
      */
     public ChatImportResult importClaudeCodeSession(InputStream body) {
-        return importFile(body, null, true);
+        return importFile(body, -1, null, true);
     }
 
-    private ChatImportResult importFile(InputStream body, String workspace, boolean sessionOnly) {
+    private ChatImportResult importFile(InputStream body, long length, String workspace, boolean sessionOnly) {
         String chosen = workspace == null || workspace.isBlank() ? null : workspace.strip();
         if (chosen != null && chosen.length() > WorkspaceService.MAX_NAME) {
             throw new BadRequestException("The workspace name is too long: use at most " + WorkspaceService.MAX_NAME
@@ -108,10 +114,7 @@ public class ChatImportService {
         }
         Path file = null;
         try {
-            file = Files.createTempFile("promptbackup-chats-", ".tmp");
-            try (OutputStream out = Files.newOutputStream(file)) {
-                body.transferTo(out);
-            }
+            file = spool.copy(body, length);
             Tally tally = new Tally(attachments,
                     ChatGptMedia.Limits.forUpload(Files.size(file), mostMediaBytes, mostMediaFiles));
             if (ClaudeCodeSession.looksLike(firstLine(file))) {
@@ -130,7 +133,7 @@ public class ChatImportService {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         } finally {
-            delete(file);
+            spool.delete(file);
         }
     }
 
@@ -346,17 +349,6 @@ public class ChatImportService {
                 }
             }
             return null;
-        }
-    }
-
-    private static void delete(Path file) {
-        if (file == null) {
-            return;
-        }
-        try {
-            Files.deleteIfExists(file);
-        } catch (IOException e) {
-            log.warn("Could not delete the temporary import file {}: {}", file, e.getMessage());
         }
     }
 
