@@ -896,6 +896,88 @@ class CopilotImportApiTest extends ApiTestSupport {
         assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isEqualTo(2);
     }
 
+    // ---------------------------------------------------------------- a cut copy and the other copies of its session
+
+    /** Request {@code n}, asked {@code n} minutes after the start. */
+    private static String turn(int n) {
+        return request("r" + n, "question " + n, text("Answer " + n + "."), T0.plusSeconds(60L * n),
+                T0.plusSeconds(60L * n + 5), "");
+    }
+
+    /** The file as VS Code left it partway through writing request {@code n}. */
+    private static String cutInside(String file, int n) {
+        return file.substring(0, file.indexOf("\"requestId\":\"r" + n + "\"") + 30);
+    }
+
+    private List<String> saved() {
+        return jdbc.sql("select prompt || ' / ' || response from prompt_entry order by created_at")
+                .query(String.class).list();
+    }
+
+    @Test
+    void aCutCopyNeverHidesTheRequestsOfAnOlderWholeOne() {
+        String older = snapshot("s-1", "The whole one", turn(1), turn(2), turn(3));
+        String newer = cutInside(snapshot("s-1", null, turn(1), turn(2)), 2);
+
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META, BLOG, SHOP_META), List.of(
+                Sent.of(SHOP, "s-1.json", newer, OLD + 60_000), Sent.of(BLOG, "s-1.json", older, OLD))));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(3);
+        assertThat(readLong(result, "$.cutShort")).isEqualTo(1);
+        assertThat(saved()).containsExactly("question 1 / Answer 1.", "question 2 / Answer 2.",
+                "question 3 / Answer 3.");
+        assertThat(jdbc.sql("select distinct conversation_title from prompt_entry").query(String.class).single())
+                .isEqualTo("The whole one");
+    }
+
+    @Test
+    void aLogCutInsideItsFirstRequestGivesWayToTheWholeSnapshot() {
+        String log = "{\"kind\":0,\"v\":" + snapshot("s-1", null, turn(1), turn(2)) + "}\n";
+
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META), List.of(
+                Sent.of(SHOP, "s-1.jsonl", cutInside(log, 1), OLD + 60_000),
+                Sent.of(SHOP, "s-1.json", snapshot("s-1", null, turn(1), turn(2)), OLD))));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(2);
+        assertThat(readLong(result, "$.damaged")).isZero();
+    }
+
+    @Test
+    void cutCopiesAndTheWholeOneAreMergedByRequestPreferringTheFinishedOneInTimeOrder() {
+        // the newer log's first line holds requests 1, 2 (still running there) and 4, then is cut
+        String running = turn(2).replace("\"value\":1,", "\"value\":0,").replace("Answer 2.", "Ans");
+        String log = "{\"kind\":0,\"v\":" + snapshot("s-1", null, turn(1), running, turn(4), turn(5)) + "}\n";
+
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META), List.of(
+                Sent.of(SHOP, "s-1.jsonl", cutInside(log, 5), OLD + 60_000),
+                Sent.of(SHOP, "s-1.json", snapshot("s-1", null, turn(1), turn(2), turn(3)), OLD))));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(4);
+        assertThat(saved()).containsExactly("question 1 / Answer 1.", "question 2 / Answer 2.",
+                "question 3 / Answer 3.", "question 4 / Answer 4.");
+    }
+
+    @Test
+    void withNoWholeCopyTheCutOnesAreUsed() {
+        MvcTestResult result = upload(part(Map.of(SHOP, SHOP_META, BLOG, SHOP_META), List.of(
+                Sent.of(SHOP, "s-1.json", cutInside(snapshot("s-1", null, turn(1), turn(2)), 2), OLD + 60_000),
+                Sent.of(BLOG, "s-1.json", cutInside(snapshot("s-1", null, turn(3), turn(4)), 4), OLD))));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(2);
+        assertThat(saved()).containsExactly("question 1 / Answer 1.", "question 3 / Answer 3.");
+    }
+
+    @Test
+    void aSnapshotCutBeforeItsFirstWholeRequestIsDamagedAndSaidToBeCutShort() {
+        MvcTestResult result = upload(part(Map.of(), List.of(
+                Sent.of(null, "s-1.json", cutInside(snapshot("s-1", null, turn(1)), 1), OLD))));
+
+        assertThat(readLong(result, "$.damaged")).isEqualTo(1);
+        assertThat(readLong(result, "$.empty")).isZero();
+        assertThat(list(result, "$.problems"))
+                .containsExactly("s-1.json wasn't imported: cut short: VS Code was still writing it");
+    }
+
     @Test
     void aFullDriveIsSaidBeforeAnyFileIsCopiedAndNothingIsSaved() throws IOException {
         CopilotImportService service = getBean(CopilotImportService.class);

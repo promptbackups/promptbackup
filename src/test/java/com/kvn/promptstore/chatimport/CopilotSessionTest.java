@@ -246,40 +246,55 @@ class CopilotSessionTest {
 
     // ---------------------------------------------------------------- files cut short
 
-    /** Wherever the file is cut, what was complete is kept and the session says it was cut short. */
-    private static void assertEveryCutKeepsWhatWasComplete(String name, String file) {
+    /**
+     * Wherever a file holding {@code requests} is cut, exactly the requests whose closing brace came before the cut are
+     * read, question and answer as in the whole file; with none, the file is damaged.
+     */
+    private static void assertEveryCutKeepsWhatWasComplete(String name, String file, List<String> requests) {
         List<Turn> whole = ok(name, file).session().turns();
+        assertThat(whole).hasSameSizeAs(requests);
+        List<Integer> ends = requests.stream().map(request -> file.substring(0, file.indexOf(request) + request.length())
+                .getBytes(StandardCharsets.UTF_8).length).toList();
         byte[] bytes = file.getBytes(StandardCharsets.UTF_8);
-        int most = 0;
         for (int at = 1; at < bytes.length; at++) {
-            Read read = CopilotSession.read(Arrays.copyOf(bytes, at), name, MODIFIED);
-            if (at < bytes.length && bytes[at] == '\n') {
+            if (bytes[at] == '\n') {
                 continue; // exactly a whole line: nothing is cut
             }
-            assertThat(read.problem()).as("cut at %d", at).isNull();
-            List<Turn> turns = read.session().turns();
-            assertThat(turns.size()).as("cut at %d", at).isGreaterThanOrEqualTo(0).isLessThanOrEqualTo(whole.size());
-            for (int i = 0; i < turns.size(); i++) {
-                if (!turns.get(i).running()) {
-                    assertThat(turns.get(i).prompt()).as("cut at %d", at).isEqualTo(whole.get(i).prompt());
-                }
+            int cut = at;
+            int complete = (int) ends.stream().filter(end -> end <= cut).count();
+            Read read = CopilotSession.read(Arrays.copyOf(bytes, at), name, MODIFIED);
+            if (complete == 0) {
+                assertThat(read.problem()).as("cut at %d", at).isEqualTo(Problem.DAMAGED);
+                continue;
             }
-            most = Math.max(most, turns.size());
+            assertThat(read.problem()).as("cut at %d", at).isNull();
+            assertThat(read.session().turns()).as("cut at %d", at)
+                    .extracting(Turn::requestId, Turn::prompt, Turn::response)
+                    .containsExactlyElementsOf(whole.stream().limit(complete)
+                            .map(t -> tuple(t.requestId(), t.prompt(), t.response())).toList());
+            assertThat(read.session().cutShort()).as("cut at %d", at).isTrue();
+            assertThat(read.session().partial()).as("cut at %d", at).isTrue();
         }
-        assertThat(most).isEqualTo(whole.size());
     }
 
     @Test
     void aSnapshotCutShortAnywhereKeepsItsCompleteRequests() {
-        String file = "{\"version\":3,\"sessionId\":\"s\",\"requests\":[" + request("r1", "first \uD83D\uDE00", markdown("One \u00e9."), "")
-                + "," + request("r2", "second", markdown("Two.") + "," + TOOL_CALL,
-                        "\"isHidden\":false,\"n\":-1.5e+3,\"z\":null,\"t\":true,\"u\":\"\\u00e9\\n\"") + "],\"customTitle\":\"T\"}";
-        assertEveryCutKeepsWhatWasComplete("s.json", file);
+        String first = request("r1", "first \uD83D\uDE00", markdown("One \u00e9."), "");
+        String second = request("r2", "second", markdown("Two.") + "," + TOOL_CALL,
+                "\"isHidden\":false,\"n\":-1.5e+3,\"z\":null,\"t\":true,\"u\":\"\\u00e9\\n\"");
+        String third = request("r3", "third", markdown("Three."), "");
+        String file = "{\"version\":3,\"sessionId\":\"s\",\"requests\":[" + first + "," + second + "," + third
+                + "],\"customTitle\":\"T\"}";
 
-        Read cut = ok("s.json", file.substring(0, file.indexOf("\"requestId\":\"r2\"") + 40));
-        assertThat(cut.session().cutShort()).isTrue();
-        assertThat(cut.session().turns()).extracting(Turn::prompt, Turn::response)
-                .containsExactly(tuple("first \uD83D\uDE00", "One \u00e9."));
+        assertEveryCutKeepsWhatWasComplete("s.json", file, List.of(first, second, third));
+    }
+
+    @Test
+    void aLogCutShortAnywhereInItsFirstLineKeepsItsCompleteRequests() {
+        String first = request("r1", "first \uD83D\uDE00", markdown("One \u00e9."), "");
+        String second = request("r2", "second", markdown("Two."), "");
+
+        assertEveryCutKeepsWhatWasComplete("l.jsonl", lines(kind0(first + "," + second)), List.of(first, second));
     }
 
     @Test
@@ -288,6 +303,7 @@ class CopilotSessionTest {
         String first = kind0(two);
         Read inSnapshot = ok("l.jsonl", first.substring(0, first.indexOf("\"requestId\":\"r2\"") + 30));
         assertThat(inSnapshot.session().cutShort()).isTrue();
+        assertThat(inSnapshot.session().partial()).isTrue();
         assertThat(inSnapshot.session().turns()).extracting(Turn::prompt, Turn::response)
                 .containsExactly(tuple("first", "One."));
 
@@ -296,6 +312,7 @@ class CopilotSessionTest {
         String log = lines(first) + push.substring(0, push.indexOf("\"requestId\":\"r4\"") + 30);
         Read inPush = ok("l.jsonl", log);
         assertThat(inPush.session().cutShort()).isTrue();
+        assertThat(inPush.session().partial()).as("a log cut after its first line: VS Code's session as it was").isFalse();
         assertThat(inPush.session().turns()).extracting(Turn::prompt).containsExactly("first", "second", "third");
     }
 

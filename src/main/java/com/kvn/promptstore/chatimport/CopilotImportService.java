@@ -55,7 +55,8 @@ import tools.jackson.databind.json.JsonMapper;
  * folder's or a window without a folder's before a copy VS Code made while moving a chat, the newest first; in a
  * storage folder the .jsonl before the .json (VS Code reads that one), in the places of windows without a folder the
  * newest. A copy that the page couldn't read ends there; a damaged one, or one in a format
- * PromptBackup doesn't know, gives way to the next. A session imported before keeps its workspace, wherever its copy
+ * PromptBackup doesn't know, gives way to the next. A snapshot cut short is read together with the copies after it, up
+ * to a whole one ({@link CopilotSession#merged}). A session imported before keeps its workspace, wherever its copy
  * is now. Each request and its answer is saved like any backed-up chat (same dedupe, automatic tags, the original
  * date), in its own transaction, so importing again adds only what is new; a chat Copilot saved itself through
  * PromptBackup's connection while the request ran is counted, not added again (see {@code savedWhileItRan}). One
@@ -342,14 +343,20 @@ public class CopilotImportService {
         }
     }
 
-    /** One session: the copy VS Code shows, read and saved; or the reason it can't be. */
+    /**
+     * One session: the copy VS Code shows, read and saved, with what older copies hold when that one was cut short; or
+     * the reason it can't be.
+     */
     private void importSession(List<SessionFile> copies, Map<String, String> folders, Map<SessionFile, Path> stored,
             Instant now, Tally tally) throws IOException {
         tally.sessions++;
         List<SessionFile> order = order(copies);
         CopilotSession.Read failed = null;
-        CopilotSession.Session session = null;
-        SessionFile used = null;
+        List<CopilotSession.Session> readable = new ArrayList<>();
+        SessionFile used = null; // the first copy read: where the chats go, as VS Code shows it
+        SessionFile cut = null;
+        boolean writing = false;
+        boolean olderUsed = false;
         for (SessionFile file : order) {
             if (file.skip() != null) {
                 if (file != order.getFirst()) {
@@ -360,14 +367,23 @@ public class CopilotImportService {
                 return;
             }
             CopilotSession.Read read = CopilotSession.read(stored.get(file), file.name(), modified(file, now));
-            if (read.problem() == null) {
-                session = read.session();
+            if (read.problem() != null) {
+                failed = failed == null ? read : failed;
+                continue;
+            }
+            if (used == null) {
                 used = file;
+                olderUsed = failed != null;
+            }
+            cut = cut == null && read.session().cutShort() ? file : cut;
+            writing |= file.modified() != null && Instant.ofEpochMilli(file.modified()).isAfter(
+                    now.minus(STILL_WRITING));
+            readable.add(read.session());
+            if (!read.session().partial()) {
                 break;
             }
-            failed = failed == null ? read : failed;
         }
-        if (session == null) {
+        if (readable.isEmpty()) {
             switch (Objects.requireNonNull(failed).problem()) {
                 case UNKNOWN_FORMAT -> tally.unknownFormat++;
                 case DAMAGED -> tally.damaged++;
@@ -379,12 +395,13 @@ public class CopilotImportService {
             }
             return;
         }
-        if (failed != null) {
+        if (olderUsed) {
             tally.note("A chat session's newest file couldn't be read, so an older copy of it was imported");
         }
-        if (session.cutShort()) {
+        CopilotSession.Session session = CopilotSession.merged(readable);
+        if (cut != null) {
             tally.cutShort++;
-            tally.note(used.name() + " was cut short: VS Code was still writing it. Every complete request and answer "
+            tally.note(cut.name() + " was cut short: VS Code was still writing it. Every complete request and answer "
                     + "was kept");
         }
         tally.unknownParts += session.unknownParts();
@@ -410,8 +427,6 @@ public class CopilotImportService {
             workspace = before;
             path = null;
         }
-        boolean writing = used.modified() != null && Instant.ofEpochMilli(used.modified()).isAfter(
-                now.minus(STILL_WRITING));
         List<CopilotSession.Turn> turns = session.turns();
         for (int i = 0; i < turns.size(); i++) {
             CopilotSession.Turn turn = turns.get(i);

@@ -11,8 +11,12 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Stream;
 import tools.jackson.core.JacksonException;
@@ -46,7 +50,9 @@ import tools.jackson.databind.node.ObjectNode;
  * request VS Code or an extension sent (not typed) is kept with its answer, and marked.
  *
  * <p>A file that ends partway through (VS Code was still writing it) keeps every request that is complete in it and
- * says it was cut short; a request whose answer was being written counts as still running.
+ * says it was cut short; a request whose answer was being written counts as still running. A snapshot cut short (a
+ * .json file, or a log's first line) says it holds only part of the session ({@link Session#partial}), so that another
+ * copy is read too and the two are {@link #merged}; with no whole request in it, it is damaged.
  *
  * <p>The file is read as a stream and only the fields the import uses are kept: everything else (the draft, queued
  * requests, attachments, tool input and output, file edits, result metadata but the model) is skipped as it is read,
@@ -78,15 +84,21 @@ final class CopilotSession {
      */
     record Turn(String requestId, String prompt, String response, String model, Instant at, Instant end,
             boolean running, boolean needsInput, boolean typed, boolean truncated) {
+
+        /** Neither still being answered nor waiting for the person. */
+        boolean finished() {
+            return !running && !needsInput;
+        }
     }
 
     /**
      * A session's turns in order, its id and title, the folder an Agents window chat worked in ({@code
      * workingDirectory}, a URI or path; null for others), how many answer parts were of a kind PromptBackup doesn't
-     * know and whether the log's last line was cut short (VS Code was still writing it).
+     * know and whether the file ends partway through (VS Code was still writing it); {@code partial}: it ends inside the
+     * session's snapshot, so requests after the cut are unknown.
      */
     record Session(String id, String title, String workingDirectory, List<Turn> turns, int unknownParts,
-            boolean cutShort) {
+            boolean cutShort, boolean partial) {
     }
 
     /** A session, or why there is none ({@code why}: in a few words, when there is more to say than the problem). */
@@ -234,7 +246,7 @@ final class CopilotSession {
             return beyond(e);
         } catch (JacksonException e) {
             boolean cut = !partial.closed && partial.top != null && endsEarly(e, length);
-            return cut ? session(salvage(null, partial), id, modified, true) : Read.failed(Problem.DAMAGED);
+            return cut ? partial(session(salvage(null, partial), id, modified, true)) : Read.failed(Problem.DAMAGED);
         } catch (Damaged e) {
             return Read.failed(Problem.DAMAGED, e.why);
         }
@@ -244,6 +256,7 @@ final class CopilotSession {
         ObjectNode state = null;
         boolean any = false;
         boolean cutShort = false;
+        boolean cutInSnapshot = false;
         Partial partial = new Partial();
         try (JsonParser p = JSON.createParser(in)) {
             while (true) {
@@ -288,6 +301,7 @@ final class CopilotSession {
                         return Read.failed(Problem.DAMAGED);
                     }
                     cutShort = true;
+                    cutInSnapshot = state == null; // the first line: nothing before it says what the session held
                     state = salvage(state, partial);
                     break;
                 }
@@ -298,7 +312,8 @@ final class CopilotSession {
             if (state == null) {
                 return Read.failed(Problem.DAMAGED);
             }
-            return session(state, id, modified, cutShort);
+            Read read = session(state, id, modified, cutShort);
+            return cutInSnapshot ? partial(read) : read;
         } catch (JacksonIOException e) {
             throw e;
         } catch (StreamConstraintsException e) {
@@ -308,6 +323,42 @@ final class CopilotSession {
         } catch (Damaged e) {
             return Read.failed(Problem.DAMAGED, e.why);
         }
+    }
+
+    /** A snapshot read only up to where the file ends: part of the session, or damaged with no request whole. */
+    private static Read partial(Read read) {
+        if (read.problem() != null) {
+            return read;
+        }
+        Session s = read.session();
+        return s.turns().isEmpty() ? Read.failed(Problem.DAMAGED, "cut short: VS Code was still writing it")
+                : new Read(new Session(s.id(), s.title(), s.workingDirectory(), s.turns(), s.unknownParts(), true,
+                        true), null, null);
+    }
+
+    /**
+     * One session from the copies read of it, the one VS Code would show first, all but the last partial: every
+     * request of any of them (by its id), the finished one where only one is, else the first copy's; in the order they
+     * were sent. The id, title and folder are a whole copy's when there is one.
+     */
+    static Session merged(List<Session> copies) {
+        if (copies.size() == 1) {
+            return copies.getFirst();
+        }
+        Map<String, Turn> turns = new LinkedHashMap<>();
+        int unknownParts = 0;
+        for (Session copy : copies) {
+            unknownParts = Math.max(unknownParts, copy.unknownParts());
+            for (Turn turn : copy.turns()) {
+                String key = turn.requestId() != null ? turn.requestId() : turn.at() + " " + turn.prompt();
+                turns.merge(key, turn, (kept, other) -> !kept.finished() && other.finished() ? other : kept);
+            }
+        }
+        Session best = copies.stream().filter(copy -> !copy.partial()).findFirst().orElse(copies.getFirst());
+        return new Session(best.id(), firstOf(best.title(), copies.stream().map(Session::title)
+                .filter(Objects::nonNull).findFirst().orElse(null)), best.workingDirectory(),
+                turns.values().stream().sorted(Comparator.comparing(Turn::at)).toList(), unknownParts,
+                copies.stream().anyMatch(Session::cutShort), best.partial());
     }
 
     /** A file past what is read: a text too long (too large for now) or data nested too deeply (damaged). */
@@ -739,7 +790,7 @@ final class CopilotSession {
                         .map(turn -> firstLine(turn.prompt())).filter(line -> line != null && line.indexOf('\0') < 0)
                         .findFirst().orElse(null));
         return new Read(new Session(id != null ? id : fileId, title, saveable(text(state.get("workingDirectory"))),
-                List.copyOf(turns), unknownParts[0], cutShort), null, null);
+                List.copyOf(turns), unknownParts[0], cutShort, false), null, null);
     }
 
     private static Turn turn(JsonNode node, Instant fallback, Instant modified, int[] unknownParts) {
