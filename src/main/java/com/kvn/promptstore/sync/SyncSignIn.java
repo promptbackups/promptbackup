@@ -26,7 +26,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * "Sign in": the browser goes to the cloud, the person approves this computer there, and comes back to this computer
- * with a one-time code that is traded for a token (authorization code with PKCE; docs/adr/0007). Nothing is sent to the
+ * with a one-time code that is traded for a token (authorization code with PKCE; docs/adr/0010). Nothing is sent to the
  * cloud by this app until the person comes back, and no chats until they confirm.
  */
 @Service

@@ -1,4 +1,4 @@
-# 7. Signing in from the desktop
+# 10. Signing in from the desktop
 
 - Status: accepted (PBACKUP-38)
 - Date: 2026-12-23

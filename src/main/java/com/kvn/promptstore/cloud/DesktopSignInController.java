@@ -24,7 +24,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * "Sign in" on a desktop (authorization code with PKCE, RFC 7636, back to a loopback address, RFC 8252; docs/adr/0007).
+ * "Sign in" on a desktop (authorization code with PKCE, RFC 7636, back to a loopback address, RFC 8252; docs/adr/0010).
  * The signed-in browser asks for a code once its person has approved; the desktop trades the code and its own secret
  * for a token of its own, listed and revocable on the account page like any other.
  */
