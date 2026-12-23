@@ -8,6 +8,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import com.kvn.promptstore.support.Batches;
@@ -15,8 +16,9 @@ import com.kvn.promptstore.support.Text;
 
 /**
  * Finds keys, tokens and passwords pasted into a chat, on this PC: the well-known shapes of API keys (OpenAI,
- * Anthropic, AWS, GitHub, Google, Slack, Stripe...), private key blocks, login tokens, passwords in connection strings
- * and {@code PASSWORD=...} / {@code "api_key": "..."} lines. It leaves alone what is plainly a placeholder or a
+ * Anthropic, AWS, GitHub, Google, Slack, Stripe...), private key blocks, login tokens, passwords in connection strings,
+ * {@code PASSWORD=...} / {@code "api_key": "..."} lines, command lines ({@code PGPASSWORD=...}, {@code --password=...})
+ * and "my password is ..." when what follows is not a word. It leaves alone what is plainly a placeholder or a
  * documentation example ({@code your-api-key}, {@code ${DB_PASSWORD}}, {@code AKIA...EXAMPLE}) and its own
  * {@code [... removed]} notes, so a value it blanked out is never found again.
  *
@@ -27,7 +29,7 @@ import com.kvn.promptstore.support.Text;
 public final class Secrets {
 
     /** The detector's version: exchanges checked by an older one are checked again in the background. */
-    public static final short VERSION = 2;
+    public static final short VERSION = 3;
 
     /** How much text the list shows on each side of a value (code units). */
     static final int AROUND = 50;
@@ -68,17 +70,28 @@ public final class Secrets {
             Map.entry("password", "Password"),
             Map.entry("secret", "Secret value"));
 
-    /** A pattern and which of its groups is the value (0 = all of it). */
-    private record Rule(String kind, Pattern pattern, int group) {
+    /** A pattern, which of its groups is the value (0 = all of it), and what else that value must be to count. */
+    private record Rule(String kind, Pattern pattern, int group, Predicate<String> also) {
     }
 
     private static Rule rule(String kind, String regex, int group) {
-        return new Rule(kind, Pattern.compile(regex), group);
+        return rule(kind, regex, group, value -> true);
+    }
+
+    private static Rule rule(String kind, String regex, int group, Predicate<String> also) {
+        return new Rule(kind, Pattern.compile(regex), group, also);
     }
 
     /** The names a line like {@code DB_PASSWORD=...} or {@code "client_secret": "..."} ends its key with. */
     private static final String KEY_NAME =
             "(password|passwd|pwd|secret|token|api_?key|apikey|access_?key|private_?key|auth_?key|client_?secret|secret_?key)";
+
+    /** The same names as a long option writes them, as in {@code --api-key=...}. */
+    private static final String OPTION_NAME =
+            "(password|passwd|pwd|secret|token|api-?key|access-?key|private-?key|auth-?key|secret-?key)";
+
+    /** A value nobody quoted, on a command line or in a sentence, without the punctuation that follows it there. */
+    private static final String BARE = "([^\\s\"'`;&|<>]{7,199}[^\\s\"'`;&|<>.,:)\\]}])";
 
     /** In order: a value two rules find counts once, as the earlier (more specific) kind. */
     private static final List<Rule> RULES = List.of(
@@ -109,10 +122,32 @@ public final class Secrets {
             rule("connection-password", "(?i)[?&;](?:password|pwd|pass)=([^&\\s;'\"<>]{4,200}+)", 1),
             // KEY=value on a line of its own (.env, shell, YAML): the key's name ends with a secret's name
             rule("password|secret", "(?im)^[ \\t]*(?:export[ \\t]+|set[ \\t]+|\\$env:)?[A-Za-z0-9_.-]*?" + KEY_NAME
-                    + "\\d*[ \\t]*[=:][ \\t]*([\"']?)([^\\s\"'`#]{8,200}+)\\2[ \\t]*(?:#.*)?$", 3),
+                    + "\\d*[ \\t]*[=:][ \\t]*([\"']?)([^\\s\"'`#][^\\s\"'`]{7,199}+)\\2[ \\t]*(?:#.*)?$", 3),
             // "key": "value" or key = 'value' anywhere (JSON, code)
             rule("password|secret", "(?i)" + KEY_NAME + "\\d*[\"']?[ \\t]*(?:=|:|=>|:=)[ \\t]*([\"'])([^\"'\\s]{8,200}+)\\2",
-                    3));
+                    3),
+            // the same inside a string that is itself quoted: password=\"...\" or \"client_secret\": \"...\"
+            rule("password|secret", "(?i)" + KEY_NAME + "\\d*(?:\\\\{0,3}+[\"'])?[ \\t]*(?::=|=>|=|:)[ \\t]*"
+                    + "(\\\\{1,3}+[\"'])([^\"'\\s]{8,200}?)\\2", 3),
+            // NAME=value with an environment variable's name, anywhere: before a command, after docker -e, in a list
+            rule("password|secret", "(?<![A-Za-z0-9_.$-])[A-Z0-9_]{0,100}?" + KEY_NAME.toUpperCase(Locale.ROOT)
+                    + "\\d*+=" + BARE, 2, Secrets::givenOnACommandLine),
+            rule("password|secret", "(?i)(?<![a-z0-9-])--(?:[a-z0-9]{1,30}+-){0,5}?" + OPTION_NAME + "=[\"']?+" + BARE,
+                    2, Secrets::givenOnACommandLine),
+            rule("password", "(?i)\\bmy[ \\t]++(?:[a-z0-9_-]{1,20}+[ \\t]++){0,2}?(?:password|passwd|passcode)[ \\t]++is\\b"
+                    + "[ \\t]*+:?+[ \\t]*+[`\"'*_]{0,3}+([^\\s\"'`<>]{7,199}[^\\s\"'`<>.,;:?)\\]}*_])", 1,
+                    Secrets::saidInASentence));
+
+    /** A name in code, such as {@code config.apiToken}: where a secret is, not the secret. */
+    private static final Pattern CODE_REFERENCE =
+            Pattern.compile("[A-Za-z_][A-Za-z0-9_]*+(?:\\.[A-Za-z_][A-Za-z0-9_]*+)++");
+
+    private static final Pattern EMAIL = Pattern.compile("[^@\\s]+@[^@\\s]+\\.[A-Za-z]{2,}");
+
+    /** A word or number of the kind joined up in {@code base64-encoded}, {@code SHA-256} or {@code DB_PASSWORD_2}. */
+    private static final String WORD = "(?:[A-Za-z]++(?:\\d{1,3}+[a-z]{0,3}+)?+|\\d{1,4}+[A-Za-z]*+)";
+
+    private static final Pattern JOINED_WORDS = Pattern.compile(WORD + "(?:[-_./]" + WORD + ")++");
 
     private static final Pattern PRIVATE_KEY_HEADER =
             Pattern.compile("-----BEGIN ((?:[A-Z0-9]+ )*)PRIVATE KEY( BLOCK)?-----");
@@ -155,7 +190,8 @@ public final class Secrets {
                 String value = text.substring(start, end);
                 String kind = rule.kind().equals("password|secret") ? typed(m.group(1)) : rule.kind();
                 var before = taken.lowerEntry(end);
-                if (looksReal(kind, value) && (before == null || before.getValue() <= start)) {
+                boolean free = before == null || before.getValue() <= start;
+                if (free && rule.also().test(value) && looksReal(kind, value)) {
                     found.add(new Finding(kind, start, end));
                     taken.put(start, end);
                 }
@@ -223,6 +259,23 @@ public final class Secrets {
         boolean letter = value.chars().anyMatch(Character::isLetter);
         boolean other = value.chars().anyMatch(c -> !Character.isLetter(c));
         return value.length() >= 20 || (letter && other);
+    }
+
+    private static boolean symbol(int c) {
+        return "!@#$%^&*+=?~".indexOf(c) >= 0;
+    }
+
+    /** A value after {@code NAME=} or {@code --password=}: with a digit or a symbol, and not a piece of code. */
+    private static boolean givenOnACommandLine(String value) {
+        return value.indexOf('(') < 0 && !CODE_REFERENCE.matcher(value).matches()
+                && value.chars().anyMatch(c -> Character.isDigit(c) || symbol(c));
+    }
+
+    /** What follows "my password is": not a word, an address or joined-up words, which say something about it. */
+    private static boolean saidInASentence(String value) {
+        String core = value.replaceFirst("!++$", ""); // "incorrect!" is still a word
+        return !EMAIL.matcher(core).matches() && (core.chars().anyMatch(Secrets::symbol)
+                || core.chars().anyMatch(Character::isDigit) && !JOINED_WORDS.matcher(core).matches());
     }
 
     /** What the check calls this kind of secret, in plain words. */
@@ -335,7 +388,7 @@ public final class Secrets {
             rule("api-key", "\\b(?:gh[pousr]_?|github_?pat_?|pbk_?|(?:sk|rk)_?live_?|hf_?|npm_?|glpat-|sk-|AIza"
                     + "|xox[abposr]-|SG\\.|eyJ|AKIA|ASIA|ABIA|ACCA)(?=[A-Za-z_.-]*+\\d)[A-Za-z0-9_.-]{4,}+(?=…?$)", 0),
             rule("password|secret", "(?i)" + KEY_NAME + "\\d*[\"']?[ \\t]*(?::=|=>|=|:)[ \\t]*[\"']?"
-                    + "([^\\s\"'`#\\[…]{3,200}+)(?=…?$)", 2),
+                    + "([^\\s\"'`#\\[…][^\\s\"'`\\[…]{2,199}+)(?=…?$)", 2),
             rule("connection-password", "(?i)://[^\\s:/@'\"<>]{1,100}+:(?!\\d*+…?$)([^\\s@/'\"<>\\[…]{3,200}+)(?=…?$)",
                     1));
 

@@ -3,6 +3,7 @@ package com.kvn.promptstore.secret;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -106,8 +107,32 @@ class SecretsTest {
                 Arguments.of("secret", "GITHUB_TOKEN=" + envToken, envToken));
     }
 
-    @ParameterizedTest(name = "{0}")
-    @MethodSource("secrets")
+    /** The same for command lines, escaped quotes and sentences: kind, a text, the value in it. */
+    static Stream<Arguments> commandLinesAndSentences() {
+        String password = "Zx9k" + made(8);
+        String hashed = "Zx9k#" + made(7);
+        String token = made(24);
+        return Stream.of(
+                Arguments.of("password", "PGPASSWORD=" + password + " psql -h db -U app", password),
+                Arguments.of("password", "docker run -e POSTGRES_PASSWORD=" + password + " -d postgres:17", password),
+                Arguments.of("password", "docker run --env MYSQL_ROOT_PASSWORD=" + password + " mysql", password),
+                Arguments.of("password", "    - POSTGRES_PASSWORD=" + password, password),
+                Arguments.of("password", "run PGPASSWORD=" + password + ", then retry", password),
+                Arguments.of("password", "tool --password=" + password + " --verbose", password),
+                Arguments.of("secret", "deploy --api-token=" + token + " --prod", token),
+                Arguments.of("password", "DB_PASSWORD=" + hashed, hashed),
+                Arguments.of("password", "export DB_PASSWORD=" + hashed + " # the app's login", hashed),
+                Arguments.of("password", "connect(\"host=db password=\\\"" + password + "\\\"\")", password),
+                Arguments.of("secret", "\"body\": \"{\\\"client_secret\\\": \\\"" + token + "\\\"}\"", token),
+                Arguments.of("password", "my password is " + password + ", can you check it?", password),
+                Arguments.of("password", "My database password is: **" + password + "**.", password),
+                Arguments.of("password", "my wifi password is `" + password + "`", password),
+                Arguments.of("password", "my password is Welcome1!", "Welcome1!"),
+                Arguments.of("password", "so my password is hunter2024.", "hunter2024"));
+    }
+
+    @ParameterizedTest(name = "{0}: {1}")
+    @MethodSource({"secrets", "commandLinesAndSentences"})
     void findsTheValueExactlyWhereItIs(String kind, String text, String value) {
         List<Secrets.Finding> found = Secrets.find(text);
         assertThat(found).hasSize(1);
@@ -116,8 +141,8 @@ class SecretsTest {
         assertThat(text.substring(f.start(), f.end())).isEqualTo(value);
     }
 
-    @ParameterizedTest(name = "{0}")
-    @MethodSource("secrets")
+    @ParameterizedTest(name = "{0}: {1}")
+    @MethodSource({"secrets", "commandLinesAndSentences"})
     void itsOwnRemovedNoteIsNeverFoundAgain(String kind, String text, String value) {
         String blanked = text.replace(value, Secrets.replacement(kind));
         assertThat(Secrets.find(blanked)).isEmpty();
@@ -155,9 +180,63 @@ class SecretsTest {
             "pip install scikit-learn  # sk-learn",
             "the task-sk-12 is done",
             "DB_PASSWORD=[password removed]",
-            "No secrets here, only words and code: `let total = items.length;`"})
+            "No secrets here, only words and code: `let total = items.length;`",
+            // command lines in documentation and scripts
+            "PGPASSWORD=<your password> psql -h db",
+            "PGPASSWORD=$PGPASS psql -h db",
+            "PGPASSWORD=\"$PGPASS\" psql -h db",
+            "PGPASSWORD=${DB_PASSWORD} psql -h db",
+            "PGPASSWORD=$(cat ~/.pgpass) psql -h db",
+            "PGPASSWORD=%PGPASS% psql -h db",
+            "PGPASSWORD=**** psql -h db",
+            "PGPASSWORD=changeme123 psql -h db",
+            "PGPASSWORD=yourpassword123 psql -h db",
+            "docker run -e POSTGRES_PASSWORD=mysecretpassword -d postgres",
+            "docker run -e MYSQL_ROOT_PASSWORD=my-secret-pw -d mysql",
+            "docker run -e POSTGRES_PASSWORD=$DB_PASSWORD postgres",
+            "docker run -e POSTGRES_PASSWORD postgres",
+            "docker run -e POSTGRES_PASSWORD_FILE=/run/secrets/db-password-v2 postgres",
+            "tool --password=<your password>",
+            "tool --password=$DB_PASS",
+            "tool --password=${DB_PASS}",
+            "tool --password=********",
+            "tool --password=changeme",
+            "tool --password=the-db-password",
+            "docker login --password-stdin",
+            // code that names where a secret is, not the secret
+            "const API_TOKEN=config.apiToken;",
+            "AUTH_TOKEN=response.headers.authorization next",
+            "DB_PASSWORD=getPassword(); // from the vault",
+            "call it with password=\\\"<your password>\\\"",
+            "call it with password=\\\"${DB_PASSWORD}\\\"",
+            "{\\\"password\\\": \\\"required\\\"}",
+            "DB_PASSWORD: #set-this-in-the-vault",
+            // sentences that say something about a password without giving it
+            "my password is <your password>",
+            "my password is $DB_PASS",
+            "my password is ${X}",
+            "my password is ********",
+            "my password is changeme",
+            "my password is incorrect!",
+            "my password is not working",
+            "my password is expired, how do I reset it?",
+            "my password is case-sensitive",
+            "my password is base64-encoded",
+            "my password is SHA-256-hashed.",
+            "my password is AES256-encrypted",
+            "my password is stored in 1Password",
+            "my password is DB_PASSWORD_2",
+            "my password is user@example.org",
+            "my password is 12345678",
+            "my password is [password removed]",
+            "the password is wrong, and my password reset is broken"})
     void leavesPlaceholdersExamplesAndOrdinaryTextAlone(String text) {
         assertThat(Secrets.find(text)).isEmpty();
+    }
+
+    @Test
+    void aPasswordWithAHashLeftAtTheEndOfACutTitleIsBlanked() {
+        assertThat(Secrets.redactTitle("set DB_PASSWORD=Zx9k#Qm4t…", Map.of(), true)).doesNotContain("Zx9k");
     }
 
     @Test
@@ -257,7 +336,13 @@ class SecretsTest {
                 + ("PASSWORD=" + "a1".repeat(150) + " \n").repeat(3_000)
                 + "eyJ".repeat(100_000) + " "
                 + ("sk-" + "x".repeat(300) + " ").repeat(1_000)
-                + ("postgres://u:" + "p".repeat(300) + " ").repeat(1_000);
+                + ("postgres://u:" + "p".repeat(300) + " ").repeat(1_000)
+                + "my password is ".repeat(10_000)
+                + ("my password is " + "abcd-".repeat(38) + "a1b2 ").repeat(1_000)
+                + "A".repeat(200_000) + " " + "PASSWORD".repeat(20_000) + " "
+                + ("--" + "a-".repeat(100) + " ").repeat(1_000)
+                + "password=\\\"".repeat(10_000)
+                + (" TOKEN=" + "a.".repeat(99) + "1").repeat(1_000);
         long start = System.nanoTime();
         Secrets.find(hostile);
         long millis = (System.nanoTime() - start) / 1_000_000;
