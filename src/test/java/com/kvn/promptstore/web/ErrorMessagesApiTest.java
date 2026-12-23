@@ -80,7 +80,10 @@ class ErrorMessagesApiTest extends ApiTestSupport {
     @Test
     void emptyOrForeignFilesToImport() {
         says(postRaw("/api/backup/import", MediaType.parseMediaType("application/gzip"), null), 400, "The file is empty");
+        // refused from its first bytes, before any of it is written (security review LOW)
         says(postRaw("/api/backup/import", MediaType.APPLICATION_JSON, "not json at all"), 400,
+                "not a PromptBackup export", "neither a .json.gz nor a .json file", "Choose a .json.gz or .json file");
+        says(postRaw("/api/backup/import", MediaType.APPLICATION_JSON, "{\"format\": nope}"), 400,
                 "not a PromptBackup export", "not valid JSON", "Choose a .json.gz or .json file");
         says(postRaw("/api/backup/import", MediaType.parseMediaType("application/gzip"),
                 "\u001f\u008b not really gzip"), 400, "not a PromptBackup export");
