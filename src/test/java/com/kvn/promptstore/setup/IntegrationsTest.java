@@ -688,6 +688,7 @@ class IntegrationsTest {
         mcpGet = null;
         for (String address : List.of("https://s3cretuser:12345?s3cret@pb.example.com/mcp",
                 "https://s3cretuser:s3cret#x@pb.example.com/mcp", "https://s3cretuser:s3cret/x@pb.example.com/mcp",
+                "https://u:p@s3cret?x@pb.example.com/mcp", "https://u:p@s3cret/x@pb.example.com/mcp",
                 "http://pb.example.com:${S3CRET}/mcp?k=s3cretkey", "s3cretvalue")) {
             everyToolReaches(address);
 

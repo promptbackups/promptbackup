@@ -483,14 +483,15 @@ final class Integrations {
 
     /**
      * An address elsewhere by its host alone: its user name, password, path and query can be secrets, and this goes into
-     * the setup's log. With an "@" that does not end a user's part (a password that should have been encoded), what reads
-     * as the host can be a piece of the password, so nothing of the address is said.
+     * the setup's log. The host is said only when there is no "@", or a single one that ends the user's part: otherwise
+     * (a password that should have been encoded) what reads as the host can be a piece of the password.
      */
     private static String reaches(String address) {
         String host = null;
         try {
             URI uri = URI.create(address.strip());
-            if (uri.getRawUserInfo() != null || address.indexOf('@') < 0) {
+            int at = address.indexOf('@');
+            if (at < 0 || (at == address.lastIndexOf('@') && uri.getRawUserInfo() != null)) {
                 host = uri.getHost();
             }
         } catch (IllegalArgumentException e) {
