@@ -290,6 +290,81 @@ class BackupApiTest extends ApiTestSupport {
         assertThat(leftInTheBackupsFolder()).isEmpty();
     }
 
+    @Test
+    void aPictureWithThousandsOfLongFieldNamesIsRefusedAtTheFirstLongOne() throws Exception {
+        // re-review M1: an attachment with 12,000 field names of 49,000 characters, read past whole, had every name
+        // held (to tell a field twice): a 512 MB service ran out of memory. A picture as PromptBackup writes it has
+        // a few fields with short names, each one value: each is read that way, in both reads of the file
+        var out = new java.io.ByteArrayOutputStream();
+        try (var gz = new java.util.zip.GZIPOutputStream(out, 1 << 16)) {
+            gz.write((HEAD + "\"attachments\":[{").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            byte[] pad = "a".repeat(49_000).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            for (int i = 0; i < 12_000; i++) {
+                gz.write((i == 0 ? "\"" : ",\"").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                gz.write(pad);
+                gz.write((i + "\":0").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            gz.write("}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        byte[] file = out.toByteArray();
+        String said = "This file is not a PromptBackup export: an attachment in it has a field name longer than 100 "
+                + "characters, which PromptBackup never writes";
+
+        long before = allocated();
+        MvcTestResult refused = importBytes(file, MediaType.parseMediaType("application/gzip"));
+        long made = allocated() - before;
+
+        assertThat(refused).hasStatus(400);
+        assertThat((String) read(refused, "$.detail")).isEqualTo(said);
+        assertThat(made).as("bytes asked of the heap while reading it").isLessThan(64L << 20);
+        assertThat(workspacesNamed("from-the-file")).as("nothing restored").isZero();
+        // and as a copy from another PC (its own limits on the rest of the file)
+        BackupFiles files = getBean(BackupFiles.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> getBean(BackupService.class).restore(
+                () -> new ByteArrayInputStream(file), 128L << 20, files.scratch())).hasMessage(said);
+        assertThat(leftInTheBackupsFolder()).isEmpty();
+    }
+
+    @Test
+    void aPictureWithMoreFieldsThanPromptBackupWritesOrAListOrObjectInAFieldIsRefused() throws Exception {
+        String id = "\"id\":\"" + "0".repeat(64) + "\"";
+        StringBuilder many = new StringBuilder(id);
+        for (int i = 1; i <= 20; i++) {
+            many.append(",\"f").append(i).append("\":0");
+        }
+        Map<String, String> files = Map.of(
+                "{" + many + "}", "an attachment in it has more than 20 fields",
+                "{" + id + ",\"x\":{\"a\":1},\"data\":\"iVBORw0KGgo=\"}", "an attachment in it has a list or an "
+                        + "object in a field",
+                "{" + id + ",\"x\":[1],\"data\":\"iVBORw0KGgo=\"}", "an attachment in it has a list or an object in "
+                        + "a field");
+        for (var file : files.entrySet()) {
+            MvcTestResult refused = importBytes(packed(HEAD + "\"attachments\":[" + file.getKey() + "]}"),
+                    MediaType.parseMediaType("application/gzip"));
+            assertThat(refused).as(file.getKey()).hasStatus(400);
+            assertThat((String) read(refused, "$.detail")).isEqualTo("This file is not a PromptBackup export: "
+                    + file.getValue() + ", which PromptBackup never writes");
+        }
+        assertThat(workspacesNamed("from-the-file")).as("nothing restored").isZero();
+    }
+
+    @Test
+    void thePicturesAreCheckedAgainWhenTheyAreRead() throws Exception {
+        // the second read of the file (its pictures) checks each as the first did, whatever it reads
+        String id = "\"id\":\"" + "0".repeat(64) + "\"";
+        byte[] first = packed(HEAD + "\"attachments\":[{" + id + ",\"data\":\"iVBORw0KGgo=\"}]}");
+        byte[] second = packed(HEAD + "\"attachments\":[{" + id + ",\"x\":{\"a\":1},\"data\":\"iVBORw0KGgo=\"}]}");
+        int[] opened = new int[1];
+        BackupService.Source changing = () -> new ByteArrayInputStream(opened[0]++ == 0 ? first : second);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> getBean(BackupService.class).restore(changing,
+                Long.MAX_VALUE, getBean(BackupFiles.class).scratch()))
+                .hasMessage("This file is not a PromptBackup export: an attachment in it has a list or an object in a "
+                        + "field, which PromptBackup never writes");
+        assertThat(opened[0]).isEqualTo(2);
+        assertThat(jdbc.sql("select count(*) from attachment").query(Long.class).single()).isZero();
+    }
+
     /** {@code bytes}, then {@code failure} after {@code from} of them. */
     private static java.io.InputStream failingAfter(byte[] bytes, int from, IOException failure) {
         return new java.io.FilterInputStream(new ByteArrayInputStream(bytes)) {
