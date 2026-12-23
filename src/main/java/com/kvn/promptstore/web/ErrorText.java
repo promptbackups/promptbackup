@@ -25,6 +25,13 @@ public final class ErrorText {
     public static final String OUT_OF_MEMORY = "PromptBackup ran out of memory, so this could not be finished. Try "
             + "again; if it keeps happening, the app's log has the details.";
 
+    /**
+     * PostgreSQL itself ran out of memory (SQLSTATE 53200: its own memory, or its lock table, which is a few thousand
+     * locks for all connections together): the database answers, so never "not reachable".
+     */
+    public static final String DATABASE_OUT_OF_MEMORY = "PromptBackup's database ran out of memory, so this could "
+            + "not be done. Try again in a moment; if it keeps happening, the app's log has the details.";
+
     private ErrorText() {
     }
 
@@ -42,11 +49,28 @@ public final class ErrorText {
     }
 
     /**
+     * The database ran out of memory (SQLSTATE 53200): never when the app did ({@link #outOfMemory}), which the
+     * driver reports with the same SQLSTATE.
+     */
+    public static boolean databaseOutOfMemory(Throwable e) {
+        if (outOfMemory(e)) {
+            return false;
+        }
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof SQLException sql && "53200".equals(sql.getSQLState())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * The database is down, restarting, refusing connections, timing out or contended: worth trying again later.
-     * Never when the app ran out of memory ({@link #outOfMemory}), whatever the driver made of it.
+     * Never when the app or the database ran out of memory ({@link #outOfMemory}, {@link #databaseOutOfMemory}),
+     * whatever the driver and Spring made of it.
      */
     public static boolean databaseUnreachable(Throwable e) {
-        if (outOfMemory(e)) {
+        if (outOfMemory(e) || databaseOutOfMemory(e)) {
             return false;
         }
         for (Throwable t = e; t != null; t = t.getCause()) {

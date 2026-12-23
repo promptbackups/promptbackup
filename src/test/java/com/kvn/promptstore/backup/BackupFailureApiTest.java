@@ -296,6 +296,11 @@ class BackupFailureApiTest extends ApiTestSupport {
                         new SQLException("Connection refused", "08001")), 503, "Database unavailable", "database",
                         "PromptBackup's database "
                                 + "couldn't be reached. Once it runs again, choose Back up now."),
+                // PostgreSQL's own memory (SQLSTATE 53200, e.g. its lock table full): not "couldn't be reached"
+                new Case(new org.springframework.dao.DataAccessResourceFailureException("PreparedStatementCallback",
+                        new SQLException("ERROR: out of shared memory", "53200")), 503, "Database out of memory",
+                        "database_memory", "PromptBackup's database ran out of memory while writing it. Choose Back up "
+                                + "now to try again; if it keeps happening, the app's log has the details."),
                 new Case(new IOException("Access is denied"), 500, "Backup failed", "failed", "Something went wrong while writing it "
                         + "(Access is denied). Choose Back up now to try again; if it keeps happening, the app's log "
                         + "has the details."),

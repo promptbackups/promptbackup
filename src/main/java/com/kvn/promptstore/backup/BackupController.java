@@ -124,10 +124,10 @@ class BackupController {
     private static ResponseEntity<ProblemDetail> failed(BackupFiles.Failure failure, Throwable e) {
         HttpStatus status = switch (failure.reason()) {
             case "disk_full" -> HttpStatus.INSUFFICIENT_STORAGE;
-            case "memory", "database" -> HttpStatus.SERVICE_UNAVAILABLE;
+            case "memory", "database", "database_memory" -> HttpStatus.SERVICE_UNAVAILABLE;
             default -> HttpStatus.INTERNAL_SERVER_ERROR;
         };
-        if (status == HttpStatus.INTERNAL_SERVER_ERROR || "memory".equals(failure.reason())) {
+        if (status == HttpStatus.INTERNAL_SERVER_ERROR || failure.reason().endsWith("memory")) {
             log.error("Back up now failed", e);
         } else {
             log.warn("Back up now failed: {}", failure.detail());
@@ -137,6 +137,7 @@ class BackupController {
             case "disk_full" -> "Not enough space";
             case "memory" -> "Out of memory";
             case "database" -> "Database unavailable";
+            case "database_memory" -> "Database out of memory";
             default -> "Backup failed";
         });
         return ResponseEntity.status(status).body(problem);

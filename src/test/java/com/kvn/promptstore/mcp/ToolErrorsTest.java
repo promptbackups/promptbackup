@@ -47,6 +47,14 @@ class ToolErrorsTest {
     }
 
     @Test
+    void theDatabaseRunningOutOfMemoryIsSaidAsSuch() {
+        assertThatThrownBy(() -> ToolErrors.plain("t", () -> {
+            throw new org.springframework.dao.DataAccessResourceFailureException("PreparedStatementCallback",
+                    new java.sql.SQLException("ERROR: out of shared memory", "53200"));
+        })).hasMessage(ErrorText.DATABASE_OUT_OF_MEMORY);
+    }
+
+    @Test
     void aBugIsSaidPlainlyWithoutInternals() {
         assertThatThrownBy(() -> ToolErrors.plain("t", () -> {
             throw new NullPointerException("Cannot invoke \"String.length()\" because \"s\" is null");

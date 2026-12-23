@@ -81,8 +81,8 @@ public class BackupFiles {
 
     /**
      * Why the last backup failed: {@code reason} is {@code memory}, {@code stopped} (PromptBackup stopped while
-     * writing it), {@code disk_full}, {@code database} or {@code failed}; {@code detail} says it in plain words, with
-     * what to do.
+     * writing it), {@code disk_full}, {@code database} (not reachable), {@code database_memory} (it ran out of memory)
+     * or {@code failed}; {@code detail} says it in plain words, with what to do.
      */
     public record Failure(Instant at, String reason, String detail) {
     }
@@ -398,6 +398,9 @@ public class BackupFiles {
         if (TempFiles.noSpace(e)) {
             return "disk_full";
         }
+        if (ErrorText.databaseOutOfMemory(e)) {
+            return "database_memory";
+        }
         return ErrorText.databaseUnreachable(e) ? "database" : "failed";
     }
 
@@ -411,6 +414,8 @@ public class BackupFiles {
             case "disk_full" -> "The drive of the backups folder (" + dir + ") is full. Free some space on it, then "
                     + "choose Back up now.";
             case "database" -> "PromptBackup's database couldn't be reached. Once it runs again, choose Back up now.";
+            case "database_memory" -> "PromptBackup's database ran out of memory while writing it. Choose Back up now "
+                    + "to try again; if it keeps happening, the app's log has the details.";
             default -> {
                 String why = fileProblem(e);
                 yield "Something went wrong while writing it" + (why == null ? "" : " (" + why + ")")

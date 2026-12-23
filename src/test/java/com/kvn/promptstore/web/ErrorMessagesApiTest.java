@@ -119,6 +119,29 @@ class ErrorMessagesApiTest extends ApiTestSupport {
     }
 
     @Test
+    void theDatabaseRunningOutOfMemoryIsSaidAsSuchNeverAsUnreachable() {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/backup/import");
+        // as PostgreSQL says it (SQLSTATE 53200, here its lock table full) and Spring translates it (class 53: a
+        // resource failure); it said "not reachable or busy", which was not so
+        var server = new java.sql.SQLException("ERROR: out of shared memory\n  Hint: You might need to increase "
+                + "\"max_locks_per_transaction\".", "53200");
+        var translated = new org.springframework.dao.DataAccessResourceFailureException("PreparedStatementCallback",
+                server);
+        ApiExceptionHandler handler = new ApiExceptionHandler();
+        for (ProblemDetail problem : java.util.List.of(handler.database(translated),
+                handler.transaction(new org.springframework.transaction.TransactionSystemException("commit failed",
+                        server)),
+                handler.unexpected(new IllegalStateException("wrapped", translated), request))) {
+            assertThat(problem.getStatus()).isEqualTo(503);
+            assertThat(problem.getTitle()).isEqualTo("Database out of memory");
+            assertThat(problem.getDetail()).isEqualTo(ErrorText.DATABASE_OUT_OF_MEMORY);
+        }
+        assertThat(ErrorText.databaseUnreachable(translated)).isFalse();
+        assertThat(ErrorText.DATABASE_OUT_OF_MEMORY).isEqualTo("PromptBackup's database ran out of memory, so this "
+                + "could not be done. Try again in a moment; if it keeps happening, the app's log has the details.");
+    }
+
+    @Test
     void runningOutOfMemoryIsSaidAsSuchNeverAsTheDatabase() {
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/backup/run");
         // as the PostgreSQL driver reports it while reading results (SQLState 53200), which Spring translates as a

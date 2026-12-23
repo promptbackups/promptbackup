@@ -104,6 +104,9 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         if (ErrorText.outOfMemory(e)) {
             return outOfMemory(e);
         }
+        if (ErrorText.databaseOutOfMemory(e)) {
+            return databaseOutOfMemory(e);
+        }
         if (ErrorText.databaseUnreachable(e)) {
             return databaseDown(e);
         }
@@ -126,6 +129,9 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         if (ErrorText.outOfMemory(e)) {
             return outOfMemory(e);
         }
+        if (ErrorText.databaseOutOfMemory(e)) {
+            return databaseOutOfMemory(e);
+        }
         if (ErrorText.databaseUnreachable(e)) {
             return databaseDown(e);
         }
@@ -142,6 +148,15 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         log.error("Out of memory", e);
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, ErrorText.OUT_OF_MEMORY);
         problem.setTitle("Out of memory");
+        return problem;
+    }
+
+    /** PostgreSQL ran out of memory (SQLSTATE 53200): it answers, so it is not "unreachable". */
+    private static ProblemDetail databaseOutOfMemory(Throwable e) {
+        log.error("Database out of memory", e);
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                ErrorText.DATABASE_OUT_OF_MEMORY);
+        problem.setTitle("Database out of memory");
         return problem;
     }
 
@@ -183,6 +198,9 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         }
         if (ErrorText.outOfMemory(e)) {
             return outOfMemory(e);
+        }
+        if (ErrorText.databaseOutOfMemory(e)) {
+            return databaseOutOfMemory(e);
         }
         if (ErrorText.databaseUnreachable(e)) {
             return databaseDown(e);
