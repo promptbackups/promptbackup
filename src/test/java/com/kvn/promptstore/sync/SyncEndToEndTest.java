@@ -295,6 +295,35 @@ class SyncEndToEndTest {
         assertThat(cloud("GET", "/api/notes/search?q=okapis", null)).containsOnlyOnce("okapi note");
     }
 
+    /**
+     * A backup carries neither the sync ids nor what was sent, so the computer it is restored on is new to the cloud.
+     * What the release notes and features.md say happens then.
+     */
+    @Test
+    void afterARestoreOnAnotherComputerNotesAndLaterEditsAreAddedAgain() throws Exception {
+        long edited = chat("p", "gecko question", "first");
+        long deleted = chat("p", "iguana question", "kept");
+        note("gecko note", "about geckos");
+        on();
+        sync.syncNow();
+
+        desk.sql("update prompt_entry set sync_id = gen_random_uuid()").update();
+        desk.sql("update note set sync_id = gen_random_uuid()").update();
+        desk.sql("delete from sync_sent").update();
+        sync.syncNow();
+        assertThat(cloud("GET", "/api/prompts?size=100", null)).as("chats that are there already are not added")
+                .contains("\"totalElements\":2,");
+        assertThat(cloud("GET", "/api/notes/search?q=geckos", null)).as("a note is added again")
+                .contains("\"total\":2,");
+
+        desk.sql("update prompt_entry set response = 'second' where id = ?").param(edited).update();
+        desk.sql("delete from prompt_entry where id = ?").param(deleted).update();
+        sync.syncNow();
+        assertThat(cloud("GET", "/api/prompts?size=100", null))
+                .as("the edited chat is there twice, the one deleted here is still there")
+                .contains("\"totalElements\":3,", "\"first\"", "\"second\"", "iguana question");
+    }
+
     @Test
     void theSavedTokenNeverGoesToAnotherAddress() {
         on();
