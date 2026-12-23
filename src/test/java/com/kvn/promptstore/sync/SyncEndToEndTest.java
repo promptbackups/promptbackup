@@ -206,6 +206,23 @@ class SyncEndToEndTest {
     }
 
     @Test
+    void notesOfAWorkspaceHiddenFromAiAreNotSentAndLeaveTheCloudWhenHiddenLater() throws Exception {
+        note("wombat diary", "secret wombats");
+        desk.sql("update workspace set ai_hidden_at = now()").update();
+        on();
+        sync.syncNow();
+        assertThat(cloudNotes()).doesNotContain("secret wombats");
+
+        desk.sql("update workspace set ai_hidden_at = null").update();
+        sync.syncNow();
+        assertThat(cloudNotes()).contains("secret wombats");
+
+        desk.sql("update workspace set ai_hidden_at = now()").update();
+        sync.syncNow();
+        assertThat(cloudNotes()).doesNotContain("secret wombats");
+    }
+
+    @Test
     void removingTheCloudCopyDeletesWhatWasSentAndTurnsSyncOff() throws Exception {
         chat("p", "dingo question", "a");
         on();
