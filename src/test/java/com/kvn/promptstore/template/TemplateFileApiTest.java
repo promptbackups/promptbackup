@@ -217,4 +217,77 @@ class TemplateFileApiTest extends ApiTestSupport {
         assertThat(file(check)).doesNotContain("a1B2c3D4");
         assertThat(list(check, "$.formulas[*]")).containsExactly("Sum");
     }
+
+    @Test
+    void textAfterAClosingQuoteIsRefusedRatherThanChanged() {
+        MvcTestResult refused = preview("name,prompt\nA,fine\nB,\"He said \"hello\" to me\"\n");
+
+        assertThat(refused).hasStatus(400);
+        assertThat((String) read(refused, "$.detail")).contains("line 3", "closing quote");
+        for (String end : List.of("", "\n", "\r\n", "\r", ",d")) {
+            assertThat(preview("name,prompt\nA,\"x\"" + end)).as(end).hasStatusOk();
+        }
+    }
+
+    @Test
+    void thePreviewShowsTheTextOfEachPrompt() {
+        MvcTestResult preview = preview("name,prompt\nA,\"two\nlines\"\n");
+
+        assertThat((String) read(preview, "$.items[0].text")).isEqualTo("two\nlines");
+    }
+
+    @Test
+    void aTakenNameThatIsMostlySignsStillGetsANumber() {
+        String name = "!".repeat(79) + "a";
+        create(name, "one", "", List.of());
+
+        MvcTestResult imported = importFile("name,prompt\n" + name + ",two\n");
+
+        assertThat(imported).hasStatusOk();
+        assertThat(list(imported, "$.items[*].name")).containsExactly("a (2)");
+    }
+
+    @Test
+    void aNameWithALineBreakIsRefused() {
+        assertThat(preview("name,prompt\n\"two\nlines\",x\n")).hasStatusOk()
+                .bodyJson().extractingPath("$.items[0].status").isEqualTo("NOT_IMPORTABLE");
+        MvcTestResult refused = postJson("/api/templates", Map.of("name", "two\u2028lines", "body", "x"));
+        assertThat(refused).hasStatus(400);
+        assertThat((String) read(refused, "$.detail")).contains("one line");
+    }
+
+    @Test
+    void aBackupWithSuchANameStillRestoresThePrompt() {
+        getBean(TemplateService.class).restore(new TemplateRequest("two\r\nlines", "x", null, null), null, null, null,
+                null, null);
+
+        assertThat(names()).containsExactly("two lines");
+    }
+
+    @Test
+    void jsonWithTagsOrADescriptionThatAreNotTextIsNotImportable() {
+        MvcTestResult preview = preview("""
+                [{"name":"A","prompt":"x","tags":"java"},
+                 {"name":"B","prompt":"x","tags":["ok",5]},
+                 {"name":"C","prompt":"x","description":{"a":1}},
+                 {"name":"D","prompt":"x","tags":null,"description":null}]
+                """);
+
+        assertThat(list(preview, "$.items[*].status"))
+                .containsExactly("NOT_IMPORTABLE", "NOT_IMPORTABLE", "NOT_IMPORTABLE", "NEW");
+        assertThat((String) read(preview, "$.items[0].reason")).contains("tags");
+        assertThat((String) read(preview, "$.items[2].reason")).contains("description");
+    }
+
+    @Test
+    void cellsASpreadsheetMayRunAreNamed() {
+        create("Tab", "\tx", "", List.of());
+        create("Return", "\rx", "", List.of());
+        create("Minus", "-2+3", "", List.of());
+        create("Dash", "-", "", List.of());
+        create("List", "- a list item", "", List.of());
+
+        assertThat(list(get("/api/templates/export/check"), "$.formulas[*]"))
+                .containsExactlyInAnyOrder("Tab", "Return", "Minus", "Dash");
+    }
 }

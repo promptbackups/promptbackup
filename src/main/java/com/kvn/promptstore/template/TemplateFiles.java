@@ -30,8 +30,12 @@ final class TemplateFiles {
     private TemplateFiles() {
     }
 
+    /** One prompt of a file: what it says, and what is wrong with how the file says it (else null). */
+    record Row(TemplateRequest request, String problem) {
+    }
+
     /** The prompts of a file, in its order, as written: checked later, one by one. */
-    static List<TemplateRequest> read(byte[] file, JsonMapper json) {
+    static List<Row> read(byte[] file, JsonMapper json) {
         if (file.length > MAX_BYTES) {
             throw new BadRequestException("The file is larger than 5 MB: split it and import the parts");
         }
@@ -43,7 +47,7 @@ final class TemplateFiles {
             throw new BadRequestException("The file is empty");
         }
         String start = text.stripLeading();
-        List<TemplateRequest> prompts = start.startsWith("{") || start.startsWith("[")
+        List<Row> prompts = start.startsWith("{") || start.startsWith("[")
                 ? readJson(text, json) : readCsv(text);
         if (prompts.isEmpty()) {
             throw new BadRequestException("The file has no prompts in it");
@@ -59,7 +63,7 @@ final class TemplateFiles {
         }
     }
 
-    private static List<TemplateRequest> readJson(String text, JsonMapper json) {
+    private static List<Row> readJson(String text, JsonMapper json) {
         JsonNode root;
         try {
             root = json.readTree(new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)));
@@ -72,13 +76,22 @@ final class TemplateFiles {
                     + "see the shape");
         }
         tooMany(prompts.size());
-        List<TemplateRequest> read = new ArrayList<>();
+        List<Row> read = new ArrayList<>();
         for (JsonNode p : prompts) {
             JsonNode body = p.get("prompt") != null ? p.get("prompt") : p.get("body");
-            read.add(new TemplateRequest(string(p.get("name")), string(body), string(p.get("description")),
-                    strings(p.get("tags"))));
+            JsonNode description = p.get("description");
+            JsonNode tags = p.get("tags");
+            String problem = given(description) && !description.isString() ? "The description is not text"
+                    : given(tags) && !(tags.isArray() && tags.valueStream().allMatch(JsonNode::isString))
+                            ? "The tags are not a list of words" : null;
+            read.add(new Row(new TemplateRequest(string(p.get("name")), string(body), string(description),
+                    strings(tags)), problem));
         }
         return read;
+    }
+
+    private static boolean given(JsonNode node) {
+        return node != null && !node.isNull();
     }
 
     private static String string(JsonNode node) {
@@ -94,7 +107,7 @@ final class TemplateFiles {
         return list;
     }
 
-    private static List<TemplateRequest> readCsv(String text) {
+    private static List<Row> readCsv(String text) {
         List<List<String>> rows = rows(text);
         Map<String, Integer> columns = new LinkedHashMap<>();
         List<String> header = rows.isEmpty() ? List.of() : rows.get(0);
@@ -105,11 +118,11 @@ final class TemplateFiles {
             throw new BadRequestException("The first line of a CSV file names its columns, separated by commas: name "
                     + "and prompt, and if you like description and tags");
         }
-        List<TemplateRequest> read = new ArrayList<>();
+        List<Row> read = new ArrayList<>();
         for (List<String> row : rows.subList(1, rows.size())) {
             String tags = cell(row, columns.get("tags"));
-            read.add(new TemplateRequest(cell(row, columns.get("name")), cell(row, columns.get("prompt")),
-                    cell(row, columns.get("description")), tags == null ? null : List.of(tags.split(","))));
+            read.add(new Row(new TemplateRequest(cell(row, columns.get("name")), cell(row, columns.get("prompt")),
+                    cell(row, columns.get("description")), tags == null ? null : List.of(tags.split(","))), null));
         }
         return read;
     }
@@ -140,6 +153,10 @@ final class TemplateFiles {
                     i++;
                 } else {
                     quoted = false;
+                    if (i + 1 < text.length() && ",\r\n".indexOf(text.charAt(i + 1)) < 0) {
+                        throw new BadRequestException("Text follows a closing quote on line " + line + ": inside a "
+                                + "quoted cell, write each quote twice (\"\")");
+                    }
                 }
             } else if (c == '"' && cell.isEmpty()) {
                 quoted = true;
@@ -205,7 +222,13 @@ final class TemplateFiles {
     }
 
     private static boolean formula(String cell) {
-        return !cell.isEmpty() && "=+@".indexOf(cell.charAt(0)) >= 0;
+        if (cell.isEmpty()) {
+            return false;
+        }
+        if (cell.charAt(0) == '-') {
+            return cell.length() == 1 || cell.charAt(1) != ' '; // "- " starts a list, not a formula
+        }
+        return "=+@\t\r".indexOf(cell.charAt(0)) >= 0;
     }
 
     private record Exported(String name, String prompt, String description, List<String> tags) {

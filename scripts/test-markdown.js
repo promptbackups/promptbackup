@@ -9247,6 +9247,29 @@ test('Prompt files: what was added, skipped and left out, naming the limit of 20
     assert.equal(promptAddText(0), 'Nothing to add');
 });
 
+test('Prompt files: each prompt\'s text can be read in the preview, escaped', () => {
+    const html = render.promptFileListHtml([{ name: 'A', status: 'NEW', reason: null, text: '<script>x</script>\nnext' }]);
+    assert.match(html, /<details[\s\S]*<summary>[\s\S]*&lt;script&gt;x&lt;\/script&gt;\nnext<\/pre>/);
+});
+
+test('Prompt files: a file over 5 MB is refused before it is sent', () => {
+    const { promptFileProblem } = render;
+    assert.equal(promptFileProblem(5 * 1024 * 1024), '');
+    assert.match(promptFileProblem(5 * 1024 * 1024 + 1), /5 MB/);
+});
+
+test('Prompt files: a double click on Export never passes the warning unread', () => {
+    const { promptExportClick } = render;
+    const state = { busy: false, warnedOf: null, shownAt: 0 };
+    assert.equal(promptExportClick(state, 'csv', 1, 1000), 'check');
+    assert.equal(promptExportClick({ ...state, busy: true }, 'csv', 1, 1000), 'ignore');
+    const warned = { busy: false, warnedOf: 'csv', shownAt: 1000 };
+    assert.equal(promptExportClick(warned, 'csv', 2, 3000), 'ignore', 'the second click of a double click');
+    assert.equal(promptExportClick(warned, 'csv', 1, 1200), 'ignore', 'too soon to have been read');
+    assert.equal(promptExportClick(warned, 'csv', 1, 2000), 'export');
+    assert.equal(promptExportClick(warned, 'json', 1, 2000), 'check');
+});
+
 test('Prompt files: the export address names the format and only the prompts picked', () => {
     const { promptExportUrl } = render;
     assert.equal(promptExportUrl('csv'), '/api/templates/export?format=csv');

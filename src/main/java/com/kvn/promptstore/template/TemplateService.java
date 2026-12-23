@@ -48,6 +48,7 @@ public class TemplateService {
     private static final Pattern NOT_WORD = Pattern.compile("[^\\p{L}\\p{M}\\p{N}]+");
     /** Any space, a no-break or ideographic one too, and line breaks. */
     private static final Pattern SPACES = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
+    private static final Pattern LINE_BREAKS = Pattern.compile("\\R+");
     /** What a restore makes of times after it (or before 1970, which no prompt of the library can have). */
     private static final Instant EARLIEST = Instant.EPOCH;
 
@@ -139,7 +140,7 @@ public class TemplateService {
 
     /** What a prompt file would add to the library; nothing is changed. */
     @Transactional(readOnly = true)
-    public TemplateImport previewImport(List<TemplateRequest> prompts) {
+    TemplateImport previewImport(List<TemplateFiles.Row> prompts) {
         return plan(prompts, null);
     }
 
@@ -149,7 +150,7 @@ public class TemplateService {
      * {@link #MAX_TEMPLATES} the rest are left out.
      */
     @Transactional
-    public TemplateImport importPrompts(List<TemplateRequest> prompts) {
+    TemplateImport importPrompts(List<TemplateFiles.Row> prompts) {
         List<Checked> added = new ArrayList<>();
         TemplateImport done = plan(prompts, added);
         for (Checked t : added) {
@@ -165,7 +166,7 @@ public class TemplateService {
     }
 
     /** What becomes of each prompt of a file; those to add go to {@code add} when it is given. */
-    private TemplateImport plan(List<TemplateRequest> prompts, List<Checked> add) {
+    private TemplateImport plan(List<TemplateFiles.Row> prompts, List<Checked> add) {
         Map<String, String> bodies = new HashMap<>(); // by command: the library's, and what the file adds
         repository.findAll().forEach(t -> bodies.put(t.command(), t.body()));
         int room = Math.max(0, MAX_TEMPLATES - bodies.size());
@@ -174,13 +175,17 @@ public class TemplateService {
         int there = 0;
         int refused = 0;
         int overLimit = 0;
-        for (TemplateRequest request : prompts) {
+        for (TemplateFiles.Row row : prompts) {
+            TemplateRequest request = row.request();
             Checked t;
             try {
+                if (row.problem() != null) {
+                    throw new BadRequestException(row.problem());
+                }
                 t = check(request);
             } catch (BadRequestException e) {
                 items.add(new TemplateImport.Item(request.name() == null ? "" : Text.truncate(request.name().strip(),
-                        MAX_NAME), TemplateImport.Status.NOT_IMPORTABLE, e.getMessage()));
+                        MAX_NAME), TemplateImport.Status.NOT_IMPORTABLE, e.getMessage(), request.body()));
                 refused++;
                 continue;
             }
@@ -195,17 +200,17 @@ public class TemplateService {
             }
             if (same) {
                 items.add(new TemplateImport.Item(free.name, TemplateImport.Status.ALREADY_THERE,
-                        "Already in your library"));
+                        "Already in your library", free.body));
                 there++;
             } else if (added >= room) {
                 items.add(new TemplateImport.Item(free.name, TemplateImport.Status.NOT_IMPORTABLE,
-                        "The library keeps at most " + MAX_TEMPLATES + " prompts, and it is full"));
+                        "The library keeps at most " + MAX_TEMPLATES + " prompts, and it is full", free.body));
                 refused++;
                 overLimit++;
             } else {
                 bodies.put(free.command, free.body);
                 items.add(new TemplateImport.Item(free.name, TemplateImport.Status.NEW, free == t ? null
-                        : "The name \"" + t.name + "\" is taken"));
+                        : "The name \"" + t.name + "\" is taken", free.body));
                 added++;
                 if (add != null) {
                     add.add(free);
@@ -219,7 +224,13 @@ public class TemplateService {
     private static Checked numbered(Checked t, int n) {
         String suffix = " (" + n + ")";
         String base = t.name;
-        while (base.length() + suffix.length() > MAX_NAME || !command(base + suffix).endsWith("-" + n)) {
+        while (true) {
+            if (command(base).isEmpty()) {
+                base = t.command; // the cut took every letter: a name of mostly signs
+            }
+            if (base.length() + suffix.length() <= MAX_NAME && command(base + suffix).endsWith("-" + n)) {
+                break;
+            }
             base = base.substring(0, base.offsetByCodePoints(base.length(), -1)).strip();
         }
         String name = base + suffix;
@@ -252,7 +263,8 @@ public class TemplateService {
             Long useCount, Instant lastUsedAt) {
         Checked t;
         try {
-            t = check(new TemplateRequest(request.name(), request.body(), restoredDescription(request.description()),
+            String name = request.name() == null ? null : LINE_BREAKS.matcher(request.name()).replaceAll(" ");
+            t = check(new TemplateRequest(name, request.body(), restoredDescription(request.description()),
                     restoredTags(request.tags())));
         } catch (BadRequestException e) {
             return Restored.INVALID;
@@ -360,6 +372,9 @@ public class TemplateService {
         Text.requireNoNul(r.name(), "The name"); // here, so a restore counts it invalid before the library is full
         Text.requireNoNul(r.body(), "The prompt");
         String name = r.name().strip();
+        if (LINE_BREAKS.matcher(name).find()) {
+            throw new BadRequestException("The name must be on one line");
+        }
         if (name.length() > MAX_NAME) {
             throw new BadRequestException("The name is too long: use at most " + MAX_NAME + " characters");
         }

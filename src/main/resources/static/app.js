@@ -4022,7 +4022,26 @@ function promptFileListHtml(items) {
         <span class="chip${item.status === 'NEW' ? ' on' : ''}">${IMPORT_STATUS[item.status]}</span>
         <span class="lib-file-name">${escapeHtml(item.name || '(no name)')}</span>
         ${item.reason && item.status !== 'ALREADY_THERE'
-            ? `<span class="muted small">${escapeHtml(item.reason)}</span>` : ''}</li>`).join('');
+            ? `<span class="muted small">${escapeHtml(item.reason)}</span>` : ''}
+        ${item.text ? `<details class="lib-file-text"><summary>Text</summary>
+            <pre>${escapeHtml(item.text)}</pre></details>` : ''}</li>`).join('');
+}
+
+/** The largest prompt file the server reads (TemplateFiles.MAX_BYTES). */
+const PROMPT_FILE_MAX = 5 * 1024 * 1024;
+
+function promptFileProblem(size) {
+    return size > PROMPT_FILE_MAX ? 'The file is larger than 5 MB: split it and import the parts' : '';
+}
+
+/**
+ * What a click on Export does: look for things to warn of, export, or nothing (a check is running, or the warning only
+ * just appeared: the rest of a double click or a held Enter must not pass it unread).
+ */
+function promptExportClick({ busy, warnedOf, shownAt }, format, clicks, now) {
+    if (busy) return 'ignore';
+    if (warnedOf !== format) return 'check';
+    return clicks > 1 || now - shownAt < 600 ? 'ignore' : 'export';
 }
 
 /** "10 prompts added; 2 already there; 10 not added: the library keeps at most 200 prompts". */
@@ -4052,13 +4071,14 @@ function exportWarningHtml({ secrets, formulas }, format) {
             `<li>${escapeHtml(s.name)}: ${escapeHtml(s.kinds.join(', '))}</li>`).join('')}</ul>`);
     }
     if (format === 'csv' && formulas.length) {
-        parts.push(`<p>A spreadsheet may run a cell that starts with =, + or @ as a formula. These have one:
+        parts.push(`<p>A spreadsheet may run a cell that starts with =, +, @, a tab or a - not followed by a
+            space as a formula. These have one:
             ${formulas.map(escapeHtml).join(', ')}.</p>`);
     }
     return parts.join('');
 }
 
-/** Back from Import or Export to the library, the keys on the button they came from. */
+/** Back from Import or Export to the library, its search box taking the keys. */
 const backToLibrary = () => openLibrary({ load: false });
 
 /** Import: choose a file, see what becomes of each prompt in it, then confirm. */
@@ -4092,7 +4112,9 @@ function openPromptImport() {
         add.textContent = promptAddText(0);
         list.hidden = true;
         if (!chosen) return;
-        status.textContent = 'Reading the file…';
+        const tooBig = promptFileProblem(chosen.size);
+        status.textContent = tooBig || 'Reading the file…';
+        if (tooBig) return;
         try {
             const read = chosen;
             const preview = await api.previewPrompts(read);
@@ -4128,20 +4150,27 @@ function openPromptExport(prompts) {
         + 'stay here. The file is saved on this PC; nothing is sent anywhere.';
     const formats = body.querySelector('.lib-file-format'); // kept: the body's parts move into the popup
     const warning = body.querySelector('.lib-file-warning');
-    let warnedOf = null; // the format whose warning is showing: the next click exports
-    const save = button('Export', 'btn btn-primary', async () => {
+    // warnedOf: the format whose warning is showing, so that the next click exports
+    const asked = { busy: false, warnedOf: null, shownAt: 0 };
+    const save = button('Export', 'btn btn-primary', async event => {
         const format = formats.querySelector('input:checked').value;
-        if (warnedOf !== format) {
+        const next = promptExportClick(asked, format, event.detail, performance.now());
+        if (next === 'ignore') return;
+        if (next === 'check') {
             let check;
+            asked.busy = true;
             try {
                 check = await api.checkPromptExport(ids);
             } catch (e) {
                 return toast(e.message, 'error');
+            } finally {
+                asked.busy = false;
             }
             const html = exportWarningHtml(check, format);
             if (html) {
                 warning.innerHTML = html;
-                warnedOf = format;
+                asked.warnedOf = format;
+                asked.shownAt = performance.now();
                 save.textContent = 'Export anyway';
                 return;
             }
@@ -4157,7 +4186,7 @@ function openPromptExport(prompts) {
     });
     const nodes = [...body.children];
     nodes.forEach(n => n.addEventListener('change', () => {
-        warnedOf = null;
+        asked.warnedOf = null;
         warning.innerHTML = '';
         save.textContent = 'Export';
     }));
@@ -4167,6 +4196,7 @@ function openPromptExport(prompts) {
 }
 
 // Pure helpers of the prompt library for scripts/test-markdown.js (the browser ignores these exports).
+export { promptExportClick, promptFileProblem };
 export { exportWarningHtml, promptAddText, promptFileListHtml, promptImportSummary, promptExportUrl };
 export { addTagText, charCount, copyAndCount, firstChars, foldText, LIBRARY_FULL_TEXT, LIBRARY_ITEM_KEYS, LIBRARY_MAX,
     LIBRARY_SORT_KEY, LIBRARY_SORTS, LIBRARY_START_MAX, libraryCompare, libraryCountText, libraryEmptyHtml,

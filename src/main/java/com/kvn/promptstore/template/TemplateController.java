@@ -56,7 +56,7 @@ class TemplateController {
         return service.importPrompts(file(request));
     }
 
-    private List<TemplateRequest> file(HttpServletRequest request) throws IOException {
+    private List<TemplateFiles.Row> file(HttpServletRequest request) throws IOException {
         // one byte more than allowed tells a file too large, without reading all of it
         return TemplateFiles.read(request.getInputStream().readNBytes(TemplateFiles.MAX_BYTES + 1), json);
     }

@@ -49,7 +49,7 @@ try {
         Invoke-Check 'Java tests (mvn verify)' { mvn -q verify }
     }
     Invoke-Check 'UI checks' { node scripts/test-markdown.js }
-    Invoke-Check 'Chrome extension tests' { node --test chrome-extension/test/common.test.mjs chrome-extension/test/media.test.mjs chrome-extension/test/prompts.test.mjs }
+    Invoke-Check 'Chrome extension tests' { node --test chrome-extension/test/common.test.mjs chrome-extension/test/media.test.mjs chrome-extension/test/prompts.test.mjs chrome-extension/test/insert.test.mjs }
     Invoke-Check 'Installer script checks' { powershell -NoProfile -ExecutionPolicy Bypass -File installer/test/installer-scripts.tests.ps1 }
     Invoke-Check 'Service host checks' { powershell -NoProfile -ExecutionPolicy Bypass -File installer/test/service-host.tests.ps1 }
 

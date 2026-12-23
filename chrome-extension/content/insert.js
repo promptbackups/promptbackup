@@ -33,7 +33,7 @@
     button.addEventListener('click', event => {
         event.preventDefault();
         event.stopPropagation();
-        open();
+        if (event.isTrusted) open(); // not a click the page made: only the person asks for the library
     });
     document.documentElement.append(button);
 
@@ -72,9 +72,17 @@
 
     /**
      * Puts the text after what is in the box, through the box's own input events so the site's editor takes it in.
-     * Never presses Enter or Send. True when the text is in the box afterwards.
+     * Never presses Enter or Send. True when the box holds the text once more than before.
      */
     async function insertInto(box, text) {
+        const needle = squash(text);
+        const times = () => {
+            const held = squash(box.value ?? box.textContent);
+            let found = 0;
+            for (let at = held.indexOf(needle); at >= 0; at = held.indexOf(needle, at + needle.length)) found++;
+            return found;
+        };
+        const had = times(); // the box may hold this text already
         box.focus();
         if (box instanceof HTMLTextAreaElement || box instanceof HTMLInputElement) {
             const before = box.value;
@@ -92,8 +100,7 @@
             window.getSelection().removeAllRanges();
             window.getSelection().addRange(range);
             const added = (box.textContent.trim() ? '\n' : '') + text;
-            // editors such as ChatGPT's and Claude's keep the line breaks of a paste; this one carries its own text
-            // and leaves the clipboard alone
+            // rich editors take a paste in as their own; this one carries its own text and leaves the clipboard alone
             const data = new DataTransfer();
             data.setData('text/plain', added);
             // ProseMirror (ChatGPT, Claude) drops the blank lines of plain text: give it one paragraph per line
@@ -107,7 +114,7 @@
             }
         }
         await wait(100);
-        return squash(box.value ?? box.textContent).includes(squash(text));
+        return times() > had;
     }
 
     // ---------------------------------------------------------------- the panel (closed: the page never sees it)
@@ -200,8 +207,12 @@
         }
         const prompts = answer.prompts;
 
-        /** The prompt, filled in, into the chat box; a use is counted only when it got there. */
+        let inserting = false;
+
+        /** The prompt, filled in, into the chat box, one at a time; a use is counted only when it got there. */
         async function insert(prompt, text) {
+            if (inserting || panel !== mine) return;
+            inserting = true;
             const box = adapter.findComposer(document);
             if (box && await insertInto(box, text)) {
                 close({ refocus: false });
@@ -215,7 +226,8 @@
             const copy = element('button', { type: 'button', className: 'btn main', textContent: 'Copy the prompt' });
             const status = message('PromptBackup could not see the prompt in the chat box. If the site did not add it '
                 + 'as a file, copy it and paste it yourself.', true);
-            copy.addEventListener('click', async () => {
+            copy.addEventListener('click', async event => {
+                if (!event.isTrusted) return;
                 try {
                     await navigator.clipboard.writeText(text);
                     status.textContent = 'Copied: paste it into the chat box';
@@ -261,7 +273,7 @@
                         element('span', { textContent: `${t.starredAt ? '★ ' : ''}${t.name}` }),
                         element('small', { textContent: t.description || t.body.trim().split('\n')[0] }));
                     if (t.starredAt) item.setAttribute('aria-label', `${t.name}, starred`);
-                    item.addEventListener('click', () => pick(t));
+                    item.addEventListener('click', e => { if (e.isTrusted) pick(t); });
                     return item;
                 }));
                 count.textContent = !prompts.length ? 'Your prompt library is empty: add a prompt in PromptBackup.'
@@ -280,7 +292,7 @@
                     e.preventDefault();
                     state.active = (state.active + move + shown.length) % shown.length;
                     mark();
-                } else if (e.key === 'Enter' && !e.isComposing) {
+                } else if (e.key === 'Enter' && e.isTrusted && !e.isComposing) {
                     e.preventDefault();
                     if (shown[state.active]) pick(shown[state.active]);
                 }
@@ -309,10 +321,10 @@
                 element('button', { type: 'submit', className: 'btn main', textContent: 'Insert' })));
             form.addEventListener('submit', e => {
                 e.preventDefault();
-                insert(prompt, Prompts.fill(prompt.body, values));
+                if (e.isTrusted) insert(prompt, Prompts.fill(prompt.body, values));
             });
             form.addEventListener('keydown', e => {
-                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                if (e.key === 'Enter' && e.isTrusted && (e.ctrlKey || e.metaKey)) {
                     e.preventDefault();
                     form.requestSubmit();
                 }
