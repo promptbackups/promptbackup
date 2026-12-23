@@ -65,8 +65,9 @@ every restore of some 13,000 chats or more failed, since 1.8.0, with "out of sha
 restore) takes each of its workspaces' `chats:<workspace>` lock exclusively, in ascending id order, in one go, before
 it writes to them; a writer of one chat (a save, an edit) takes it shared, then the chat's own lock. A restore also
 takes `restore` first, so two never run at once (pictures, templates and saved searches are shared by every
-workspace). The order every writer keeps (`AdvisoryLocks`): `restore`, the workspaces' own locks, the chats locks, a
-chat's lock, the rest; nothing is written to a workspace or its chats before its chats lock is held, so a save fills a
+workspace), and its highlights one `highlights` lock (a highlight added meanwhile takes it shared, then its chat's
+own). The order every writer keeps (`AdvisoryLocks`): `restore`, the workspaces' own locks, the chats locks, a chat's
+lock, the rest; nothing is written to a workspace or its chats before its chats lock is held, so a save fills a
 workspace's folder after it. The unique `(workspace_id, content_hash)` stays the last guard against twins.
 
 | Option | For | Against |

@@ -28,7 +28,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * The order every writer keeps, so that none can wait for another in a circle: a restore's own lock, then the
  * workspaces' locks (name or id, sorted when there are several, as
  * {@link com.kvn.promptstore.workspace.WorkspaceService#resolve} takes them), then the chats keys, then a chat's own
- * key, then anything else ({@code notebook:}, {@code highlights:}); and nothing is written to a workspace's row or to
+ * key, then anything else ({@code notebook:}, {@code highlights}); and nothing is written to a workspace's row or to
  * its chats before its chats key is held (a writer of many waiting for that key holds no row another one needs).
  */
 @Component
@@ -50,6 +50,13 @@ public class AdvisoryLocks {
         jdbc.sql("select pg_advisory_xact_lock(hashtextextended(?, 0))::text").param(key).query(String.class).single();
     }
 
+    /** The key shared: held alongside others who share it, waited for by (and waiting for) one who {@link #lock}s it. */
+    public void lockShared(String key) {
+        requireTransaction();
+        jdbc.sql("select pg_advisory_xact_lock_shared(hashtextextended(?, 0))::text").param(key).query(String.class)
+                .single();
+    }
+
     /**
      * Before one chat is written into the workspace: waits for a writer of many chats there, then for a writer of the
      * same chat. Nothing more when this transaction holds the workspace's chats already ({@link #chatsOf}).
@@ -59,8 +66,7 @@ public class AdvisoryLocks {
         if (held(false).contains(workspaceId)) {
             return;
         }
-        jdbc.sql("select pg_advisory_xact_lock_shared(hashtextextended(?, 0))::text").param(chatsKey(workspaceId))
-                .query(String.class).single();
+        lockShared(chatsKey(workspaceId));
         lock("prompt:" + workspaceId + ":" + contentHash);
     }
 
