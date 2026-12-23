@@ -47,8 +47,19 @@ test('search finds every word in the name, description, text or tags, whatever c
     assert.deepEqual(names('nothing'), []);
 });
 
+test('the button\'s tooltip and the README name the shortcut of the manifest', () => {
+    const key = manifest.commands['insert-prompt'].suggested_key.default;
+    for (const file of ['../content/insert.js', '../README.md']) {
+        const named = readFileSync(new URL(file, import.meta.url), 'utf8').match(/Alt\+Shift\+\w/g);
+        assert.ok(named, file);
+        assert.deepEqual([...new Set(named)], [key], file);
+    }
+});
+
+// Which key Chrome really gives cannot be seen from here: Chrome 159, in an empty profile, assigned Alt+Shift+L and
+// left Alt+Shift+P, the first choice, without a key.
 test('the shortcut is a command of the manifest, and the story needs no new permission', () => {
-    assert.equal(manifest.commands['insert-prompt'].suggested_key.default, 'Alt+Shift+P');
+    assert.equal(manifest.commands['insert-prompt'].suggested_key.default, 'Alt+Shift+L');
     assert.deepEqual(manifest.permissions, ['activeTab', 'contextMenus', 'storage', 'notifications']);
     assert.deepEqual(manifest.host_permissions, ['http://localhost/*', 'http://127.0.0.1/*', 'http://[::1]/*']);
     const scripts = manifest.content_scripts[0].js;

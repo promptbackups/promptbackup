@@ -37,10 +37,12 @@ Docker setup, on your local network (such as http://192.168.1.43:31880).
 
 ## Insert a prompt from your library
 
-**Insert prompt**, beside the chat box (or **Alt+Shift+P**; change it at `chrome://extensions/shortcuts`), opens your
+**Insert prompt**, beside the chat box (or **Alt+Shift+L**; change it at `chrome://extensions/shortcuts`), opens your
 PromptBackup prompt library: search it (starred prompts first), pick one, fill in its `{{fields}}` and press
-**Insert**. The text is put into the chat box, **unsent**, and counted as a use. The library is asked for only when you
-open the panel; the panel is in a closed Shadow DOM, so the AI page does not see your library.
+**Insert**. The text is put into the chat box after what you have typed there, **unsent**, and counted as a use; if the
+chat box does not let it go there, **Copy the prompt** is offered instead. Tab moves round the panel and Escape closes
+it. The library is asked for only when you open the panel; the panel is in a closed Shadow DOM, so the AI page does not
+see your library.
 
 ## How it works / privacy
 
