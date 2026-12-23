@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -74,6 +75,8 @@ final class Integrations {
     private static final Pattern CLI_COMMAND = Pattern.compile("(?im)^\\s*Command:\\s*(.+?)\\s*$");
     private static final Pattern CLI_ARGS = Pattern.compile("(?im)^\\s*Args:\\s*(.*?)\\s*$");
     private static final Set<String> LOOPBACK = Set.of("localhost", "127.0.0.1", "[::1]", "::1");
+    private static final Pattern PROGRAM_NAME = Pattern.compile("[\\w.+-]{1,64}");
+    private static final Pattern PROGRAM_FILE = Pattern.compile("(?i)\\.(exe|cmd|bat|com|ps1|sh)$");
     private static final List<String> OLD_HOOK_FILES = List.of("promptbackup-hook.mjs", "claude-code-hook.json",
             "claude-code-hook.log");
 
@@ -301,7 +304,7 @@ final class Integrations {
         } catch (Json.Unwritable e) {
             return e.getMessage() + ", so it was not rewritten";
         } catch (IllegalArgumentException e) {
-            return "it is " + e.getMessage().split(" \\(", 2)[0]; // "not valid JSON", without the parser's detail
+            return "it is " + e.getMessage(); // "not valid JSON" or "not a JSON object"
         } catch (UncheckedIOException e) {
             return "it couldn't be read";
         }
@@ -444,14 +447,15 @@ final class Integrations {
      * Where an existing prompt-backup entry leads ("reaches ...", "starts ..."), or null when it reaches the PromptBackup
      * on this computer: an address on this computer (any port), or PromptBackup's own bridge or mcp-remote aimed at one.
      * Only those may the setup point at this installation; an entry that reaches another computer (a PromptBackup on
-     * the network, a cluster through kubectl) is the person's choice, and updates leave it alone.
+     * the network, a cluster through kubectl) is the person's choice, and updates leave it alone. It names no more than
+     * the other computer or the program: see {@link #reaches} and {@link #starts}.
      */
     static String elsewhere(Object entry) {
         if (!(entry instanceof Map<?, ?> map)) {
             return null;
         }
         if (map.get("url") instanceof String url) {
-            return onThisPc(url) ? null : "reaches " + url + ", another computer";
+            return onThisPc(url) ? null : reaches(url);
         }
         if (map.get("command") instanceof String command) {
             List<String> args = map.get("args") instanceof List<?> list
@@ -472,16 +476,45 @@ final class Integrations {
             int at = args.indexOf("--server");
             target = at >= 0 && at + 1 < args.size() ? args.get(at + 1) : null;
         } else {
-            return "starts " + command + ", not PromptBackup on this computer";
+            return starts(command);
         }
-        return target == null || onThisPc(target) ? null : "reaches " + target + ", another computer";
+        return target == null || onThisPc(target) ? null : reaches(target);
+    }
+
+    /**
+     * An address elsewhere by its host alone: its user name, password, path and query can be secrets, and this goes into
+     * the setup's log. With an "@" that does not end a user's part (a password that should have been encoded), what reads
+     * as the host can be a piece of the password, so nothing of the address is said.
+     */
+    private static String reaches(String address) {
+        String host = null;
+        try {
+            URI uri = URI.create(address.strip());
+            if (uri.getRawUserInfo() != null || address.indexOf('@') < 0) {
+                host = uri.getHost();
+            }
+        } catch (IllegalArgumentException e) {
+            // not an address: said below, without it
+        }
+        return host == null ? "reaches an address the setup can't read" : "reaches " + host + ", another computer";
+    }
+
+    /**
+     * Another program by its file name alone, and only when that is clearly all it is: a command line can hold keys.
+     */
+    private static String starts(String command) {
+        String name = command.replace('\\', '/');
+        name = name.substring(name.lastIndexOf('/') + 1);
+        boolean plain = PROGRAM_NAME.matcher(name).matches() && !command.contains("://")
+                && (command.indexOf(' ') < 0 || PROGRAM_FILE.matcher(name).find()); // "C:/Program Files/..."
+        return "starts " + (plain ? name : "another program") + ", not PromptBackup on this computer";
     }
 
     /** {@link #elsewhere(Object)} for what {@code claude mcp get} prints. */
     private static String elsewhere(String cliOutput) {
         Matcher url = CLI_URL.matcher(cliOutput);
         if (url.find()) {
-            return onThisPc(url.group(1)) ? null : "reaches " + url.group(1) + ", another computer";
+            return onThisPc(url.group(1)) ? null : reaches(url.group(1));
         }
         Matcher command = CLI_COMMAND.matcher(cliOutput);
         if (command.find()) {
@@ -818,6 +851,9 @@ final class Integrations {
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> asObject(String text, Path file) {
+        if (text != null && text.startsWith("\uFEFF")) {
+            text = text.substring(1); // a byte-order mark: Notepad and Windows PowerShell write one
+        }
         if (text == null || text.isBlank()) {
             return new LinkedHashMap<>();
         }
@@ -940,7 +976,7 @@ final class Integrations {
     }
 
     /** Writes UTF-8 when the content differs; the previous version is kept as {@code <file>.bak}. */
-    private static boolean writeWithBackup(Path file, String content) {
+    private boolean writeWithBackup(Path file, String content) {
         try {
             if (Files.exists(file)) {
                 if (Files.readString(file, StandardCharsets.UTF_8).equals(content)) {
@@ -950,10 +986,33 @@ final class Integrations {
             } else {
                 Files.createDirectories(file.toAbsolutePath().getParent());
             }
-            Files.writeString(file, content, StandardCharsets.UTF_8);
+            if (file.equals(copilotFolder.resolve(COPILOT_CONFIG))) {
+                replace(file, content); // other tools' servers and keys: never half written
+            } else {
+                Files.writeString(file, content, StandardCharsets.UTF_8);
+            }
             return true;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * Writes a new file beside {@code file} and moves it over it, so that a full disk or a stopped setup leaves the old
+     * text, never a part of the new one. A linked file stays a link: what it leads to is replaced.
+     */
+    private static void replace(Path file, String content) throws IOException {
+        Path target = Files.exists(file) ? file.toRealPath() : file.toAbsolutePath();
+        Path beside = Files.createTempFile(target.getParent(), target.getFileName() + ".", ".tmp");
+        try {
+            Files.writeString(beside, content, StandardCharsets.UTF_8);
+            try {
+                Files.move(beside, target, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(beside, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(beside); // nothing to delete once it was moved
         }
     }
 

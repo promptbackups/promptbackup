@@ -25,7 +25,10 @@ Option 3, whenever VS Code is installed. The entry is
 `"prompt-backup": {"type": "http", "url": "http://localhost:<port>/mcp", "tools": ["*"]}`. The rules are those of the
 other settings files, and stricter because this one can hold keys:
 
-- Only our entry is touched. One that reaches another computer is left, also by an uninstall.
+- Only our entry is touched. One that reaches another computer is left, also by an uninstall; the result names that
+  computer and nothing else of the address.
+- The file is replaced, never written into: the new text goes into a file beside it, which is then moved over it, so a
+  full disk can't leave it half written.
 - An entry that was there keeps its `tools` and `headers`.
 - A file that can't be read, has comments or is not the shape expected is left as it is, and the result says what to
   add. No text of the file goes into the setup's log.

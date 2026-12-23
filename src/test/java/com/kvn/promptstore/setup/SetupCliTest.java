@@ -97,6 +97,26 @@ class SetupCliTest {
     }
 
     @Test
+    void theSetupsLogNeverHoldsTheSecretsOfAnAddressElsewhere() throws IOException {
+        String theirs = "{\"type\":\"http\",\"url\":"
+                + "\"https://s3cretuser:s3cretpassword@pb.example.com/s3cretpath/mcp?key=s3cretkey\"}";
+        Files.createDirectories(home.resolve("AppData/Roaming/Code/User"));
+        Files.createDirectories(home.resolve(".copilot"));
+        Files.writeString(home.resolve("AppData/Roaming/Code/User/mcp.json"),
+                "{\"servers\":{\"prompt-backup\":" + theirs + "}}", StandardCharsets.UTF_8);
+        Files.writeString(home.resolve(".copilot/mcp-config.json"),
+                "{\"mcpServers\":{\"prompt-backup\":" + theirs + "}}", StandardCharsets.UTF_8);
+
+        String printed = run("--installer", "--log");
+
+        String log = read("AppData/Local/PromptBackup/setup-integrations.log");
+        assertThat(log).contains("VS Code: prompt-backup kept as it is: it reaches pb.example.com, another computer",
+                "Copilot: prompt-backup kept as it is: it reaches pb.example.com, another computer")
+                .doesNotContain("s3cret");
+        assertThat(printed).doesNotContain("s3cret");
+    }
+
+    @Test
     void copilotHomeIsHonouredWhenItNamesAFolderByItsFullPath() {
         Path usual = home.resolve(".copilot");
         String full = home.resolve("work").resolve("copilot").toString();
