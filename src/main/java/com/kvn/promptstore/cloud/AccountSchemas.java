@@ -1,5 +1,7 @@
 package com.kvn.promptstore.cloud;
 
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 
@@ -11,6 +13,7 @@ import org.flywaydb.core.Flyway;
 public class AccountSchemas {
 
     private final DataSource dataSource;
+    private final Set<Long> ready = ConcurrentHashMap.newKeySet();
 
     public AccountSchemas(DataSource dataSource) {
         this.dataSource = dataSource;
@@ -18,6 +21,22 @@ public class AccountSchemas {
 
     public static String name(long accountId) {
         return "acct_" + accountId;
+    }
+
+    /**
+     * {@link #create} once per start of this server, one migration at a time: several migrating at once would take
+     * every connection in the pool and fail together.
+     */
+    public void prepare(long accountId) {
+        if (ready.contains(accountId)) {
+            return;
+        }
+        synchronized (ready) {
+            if (!ready.contains(accountId)) {
+                create(accountId);
+                ready.add(accountId);
+            }
+        }
     }
 
     /** Creates the account's schema, or brings it up to date; safe to call again. */

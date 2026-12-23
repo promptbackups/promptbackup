@@ -84,7 +84,7 @@ class AccountController {
             return refuse(HttpStatus.FORBIDDEN, "This beta is by invitation, and this address isn't on the list yet.");
         }
         Account account = accounts.signedIn(jwt.getSubject(), email);
-        schemas.create(account.id());
+        schemas.prepare(account.id());
         return cookie(sessions.start(account.id()), SessionService.LIFETIME.toSeconds());
     }
 

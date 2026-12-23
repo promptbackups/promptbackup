@@ -29,12 +29,14 @@ class BearerAuthFilter extends OncePerRequestFilter {
     /** Request attribute: the signed-in {@link Account}. */
     static final String ACCOUNT = "promptstore.account";
     private static final int REQUESTS_A_MINUTE = 300;
+    /** Billing requests reach Razorpay: far fewer are enough for a person. */
+    private static final int BILLING_A_MINUTE = 30;
+    private final ConcurrentHashMap<Long, long[]> billingRate = new ConcurrentHashMap<>();
 
     private final SessionService sessions;
     private final ConcurrentHashMap<Long, long[]> rate = new ConcurrentHashMap<>();
     private final TokenService tokens;
     private final AccountSchemas schemas;
-    private final Set<Long> ready = ConcurrentHashMap.newKeySet();
 
     private final Set<String> invited;
     private final ConcurrentHashMap<String, long[]> signIns = new ConcurrentHashMap<>();
@@ -88,7 +90,8 @@ class BearerAuthFilter extends OncePerRequestFilter {
             response.sendError(HttpServletResponse.SC_UNAUTHORIZED);
             return;
         }
-        if (tooMany(account.get().id())) {
+        if (tooMany(rate, account.get().id(), REQUESTS_A_MINUTE) || path.startsWith("/api/account/billing")
+                && tooMany(billingRate, account.get().id(), BILLING_A_MINUTE)) {
             response.setHeader(HttpHeaders.RETRY_AFTER, "60");
             response.sendError(429, "Too many requests; wait a minute and try again.");
             return;
@@ -99,7 +102,7 @@ class BearerAuthFilter extends OncePerRequestFilter {
             return;
         }
         long id = account.get().id();
-        prepare(id);
+        schemas.prepare(id); // also brings an older account up to date
         try {
             Tenant.call(AccountSchemas.name(id), () -> {
                 try {
@@ -117,28 +120,12 @@ class BearerAuthFilter extends OncePerRequestFilter {
         }
     }
 
-    /**
-     * Once per start: also brings an older account up to date. One migration at a time: several requests of a new
-     * instance migrating at once would take every connection in the pool and fail together.
-     */
-    private void prepare(long account) {
-        if (ready.contains(account)) {
-            return;
-        }
-        synchronized (ready) {
-            if (!ready.contains(account)) {
-                schemas.create(account);
-                ready.add(account);
-            }
-        }
-    }
-
     /** Fixed one-minute window per account. */
-    private boolean tooMany(long account) {
+    private static boolean tooMany(ConcurrentHashMap<Long, long[]> rate, long account, int most) {
         long minute = System.currentTimeMillis() / 60_000;
         long[] window = rate.compute(account, (id, w) -> w == null || w[0] != minute
                 ? new long[] {minute, 1} : new long[] {minute, w[1] + 1});
-        return window[1] > REQUESTS_A_MINUTE;
+        return window[1] > most;
     }
 
     /** By the caller's address: Cloud Run appends it last to X-Forwarded-For, so earlier entries don't count. */
