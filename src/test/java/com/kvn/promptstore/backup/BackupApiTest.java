@@ -340,6 +340,65 @@ class BackupApiTest extends ApiTestSupport {
     }
 
     @Test
+    void anUploadThatIsNeitherGzipNorJsonIsRefusedBeforeAnyOfItIsWritten() throws Exception {
+        // security review LOW: Import wrote the whole upload to the backups folder before it looked at it
+        BackupFiles files = getBean(BackupFiles.class);
+        List<Path> written = new java.util.concurrent.CopyOnWriteArrayList<>();
+        files.writeThrough((file, out) -> {
+            written.add(file);
+            return out;
+        });
+        try {
+            for (byte[] notAnExport : List.of("not json at all".getBytes(), "x".repeat(1 << 20).getBytes(),
+                    new byte[] {'P', 'K', 3, 4, 0, 0})) {
+                MvcTestResult refused = importBytes(notAnExport, MediaType.APPLICATION_OCTET_STREAM);
+                assertThat(refused).hasStatus(400);
+                assertThat((String) read(refused, "$.detail")).isEqualTo("This file is not a PromptBackup export: it "
+                        + "is neither a .json.gz nor a .json file. Choose a .json.gz or .json file that PromptBackup "
+                        + "exported.");
+            }
+            assertThat(written).as("nothing written").isEmpty();
+            byte[] spaced = ("\uFEFF \r\n\t" + "{\"format\":\"promptbackup-export\",\"version\":2}")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            assertThat(importBytes(spaced, MediaType.APPLICATION_JSON)).as("JSON after a BOM and spaces").hasStatusOk();
+            assertThat(importBytes(new byte[0], MediaType.APPLICATION_JSON)).hasStatus(400);
+        } finally {
+            files.writeThrough(null);
+        }
+    }
+
+    @Test
+    void anUploadThatWouldLeaveTheDriveAlmostFullIsStoppedAndLeavesNothing() throws Exception {
+        // security review LOW: the drive is checked before and while an upload is written, so a restore never takes
+        // the last of the space the database and Windows need
+        BackupFiles files = getBean(BackupFiles.class);
+        byte[] export = export();
+        String almostFull = "The drive of the backups folder (" + DIR.toAbsolutePath().normalize() + ") is almost "
+                + "full: this backup would leave less than 256 MB on it, so it wasn't restored; nothing was changed. "
+                + "Free some space on it, then try again.";
+        try {
+            files.freeSpace(folder -> (256L << 20) + export.length - 1); // known from its length: refused at once
+            MvcTestResult before = importBytes(export, MediaType.parseMediaType("application/gzip"));
+            assertThat(before).hasStatus(507);
+            assertThat((String) read(before, "$.detail")).isEqualTo(almostFull);
+
+            long[] asked = new long[1]; // the space runs out while it comes in
+            files.freeSpace(folder -> asked[0]++ == 0 ? 1L << 40 : 255L << 20);
+            byte[] long20 = new byte[20 << 20];
+            long20[0] = 0x1f;
+            long20[1] = (byte) 0x8b;
+            MvcTestResult during = importBytes(long20, MediaType.parseMediaType("application/gzip"));
+            assertThat(during).hasStatus(507);
+            assertThat((String) read(during, "$.detail")).isEqualTo(almostFull);
+            assertThat(asked[0]).as("checked as it came in").isGreaterThan(1);
+            assertThat(leftInTheBackupsFolder()).isEmpty();
+        } finally {
+            files.freeSpace(null);
+        }
+        assertThat(importBytes(export, MediaType.parseMediaType("application/gzip"))).hasStatusOk();
+    }
+
+    @Test
     void aPictureThatCantBeRestoredTakesBackThePicturesRestoredBeforeIt() throws Exception {
         // code review minor 8: the pictures are written one at a time as they are read, before the chats and notes,
         // all in one transaction; the first is written before the second is read, and is taken back when it fails

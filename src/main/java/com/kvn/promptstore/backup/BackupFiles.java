@@ -1,5 +1,6 @@
 package com.kvn.promptstore.backup;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -24,6 +25,7 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.ToLongFunction;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
@@ -36,7 +38,9 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import com.kvn.promptstore.database.DatabaseStatus;
 import com.kvn.promptstore.support.SmallFiles;
+import com.kvn.promptstore.web.BadRequestException;
 import com.kvn.promptstore.web.ErrorText;
+import com.kvn.promptstore.web.InsufficientStorageException;
 
 /**
  * Backup files in {@code promptstore.backup.dir}: written nightly ({@code promptstore.backup.cron}, default 02:30) or on
@@ -90,6 +94,11 @@ public class BackupFiles {
     private static final Pattern HALF_WRITTEN = Pattern.compile("promptbackup-\\d{8}-\\d{6}(-\\d{1,6})?\\.json\\.gz\\.tmp");
 
     /** What a restore reads through the disk (an upload, a picture, a copy): left only by one that was cut off. */
+    /** What restoring an upload must leave free on the drive of the backups folder: the database and Windows need it. */
+    static final long RESERVE = 256L << 20;
+    /** How often the free space is looked at while an upload is written. */
+    private static final long CHECK_EVERY = 8L << 20;
+
     private static final Pattern LEFT_BY_A_RESTORE = Pattern.compile("promptbackup-(import|picture|restore)-[^/\\\\]+\\.tmp");
 
     /** What writes a backup's content into the file (a test may make it fail): the export, gzip-compressed. */
@@ -105,6 +114,7 @@ public class BackupFiles {
     private volatile Content content;
     private volatile TempFiles.Through through;
     private volatile Failure failure;
+    private volatile ToLongFunction<Path> freeSpace;
 
     public Path directory() {
         return dir;
@@ -121,17 +131,53 @@ public class BackupFiles {
         this.through = through;
     }
 
+    /** Tests: the free space on the drive of the backups folder; {@code null}: as the drive says. */
+    void freeSpace(ToLongFunction<Path> free) {
+        this.freeSpace = free;
+    }
+
+    private long free() throws IOException {
+        ToLongFunction<Path> free = freeSpace;
+        Files.createDirectories(dir);
+        return free != null ? free.applyAsLong(dir) : Files.getFileStore(dir).getUsableSpace();
+    }
+
+    private InsufficientStorageException almostFull() {
+        return new InsufficientStorageException("The drive of the backups folder (" + dir.toAbsolutePath().normalize()
+                + ") is almost full: this backup would leave less than " + (RESERVE >> 20) + " MB on it, so it wasn't "
+                + "restored; nothing was changed. Free some space on it, then try again.");
+    }
+
     /**
-     * Writes what comes in to a new temporary file of the backups folder as it comes (never whole in memory); the
-     * caller closes it, which deletes it. Nothing is left of one that couldn't be written, and a full drive is said
-     * as such.
+     * Writes an upload of {@code length} bytes (-1: not known) to a new temporary file of the backups folder as it
+     * comes (never whole in memory); the caller closes it, which deletes it. What is neither gzip nor JSON is refused
+     * before any of it is written, and so is one that would leave less than {@link #RESERVE} on the drive (checked
+     * before, and as it comes in). Nothing is left of one that couldn't be written, and a full drive is said as such.
      */
-    TempFile spool(InputStream in) throws IOException {
+    TempFile spool(InputStream upload, long length) throws IOException {
+        BufferedInputStream in = new BufferedInputStream(upload, 1 << 16);
+        lookAt(in);
+        if (length > 0 && free() - length < RESERVE) {
+            throw almostFull();
+        }
         TempFiles scratch = scratch();
         TempFile file = scratch.create("import");
         try {
             try (OutputStream out = new BufferedOutputStream(file.writer(), 1 << 16)) {
-                in.transferTo(out);
+                byte[] buffer = new byte[1 << 16];
+                long written = 0;
+                long checked = 0;
+                int n;
+                while ((n = in.read(buffer)) > 0) {
+                    out.write(buffer, 0, n);
+                    written += n;
+                    if (written - checked >= CHECK_EVERY) {
+                        checked = written;
+                        if (free() < RESERVE) {
+                            throw almostFull();
+                        }
+                    }
+                }
             }
             return file;
         } catch (TempFiles.WriteFailed e) {
@@ -140,6 +186,31 @@ public class BackupFiles {
         } catch (IOException | RuntimeException | Error e) {
             file.close();
             throw e;
+        }
+    }
+
+    /**
+     * Refuses at once what doesn't start like gzip or JSON (after a byte order mark and spaces): nothing PromptBackup
+     * exported. An empty file is said as such.
+     */
+    private static void lookAt(BufferedInputStream in) throws IOException {
+        in.mark(1 << 10);
+        byte[] head = in.readNBytes(1 << 10);
+        in.reset();
+        if (head.length == 0) {
+            throw new BadRequestException("The file is empty");
+        }
+        if (head.length >= 2 && (head[0] & 0xff) == 0x1f && (head[1] & 0xff) == 0x8b) {
+            return;
+        }
+        int i = head.length >= 3 && (head[0] & 0xff) == 0xef && (head[1] & 0xff) == 0xbb && (head[2] & 0xff) == 0xbf
+                ? 3 : 0;
+        while (i < head.length && (head[i] == ' ' || head[i] == '\t' || head[i] == '\r' || head[i] == '\n')) {
+            i++;
+        }
+        if (i < head.length && head[i] != '{') {
+            throw new BadRequestException("This file is not a PromptBackup export: it is neither a .json.gz nor a .json "
+                    + "file. Choose a .json.gz or .json file that PromptBackup exported.");
         }
     }
 

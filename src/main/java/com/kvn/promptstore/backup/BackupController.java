@@ -85,7 +85,7 @@ class BackupController {
      */
     @PostMapping("/import")
     ImportResult importFile(HttpServletRequest request) throws IOException {
-        try (TempFile upload = files.spool(request.getInputStream())) {
+        try (TempFile upload = files.spool(request.getInputStream(), request.getContentLengthLong())) {
             return service.restore(upload::reader, Long.MAX_VALUE, files.scratch());
         }
     }

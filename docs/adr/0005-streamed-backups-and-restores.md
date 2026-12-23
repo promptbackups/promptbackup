@@ -27,7 +27,8 @@ take the workspaces' and chats' locks). Each picture is unpacked into a temporar
 the way, at most 1 GB), checked and sent to the database from that file (`SqlBinaryValue`); one already stored is read
 past, not unpacked (when its id comes before its data, as PromptBackup writes it). Its other fields are read whole, so
 each may have at most 64 KB (stored ones have at most 2,000 characters). An upload is first written to the backups
-folder as it arrives. The fields of a picture may come in any order.
+folder as it arrives, once its first bytes show gzip or JSON, and only while that leaves at least 256 MB free on the
+drive (the database and Windows need it). The fields of a picture may come in any order.
 
 | Option | For | Against |
 | --- | --- | --- |
@@ -65,4 +66,5 @@ results as SQLState 53200).
   "humongous" object in a 512 MB heap (half of a 1 MB region or more). With 1 MB chunks they were: they went straight
   to the old generation and filled it between collections, and once a collection couldn't move them (an evacuation
   failure, 508 MB to 45 MB of 512 MB, 467 humongous regions) while a backup was written.
-- The backups folder needs free space for the backup being written, an upload being restored and one picture.
+- The backups folder needs free space for the backup being written, an upload being restored (and 256 MB besides) and
+  one picture.
