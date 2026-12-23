@@ -21,7 +21,9 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * Made-up downloads over 4 GB, built as the test runs and deleted after it. They need about 9 GB of free disk and are
  * slow, so they run only when asked for, before a release, with memory capped far below their size:
- * {@code mvn test -Dtest=ChatGptLargeDownloadTest -Dpromptbackup.large=true -DargLine=-Xmx384m}
+ * {@code JAVA_TOOL_OPTIONS=-Xmx384m mvn test -Dtest=ChatGptLargeDownloadTest -Dpromptbackup.large=true}
+ * (PowerShell: {@code $env:JAVA_TOOL_OPTIONS='-Xmx384m'} first). Not with {@code -DargLine}: the {@code <argLine>} in
+ * pom.xml (a Java agent) overrides it, and the tests would run with the default heap.
  */
 @EnabledIfSystemProperty(named = "promptbackup.large", matches = "true")
 class ChatGptLargeDownloadTest extends ApiTestSupport {

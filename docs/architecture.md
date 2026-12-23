@@ -467,10 +467,10 @@ sequenceDiagram
         M->>M: read it alone, within the limits, check its bytes, SHA-256
         M->>A: store it once
         A->>D: stored file, sent from its bytes
-        alt an earlier import saved it with [image not imported] lines
+        alt saved from parts and waiting for these, or still as before pictures were kept
             I->>P: fill the pictures in, nothing else changes
             P->>D: update that chat's question and answer
-        else filled in already
+        else held already
             Note over I: nothing to do
         else new
             I->>P: save it with each picture where its message showed it
@@ -541,6 +541,14 @@ the library unchanged.
 | `use_count`, `last_used_at` | How often it was used on this PC, and when last. |
 
 Backups (format version 2, as before) carry these five with each prompt.
+
+## Data: what 1.28.0 adds
+
+`V46__import_parts.sql` adds one column to `prompt_entry`, null for every chat there is.
+
+| Column | What it holds |
+|--------|---------------|
+| `import_parts` | For a ChatGPT chat saved from parts of a split download: the Markdown it shows each picture and voice clip with, and the ids of those it waits for. The bin keeps it with a deleted chat; backups don't carry it, so a restored chat is at worst added again. |
 
 ## Deployment
 
