@@ -51,6 +51,9 @@ public class SyncService {
             from note n join workspace w on w.id = n.workspace_id join notebook b on b.id = n.notebook_id
             where w.ai_hidden_at is null""";
 
+    private volatile boolean paymentFailed;
+    private volatile long paymentAsked;
+
     private final JdbcClient jdbc;
     private final JsonMapper json = JsonMapper.builder().build();
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
@@ -84,7 +87,8 @@ public class SyncService {
                 + "     + (select count(*) from sync_sent s where not exists "
                 + "        (select 1 from c where c.sync_id = s.sync_id))").query(Long.class).single();
         return new SyncStatus(s.enabled(), s.url(), s.token() != null, pending,
-                s.lastSyncedAt() == null ? null : s.lastSyncedAt().toInstant(), s.lastError());
+                s.lastSyncedAt() == null ? null : s.lastSyncedAt().toInstant(), s.lastError(),
+                s.enabled() && paymentFailed ? s.url() + "/profile.html" : null);
     }
 
     /** A blank {@code token} keeps the stored one. A new address or token sends everything again. */
@@ -101,6 +105,8 @@ public class SyncService {
         if (enabled && (address == null || key == null)) {
             throw new BadRequestException("Sync needs the cloud address and a token.");
         }
+        paymentFailed = false; // another account, maybe: ask again
+        paymentAsked = 0;
         if (key != null && (moved || !key.equals(old.token()))) {
             jdbc.sql("update sync_sent set fingerprint = ''").update(); // kept, so deletes still follow
         }
@@ -155,12 +161,34 @@ public class SyncService {
                     .list();
             String problem = send(s, changed);
             jdbc.sql("update sync_setting set last_synced_at = now(), last_error = ?").params(problem).update();
+            askAboutPayment(s);
         } catch (IOException e) {
             failed("The cloud could not be reached. It will be tried again.");
         } catch (Refused e) {
             failed(e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Whether the cloud account's last payment failed. Asked at most hourly while all is well, so an idle PC doesn't
+     * keep the cloud awake; an older cloud, or no answer, changes nothing.
+     */
+    private void askAboutPayment(Setting s) throws InterruptedException {
+        if (!paymentFailed && System.currentTimeMillis() - paymentAsked < Duration.ofHours(1).toMillis()) {
+            return;
+        }
+        var request = HttpRequest.newBuilder(URI.create(s.url() + "/api/sync/plan")).timeout(Duration.ofSeconds(20))
+                .header("Authorization", "Bearer " + s.token()).GET().build();
+        try {
+            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 200) {
+                paymentFailed = json.readTree(response.body()).path("paymentFailed").asBoolean(false);
+                paymentAsked = System.currentTimeMillis();
+            }
+        } catch (IOException | tools.jackson.core.JacksonException e) {
+            log.debug("The cloud's plan could not be read: {}", e.toString());
         }
     }
 

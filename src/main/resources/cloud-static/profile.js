@@ -83,6 +83,12 @@ function showPlan(plan) {
     : plan.renewsOn && !plan.paymentFailed ? "Next charge on " + day(plan.renewsOn) + "."
       : plan.endsOn ? "Pro ends on " + day(plan.endsOn) + ". You will not be charged again." : "";
   byId("upgrade").hidden = !plan.canSubscribe || !byId("upgrade-terms").hidden;
+  byId("plan-failed").hidden = !plan.paymentFailed;
+  byId("plan-failed-text").textContent = plan.plan === "pro"
+    ? "Your last payment failed. Pro continues while Razorpay tries again."
+    : "Your last payment failed and you are on Free. Your chats are all here.";
+  byId("plan-fix").hidden = !plan.fixUrl;
+  if (plan.fixUrl) byId("plan-fix").href = plan.fixUrl;
   byId("cancel").hidden = !plan.canCancel;
   byId("upgrade").textContent = plan.endsOn ? "Subscribe again" : "Upgrade to Pro";
   byId("upgrade-price").textContent = rupees(plan.pricePaise) + " a month, taxes included."

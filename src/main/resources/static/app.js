@@ -14015,6 +14015,13 @@ function syncText(state) {
     return `${waiting}; ${last}.${state.lastError ? ` ${state.lastError}` : ''}`;
 }
 
+/** The warning under "Sync to cloud" while the cloud account's last Pro payment failed; '' when it didn't. */
+function paymentFailedHtml(state) {
+    if (!state.fixPaymentUrl) return '';
+    return `Your last Pro payment failed. <a href="${escapeHtml(state.fixPaymentUrl)}" target="_blank"
+        rel="noopener noreferrer">Fix the payment on your account page</a>.`;
+}
+
 /** Fills and wires the Sync to cloud part of Backup & restore. */
 async function showSync(box) {
     const url = box.querySelector('[data-sync-url]');
@@ -14024,6 +14031,9 @@ async function showSync(box) {
 
     const show = state => {
         status.textContent = syncText(state);
+        const payment = box.querySelector('[data-sync-payment]');
+        payment.innerHTML = paymentFailedHtml(state);
+        payment.hidden = !state.fixPaymentUrl;
         url.value = state.url ?? 'https://app.promptbackups.com';
         token.value = '';
         token.placeholder = state.hasToken ? 'Token saved (paste a new one to replace it)'
@@ -14104,6 +14114,7 @@ async function openBackupDialog(typed = null, keyboard = null) {
         <div class="section-label" id="sync-label">Sync to cloud</div>
         <div class="sync copies" role="group" aria-labelledby="sync-label">
             <p class="sync-status" role="status" tabindex="-1">Checking\u2026</p>
+            <p class="backup-failed" role="alert" data-sync-payment hidden></p>
             <div class="file-row">
                 <input type="url" class="form-field" data-sync-url spellcheck="false" autocomplete="off"
                     aria-label="Cloud address">

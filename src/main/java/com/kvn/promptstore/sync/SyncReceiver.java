@@ -1,5 +1,6 @@
 package com.kvn.promptstore.sync;
 
+import com.kvn.promptstore.billing.Subscriptions;
 import com.kvn.promptstore.note.NoteInput;
 import com.kvn.promptstore.note.NoteService;
 import com.kvn.promptstore.prompt.PromptInput;
@@ -15,6 +16,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -37,7 +40,11 @@ class SyncReceiver {
     private final NoteService notes;
     private final WorkspaceService workspaces;
 
-    SyncReceiver(JdbcClient jdbc, PromptService prompts, NoteService notes, WorkspaceService workspaces) {
+    private final Subscriptions subscriptions;
+
+    SyncReceiver(JdbcClient jdbc, PromptService prompts, NoteService notes, WorkspaceService workspaces,
+            Subscriptions subscriptions) {
+        this.subscriptions = subscriptions;
         this.jdbc = jdbc;
         this.prompts = prompts;
         this.notes = notes;
@@ -62,6 +69,15 @@ class SyncReceiver {
             find("prompt_entry", id).ifPresent(prompts::delete);
             find("note", id).ifPresent(notes::delete);
         });
+    }
+
+    /** What a desktop shows beside its sync status. */
+    public record PlanNotice(boolean paymentFailed) {
+    }
+
+    @GetMapping("/plan")
+    PlanNotice plan(@RequestAttribute("promptstore.account") com.kvn.promptstore.cloud.Account account) {
+        return new PlanNotice(subscriptions.state(account.id()).paymentFailed());
     }
 
     private static <T> SyncResult each(List<T> items, java.util.function.Function<T, UUID> id,
