@@ -38,7 +38,8 @@ go to a folder on the same computer.
   - **What is sent:** your chats and notes, with their workspace, notebook, title, tags, model, AI tool,
     conversation and date. Keys and passwords that PromptBackup recognises are blanked before sending; the check can
     miss some. Chats hidden from AI tools are not sent, nor are notes in workspaces hidden from AI tools, and neither
-    are images, videos, audio, stars or highlights.
+    are images, videos, audio, stars or highlights. A note you made from a hidden chat is still sent, unless its
+    workspace is hidden.
   - **When:** once you confirm, every few minutes and when you choose Sync now. While sync is on, what you add,
     change or delete on your computer follows in the cloud. A chat you hide from AI tools after it was sent is then
     deleted there, and so are the notes of a workspace you hide later; a deleted chat waits 30 days in the cloud's
