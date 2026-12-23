@@ -116,4 +116,6 @@ Option 2.
   owner's decision, 2026-12-22); a follow-up story may fill such a chat in instead.
 - Backups load every stored file in memory (`BackupRepository.attachments`); a picture library of several hundred MB
   can exceed the installed service's 512 MB heap. Not changed here (PBACKUP-14 works in `backup`); needs a story.
+  Since done in PBACKUP-30, the same release: backups and restores stream
+  ([ADR 5](0005-streamed-backups-and-restores.md)).
 - Downloads in several parts and .zip files over 4 GiB with wrapped offsets: PBACKUP-18 and PBACKUP-19.

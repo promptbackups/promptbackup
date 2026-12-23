@@ -165,6 +165,14 @@ If you started PromptBackup without Compose, the container is called `promptback
 The Compose file also reads `PROMPTBACKUP_PORT` (default `18080`) and `PROMPTBACKUP_DB_PASSWORD` (default
 `promptbackup`; only the app can reach the database, but you can choose your own the first time you start it).
 
+A size setting out of range stops PromptBackup at start, with a message in the container's log that names it.
+
+**Memory.** Java's heap is at most 75% of the memory the container may use (`-XX:MaxRAMPercentage=75`). Backups,
+restores and pictures are read a piece at a time, so large ones don't need more memory. If PromptBackup still runs
+out of memory, it says so, then stops at once (`-XX:+ExitOnOutOfMemoryError`) instead of running on half broken, and
+Docker starts it again, as the Compose file (`restart: unless-stopped`) and the `docker run` lines above
+(`--restart unless-stopped`) ask.
+
 ## Your data
 
 - Your saved answers are in the volume `promptbackup_db`. The nightly backups are in `promptbackup_backups` (the
