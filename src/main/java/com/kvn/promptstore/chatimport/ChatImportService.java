@@ -240,7 +240,8 @@ public class ChatImportService {
      * <li>one filled in already with just these files;</li>
      * <li>one saved from parts of a split download ({@link SplitChat}): the files it was waiting for are put into
      * it;</li>
-     * <li>one still as imports wrote it before pictures were kept: the files are put in place of its marker lines.</li>
+     * <li>one still as imports wrote it before pictures were kept: the files are put in place of its marker lines. Not
+     * one saved from parts: its record says what it waits for, and nothing else is put into it.</li>
      * </ul>
      * A chat edited since is never rewritten. Any other chat stays as it is, and the exchange is saved as a new one, so
      * a newer download with a picture an earlier one lacked adds the chat again.
@@ -270,7 +271,7 @@ public class ChatImportService {
         }
         ChatExchange earlier = exchange.render(ChatGptExport.Version.EARLIER, media::shown);
         for (PromptService.StoredChat chat : turn) {
-            if (sameStored(earlier, chat)) {
+            if (chat.parts() == null && sameStored(earlier, chat)) {
                 if (chat.edited()) {
                     return Optional.of(earlier);
                 }

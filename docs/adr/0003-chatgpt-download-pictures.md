@@ -74,7 +74,7 @@ Option 2.
     not chosen). While its text is still exactly this exchange with the recorded files shown, an upload that brings only
     files it waits for puts them in, and one that brings nothing new and lacks only files of parts not chosen leaves it
     as it is. What a picture in the text stands for is read from the record, never guessed;
-  - **still exactly EARLIER**: its question and answer become FILLED_IN, as 1.26.0 did.
+  - **without a record and still exactly EARLIER**: its question and answer become FILLED_IN, as 1.26.0 did.
 
   Filling in goes through `PromptService.fillInImported`, which leaves tags, dates (`updated_at` too), the star and
   everything else alone (highlights are found by their words, so they stay) and reads code, keys and checklists again.
@@ -122,9 +122,9 @@ Option 2.
 - Keeping pictures needed no migration; split downloads add one (V46, one nullable column). Pictures travel with
   backups and count in Space used as stored files already do.
 - A newer download that holds a picture an earlier one lacked doesn't change the saved chat: it adds the exchange again
-  (the owner's decision of 2026-12-22, kept when split downloads came). One case stays as in 1.26.0: a chat whose text
-  is still exactly what imports wrote before pictures were kept (only pictures with a marker line missing, no file names)
-  is filled in, because its text can't say which import wrote it.
+  (the owner's decision of 2026-12-22, kept when split downloads came). One case stays as in 1.26.0: a chat without a
+  record whose text is still exactly what imports wrote before pictures were kept (only pictures with a marker line
+  missing, no file names) is filled in, because its text can't say which import wrote it.
 - The record only ever lets a chat be recognised or filled in. Backups don't carry it, so a restored chat has none:
   apart from the case above, parts chosen later add it again and don't change it. A chat deleted and put back from the bin keeps it. When nothing
   is missing any more the chat waits for nothing; what it shows stays recorded, so that choosing fewer parts again adds

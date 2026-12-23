@@ -245,6 +245,45 @@ class ChatGptReimportApiTest extends ApiTestSupport {
         assertThat(readLong(result, "$.pictures.filledIn")).isEqualTo(1);
     }
 
+    @Test
+    void aNewerDownloadNeverRewritesAChatFromPartsThoughItReadsAsBeforePicturesWereKept() throws IOException {
+        for (boolean split : new boolean[] {true, false}) {
+            jdbc.sql("TRUNCATE prompt_entry CASCADE").update();
+            // saved by this version from parts, its picture left out by ChatGPT: all it shows is the marker line
+            parts(PART_1, leavingOut(download(List.of(turn(100, "file_one"))), "file_one"));
+            String saved = rows().getFirst();
+            assertThat(saved).contains("[image not imported]");
+            byte[] newer = download(List.of(turn(100, "file_one")), "file_one", PNG_1);
+
+            MvcTestResult result = upload(split, newer);
+
+            assertThat(readLong(result, "$.pictures.filledIn")).as("split " + split).isZero();
+            assertThat(readLong(result, "$.added")).as("split " + split).isEqualTo(1);
+            assertThat(rows()).as("split " + split).hasSize(2).startsWith(saved);
+            assertThat(readLong(upload(split, newer), "$.added")).as("split " + split).isZero();
+        }
+    }
+
+    @Test
+    void part1AloneAddsAChatAgainOnlyAfterAnImportOfTheDownloadAsOneFile() throws IOException {
+        byte[] first = download(List.of(turn(100, "file_one", "file_two")), "file_one", PNG_1);
+        byte[] whole = download(List.of(turn(100, "file_one", "file_two")), "file_one", PNG_1, "file_two", PNG_2);
+        for (boolean asOneFile : new boolean[] {true, false}) {
+            jdbc.sql("TRUNCATE prompt_entry CASCADE").update();
+            if (asOneFile) {
+                upload(false, whole);
+            } else {
+                parts(PART_1, first, PART_2, zip(Map.of("file_two.dat", PNG_2)));
+            }
+            String saved = rows().getFirst();
+
+            MvcTestResult result = parts(PART_1, first);
+
+            assertThat(readLong(result, "$.added")).as("as one file " + asOneFile).isEqualTo(asOneFile ? 1 : 0);
+            assertThat(rows()).as("as one file " + asOneFile).hasSize(asOneFile ? 2 : 1).startsWith(saved);
+        }
+    }
+
     // ------------------------------------------------------------ what a chat from parts waits for
 
     @Test
