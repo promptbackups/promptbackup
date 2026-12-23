@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -659,6 +660,53 @@ class CopilotSessionTest {
 
         Files.write(file, "\uFEFF".getBytes(StandardCharsets.UTF_8));
         assertThat(CopilotSession.read(file, "log.jsonl", MODIFIED).problem()).isEqualTo(Problem.EMPTY);
+    }
+
+    @Test
+    void aSessionWithMoreTextInAllThanIsTakenIsTooLargeAndOneWithinItIsRead() {
+        String two = request("r1", "hi", markdown("x".repeat(900)), "") + ","
+                + request("r2", "hi", markdown("y".repeat(900)), "");
+        byte[] json = ("{\"version\":3,\"requests\":[" + two + "]}").getBytes(StandardCharsets.UTF_8);
+        byte[] log = lines(kind0(two)).getBytes(StandardCharsets.UTF_8);
+        for (byte[] file : List.of(json, log)) {
+            String name = file == json ? "s.json" : "s.jsonl";
+
+            assertThat(CopilotSession.read(file, name, MODIFIED, 20_000).session().turns()).hasSize(2);
+            Read tooMuch = CopilotSession.read(file, name, MODIFIED, 1_800);
+            assertThat(tooMuch.problem()).isEqualTo(Problem.TOO_LARGE);
+            assertThat(tooMuch.why()).isEqualTo("its requests and answers hold more than 1,800 characters in all");
+        }
+    }
+
+    @Test
+    void whatALogReplacesDoesntCountTowardsTheMostAndWhatItAddsDoes() {
+        String rewrite = "{\"kind\":2,\"k\":[\"requests\",0,\"response\"],\"i\":0,\"v\":[" + markdown("z".repeat(900))
+                + "]}";
+        List<String> grown = new ArrayList<>(List.of(kind0(""), newTurn("r1", "hi", T0)));
+        for (int i = 0; i < 50; i++) {
+            grown.add(rewrite);
+        }
+        byte[] rewritten = lines(grown.toArray(String[]::new)).getBytes(StandardCharsets.UTF_8);
+        assertThat(CopilotSession.read(rewritten, "l.jsonl", MODIFIED, 5_000).session().turns())
+                .extracting(Turn::response).containsExactly("z".repeat(900));
+
+        for (int i = 0; i < 10; i++) {
+            grown.add("{\"kind\":2,\"k\":[\"requests\",0,\"response\"],\"v\":[" + markdown("w".repeat(900)) + "]}");
+        }
+        byte[] added = lines(grown.toArray(String[]::new)).getBytes(StandardCharsets.UTF_8);
+        assertThat(CopilotSession.read(added, "l.jsonl", MODIFIED, 5_000).problem()).isEqualTo(Problem.TOO_LARGE);
+    }
+
+    @Test
+    void theTextOfThinkingAndOtherPartsThatArentTheAnswerIsNeverKept() {
+        String long_ = "t".repeat(5_000);
+        String parts = "{\"kind\":\"markdownContent\",\"content\":\"Kept.\"},{\"kind\":\"thinking\",\"value\":\"" + long_
+                + "\"},{\"content\":\"" + long_ + "\",\"kind\":\"progressTaskSerialized\"}," + markdown("Too.");
+        String file = "{\"version\":3,\"requests\":[" + request("r1", "hi", parts, "") + "]}";
+
+        Read read = CopilotSession.read(file.getBytes(StandardCharsets.UTF_8), "s.json", MODIFIED, 9_000);
+
+        assertThat(read.session().turns()).extracting(Turn::response).containsExactly("Kept.\n\nToo.");
     }
 
     @Test

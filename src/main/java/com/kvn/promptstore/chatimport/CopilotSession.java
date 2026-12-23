@@ -10,8 +10,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -57,8 +59,9 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>The file is read as a stream and only the fields the import uses are kept: everything else (the draft, queued
  * requests, attachments, tool input and output, file edits, result metadata but the model) is skipped as it is read,
  * so a session of many megabytes costs little memory. A session in a format this doesn't know (a newer version,
- * another shape) is reported, never guessed at; so is one with a single text longer than {@link #MOST_CHARS} (too
- * large for now) or data nested deeper than PromptBackup reads (damaged).
+ * another shape) is reported, never guessed at; so is one with a single text longer than {@link #MOST_CHARS}, or
+ * with more than {@link #MOST_KEPT} of what is kept in all (too large: the service runs in 512 MB), or data nested
+ * deeper than PromptBackup reads (damaged).
  */
 final class CopilotSession {
 
@@ -70,7 +73,7 @@ final class CopilotSession {
         DAMAGED,
         /** No content at all. */
         EMPTY,
-        /** A text in it is longer than PromptBackup imports for now. */
+        /** A text in it, or what is kept of it in all, is more than PromptBackup imports. */
         TOO_LARGE
     }
 
@@ -115,6 +118,13 @@ final class CopilotSession {
 
     /** The longest single text read: a longer one makes the session too large to import for now. */
     static final int MOST_CHARS = 50_000_000;
+    /**
+     * The most that is kept of a session, in characters (its requests and answers, and the little else read of it):
+     * what the service's 512 MB can hold and save.
+     */
+    static final int MOST_KEPT = 100_000_000;
+    /** What a kept object or list counts for towards {@link #MOST_KEPT}, besides its text. */
+    private static final int NODE_COST = 64;
     /** How deeply data may nest anywhere in the file, skipped data included (skipping doesn't recurse). */
     static final int MOST_NESTING = 100_000;
     /** How deeply the data kept may nest (it is read recursively). */
@@ -159,12 +169,19 @@ final class CopilotSession {
     /** ... and of each part of its answer. */
     private static final Set<String> PART_KEPT = Set.of("kind", "value", "content", "inlineReference", "id",
             "isStandalone", "resolved");
+    /** The part fields that hold its text, when it is of a kind that has text of its own. */
+    private static final Set<String> PART_TEXT = Set.of("value", "content");
 
     private CopilotSession() {
     }
 
     /** A session file (named {@code <sessionId>.json} or {@code .jsonl}) last changed {@code modified}. */
     static Read read(Path file, String name, Instant modified) throws IOException {
+        return read(file, name, modified, MOST_KEPT);
+    }
+
+    /** The same, keeping at most {@code most} characters of it. */
+    static Read read(Path file, String name, Instant modified, long most) throws IOException {
         long size = Files.size(file);
         boolean bom;
         long lastNewline;
@@ -177,12 +194,16 @@ final class CopilotSession {
         int skip = bom ? 3 : 0;
         try (InputStream in = new BufferedInputStream(Files.newInputStream(file), 64 * 1024)) {
             in.skipNBytes(skip);
-            return read(in, name, modified, size - skip, lastNewline < 0 ? -1 : lastNewline - skip);
+            return read(in, name, modified, size - skip, lastNewline < 0 ? -1 : lastNewline - skip, most);
         }
     }
 
     /** The same, from the file's bytes. */
     static Read read(byte[] bytes, String name, Instant modified) {
+        return read(bytes, name, modified, MOST_KEPT);
+    }
+
+    static Read read(byte[] bytes, String name, Instant modified, long most) {
         int skip = isBom(bytes, bytes.length) ? 3 : 0;
         long lastNewline = -1;
         for (int i = bytes.length - 1; i >= skip; i--) {
@@ -193,7 +214,7 @@ final class CopilotSession {
         }
         try {
             return read(new ByteArrayInputStream(bytes, skip, bytes.length - skip), name, modified, bytes.length - skip,
-                    lastNewline);
+                    lastNewline, most);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -203,27 +224,30 @@ final class CopilotSession {
      * {@code length}: the bytes after a byte-order mark; {@code lastNewline}: where among them the last line break is
      * (-1 for none).
      */
-    private static Read read(InputStream in, String name, Instant modified, long length, long lastNewline)
+    private static Read read(InputStream in, String name, Instant modified, long length, long lastNewline, long most)
             throws IOException {
         String lower = name.toLowerCase(Locale.ROOT);
         String id = name.substring(0, name.lastIndexOf('.') < 0 ? name.length() : name.lastIndexOf('.'));
         try {
             if (lower.endsWith(".jsonl")) {
-                return replay(in, id, modified, length, lastNewline);
+                return replay(in, id, modified, length, lastNewline, most);
             }
             if (lower.endsWith(".json")) {
-                return snapshot(in, id, modified, length);
+                return snapshot(in, id, modified, length, most);
             }
             return Read.failed(Problem.UNKNOWN_FORMAT);
         } catch (JacksonIOException e) {
             throw new IOException(e.getMessage(), e.getCause());
+        } catch (TooMuch e) {
+            return Read.failed(Problem.TOO_LARGE,
+                    "its requests and answers hold more than %,d characters in all".formatted(most));
         }
     }
 
     // ---------------------------------------------------------------- the two formats
 
-    private static Read snapshot(InputStream in, String id, Instant modified, long length) {
-        Partial partial = new Partial();
+    private static Read snapshot(InputStream in, String id, Instant modified, long length, long most) {
+        Partial partial = new Partial(most);
         try (JsonParser p = JSON.createParser(in)) {
             JsonToken first = p.nextToken();
             if (first == null) {
@@ -252,12 +276,15 @@ final class CopilotSession {
         }
     }
 
-    private static Read replay(InputStream in, String id, Instant modified, long length, long lastNewline) {
+    private static Read replay(InputStream in, String id, Instant modified, long length, long lastNewline, long most) {
         ObjectNode state = null;
         boolean any = false;
         boolean cutShort = false;
         boolean cutInSnapshot = false;
-        Partial partial = new Partial();
+        Partial partial = new Partial(most);
+        // at least what the session holds as replayed so far: counted again when it passes recount
+        long held = 0;
+        long recount = most;
         try (JsonParser p = JSON.createParser(in)) {
             while (true) {
                 try {
@@ -278,6 +305,7 @@ final class CopilotSession {
                             return Read.failed(Problem.UNKNOWN_FORMAT);
                         } else {
                             state = snapshot;
+                            held = partial.kept;
                         }
                         continue;
                     }
@@ -292,6 +320,14 @@ final class CopilotSession {
                     } else {
                         set(state, entry.path, entry.kind == 1 && entry.hasValue ? entry.value : null);
                     }
+                    held += partial.kept;
+                    if (held > recount) { // lines replace as well as add
+                        held = cost(state);
+                        if (held > most) {
+                            throw new TooMuch();
+                        }
+                        recount = Math.max(most, held + most / 8);
+                    }
                 } catch (JacksonIOException | StreamConstraintsException e) {
                     throw e;
                 } catch (JacksonException e) {
@@ -303,6 +339,7 @@ final class CopilotSession {
                     cutShort = true;
                     cutInSnapshot = state == null; // the first line: nothing before it says what the session held
                     state = salvage(state, partial);
+                    held += partial.kept;
                     break;
                 }
             }
@@ -311,6 +348,9 @@ final class CopilotSession {
             }
             if (state == null) {
                 return Read.failed(Problem.DAMAGED);
+            }
+            if (held > most && cost(state) > most) {
+                throw new TooMuch();
             }
             Read read = session(state, id, modified, cutShort);
             return cutInSnapshot ? partial(read) : read;
@@ -531,6 +571,7 @@ final class CopilotSession {
         }
         switch (token) {
             case START_OBJECT -> {
+                partial.count(NODE_COST);
                 ObjectNode object = NODES.objectNode();
                 if (depth == 0 && path != null && path.isEmpty()) {
                     partial.top = object;
@@ -543,8 +584,9 @@ final class CopilotSession {
                         object.set(name, tree(p, null, depth + 1, partial));
                         continue;
                     }
+                    boolean unused = isPart(path) && PART_TEXT.contains(name) && !hasOwnText(object);
                     path.add(name);
-                    if (skipped(path)) {
+                    if (unused || skipped(path)) {
                         p.skipChildren();
                     } else {
                         object.set(name, tree(p, path, depth + 1, partial));
@@ -554,9 +596,13 @@ final class CopilotSession {
                 if (next != JsonToken.END_OBJECT) {
                     throw new Damaged(null);
                 }
+                if (path != null && isPart(path) && !hasOwnText(object)) {
+                    object.remove(PART_TEXT); // the kind came after them
+                }
                 return object;
             }
             case START_ARRAY -> {
+                partial.count(NODE_COST);
                 ArrayNode array = NODES.arrayNode();
                 if (depth <= 1 && path != null && path.size() == 1 && "requests".equals(path.get(0))) {
                     partial.requests = array; // holds only the requests read whole, should the file end here
@@ -578,7 +624,9 @@ final class CopilotSession {
                 return array;
             }
             case VALUE_STRING -> {
-                return NODES.stringNode(p.getString());
+                String text = p.getString();
+                partial.count(text.length());
+                return NODES.stringNode(text);
             }
             case VALUE_NUMBER_INT -> {
                 return p.getNumberType() == JsonParser.NumberType.BIG_INTEGER
@@ -600,6 +648,34 @@ final class CopilotSession {
         }
     }
 
+    /** Whether the path is one part of an answer. */
+    private static boolean isPart(List<Object> path) {
+        return path.size() == 4 && "requests".equals(path.get(0)) && "response".equals(path.get(2));
+    }
+
+    /** Whether a part's value or content can be answer text: it can't with another kind (thinking, a tool call). */
+    private static boolean hasOwnText(ObjectNode part) {
+        String kind = kind(part);
+        return kind == null || "markdownContent".equals(kind) || "markdownVuln".equals(kind);
+    }
+
+    /** What a kept tree counts for towards {@link #MOST_KEPT}, as it was counted while read. */
+    private static long cost(JsonNode tree) {
+        long cost = 0;
+        Deque<JsonNode> left = new ArrayDeque<>(); // no recursion: a log can nest deeper than any one line
+        left.push(tree);
+        while (!left.isEmpty()) {
+            JsonNode node = left.pop();
+            if (node.isString()) {
+                cost += node.stringValue().length();
+            } else if (node.isContainer()) {
+                cost += NODE_COST;
+                node.forEach(left::push);
+            }
+        }
+        return cost;
+    }
+
     // ---------------------------------------------------------------- a file cut short
 
     /** What had been read of the snapshot or log line the file ends in the middle of. */
@@ -610,8 +686,23 @@ final class CopilotSession {
         ObjectNode top;
         ArrayNode requests;
         boolean closed;
+        /** What is kept of the line (or the snapshot file) being read. */
+        long kept;
+        private final long most;
+
+        Partial(long most) {
+            this.most = most;
+        }
+
+        void count(long more) {
+            kept += more;
+            if (kept > most) {
+                throw new TooMuch();
+            }
+        }
 
         void clear() {
+            kept = 0;
             kind = null;
             path = null;
             top = null;
@@ -775,8 +866,9 @@ final class CopilotSession {
         Instant created = time(state.get("creationDate"));
         int[] unknownParts = {0};
         List<Turn> turns = new ArrayList<>();
-        for (JsonNode request : requests) {
-            Turn turn = turn(request, created != null ? created : modified, modified, unknownParts);
+        for (int i = 0; i < requests.size(); i++) {
+            Turn turn = turn(requests.get(i), created != null ? created : modified, modified, unknownParts);
+            requests.set(i, NODES.nullNode()); // the tree goes as the turns are made, so a text is held once
             if (turn != null) {
                 turns.add(turn);
             }
@@ -867,7 +959,10 @@ final class CopilotSession {
     /** An answer's text, part by part, and the model Auto routed it to, if it says. */
     private static final class Answer {
 
-        private final StringBuilder text = new StringBuilder();
+        /** The text in pieces, joined once at the end: one piece is the file's own string, never copied. */
+        private final List<String> pieces = new ArrayList<>();
+        /** The last two characters so far. */
+        private String end = "";
         private boolean apart;
         int unknown;
         String routedTo;
@@ -889,7 +984,8 @@ final class CopilotSession {
             } else if ("inlineReference".equals(kind)) {
                 add(reference(part.get("inlineReference")));
             } else if ("clearToPreviousToolInvocation".equals(kind)) {
-                text.setLength(0); // what came before was taken back
+                pieces.clear(); // what came before was taken back
+                end = "";
                 apart = false;
             } else if ("autoModeResolution".equals(kind)) {
                 JsonNode resolved = part.path("resolved");
@@ -907,18 +1003,21 @@ final class CopilotSession {
             if (piece == null || piece.isEmpty()) {
                 return;
             }
-            int length = text.length();
-            if (apart && length > 0) {
-                boolean oneBreak = text.charAt(length - 1) == '\n';
-                boolean twoBreaks = oneBreak && length > 1 && text.charAt(length - 2) == '\n';
-                text.append(twoBreaks ? "" : oneBreak ? "\n" : "\n\n");
+            if (apart && !pieces.isEmpty() && !end.equals("\n\n")) {
+                append(end.endsWith("\n") ? "\n" : "\n\n");
             }
             apart = false;
-            text.append(piece);
+            append(piece);
+        }
+
+        private void append(String piece) {
+            pieces.add(piece);
+            String last = piece.length() > 1 ? piece.substring(piece.length() - 2) : end + piece;
+            end = last.length() > 2 ? last.substring(last.length() - 2) : last;
         }
 
         String text() {
-            return text.isEmpty() ? null : text.toString();
+            return pieces.isEmpty() ? null : pieces.size() == 1 ? pieces.getFirst() : String.join("", pieces);
         }
     }
 
@@ -1137,6 +1236,16 @@ final class CopilotSession {
             end -= n;
         }
         return -1;
+    }
+
+    /** More of a session is kept than is taken ({@link #MOST_KEPT}). */
+    private static final class TooMuch extends RuntimeException {
+
+        private static final long serialVersionUID = 1L;
+
+        TooMuch() {
+            super(null, null, false, false);
+        }
     }
 
     /** A session that can't be read as VS Code would read it ({@code why}: in a few words, when worth saying). */

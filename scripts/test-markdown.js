@@ -2259,7 +2259,7 @@ test('VS Code: what an import did, in a few sentences', () => {
     assert.equal(copilotSummary(totals, found), '312 chats from 14 folders (VS Code no longer shows 3 of them): '
         + '280 added, 32 already there, 2 still in progress (import again later to add them). Workspaces: shop, blog, '
         + 'notes and 1 more. Skipped 8 sessions: 2 in a format PromptBackup doesn\u2019t know yet, 1 damaged, 1 with '
-        + 'a single text too long to import, 3 empty, 1 that couldn\u2019t be read (VS Code may have been writing '
+        + 'too much text to import, 3 empty, 1 that couldn\u2019t be read (VS Code may have been writing '
         + 'it: import again).');
     assert.deepEqual(totals.problems, ['Chat "x": a NUL character']);
 

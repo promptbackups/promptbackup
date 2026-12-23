@@ -295,7 +295,26 @@
                         <artifactId>maven-surefire-plugin</artifactId>
                         <configuration>
                             <argLine>-Xmx256m -XX:+UseG1GC</argLine>
-                            <test>CopilotHeapTest</test>
+                            <test>CopilotHeapTest#a*</test>
+                            <systemPropertyVariables>
+                                <promptstore.heapTest>true</promptstore.heapTest>
+                            </systemPropertyVariables>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <!-- the same, as much chat text as it takes, in the installed service's 512 MB: mvn test -Pcopilot-cap-test -->
+        <profile>
+            <id>copilot-cap-test</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <argLine>-Xmx512m -XX:+UseG1GC</argLine>
+                            <test>CopilotHeapTest#cap*</test>
                             <systemPropertyVariables>
                                 <promptstore.heapTest>true</promptstore.heapTest>
                             </systemPropertyVariables>

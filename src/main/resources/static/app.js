@@ -14240,7 +14240,7 @@ function copilotSummary(t, found) {
     const why = [];
     if (t.unknownFormat) why.push(`${n(t.unknownFormat)} in a format PromptBackup doesn\u2019t know yet`);
     if (t.damaged) why.push(`${n(t.damaged)} damaged`);
-    if (t.tooLarge) why.push(`${n(t.tooLarge)} with a single text too long to import`);
+    if (t.tooLarge) why.push(`${n(t.tooLarge)} with too much text to import`);
     if (t.empty) why.push(`${n(t.empty)} empty`);
     if (t.unreadable) why.push(`${n(t.unreadable)} that couldn\u2019t be read (VS Code may have been writing ${
         t.unreadable === 1 ? 'it' : 'them'}: import again)`);

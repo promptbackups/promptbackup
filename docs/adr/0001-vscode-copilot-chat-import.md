@@ -33,11 +33,11 @@ files by their relative path, reads the session files and `workspace.json` files
 
 - Memory: the session is read with a streaming parser that keeps only the fields the import uses (a list per level:
   session, request, message, result, answer part) and skips the rest unread (the draft, queued requests,
-  attachments, tool results, file edits), so a large file costs time, not heap. Skipped texts may be any length;
-  kept data nested over 500 levels
-  is damaged, with that reason (the parser itself allows 100,000, which skipping needs). A kept text over
-  50,000,000 characters makes the session too large;
-  there is no limit on the file (see "Large sessions" below).
+  attachments, tool results, file edits, and the text of parts that aren't answer text, thinking among them), so a
+  large file of tool output costs time, not heap. Skipped texts may be any length; kept data nested over 500 levels is
+  damaged, with that reason (the parser itself allows 100,000, which skipping needs). What is kept does cost heap, so
+  it is capped: a text over 50,000,000 characters, or more than 100,000,000 kept in all, makes the session too large
+  (see "Large sessions" below).
 - Copies: candidates are ordered by where they are (a storage folder or a window without a folder before a transfer
   copy), then the place with the newest file; within a storage folder `.jsonl` before `.json`, within the places of
   windows without a folder the newest file. The first one that reads is used. A copy that could not
@@ -108,7 +108,15 @@ the batch endpoint and its temporary copy, and let the page put a large `File` i
 browser streams it from disk, with `XMLHttpRequest` for upload progress. The part is refused with 507 before any copy
 when the temporary drive hasn't room for it and 256 MB besides. Progress is what has been sent; reading and saving the
 chats follows, and the page says so. `mvn test -Pcopilot-heap-test` imports made-up sessions of 1 GB in both formats
-with a 256 MB heap. A single answer near the 50,000,000-character cap needs the installed service's 512 MB.
+with a 256 MB heap.
+
+The bound is on the chat, not the file. Without it, 30 answers of 10,000,000 characters ran the 512 MB service out of
+memory, which ends it (`-XX:+ExitOnOutOfMemoryError`). A session may keep 100,000,000 characters (each kept object or
+list counting 64); a log is counted again as it is replayed, so what a later line replaces costs nothing. A session
+over it is reported as too large and the service goes on. `mvn test -Pcopilot-cap-test` imports sessions just under
+it, and a cut and a whole copy of one together, in 512 MB. Accepted: a session whose requests and answers alone are
+larger is not imported; saving turn by turn while reading would lift the cap, at the cost of choosing between copies
+before they are read. Near the cap the import needs those 512 MB, not 256.
 
 ## Cut short and interrupted imports (PBACKUP-25)
 
