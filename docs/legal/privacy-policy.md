@@ -1,6 +1,6 @@
 # Privacy policy
 
-*Last updated: 23 December 2026*
+*Last updated: 24 December 2026*
 
 This policy explains what information PromptBackup handles and what PromptBackup, Hyderabad, India ("we", "us"),
 does with it. Contact: the form at https://promptbackups.com/contact.
@@ -143,7 +143,7 @@ data protection authority.
 
 If we change this policy, we update the date at the top and say what changed on the website.
 
-- **23 December 2026:** a second copy of your backups, if you choose one (under "The PromptBackup app");
-  Insert prompt (under "The PromptBackup Chrome extension").
+- **24 December 2026:** Insert prompt (under "The PromptBackup Chrome extension").
+- **23 December 2026:** a second copy of your backups, if you choose one (under "The PromptBackup app").
 - **2 December 2026:** you can download PromptBackup without an account; "Downloading PromptBackup" says what we
   keep then.
