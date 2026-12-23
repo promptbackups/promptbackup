@@ -19,10 +19,12 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.ErrorResponseException;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -65,7 +67,15 @@ class BackupController {
      * (the backup is left unfinished: see {@link BackupService#writeGzip}), so the browser says the download failed.
      */
     @GetMapping("/export")
-    void export(HttpServletResponse response) throws IOException {
+    void export(@RequestHeader(name = "Sec-Fetch-Site", required = false) String site, HttpServletResponse response)
+            throws IOException {
+        if ("cross-site".equalsIgnoreCase(site)) { // a link on another site: a browser sends no Origin for a download
+            ProblemDetail refused = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, "A backup is downloaded only "
+                    + "from PromptBackup's own page: open PromptBackup on this computer and choose Download export "
+                    + "under Backup & restore.");
+            refused.setTitle("Forbidden");
+            throw new ErrorResponseException(HttpStatus.FORBIDDEN, refused, null);
+        }
         String name = "promptbackup-" + LocalDateTime.now().format(BackupFiles.STAMP) + ".json.gz";
         response.setContentType(GZIP.toString());
         response.setHeader(HttpHeaders.CONTENT_DISPOSITION, disposition(name));

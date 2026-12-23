@@ -340,6 +340,25 @@ class BackupApiTest extends ApiTestSupport {
     }
 
     @Test
+    void anExportIsDownloadedFromPromptBackupsOwnPageNeverFromAnotherSite() {
+        // security review hardening: a link on another site (no Origin header on a download) made this PC write out
+        // every chat; the browser says where a request comes from in Sec-Fetch-Site
+        MvcTestResult refused = mvc.get().uri("/api/backup/export").header("Sec-Fetch-Site", "cross-site").exchange();
+        assertThat(refused).hasStatus(403);
+        assertThat((String) read(refused, "$.detail")).isEqualTo("A backup is downloaded only from PromptBackup's own "
+                + "page: open PromptBackup on this computer and choose Download export under Backup & restore.");
+        assertThat(refused.getResponse().getContentType()).doesNotContain("gzip");
+
+        // its own page (same-origin), the address typed in (none), and tools that send no such header
+        for (String site : new String[] {"same-origin", "none", null}) {
+            var request = mvc.get().uri("/api/backup/export");
+            MvcTestResult ok = (site == null ? request : request.header("Sec-Fetch-Site", site)).exchange();
+            assertThat(ok).as(String.valueOf(site)).hasStatusOk();
+            assertThat(ok.getResponse().getContentType()).isEqualTo("application/gzip");
+        }
+    }
+
+    @Test
     void anUploadThatIsNeitherGzipNorJsonIsRefusedBeforeAnyOfItIsWritten() throws Exception {
         // security review LOW: Import wrote the whole upload to the backups folder before it looked at it
         BackupFiles files = getBean(BackupFiles.class);
