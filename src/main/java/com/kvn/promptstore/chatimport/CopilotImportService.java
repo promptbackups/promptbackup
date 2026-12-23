@@ -5,6 +5,7 @@ import com.kvn.promptstore.prompt.PromptInput;
 import com.kvn.promptstore.prompt.PromptService;
 import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.web.BadRequestException;
+import com.kvn.promptstore.web.InsufficientStorageException;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -26,6 +27,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.LongSupplier;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -49,7 +51,7 @@ import tools.jackson.databind.json.JsonMapper;
  * after the other. Every copy of a session comes in the same part. The copy VS Code shows is the one used: a storage
  * folder's or a window without a folder's before a copy VS Code made while moving a chat, the newest first; in a
  * storage folder the .jsonl before the .json (VS Code reads that one), in the places of windows without a folder the
- * newest. A copy that is too large or that the page couldn't read ends there; a damaged one, or one in a format
+ * newest. A copy that the page couldn't read ends there; a damaged one, or one in a format
  * PromptBackup doesn't know, gives way to the next. A session imported before keeps its workspace, wherever its copy
  * is now. Each request and its answer is saved like any backed-up chat (same dedupe, automatic tags, the original
  * date), in its own transaction, so importing again adds only what is new; a chat Copilot saved itself through
@@ -59,12 +61,15 @@ import tools.jackson.databind.json.JsonMapper;
 @Service
 public class CopilotImportService {
 
-    /** The largest session file imported, for now: the attachment limit, well within what the service can take. */
-    public static final long MOST_BYTES = 100L * 1024 * 1024;
+    /**
+     * The most a part's files may weigh together. A session file of any real size fits: it is read from a temporary
+     * copy, keeping only the chat. What the drive can hold is checked before any is copied.
+     */
+    public static final long MOST_BYTES = 16L * 1024 * 1024 * 1024;
+    /** What a temporary copy leaves free on its drive. */
+    static final long KEPT_FREE = 256L * 1024 * 1024;
     /** The workspace of the chats of windows without a folder, and of storage folders that don't name theirs. */
     public static final String NO_FOLDER = "GitHub Copilot (no folder)";
-    /** The most a part's files may weigh together: a few copies of the largest session. */
-    public static final long PART_MOST = 4 * MOST_BYTES;
     /** The tag of a request VS Code or an extension sent, not the person. */
     public static final String NOT_TYPED = "sent-by-vs-code";
     static final int MOST_FILES = 2_000;
@@ -87,10 +92,24 @@ public class CopilotImportService {
 
     private final PromptService prompts;
     private final JsonMapper json;
+    /** The bytes free where temporary copies go (a test stands in a full drive). */
+    LongSupplier freeSpace = CopilotImportService::temporarySpace;
 
     CopilotImportService(PromptService prompts, JsonMapper json) {
         this.prompts = prompts;
         this.json = json;
+    }
+
+    private static Path temporaryFolder() {
+        return Path.of(System.getProperty("java.io.tmpdir"));
+    }
+
+    private static long temporarySpace() {
+        try {
+            return Files.getFileStore(temporaryFolder()).getUsableSpace();
+        } catch (IOException e) {
+            return Long.MAX_VALUE; // not to be asked: the copy itself then says if there is no room
+        }
     }
 
     // ---------------------------------------------------------------- the folders, before importing
@@ -126,7 +145,7 @@ public class CopilotImportService {
             folders.add(new CopilotFolders.Folder(folder.key(), project == null ? NO_FOLDER
                     : project.agents() ? null : Objects.requireNonNullElse(project.name(), NO_FOLDER), shown));
         }
-        return new CopilotFolders(List.copyOf(folders), folders.size(), notShown, MOST_BYTES, NO_FOLDER);
+        return new CopilotFolders(List.copyOf(folders), folders.size(), notShown, NO_FOLDER);
     }
 
     private static VsCodeFolder.Project project(String meta) {
@@ -145,8 +164,8 @@ public class CopilotImportService {
     /**
      * One session file: its storage folder's key (null for a window without a folder), its name as VS Code gave it
      * ({@code <sessionId>.json} or {@code .jsonl}), its size and date (milliseconds) and whether it is a copy VS Code
-     * made while moving the chat to another window ({@code transferred}). {@code skip}: "too-large" or "unreadable"
-     * when the page sends no bytes for it, and why.
+     * made while moving the chat to another window ({@code transferred}). {@code skip}: "unreadable" when the page
+     * couldn't read it and sends no bytes for it.
      */
     record SessionFile(String folder, String name, long size, Long modified, boolean transferred, String skip) {
 
@@ -168,6 +187,7 @@ public class CopilotImportService {
         InputStream in = new BufferedInputStream(body, 64 * 1024);
         Batch batch = manifest(in);
         Map<SessionFile, Path> stored = new IdentityHashMap<>();
+        room(in, batch);
         try {
             for (SessionFile file : batch.files()) {
                 if (file.skip() != null) {
@@ -251,19 +271,29 @@ public class CopilotImportService {
             if (file == null || file.name() == null || file.name().isEmpty()) {
                 throw new BadRequestException("Each chat file needs its name");
             }
-            if (file.size() < 0 || file.skip() == null && file.size() > MOST_BYTES) {
-                throw new BadRequestException("A chat file can be at most " + MOST_BYTES / (1024 * 1024) + " MB");
+            if (file.skip() != null && !"unreadable".equals(file.skip())) {
+                throw new BadRequestException("A file left out is \"unreadable\"");
             }
-            if (file.skip() != null && !"too-large".equals(file.skip()) && !"unreadable".equals(file.skip())) {
-                throw new BadRequestException("A file left out is \"too-large\" or \"unreadable\"");
+            long size = file.skip() == null ? file.size() : 0;
+            if (file.size() < 0 || size > MOST_BYTES - total) {
+                throw new BadRequestException("A part can hold at most " + MOST_BYTES / (1024 * 1024 * 1024)
+                        + " GB of chat files");
             }
-            total += file.skip() == null ? file.size() : 0;
-            if (total > PART_MOST) {
-                throw new BadRequestException("A part can hold at most " + PART_MOST / (1024 * 1024)
-                        + " MB of chat files");
-            }
+            total += size;
         }
         return new Batch(batch.folders() == null ? Map.of() : batch.folders(), batch.files());
+    }
+
+    /** Refuses a part its drive has no room to copy, once the upload is in (a page reads no answer before that). */
+    private void room(InputStream in, Batch batch) throws IOException {
+        long needed = batch.files().stream().filter(f -> f.skip() == null && f.named()).mapToLong(SessionFile::size)
+                .sum();
+        if (freeSpace.getAsLong() - KEPT_FREE < needed) {
+            in.transferTo(OutputStream.nullOutputStream());
+            throw new InsufficientStorageException("The drive of the temporary folder (" + temporaryFolder()
+                    + ") is full, so these chats can't be read. Free about " + (needed + KEPT_FREE) / (1024 * 1024)
+                    + " MB there, then import again.");
+        }
     }
 
     /** The next {@code size} bytes, in a temporary file. */
@@ -312,13 +342,8 @@ public class CopilotImportService {
                 if (file != order.getFirst()) {
                     continue; // only the copy VS Code shows counts: an older one left out doesn't matter
                 }
-                if ("too-large".equals(file.skip())) {
-                    tally.tooLarge++;
-                    tally.note("A chat session's file is over " + MOST_BYTES / (1024 * 1024) + " MB, too large to "
-                            + "import for now");
-                } else {
-                    tally.unreadable++;
-                }
+                tally.unreadable++;
+                tally.note(file.name() + " couldn't be read: VS Code may have been writing it. Import again");
                 return;
             }
             CopilotSession.Read read = CopilotSession.read(stored.get(file), file.name(), modified(file, now));
@@ -337,7 +362,7 @@ public class CopilotImportService {
                 case TOO_LARGE -> tally.tooLarge++;
             }
             if (failed.why() != null) {
-                tally.note("A chat session wasn't imported: " + failed.why());
+                tally.note(order.getFirst().name() + " wasn't imported: " + failed.why());
             }
             return;
         }

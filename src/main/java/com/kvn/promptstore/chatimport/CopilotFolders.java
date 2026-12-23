@@ -6,10 +6,10 @@ import java.util.List;
  * The VS Code storage folders that hold Copilot chats, as Import from VS Code finds them before it imports: for each
  * folder (by the {@code key} the page gave it) the workspace its chats go to (null for the Agents window, whose chats
  * each name their own) and whether VS Code still shows it; how many folders there are ({@code count}) and how many
- * VS Code no longer shows; the largest session file the import takes ({@code mostBytes}) and the workspace of chats
+ * VS Code no longer shows; and the workspace of chats
  * from windows without a folder.
  */
-public record CopilotFolders(List<Folder> folders, int count, int notShown, long mostBytes,
+public record CopilotFolders(List<Folder> folders, int count, int notShown,
         String noFolderWorkspace) {
 
     public record Folder(String key, String workspace, boolean shown) {

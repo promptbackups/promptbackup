@@ -814,13 +814,14 @@ const api = {
     restoreBackupCopy: (name, fromElsewhere = false) => request('POST',
         `/api/backup/copies/files/${encodeURIComponent(name)}/restore${fromElsewhere ? '?fromElsewhere=true' : ''}`),
     copilotFolders: folders => request('POST', '/api/import/copilot/folders', { folders }),
-    importCopilot: part => upload('/api/import/copilot', part),
+    importCopilot: (part, onProgress) => upload('/api/import/copilot', part, onProgress),
     claudeCodeKeeping: () => request('GET', '/api/claude-code/keeping'),
     setClaudeCodeKeeping: turnedOff => request('PUT', '/api/claude-code/keeping', { turnedOff }),
 };
 
 /** POSTs a file as the raw request body (exports are gzip or JSON). */
-async function upload(url, file) {
+async function upload(url, file, onProgress) {
+    if (onProgress) return uploadWithProgress(url, file, onProgress);
     let res;
     try {
         res = await fetch(url, {
@@ -836,6 +837,29 @@ async function upload(url, file) {
         throw new ApiError(problemMessage(data, res.status), res.status);
     }
     return data;
+}
+
+/** upload() for a large body, saying how much of it has gone ({@code fetch} can't); the same errors. */
+function uploadWithProgress(url, body, onProgress) {
+    return new Promise((done, fail) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', url);
+        xhr.setRequestHeader('Content-Type', body.type || 'application/octet-stream');
+        xhr.setRequestHeader('Accept', 'application/json');
+        xhr.upload.onprogress = e => onProgress(e.loaded, e.total);
+        xhr.onload = () => {
+            let data = null;
+            try {
+                data = JSON.parse(xhr.responseText);
+            } catch {
+                // not JSON: the status says what happened
+            }
+            if (xhr.status >= 200 && xhr.status < 300) done(data);
+            else fail(new ApiError(problemMessage(data, xhr.status), xhr.status));
+        };
+        xhr.onerror = xhr.onabort = () => fail(new ApiError(UNREACHABLE, 0));
+        xhr.send(body);
+    });
 }
 
 // ====================================================================================== PDF export
@@ -14010,12 +14034,12 @@ async function copilotFolderList(folders) {
 }
 
 /** The sessions in parts of at most {@code most} sessions and about {@code bytes} bytes (a larger session alone). */
-function copilotBatches(sessions, mostBytes, most = COPILOT_PART_SESSIONS, bytes = COPILOT_PART_BYTES) {
+function copilotBatches(sessions, most = COPILOT_PART_SESSIONS, bytes = COPILOT_PART_BYTES) {
     const parts = [];
     let part = [];
     let size = 0;
     for (const session of sessions) {
-        const sent = session.copies.reduce((n, c) => n + (c.file.size <= mostBytes ? c.file.size : 0), 0);
+        const sent = session.copies.reduce((n, c) => n + c.file.size, 0);
         if (part.length && (part.length >= most || size + sent > bytes)) {
             parts.push(part);
             part = [];
@@ -14030,10 +14054,10 @@ function copilotBatches(sessions, mostBytes, most = COPILOT_PART_SESSIONS, bytes
 
 /**
  * One part as the server takes it: a line naming each file (and each storage folder's workspace.json, as read), then
- * the files' bytes. A file over {@code mostBytes} isn't read ("too-large"); one that can't be read, which VS Code may
- * be writing, is sent without its bytes ("unreadable").
+ * the files' bytes. A large file goes as it is, so the browser streams it from disk and the page never holds it; one
+ * that can't be read (VS Code may be writing it), or is in {@code gone}, is sent without its bytes ("unreadable").
  */
-async function copilotPart(part, metas, mostBytes) {
+async function copilotPart(part, metas, gone = new Set()) {
     const folders = {};
     const files = [];
     const bytes = [];
@@ -14041,22 +14065,79 @@ async function copilotPart(part, metas, mostBytes) {
         for (const copy of session.copies) {
             const entry = { folder: copy.folder, name: copy.file.name, size: copy.file.size,
                 modified: copy.file.lastModified, transferred: copy.transferred };
-            if (copy.file.size > mostBytes) {
-                entry.skip = 'too-large';
-            } else {
-                try {
+            try {
+                if (gone.has(copy.file)) {
+                    entry.skip = 'unreadable';
+                } else if (copy.file.size > COPILOT_PART_BYTES) {
+                    await copy.file.slice(0, 1).arrayBuffer(); // readable now; the upload reads the rest
+                    bytes.push(copy.file);
+                } else {
                     const read = await copy.file.arrayBuffer();
                     entry.size = read.byteLength;
                     bytes.push(read);
-                } catch {
-                    entry.skip = 'unreadable';
                 }
+            } catch {
+                entry.skip = 'unreadable';
             }
             if (copy.folder) folders[copy.folder] = metas.get(copy.folder) ?? null;
             files.push(entry);
         }
     }
     return new Blob([`${JSON.stringify({ folders, files })}\n`, ...bytes]);
+}
+
+/** The bytes of a part's large files, the ones that take long enough to say how far they have got; 0 for none. */
+function copilotLargeBytes(part) {
+    return part.flatMap(s => s.copies).reduce((n, c) => n + (c.file.size > COPILOT_PART_BYTES ? c.file.size : 0), 0);
+}
+
+/** The large files of a part that can't be read any more: VS Code wrote them since they were chosen. */
+async function copilotChanged(part) {
+    const gone = new Set();
+    for (const { file } of part.flatMap(s => s.copies)) {
+        if (file.size <= COPILOT_PART_BYTES) continue;
+        try {
+            await file.slice(-1).arrayBuffer();
+        } catch {
+            gone.add(file);
+        }
+    }
+    return gone;
+}
+
+/**
+ * One part sent and its answer; {@code reading(sent, total)} hears how far a large one has got. A large file VS Code
+ * wrote while it was going fails the whole upload, so the part goes once more without it.
+ */
+async function sendCopilotPart(part, metas, reading) {
+    const large = copilotLargeBytes(part) > 0;
+    const send = async gone => api.importCopilot(await copilotPart(part, metas, gone), large ? reading : undefined);
+    try {
+        return await send();
+    } catch (e) {
+        const gone = e.status === 0 ? await copilotChanged(part) : new Set();
+        if (!gone.size) throw e;
+        return send(gone);
+    }
+}
+
+/** "Reading a large session: 320 of 640 MB", then, once it is all there, that its chats are being saved. */
+function copilotReading(sent, total) {
+    if (sent >= total) return 'Reading a large session: saving its chats\u2026';
+    const mb = bytes => Math.round(bytes / (1024 * 1024)).toLocaleString('en-US');
+    return `Reading a large session: ${mb(sent)} of ${mb(total)} MB`;
+}
+
+/** Passes on to {@code say} at most one new text every {@code every} milliseconds, for a screen reader. */
+function copilotAnnouncer(say, now = Date.now, every = 5000) {
+    let at = -Infinity;
+    let last = null;
+    return text => {
+        if (text === last || now() - at < every) return;
+        at = now();
+        last = text;
+        say(text);
+    };
 }
 
 /** " (VS Code no longer shows 3 of them)" after a number of folders; "" when it shows them all. */
@@ -14157,7 +14238,7 @@ function copilotSummary(t, found) {
     const why = [];
     if (t.unknownFormat) why.push(`${n(t.unknownFormat)} in a format PromptBackup doesn\u2019t know yet`);
     if (t.damaged) why.push(`${n(t.damaged)} damaged`);
-    if (t.tooLarge) why.push(`${n(t.tooLarge)} too large to import for now`);
+    if (t.tooLarge) why.push(`${n(t.tooLarge)} with a single text too long to import`);
     if (t.empty) why.push(`${n(t.empty)} empty`);
     if (t.unreadable) why.push(`${n(t.unreadable)} that couldn\u2019t be read (VS Code may have been writing ${
         t.unreadable === 1 ? 'it' : 'them'}: import again)`);
@@ -14183,6 +14264,8 @@ function wireCopilotImport(body) {
     const count = progress.querySelector('.copilot-count');
     const stop = box.querySelector('[data-stop-copilot]');
     const result = box.querySelector('.copilot-result');
+    const large = box.querySelector('.copilot-reading');
+    const say = box.querySelector('.copilot-say');
     const folder = copilotFolder(navigator.userAgent);
     box.querySelector('.copilot-folder-path').textContent = folder;
     box.querySelector('[data-copy-copilot-folder]').addEventListener('click', () => navigator.clipboard
@@ -14239,11 +14322,17 @@ function wireCopilotImport(body) {
         result.hidden = false;
         progress.scrollIntoView({ block: 'nearest' });
         stop.focus(); // the Import button is out of reach while it runs: the keyboard goes on from Stop
-        for (const part of copilotBatches(picked.sessions, plan.mostBytes)) {
+        const announce = copilotAnnouncer(text => { say.textContent = text; });
+        const reading = (sent, total) => {
+            large.textContent = copilotReading(sent, total);
+            large.hidden = false;
+            announce(large.textContent);
+        };
+        for (const part of copilotBatches(picked.sessions)) {
             if (stopping) break;
             shown();
             try {
-                addCopilotImport(totals, await api.importCopilot(await copilotPart(part, metas, plan.mostBytes)));
+                addCopilotImport(totals, await sendCopilotPart(part, metas, reading));
             } catch (e) {
                 if (copilotTurnedDown(e.status)) {
                     addCopilotRefusal(totals, part, e.message); // this part only: the next one may well go in
@@ -14251,8 +14340,11 @@ function wireCopilotImport(body) {
                 }
                 failure = e.message; // unreachable, failing or not letting this page in: the next parts would fail too
                 break;
+            } finally {
+                large.hidden = true;
             }
         }
+        say.textContent = ''; // the result is said next
         totals.stopped = (stopping || failure !== null) && totals.sessions < totals.planned;
         totals.failure = failure;
         const focusHere = progress.contains(document.activeElement) || document.activeElement === document.body;
@@ -14791,6 +14883,8 @@ async function openBackupDialog(typed = null, keyboard = null) {
                 <span class="code-count copilot-count" aria-hidden="true"></span>
                 <button type="button" class="text-btn" data-stop-copilot>Stop</button>
             </div>
+            <p class="code-count copilot-reading" aria-hidden="true" hidden></p>
+            <span class="sr-only copilot-say" role="status"></span>
             <p class="chats-result copilot-result" role="status" hidden></p>
             <div class="note-box code-note">
                 <p>VS Code lists only your latest Copilot chats, and none from a folder you renamed, moved or cloned
@@ -17914,7 +18008,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     readerAsideLine, asideTitle, asideMessage,
     keptMessage,
     claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, backupFailedText, backUpNow, keyboardIn, copiesLine, copiesTyped, copyFilesList, COPYING_RECHECK_MS, wireBackupCopies,
-    addCopilotImport, addCopilotRefusal, copilotTurnedDown, copilotBatches, copilotFiles, copilotFolder, copilotFolderList, copilotFoundText, copilotPart, copilotProblems,
+    addCopilotImport, addCopilotRefusal, copilotTurnedDown, copilotAnnouncer, copilotBatches, copilotChanged, copilotFiles, copilotLargeBytes, copilotReading, copilotFolder, copilotFolderList, copilotFoundText, copilotPart, copilotProblems,
     copilotSummary, copilotTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate, savedFileText, webPageDocument,

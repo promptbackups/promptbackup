@@ -540,7 +540,7 @@ class CopilotSessionTest {
         // the same text in the answer itself: too large for now, said so
         Read tooLong = read("s.json", "{\"version\":3,\"requests\":[" + request("r1", "hi", markdown(long_), "") + "]}");
         assertThat(tooLong.problem()).isEqualTo(Problem.TOO_LARGE);
-        assertThat(tooLong.why()).isEqualTo("a text in it is longer than 10,000,000 characters");
+        assertThat(tooLong.why()).isEqualTo("a text in it is longer than 50,000,000 characters");
     }
 
     @Test

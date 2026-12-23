@@ -98,7 +98,7 @@ final class CopilotSession {
     }
 
     /** The longest single text read: a longer one makes the session too large to import for now. */
-    static final int MOST_CHARS = 10_000_000;
+    static final int MOST_CHARS = 50_000_000;
     /** How deeply data may nest anywhere in the file, skipped data included (skipping doesn't recurse). */
     static final int MOST_NESTING = 100_000;
     /** How deeply the data kept may nest (it is read recursively). */

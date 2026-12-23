@@ -656,7 +656,6 @@ class CopilotImportApiTest extends ApiTestSupport {
                 Sent.of(SHOP, "damaged.json", "{\"version\":3,\"requests\":[", OLD),
                 Sent.of(SHOP, "nothing.jsonl", "", OLD),
                 Sent.of(SHOP, "no-turns.json", snapshot("no-turns", null), OLD),
-                Sent.left(SHOP, "huge.jsonl", 200_000_000L, "too-large"),
                 Sent.left(SHOP, "busy.jsonl", 10, "unreadable"),
                 Sent.of(SHOP, "fine.json", snapshot("fine", null, request("r1", "hi", text("Hello."), T0,
                         T0.plusSeconds(1), "")), OLD)));
@@ -664,11 +663,13 @@ class CopilotImportApiTest extends ApiTestSupport {
         MvcTestResult result = upload(part);
 
         assertThat(result).hasStatusOk();
-        assertThat(readLong(result, "$.sessions")).isEqualTo(8);
+        assertThat(readLong(result, "$.sessions")).isEqualTo(7);
         assertThat(readLong(result, "$.unknownFormat")).isEqualTo(2);
         assertThat(readLong(result, "$.damaged")).isEqualTo(1);
         assertThat(readLong(result, "$.empty")).isEqualTo(2);
-        assertThat(readLong(result, "$.tooLarge")).isEqualTo(1);
+        assertThat(readLong(result, "$.tooLarge")).isZero();
+        assertThat(list(result, "$.problems")).contains(
+                "busy.jsonl couldn't be read: VS Code may have been writing it. Import again");
         assertThat(readLong(result, "$.unreadable")).isEqualTo(1);
         assertThat(readLong(result, "$.added")).isEqualTo(1);
     }
@@ -738,7 +739,6 @@ class CopilotImportApiTest extends ApiTestSupport {
         assertThat(result).hasStatusOk();
         assertThat(readLong(result, "$.count")).isEqualTo(6);
         assertThat(readLong(result, "$.notShown")).isEqualTo(3);
-        assertThat(readLong(result, "$.mostBytes")).isEqualTo(100L * 1024 * 1024);
         assertThat((String) read(result, "$.noFolderWorkspace")).isEqualTo("GitHub Copilot (no folder)");
         List<Map<String, Object>> listed = list(result, "$.folders");
         assertThat(listed).extracting(f -> f.get("key"), f -> f.get("workspace"), f -> f.get("shown")).containsExactly(
@@ -797,24 +797,15 @@ class CopilotImportApiTest extends ApiTestSupport {
         long most = CopilotImportService.MOST_BYTES;
         assertThat(upload(manifest(List.of(listed(null, 10, null))))).hasStatus(400);
         assertThat(upload(manifest(List.of(listed("", 10, null))))).hasStatus(400);
-        MvcTestResult tooBig = upload(manifest(List.of(listed("big.json", most + 1, null))));
-        assertThat(tooBig).hasStatus(400);
-        assertThat((String) read(tooBig, "$.detail")).contains("at most 100 MB");
-        // left out by the page as too large, it is counted, not refused
-        assertThat(readLong(upload(manifest(List.of(listed("big.json", most + 1, "too-large")))), "$.tooLarge"))
-                .isEqualTo(1);
+        assertThat(upload(manifest(List.of(listed("big.json", most + 1, null))))).hasStatus(400);
+        assertThat(upload(manifest(List.of(listed("a.json", Long.MAX_VALUE, null),
+                listed("b.json", Long.MAX_VALUE, null))))).hasStatus(400);
+        assertThat(upload(manifest(List.of(listed("big.json", 10, "too-large"))))).hasStatus(400);
         List<Map<String, Object>> many = new ArrayList<>();
         for (int i = 0; i <= CopilotImportService.MOST_FILES; i++) {
             many.add(listed("s-" + i + ".json", 10, "unreadable"));
         }
         assertThat(upload(manifest(many))).hasStatus(400);
-        List<Map<String, Object>> heavy = new ArrayList<>();
-        for (int i = 0; i < 5; i++) {
-            heavy.add(listed("s-" + i + ".json", most, null));
-        }
-        MvcTestResult tooHeavy = upload(manifest(heavy));
-        assertThat(tooHeavy).hasStatus(400);
-        assertThat((String) read(tooHeavy, "$.detail")).contains("at most 400 MB of chat files");
         byte[] endless = ("[" + " ".repeat(CopilotImportService.MANIFEST_MOST) + "]\n").getBytes(StandardCharsets.UTF_8);
         assertThat(upload(endless)).hasStatus(400);
         assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isZero();
@@ -854,6 +845,54 @@ class CopilotImportApiTest extends ApiTestSupport {
         assertThat(upload(Arrays.copyOf(whole, whole.length + 5))).hasStatus(400); // more than listed
 
         assertThat(temporaryFiles()).isSubsetOf(before);
+    }
+
+    // ---------------------------------------------------------------- large and interrupted imports (PBACKUP-20)
+
+    @Test
+    void aSessionOverTheOldHundredMegabyteLimitImportsWithoutItsToolOutput() {
+        String output = "x".repeat(101 * 1024 * 1024);
+        String session = snapshot("big", null, request("r1", "read it all", text("Read.") + ","
+                + "{\"kind\":\"toolInvocationSerialized\",\"resultDetails\":{\"output\":\"" + output + "\"}}", T0,
+                T0.plusSeconds(1), ""));
+
+        MvcTestResult result = upload(part(Map.of(), List.of(Sent.of(null, "big.json", session, OLD))));
+
+        assertThat(readLong(result, "$.added")).isEqualTo(1);
+        assertThat(jdbc.sql("select response from prompt_entry").query(String.class).single()).isEqualTo("Read.");
+    }
+
+    @Test
+    void anUploadFromAnotherPageIsRefusedAndNothingIsSavedOrLeft() throws IOException {
+        Set<Path> before = temporaryFiles();
+        String one = snapshot("s-1", null, request("r1", "first", text("One."), T0, T0.plusSeconds(1), ""));
+
+        MvcTestResult result = mvc.post().uri("/api/import/copilot").header("Origin", "https://evil.example")
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .content(part(Map.of(), List.of(Sent.of(null, "s-1.json", one, OLD)))).exchange();
+
+        assertThat(result).hasStatus(403);
+        assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isZero();
+        assertThat(temporaryFiles()).isSubsetOf(before);
+    }
+
+    @Test
+    void aFullDriveIsSaidBeforeAnyFileIsCopiedAndNothingIsSaved() throws IOException {
+        CopilotImportService service = getBean(CopilotImportService.class);
+        var free = service.freeSpace;
+        Set<Path> before = temporaryFiles();
+        String one = snapshot("s-1", null, request("r1", "first", text("One."), T0, T0.plusSeconds(1), ""));
+        try {
+            service.freeSpace = () -> 1024L;
+
+            MvcTestResult result = upload(part(Map.of(), List.of(Sent.of(null, "s-1.json", one, OLD))));
+
+            assertThat(result).hasStatus(507);
+            assertThat((String) read(result, "$.detail")).contains("is full");
+            assertThat(temporaryFiles()).isSubsetOf(before);
+        } finally {
+            service.freeSpace = free;
+        }
     }
 
     @Test

@@ -285,6 +285,25 @@
                 </plugins>
             </build>
         </profile>
+        <!-- Import from VS Code with sessions far larger than the memory: mvn test -Pcopilot-heap-test -->
+        <profile>
+            <id>copilot-heap-test</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <argLine>-Xmx256m -XX:+UseG1GC</argLine>
+                            <test>CopilotHeapTest</test>
+                            <systemPropertyVariables>
+                                <promptstore.heapTest>true</promptstore.heapTest>
+                            </systemPropertyVariables>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
     </profiles>
 
 </project>

@@ -33,15 +33,14 @@ files by their relative path, reads the session files and `workspace.json` files
 
 - Memory: the session is read with a streaming parser that keeps only the fields the import uses (a list per level:
   session, request, message, result, answer part) and skips the rest unread (the draft, queued requests,
-  attachments, tool results, file edits), so a large file costs time, not heap. A kept text over 10,000,000
-  characters makes the session too large for now (skipped ones may be any length); kept data nested over 500 levels
-  is damaged, with that reason (the parser itself allows 100,000, which skipping needs). Session files over 100 MB
-  (the attachment limit) are counted as too large for now; the page never reads them. A part holds at most 20
-  sessions and about 8 MB (a larger session goes alone), with every copy of a session in the same part; the server
-  takes at most 2,000 files, a 4 MB file list and 400 MB of files per part, and refuses a body longer than its list.
+  attachments, tool results, file edits), so a large file costs time, not heap. Skipped texts may be any length;
+  kept data nested over 500 levels
+  is damaged, with that reason (the parser itself allows 100,000, which skipping needs). A kept text over
+  50,000,000 characters makes the session too large;
+  there is no limit on the file (see "Large sessions" below).
 - Copies: candidates are ordered by where they are (a storage folder or a window without a folder before a transfer
   copy), then the place with the newest file; within a storage folder `.jsonl` before `.json`, within the places of
-  windows without a folder the newest file. The first one that reads is used. A copy that is too large or could not
+  windows without a folder the newest file. The first one that reads is used. A copy that could not
   be read stops there (it is what VS Code shows); a damaged or unknown one falls back to the next.
 - Already there: the content hash of `PromptService.backup`, plus `savedDuring`: the same question saved by Copilot
   itself (its source, in any case, starting with `copilot-`, `ChatService.tools()`: its MCP backups, `copilot-mcp`; or
@@ -86,8 +85,8 @@ files by their relative path, reads the session files and `workspace.json` files
 ## Consequences
 
 A new endpoint pair, `POST /api/import/copilot/folders` (JSON) and `POST /api/import/copilot` (the batch), with the
-same local-origin guard as every other endpoint; nothing reaches the internet. Sessions over 100 MB, and chats VS Code
-1.98 and older kept only in `state.vscdb`, are not imported yet. A request left waiting for input is not imported
+same local-origin guard as every other endpoint; nothing reaches the internet. Chats VS Code
+1.98 and older kept only in `state.vscdb` are not imported yet. A request left waiting for input is not imported
 while it waits. Every copy of a session is in the same part. Within a part a chat holding a request's answer word for
 word goes to that request first, whichever session comes first; the other requests then pair by time and the ranking
 above. Across parts the first session imported takes an AI tool's chat that requests of two sessions could both be
@@ -98,3 +97,15 @@ chats come first, so a request that saved its own answer keeps it. `V44__import_
 PBACKUP-14's `V43__backup_copies.sql`, which this branch doesn't hold: PBACKUP-14 merges and ships first or in the
 same release, because Flyway (no out-of-order migrations) would refuse to start once V43 reached a database already at
 V44.
+
+## Large sessions (PBACKUP-20)
+
+A session file can be a gigabyte, almost all of it tool output, more than a browser holds in one string and more than
+the service's memory. Options: (1) upload in chunks with server-side state to resume: progress comes free, but it adds
+a protocol, stored state and its clean-up; (2) parse the request as it arrives, with no temporary copy: progress is
+exact, but choosing between copies of a session needs a second read, and a cut file needs its end; (3, chosen) keep
+the batch endpoint and its temporary copy, and let the page put a large `File` into the part's `Blob` as it is, so the
+browser streams it from disk, with `XMLHttpRequest` for upload progress. The part is refused with 507 before any copy
+when the temporary drive hasn't room for it and 256 MB besides. Progress is what has been sent; reading and saving the
+chats follows, and the page says so. `mvn test -Pcopilot-heap-test` imports made-up sessions of 1 GB in both formats
+with a 256 MB heap. A single answer near the 50,000,000-character cap needs the installed service's 512 MB.
