@@ -1,6 +1,6 @@
 // The header is firm: one header for every page (src/header.html, which the build puts on each page), with the same
-// entries in the same order at every width, signed in or not. Narrower screens move the plain links to a second row
-// instead of hiding them, and the account entry keeps its room while the sign-in state arrives, so nothing in the
+// entries in the same order at every width, signed in or not. Narrower screens move the plain links to rows of their
+// own, which wrap so that every link is on screen without swiping, and the account entry keeps its room while the sign-in state arrives, so nothing in the
 // header appears, disappears or moves after the page loads. It also says PromptBackup is open source and takes a
 // visitor to its code on GitHub in one click.
 import { describe, it } from 'node:test';
@@ -101,11 +101,17 @@ describe('the same entries at every width', () => {
         assert.deepEqual(hiding.map(([selector]) => selector), []);
     });
 
-    it('one row on wide screens; narrower, the plain links take a second row, which scrolls sideways on a phone', () => {
+    it('one row on wide screens; narrower, the plain links take rows of their own, which wrap', () => {
         const css = rules(CSS);
         const has = (selector, pattern) => css.some(([s, body]) => s === selector && pattern.test(body));
         assert.ok(has('.top-row', /grid-template-areas: "brand links actions";/), 'one row');
-        assert.ok(has('.top-row', /grid-template-areas: "brand actions" "links links";/), 'two rows');
-        assert.ok(has('.top-links', /overflow-x: auto;/), 'the second row scrolls when it does not fit');
+        assert.ok(has('.top-row', /grid-template-areas: "brand actions" "links links";/), 'rows of their own');
+        assert.ok(has('.top-links', /flex-wrap: wrap;/), 'a link that does not fit goes to the next row');
+    });
+
+    it('no link waits off screen: the menu neither scrolls sideways nor fades out at its end', () => {
+        const scrolling = rules(CSS).filter(([selector, body]) =>
+            selector === '.top-links' && /overflow|mask-image/.test(body));
+        assert.deepEqual(scrolling, []);
     });
 });

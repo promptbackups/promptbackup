@@ -64,7 +64,8 @@ mark { background: var(--mark); color: #1d1a05; border-radius: 3px; padding: 0 2
 
 /* ---------------------------------------------------------------- header */
 /* One header on every page (src/header.html), and firm: the same entries in the same order at every width, signed in
-   or not. Wide screens show them in one row; narrower ones give the plain links a second row, never hide them. */
+   or not. Wide screens show them in one row; narrower ones give the plain links rows of their own, which wrap, so
+   every link is on screen without swiping. */
 .top { position: sticky; top: 0; z-index: 5; border-bottom: 1px solid var(--line-soft); background: rgba(5, 28, 24, 0.86); backdrop-filter: blur(10px); }
 html { scroll-padding-top: 65px; } /* a jump to a section of the home page stops below the header */
 .top-row {
@@ -596,19 +597,12 @@ a.tile-link:focus-visible { outline: 3px solid var(--teal); outline-offset: 2px;
     .card-row { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 79em) {
-    /* too narrow for one row (79em: 1264px at the usual text size): the plain links, all of them, get a second row,
-       which scrolls sideways when it does not fit */
+    /* too narrow for one row (79em: 1264px at the usual text size): the plain links, all of them, get a row of their
+       own, which wraps on a phone */
     html { scroll-padding-top: 104px; }
     .top-row { grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 60px auto; grid-template-areas: "brand actions" "links links"; }
     .top-actions { justify-self: end; }
-    .top-links {
-        justify-content: flex-start;
-        gap: 22px;
-        overflow-x: auto;
-        scrollbar-width: none;
-        margin-inline: calc(-1 * var(--pad));
-        padding: 0 var(--pad) 4px;
-    }
+    .top-links { flex-wrap: wrap; justify-content: flex-start; gap: 0 22px; padding-bottom: 4px; }
     .top-links a { padding-block: 8px; line-height: 1.25; }
 }
 @media (max-width: 620px) {
@@ -622,12 +616,16 @@ a.tile-link:focus-visible { outline: 3px solid var(--teal); outline-offset: 2px;
 }
 @media (max-width: 38em) {
     /* a phone: the logo and the GitHub mark stand for their words (screen readers still read "PromptBackup home" and
-       "Open source on GitHub"), so Download and the account fit beside them; the links' row fades at its end */
+       "Open source on GitHub"), so Download and the account fit beside them */
     .brand .wordmark, .nav-source .nav-source-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .top-actions .nav-source { padding: 7px; }
     .top-row { column-gap: 16px; grid-template-rows: 56px auto; }
-    .top-links { gap: 20px; mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); }
+    .top-links { column-gap: 18px; }
 }
+/* the wrapped links make the header taller, so a jump to a section stops further down (the widths leave some room for
+   fonts that run wider) */
+@media (max-width: 43em) { html { scroll-padding-top: 138px; } } /* two rows of links */
+@media (max-width: 23em) { html { scroll-padding-top: 170px; } } /* three */
 @media (prefers-reduced-motion: no-preference) {
     .button, .top a, .google { transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease; }
     .caret { animation: blink 1.1s steps(1) infinite; }
