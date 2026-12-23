@@ -8,6 +8,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import com.kvn.promptstore.support.Batches;
 
 /**
  * Reads the fenced code blocks out of an answer (Markdown) the way the answer view draws them (markdown.js): a line of
@@ -64,12 +65,13 @@ public final class CodeBlocks {
     private CodeBlocks() {
     }
 
+    /** The fenced code blocks of the first {@link Batches#MAX_CHARS} characters of the answer. */
     public static List<Block> extract(String markdown) {
         List<Block> blocks = new ArrayList<>();
         if (markdown == null || markdown.isEmpty()) {
             return blocks;
         }
-        String[] lines = LINE_BREAK.split(markdown, -1);
+        String[] lines = LINE_BREAK.split(Batches.head(markdown), -1);
         int position = 0;
         int i = 0;
         while (i < lines.length && blocks.size() < MAX_BLOCKS && position < Short.MAX_VALUE) {

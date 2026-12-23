@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import com.kvn.promptstore.support.Batches;
 import com.kvn.promptstore.support.Text;
 
 /**
@@ -128,11 +129,15 @@ public final class Secrets {
     private Secrets() {
     }
 
-    /** Every secret in the text, in the order they appear; never two for the same characters. */
-    public static List<Finding> find(String text) {
-        if (text == null || text.length() < 8) {
+    /**
+     * Every secret in the first {@link Batches#MAX_CHARS} characters of the text, in the order they appear; never two
+     * for the same characters.
+     */
+    public static List<Finding> find(String whole) {
+        if (whole == null || whole.length() < 8) {
             return List.of();
         }
+        String text = Batches.head(whole);
         List<Finding> found = new ArrayList<>(privateKeys(text));
         for (Rule rule : RULES) {
             Matcher m = rule.pattern().matcher(text);

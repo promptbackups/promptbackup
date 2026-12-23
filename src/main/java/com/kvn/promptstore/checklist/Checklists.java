@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import com.kvn.promptstore.support.Batches;
 
 /**
  * Reads the checklist items of an answer ({@code - [ ] step}, {@code * [x] step}, {@code 1. [ ] step}, also nested
@@ -49,12 +50,16 @@ public final class Checklists {
     private record Fence(char mark, int length, int depth) {
     }
 
-    /** The answer's checklist items in the order they are drawn; none for no answer. */
-    public static List<Item> read(String response) {
+    /**
+     * The checklist items of the first {@link Batches#MAX_CHARS} characters of the answer, in the order they are drawn;
+     * none for no answer.
+     */
+    public static List<Item> read(String whole) {
         List<Item> items = new ArrayList<>();
-        if (response == null || response.isEmpty()) {
+        if (whole == null || whole.isEmpty()) {
             return items;
         }
+        String response = Batches.head(whole);
         Fence fence = null;
         for (String raw : response.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1)) {
             String line = expandLeadingTabs(raw);

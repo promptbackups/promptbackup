@@ -18,6 +18,7 @@ import org.springframework.stereotype.Component;
 class SecretBackfill {
 
     private static final Logger log = LoggerFactory.getLogger(SecretBackfill.class);
+    /** The most chats in one batch; fewer when they hold more text than one batch may read (Batches.BYTES). */
     static final int BATCH = 200;
     private static final long BUDGET_NANOS = 3_000_000_000L;
 
