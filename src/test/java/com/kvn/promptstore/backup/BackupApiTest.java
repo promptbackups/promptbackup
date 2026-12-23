@@ -217,6 +217,110 @@ class BackupApiTest extends ApiTestSupport {
         assertThat(text).isEqualTo(json.writeValueAsString(doc));
     }
 
+    private static final String HEAD = "{\"format\":\"promptbackup-export\",\"version\":2,"
+            + "\"workspaces\":[{\"id\":1,\"name\":\"from-the-file\"}],";
+
+    private static final String FIELD_TWICE = "This file is not a PromptBackup export: it has the same field twice in one"
+            + " item (line ";
+
+    /** Text {@code chunk} repeated until it is {@code total} bytes. */
+    private record Repeat(String chunk, long total) {
+    }
+
+    /** A gzip file of these parts: text, or text {@link Repeat repeated}. */
+    private static byte[] packed(Object... parts) throws IOException {
+        var out = new java.io.ByteArrayOutputStream();
+        try (var gz = new java.util.zip.GZIPOutputStream(out, 1 << 16)) {
+            for (Object part : parts) {
+                if (part instanceof Repeat r) {
+                    byte[] chunk = r.chunk().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    for (long left = r.total(); left > 0; left -= chunk.length) {
+                        gz.write(chunk, 0, (int) Math.min(chunk.length, left));
+                    }
+                } else {
+                    gz.write(((String) part).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+            }
+        }
+        return out.toByteArray();
+    }
+
+    /** What this thread has asked of the heap so far, garbage included: what a request takes, whatever the heap. */
+    private static long allocated() {
+        return ((com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean())
+                .getCurrentThreadAllocatedBytes();
+    }
+
+    private long workspacesNamed(String name) {
+        return jdbc.sql("select count(*) from workspace where name = ?").param(name).query(Long.class).single();
+    }
+
+    @Test
+    void whatAnExportHasThatPromptBackupNeverWritesIsReadPastNeverKept() throws Exception {
+        // 2,000,000 empty lists under a name of its own (security review r2: held as they were read, they filled the
+        // service's memory from a 29 KB file)
+        byte[] r2 = packed(HEAD + "\"x\":[", new Repeat("[],".repeat(10_000), 6_000_000), "[]]}");
+
+        long before = allocated();
+        MvcTestResult restored = importBytes(r2, MediaType.parseMediaType("application/gzip"));
+        long made = allocated() - before;
+
+        assertThat(restored).hasStatusOk();
+        assertThat(workspacesNamed("from-the-file")).isEqualTo(1);
+        assertThat(made).as("bytes asked of the heap while reading it").isLessThan(64L << 20);
+    }
+
+    @Test
+    void aPictureWithAFieldLongerThanPromptBackupEverWritesIsRefusedBeforeItFillsTheMemory() throws Exception {
+        // its type, name and address 8,000,000 characters each (security review r1b: held at once, four such fields
+        // ran the service out of memory); stored ones have at most 2,000
+        Repeat eight = new Repeat("abcdef0123456789", 8_000_000);
+        byte[] r1b = packed(HEAD + "\"attachments\":[{\"id\":\"" + "0".repeat(64) + "\",\"contentType\":\"", eight,
+                "\",\"filename\":\"", eight, "\",\"sourceUrl\":\"", eight, "\",\"data\":\"iVBORw0KGgo=\"}]}");
+
+        long before = allocated();
+        MvcTestResult refused = importBytes(r1b, MediaType.parseMediaType("application/gzip"));
+        long made = allocated() - before;
+
+        assertThat(refused).hasStatus(400);
+        assertThat((String) read(refused, "$.detail")).isEqualTo("This file is not a PromptBackup export: an "
+                + "attachment in it has a field longer than 64 KB, which PromptBackup never writes");
+        assertThat(made).as("bytes asked of the heap while reading it").isLessThan(64L << 20);
+        assertThat(workspacesNamed("from-the-file")).as("nothing restored").isZero();
+        assertThat(leftInTheBackupsFolder()).isEmpty();
+    }
+
+    @Test
+    void longChatsAndBigPicturesAreRestoredWhateverTheLimitOnAPicturesOtherFields() throws Exception {
+        String answer = "word ".repeat(40_000); // 200,000 characters, read past while the pictures are read
+        postJson("/api/prompts", Map.of("workspace", "alpha", "prompt", "a long answer", "response", answer));
+        byte[] large = picture((1 << 20) + 3, 9); // its data over 1,300,000 characters in the file
+        String id = upload(large, "large");
+        byte[] backup = export();
+        jdbc.sql("TRUNCATE workspace, attachment CASCADE").update();
+
+        MvcTestResult restored = importBytes(backup, MediaType.parseMediaType("application/gzip"));
+
+        assertThat(restored).hasStatusOk();
+        assertThat(jdbc.sql("select response from prompt_entry where prompt = 'a long answer'").query(String.class)
+                .single()).isEqualTo(answer);
+        assertThat(jdbc.sql("select data from attachment where sha256 = ?").param(id).query(byte[].class).single())
+                .isEqualTo(large);
+    }
+
+    @Test
+    void anExportWithAFieldTwiceInOneItemIsRefused() throws Exception {
+        for (String twice : List.of(HEAD + "\"attachments\":[],\"attachments\":[]}",
+                HEAD.replace("\"name\":\"from-the-file\"", "\"name\":\"from-the-file\",\"name\":\"other\"") + "\"x\":1}")) {
+            MvcTestResult refused = importBytes(twice.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                    MediaType.APPLICATION_JSON);
+            assertThat(refused).as(twice).hasStatus(400);
+            assertThat((String) read(refused, "$.detail")).as(twice).startsWith(FIELD_TWICE)
+                    .endsWith("). Choose a .json.gz or .json file that PromptBackup exported.");
+            assertThat(workspacesNamed("from-the-file") + workspacesNamed("other")).isZero();
+        }
+    }
+
     private static byte[] gzip(String text) throws IOException {
         var packed = new java.io.ByteArrayOutputStream();
         try (var gz = new java.util.zip.GZIPOutputStream(packed)) {
@@ -312,12 +416,11 @@ class BackupApiTest extends ApiTestSupport {
         assertThat((String) read(odd, "$.detail")).isEqualTo("This file is not a PromptBackup export: its attachments "
                 + "aren't in the form PromptBackup writes them");
 
-        // a picture with its data twice: the last one counts, as when the whole file was read at once (1.25.0)
+        // a picture with its data twice: no export PromptBackup writes has a field twice, so it is refused
         String twice = damaged.replace("\"data\":\"iVBORw0KGgo=\"", "\"data\":\"AAAA\",\"data\":\"iVBORw0KGgo=\"");
         var doubled = importBytes(gzip(twice), MediaType.parseMediaType("application/gzip"));
         assertThat(doubled).hasStatus(400);
-        assertThat((String) read(doubled, "$.detail")).as("the bytes of the last data")
-                .contains("is damaged (its bytes hash to %s)".formatted("4c4b6a3be1314ab86138bef4314dde022e600960d8689a2c8f8631802d20dab6"));
+        assertThat((String) read(doubled, "$.detail")).startsWith(FIELD_TWICE);
 
         var empty = importBytes(new byte[0], MediaType.APPLICATION_OCTET_STREAM);
         assertThat(empty).hasStatus(400);

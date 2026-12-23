@@ -480,7 +480,8 @@ public class BackupCopies implements DisposableBean {
 
     /**
      * Reads a backup, as often as it needs ({@link BackupService#restore}): its chats and notes (all but the pictures)
-     * may be at most {@code maxOutsideAttachments} bytes once unpacked; {@code scratch} makes its temporary files.
+     * may be at most {@code maxOutsideAttachments} bytes once unpacked, in at most one part of its JSON for every
+     * {@value BackupService#BYTES_PER_PART} of them; {@code scratch} makes its temporary files.
      */
     @FunctionalInterface
     interface Reader<T> {
@@ -491,9 +492,11 @@ public class BackupCopies implements DisposableBean {
      * The backup of this exact name in the folder of the copies, read by {@code reader} to restore it. It is copied
      * first into the service's own folder (deleted when it is closed, also should the service stop), and the SHA-256
      * of what was copied decides whether this PC made it. Unless {@code fromElsewhere} (the person confirmed it), one
-     * this PC didn't make is refused: a file anyone put in a shared folder isn't merged unasked. Any size is read (the
-     * pictures one at a time); only the chats and notes of one this PC didn't make may be at most what the service can
-     * safely hold in memory, else it is to be restored through Import, where the person picks the file.
+     * this PC didn't make is refused: a file anyone put in a shared folder isn't merged unasked. Any size is read: the
+     * pictures one at a time, none of their fields but the data longer than 64 KB. Only the chats and notes of one this
+     * PC didn't make are held to what the service can safely hold in memory ({@link #restoreLimit} bytes once
+     * unpacked, in at most one part for every {@value BackupService#BYTES_PER_PART} of them), else it is to be
+     * restored through Import, where the person picks the file.
      */
     public <T> T restore(String name, boolean fromElsewhere, Reader<T> reader) throws IOException {
         Settings settings = load().orElseThrow(() -> notFound(name));
@@ -569,6 +572,11 @@ public class BackupCopies implements DisposableBean {
     }
 
     /** Why a backup from the folder of the copies is restored through Import instead. */
+    static String tooMany() {
+        return "This backup has too many parts to restore from here. To restore it, choose the file under Restore from "
+                + "a file, then Import";
+    }
+
     static String tooLarge(long limit) {
         return "The chats and notes in this backup are larger than " + limit / (1024 * 1024) + " MB once unpacked, "
                 + "too large to restore from here. To restore it, choose the file under Restore from a file, then "

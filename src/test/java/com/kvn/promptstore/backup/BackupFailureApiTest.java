@@ -227,6 +227,27 @@ class BackupFailureApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aRestoreHoldsNoLocksOnWorkspacesOrChatsWhileItReadsThePictures() throws IOException {
+        // security review M3: 60,000 tiny pictures took 96 seconds, and a chat saved meanwhile into a workspace of the
+        // backup waited 84 of them; the pictures need no locks, the chats and notes take them after
+        String name = backupThenEmpty();
+        List<Long> held = new java.util.ArrayList<>();
+        files.writeThrough((file, channel) -> {
+            if (file.getFileName().toString().startsWith("promptbackup-picture-")) {
+                held.add(jdbc.sql("select count(*) from pg_locks where locktype = 'advisory'").query(Long.class)
+                        .single());
+            }
+            return channel;
+        });
+
+        MvcTestResult restored = mvc.post().uri("/api/backup/files/{name}/restore", name).exchange();
+
+        assertThat(restored).hasStatusOk();
+        assertThat(readLong(restored, "$.promptsImported")).isEqualTo(1);
+        assertThat(held).as("locks held while its picture was read").containsExactly(0L);
+    }
+
+    @Test
     void aFullDriveIsSaidWithWhatToDoUntilTheNextBackupIsWritten() throws IOException {
         assertThat(failure()).as("nothing failed yet").isNull();
         files.contentFrom(out -> {

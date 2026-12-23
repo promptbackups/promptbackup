@@ -1147,6 +1147,32 @@ class BackupCopiesApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aCopyFromAnotherPcWithMorePartsThanItsSizeAllowsIsRefusedBeforeItFillsTheMemory() throws Exception {
+        Path copiesDir = Files.createDirectories(tmp.resolve("shared"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        BackupCopies copies = copies();
+        long limit = copies.restoreLimit();
+        undo.add(() -> copies.restoreLimit(limit));
+        copies.restoreLimit(1 << 20); // at most 65,536 parts
+        // 100,000 chats of nothing but their numbers (security review r2): 25 bytes each in the file, over 100 in
+        // memory; the parts run out long before the bytes
+        ByteArrayOutputStream packed = new ByteArrayOutputStream();
+        try (GZIPOutputStream gz = new GZIPOutputStream(packed)) {
+            gz.write("{\"format\":\"promptbackup-export\",\"version\":2,\"prompts\":[".getBytes(StandardCharsets.UTF_8));
+            gz.write("{\"id\":0,\"workspaceId\":0},".repeat(100_000).getBytes(StandardCharsets.UTF_8));
+            gz.write("{\"id\":0,\"workspaceId\":0}]}".getBytes(StandardCharsets.UTF_8));
+        }
+        Files.write(copiesDir.resolve("promptbackup-20200101-000002.json.gz"), packed.toByteArray());
+
+        MvcTestResult refused = mvc.post().uri("/api/backup/copies/files/{name}/restore?fromElsewhere=true",
+                "promptbackup-20200101-000002.json.gz").exchange();
+
+        assertThat(refused).hasStatus(400);
+        assertThat((String) read(refused, "$.detail")).isEqualTo("This backup has too many parts to restore from "
+                + "here. To restore it, choose the file under Restore from a file, then Import");
+    }
+
+    @Test
     void anotherPcsBackupWithPicturesLargerThanTheLimitIsRestoredFromHere() throws Exception {
         // a new PC restoring the old one's backup: its pictures are read one at a time, so only the chats and notes
         // count towards what the service reads from a shared folder

@@ -18,12 +18,16 @@ Writing: one pass with a Jackson `JsonGenerator` into gzip; each picture is read
 the copies (`BackupWritten`).
 
 Restoring (Import, a backup in the backups folder, a copy): the file is read twice, never whole. First everything but
-`attachments`, which a streaming parser skips without unpacking; this is validated (JSON, format, version, gzip to its
-end) before anything is written. Then, in one transaction with the rest, the pictures one at a time: each is unpacked
-into a temporary file in the backups folder (hashed on the way, at most 1 GB), checked and sent to the database from
-that file (`SqlBinaryValue`); one already stored is read past, not unpacked (when its id comes before its data, as
-PromptBackup writes it). An upload is first written to the backups folder as it arrives. The fields of a picture may come
-in any order; a field given twice counts once, the last.
+`attachments`, which a streaming parser skips without unpacking: each list (workspaces, chats, notes and the rest) is
+read straight into its rows, and a name PromptBackup doesn't write is read past, never kept. This is validated (JSON
+with no field twice in one object, format, version, gzip to its end) before anything is written. Then, in one
+transaction, the pictures one at a time, before the chats and notes: the pictures take the longest and need no locks,
+so a chat saved meanwhile into one of the backup's workspaces waits only while the chats and notes are written (they
+take the workspaces' and chats' locks). Each picture is unpacked into a temporary file in the backups folder (hashed on
+the way, at most 1 GB), checked and sent to the database from that file (`SqlBinaryValue`); one already stored is read
+past, not unpacked (when its id comes before its data, as PromptBackup writes it). Its other fields are read whole, so
+each may have at most 64 KB (stored ones have at most 2,000 characters). An upload is first written to the backups
+folder as it arrives. The fields of a picture may come in any order.
 
 | Option | For | Against |
 | --- | --- | --- |
@@ -32,7 +36,11 @@ in any order; a field given twice counts once, the last.
 | A new format (pictures as separate entries, e.g. a zip) | Pictures read straight from the archive | Old backups need the old reader anyway; copies and downloads change; a format version to keep for ever |
 
 The limit on what the copies' Restore reads into memory now applies only to the chats and notes of a backup another PC
-made (`restoreLimit`); pictures don't count, so every copy can be restored from the folder of the copies.
+made (`restoreLimit`: a quarter of the heap, at least 64 MB): their bytes once unpacked, the pictures left out by the
+JSON reader's own count of where they start and end, and the parts of their JSON (names, values, brackets), at most one
+for every 32 bytes, since small parts take more memory than their bytes. Pictures don't count, so every copy can be
+restored from the folder of the copies. Import and the backups folder have no such limit: the chats and notes of a
+backup are held in memory while they are restored.
 
 ## Decision 2: a failed backup is said until one is written; the service ends when memory runs out
 
