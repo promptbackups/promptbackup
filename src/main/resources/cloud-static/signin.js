@@ -2,7 +2,9 @@ import {
   GoogleAuthProvider, createUserWithEmailAndPassword, sendEmailVerification, sendPasswordResetEmail,
   signInWithEmailAndPassword, signInWithPopup,
 } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js";
-import { auth, call, say } from "/firebase.js";
+import { auth, call, say, showLegalLinks } from "/firebase.js";
+
+showLegalLinks();
 
 const email = document.getElementById("email");
 const password = document.getElementById("password");

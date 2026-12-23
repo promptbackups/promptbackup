@@ -71,6 +71,8 @@ class BearerAuthFilter extends OncePerRequestFilter {
         // a desktop signing in proves itself with its one-time code, or its own token, checked there
         if (path.equals("/api/session") || path.equals("/internal/jobs") || path.equals(BillingController.WEBHOOK)
                 || path.equals(DesktopSignInController.TOKEN)
+                // for anyone to read; each is checked there and 404 until published
+                || (path.startsWith("/legal/") && !path.contains(".."))
                 || (PUBLIC_PATHS.matcher(path).matches() && !path.contains(".."))) {
             chain.doFilter(request, response);
             return;

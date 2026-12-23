@@ -15,6 +15,13 @@ export function say(text, bad) {
   box.className = bad ? "bad" : "";
 }
 
+/** Shows the links to terms and privacy, once the server has them published. */
+export async function showLegalLinks() {
+  const info = await fetch("/actuator/info").then((response) => response.json()).catch(() => ({}));
+  if (String(info.app?.legal) !== "true") return;
+  for (const links of document.querySelectorAll("[data-legal]")) links.hidden = false;
+}
+
 export async function call(method, path, body) {
   const response = await fetch(path, {
     method,

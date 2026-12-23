@@ -144,6 +144,14 @@
                     <exclude>**/application*.properties</exclude>
                 </excludes>
             </resource>
+            <!-- The cloud's legal pages, single sources in docs/: served only once the owner has approved them. -->
+            <resource>
+                <directory>docs/legal/drafts</directory>
+                <targetPath>legal</targetPath>
+                <includes>
+                    <include>cloud-*.md</include>
+                </includes>
+            </resource>
             <!-- The AI-tool instructions, single sources outside src/: the setup task (setup integrations) reads them. -->
             <resource>
                 <directory>integrations/claude-code</directory>

@@ -1,7 +1,9 @@
 import {
   PhoneAuthProvider, RecaptchaVerifier, linkWithCredential, onAuthStateChanged, signOut, updatePhoneNumber,
 } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js";
-import { auth, call, say } from "/firebase.js";
+import { auth, call, say, showLegalLinks } from "/firebase.js";
+
+showLegalLinks();
 
 const byId = (id) => document.getElementById(id);
 
