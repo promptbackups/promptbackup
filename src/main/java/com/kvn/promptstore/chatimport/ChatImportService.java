@@ -178,7 +178,7 @@ public class ChatImportService {
         if (service == ChatService.CHATGPT) {
             ChatGptMedia media = tally.media(files);
             List<ChatGptExport.Exchange> exchanges = ChatGptExport.read(conversation, files);
-            Saved saved = new Saved(files.parts() != null, ChatGptExport.id(conversation), workspace);
+            Saved saved = new Saved(ChatGptExport.id(conversation), workspace);
             for (ChatGptExport.Exchange exchange : exchanges) {
                 saveChatGpt(exchange, media, saved, tally);
             }
@@ -197,9 +197,8 @@ public class ChatImportService {
     }
 
     /**
-     * Keeps the exchange's pictures and voice clips, then saves it in full, unless the workspace holds it already:
-     * as an import before this one wrote it (a marker line for each picture), which then gets the pictures kept in
-     * place of its markers (its voice clips and pictures ChatGPT made too), and nothing else; or already filled in.
+     * Keeps the exchange's pictures and voice clips, then saves it in full, unless the workspace holds this turn of the
+     * conversation already with some of them ({@link #alreadySaved}).
      */
     private void saveChatGpt(ChatGptExport.Exchange exchange, ChatGptMedia media, Saved saved, Tally tally) {
         try {
@@ -215,88 +214,80 @@ public class ChatImportService {
     }
 
     private void keepAndSave(ChatGptExport.Exchange exchange, ChatGptMedia media, Saved saved, Tally tally) {
-        String workspace = saved.workspace;
         if (!exchange.pointsAtFiles()) {
-            saveExchange(ChatService.CHATGPT, exchange.render(ChatGptExport.Version.FULL, null), workspace, null,
+            saveExchange(ChatService.CHATGPT, exchange.render(ChatGptExport.Version.FULL, null), saved.workspace, null,
                     tally);
             return;
         }
         media.keep(exchange.media(), chatName(exchange.render(ChatGptExport.Version.EARLIER, null)), tally::note);
         ChatExchange full = exchange.render(ChatGptExport.Version.FULL, media::shown);
         ChatExchange save = full;
-        if (!hasNul(full)) {
-            ChatExchange filled = exchange.render(ChatGptExport.Version.FILLED_IN, media::shown);
-            ChatExchange earlier = exchange.render(ChatGptExport.Version.EARLIER, media::shown);
-            Optional<Long> before;
-            PromptService.Imported was = imported(earlier);
-            if (!sameText(filled, full) && prompts.findImported(workspace, imported(filled)).isPresent()) {
-                save = filled; // filled in by an import before this one
-            } else if (!sameText(earlier, full) && (before = prompts.findImported(workspace, was)).isPresent()) {
-                if (!sameText(earlier, filled) && prompts.fillInImported(before.get(), was, filled.prompt(),
-                        filled.response())) {
-                    tally.filledIn++;
-                }
-                save = filled;
-            } else if (saved.inParts && save == full && prompts.findImported(workspace, imported(full)).isEmpty()
-                    && completes(saved, full, filled, tally)) {
-                return;
-            }
+        if (!hasNul(full) && prompts.findImported(saved.workspace, imported(full)).isEmpty()) {
+            save = alreadySaved(exchange, media, saved, tally).orElse(full);
         }
-        saveExchange(ChatService.CHATGPT, save, workspace, null, tally);
+        saveExchange(ChatService.CHATGPT, save, saved.workspace, null, tally);
     }
 
     /**
-     * A download that came in parts, some of them imported before: the chat may be saved with only some of its
-     * pictures. Then the ones now at hand are put into it, or, when it holds them all already, it stays as it is; either
-     * way nothing is added (true).
+     * The chat an earlier import saved for this very turn (the same conversation and time, and exactly this exchange
+     * with some of its pictures and voice clips shown: {@link SplitChat}), as this import leaves it; saving it again
+     * adds nothing. An import of parts of a download, or one before pictures were kept, saves such a chat: the ones now
+     * at hand are put into it. A chat edited since is never rewritten. A turn without a time is never taken for one
+     * saved before, so a turn that only says the same words is always a chat of its own.
      */
-    private boolean completes(Saved saved, ChatExchange full, ChatExchange filled, Tally tally) {
+    private Optional<ChatExchange> alreadySaved(ChatGptExport.Exchange exchange, ChatGptMedia media, Saved saved,
+            Tally tally) {
         for (PromptService.StoredChat chat : saved.chats()) {
-            for (ChatExchange now : sameText(full, filled) ? List.of(full) : List.of(full, filled)) {
-                SplitChat.Holds holds = SplitChat.compare(chat.prompt(), chat.response(), now);
-                if (holds == SplitChat.Holds.DIFFERENT) {
-                    continue;
-                }
-                if (holds == SplitChat.Holds.LESS) {
-                    PromptService.Imported was = new PromptService.Imported(ChatService.CHATGPT.source(),
-                            full.conversationId(), chat.prompt(), chat.response());
-                    if (!prompts.fillInImported(chat.id(), was, now.prompt(), now.response())) {
-                        continue;
-                    }
-                    tally.filledIn++;
-                    saved.forget();
-                }
-                tally.exchanges++;
-                tally.alreadyThere++;
-                return true;
+            if (!chat.createdAt().equals(exchange.at())) {
+                continue;
             }
+            Optional<ChatExchange> completed = SplitChat.completed(chat.prompt(), chat.response(), exchange,
+                    media::url);
+            if (completed.isEmpty()) {
+                continue;
+            }
+            ChatExchange now = completed.get();
+            ChatExchange as = now.withText(chat.prompt(), chat.response());
+            if (sameStored(now, chat) || chat.edited()) {
+                return Optional.of(as);
+            }
+            PromptService.Imported was = imported(as);
+            if (prompts.fillInImported(chat.id(), was, now.prompt(), now.response())) {
+                tally.filledIn++;
+                saved.filledIn(chat, now);
+            }
+            return Optional.of(now);
         }
-        return false;
+        return Optional.empty();
     }
 
-    /** The chats earlier imports saved for one conversation, read only when needed. */
+    private static boolean sameStored(ChatExchange exchange, PromptService.StoredChat chat) {
+        return exchange.prompt().equals(chat.prompt())
+                && Objects.requireNonNullElse(exchange.response(), "").equals(chat.response());
+    }
+
+    /** The chats earlier imports saved for one conversation, read only when needed, and once. */
     private final class Saved {
 
-        final boolean inParts;
         final String conversationId;
         final String workspace;
         private List<PromptService.StoredChat> chats;
 
-        Saved(boolean inParts, String conversationId, String workspace) {
-            this.inParts = inParts;
+        Saved(String conversationId, String workspace) {
             this.conversationId = conversationId;
             this.workspace = workspace;
         }
 
         List<PromptService.StoredChat> chats() {
             if (chats == null) {
-                chats = prompts.importedOf(workspace, ChatService.CHATGPT.source(), conversationId);
+                chats = new ArrayList<>(prompts.importedOf(workspace, ChatService.CHATGPT.source(), conversationId));
             }
             return chats;
         }
 
-        void forget() {
-            chats = null;
+        void filledIn(PromptService.StoredChat chat, ChatExchange now) {
+            chats.set(chats.indexOf(chat), new PromptService.StoredChat(chat.id(), now.prompt(),
+                    Objects.requireNonNullElse(now.response(), ""), chat.createdAt(), false));
         }
     }
 
@@ -304,10 +295,6 @@ public class ChatImportService {
     private static PromptService.Imported imported(ChatExchange exchange) {
         return new PromptService.Imported(ChatService.CHATGPT.source(), exchange.conversationId(), exchange.prompt(),
                 exchange.response());
-    }
-
-    private static boolean sameText(ChatExchange a, ChatExchange b) {
-        return a.prompt().equals(b.prompt()) && Objects.equals(a.response(), b.response());
     }
 
     /** A message of the exchange holds U+0000: it is never sent to the database. */

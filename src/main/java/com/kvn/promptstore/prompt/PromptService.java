@@ -904,8 +904,8 @@ public class PromptService {
                 conversation));
     }
 
-    /** A chat as stored: what {@link #importedOf} gives. */
-    public record StoredChat(long id, String prompt, String response) {
+    /** A chat as stored: what {@link #importedOf} gives. {@code edited}: changed since it was saved. */
+    public record StoredChat(long id, String prompt, String response, Instant createdAt, boolean edited) {
     }
 
     /**
@@ -926,8 +926,9 @@ public class PromptService {
      * Puts what an import found into a chat it saved before (the pictures where its marker lines were): the question
      * and answer become this text, and what is read from the text (code, keys and passwords, checklists) is read
      * again; tags, dates, the star and the rest stay as they are. Only while chat {@code id} is still {@code before}
-     * (same source, conversation and text): false, changing nothing, when it was edited, moved to the bin or isn't
-     * one, or when another chat of the workspace already holds this text.
+     * (same source, conversation and text) and nobody has edited it: false, changing nothing, when it was edited (its
+     * text, its tags or anything else), moved to the bin or isn't one, or when another chat of the workspace already
+     * holds this text.
      */
     public boolean fillInImported(long id, Imported before, String prompt, String response) {
         Text.requireNoNul(prompt, "prompt");

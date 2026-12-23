@@ -307,10 +307,16 @@ final class ChatGptMedia {
                 + size(attachments.maxBytes()) + " limit for stored files, so it wasn't kept";
     }
 
+    /** Where this picture or voice clip is served, or null when it wasn't kept. */
+    String url(ChatGptExport.Media media) {
+        Result result = media.id() == null ? null : results.get(media.id());
+        return result == null ? null : result.url();
+    }
+
     /** The Markdown that shows this picture or voice clip where it was, or null when it wasn't kept. */
     String shown(ChatGptExport.Media media) {
-        Result result = media.id() == null ? null : results.get(media.id());
-        return result == null || result.url() == null ? null : "![" + alt(media.alt()) + "](" + result.url() + ")";
+        String url = url(media);
+        return url == null ? null : SplitChat.markdown(media, url);
     }
 
     /**

@@ -230,6 +230,11 @@ final class ChatGptExport {
                     model != null ? model : defaultModel, at);
         }
 
+        /** When the question was asked; null when the download says no time. */
+        Instant at() {
+            return at;
+        }
+
         /** True when a message points at a picture, a voice clip or another file. */
         boolean pointsAtFiles() {
             return pieces().anyMatch(p -> !(p instanceof Words));
