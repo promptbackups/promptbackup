@@ -9,12 +9,15 @@ import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -33,6 +36,8 @@ import jakarta.servlet.http.HttpServletResponse;
 @RestController
 @RequestMapping("/api/backup")
 class BackupController {
+
+    private static final Logger log = LoggerFactory.getLogger(BackupController.class);
 
     static final MediaType GZIP = MediaType.parseMediaType("application/gzip");
 
@@ -85,12 +90,46 @@ class BackupController {
         }
     }
 
+    /**
+     * Back up now: 201 with the backup written, else the plain words Backup & restore says the failure in from then
+     * on, at once (507 for a full drive, 503 for memory or the database, else 500).
+     */
     @PostMapping("/run")
-    @ResponseStatus(HttpStatus.CREATED)
-    Written run() throws IOException {
-        BackupFile file = files.run();
+    ResponseEntity<?> run() throws IOException {
+        BackupFile file;
+        try {
+            file = files.run();
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            BackupFiles.Failure failure = files.failure();
+            if (failure == null) {
+                throw e;
+            }
+            return failed(failure, e);
+        }
         // its copy is made on the copies' own thread: waited for a little while at most (copying: still under way)
-        return new Written(file.name(), file.size(), file.createdAt(), copies.afterBackup(file.name()));
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(new Written(file.name(), file.size(), file.createdAt(), copies.afterBackup(file.name())));
+    }
+
+    private static ResponseEntity<ProblemDetail> failed(BackupFiles.Failure failure, Throwable e) {
+        HttpStatus status = switch (failure.reason()) {
+            case "disk_full" -> HttpStatus.INSUFFICIENT_STORAGE;
+            case "memory", "database" -> HttpStatus.SERVICE_UNAVAILABLE;
+            default -> HttpStatus.INTERNAL_SERVER_ERROR;
+        };
+        if (status == HttpStatus.INTERNAL_SERVER_ERROR || "memory".equals(failure.reason())) {
+            log.error("Back up now failed", e);
+        } else {
+            log.warn("Back up now failed: {}", failure.detail());
+        }
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, "The backup failed. " + failure.detail());
+        problem.setTitle(switch (failure.reason()) {
+            case "disk_full" -> "Not enough space";
+            case "memory" -> "Out of memory";
+            case "database" -> "Database unavailable";
+            default -> "Backup failed";
+        });
+        return ResponseEntity.status(status).body(problem);
     }
 
     @GetMapping("/files")

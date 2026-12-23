@@ -28,7 +28,6 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import com.kvn.promptstore.ApiTestSupport;
-import com.kvn.promptstore.web.ErrorText;
 import tools.jackson.databind.JsonNode;
 
 /** A backup that fails is said on Backup & restore, in plain words, until one is written again (PBACKUP-30). */
@@ -256,12 +255,16 @@ class BackupFailureApiTest extends ApiTestSupport {
         });
         Instant before = Instant.now().truncatedTo(ChronoUnit.SECONDS);
 
-        assertThat(backUpNow()).hasStatus(500);
+        MvcTestResult answered = backUpNow();
+        String full = "The drive of the backups folder (" + DIR.toAbsolutePath().normalize()
+                + ") is full. Free some space on it, then choose Back up now.";
+        assertThat(answered).hasStatus(507);
+        assertThat((String) read(answered, "$.title")).isEqualTo("Not enough space");
+        assertThat((String) read(answered, "$.detail")).as("said at once").isEqualTo("The backup failed. " + full);
 
         Map<String, Object> failure = failure();
         assertThat(failure.get("reason")).isEqualTo("disk_full");
-        assertThat(failure.get("detail")).isEqualTo("The drive of the backups folder (" + DIR.toAbsolutePath().normalize()
-                + ") is full. Free some space on it, then choose Back up now.");
+        assertThat(failure.get("detail")).isEqualTo(full);
         assertThat(Instant.parse((String) failure.get("at"))).isAfterOrEqualTo(before);
         assertThat(leftovers()).as("the half-written file is deleted").isEmpty();
 
@@ -281,19 +284,20 @@ class BackupFailureApiTest extends ApiTestSupport {
 
     @Test
     void eachKindOfFailureIsSaidInPlainWords() {
-        record Case(Throwable thrown, int status, String reason, String detail) {
+        record Case(Throwable thrown, int status, String title, String reason, String detail) {
         }
         List<Case> cases = List.of(
-                new Case(new OutOfMemoryError("Java heap space"), 503, "memory", "PromptBackup ran out of memory while "
+                new Case(new OutOfMemoryError("Java heap space"), 503, "Out of memory", "memory", "PromptBackup ran out of memory while "
                         + "writing it. Choose Back up now to try again; if it keeps happening, the app's log has the "
                         + "details."),
                 new Case(new CannotGetJdbcConnectionException("Failed to obtain JDBC Connection",
-                        new SQLException("Connection refused", "08001")), 503, "database", "PromptBackup's database "
+                        new SQLException("Connection refused", "08001")), 503, "Database unavailable", "database",
+                        "PromptBackup's database "
                                 + "couldn't be reached. Once it runs again, choose Back up now."),
-                new Case(new IOException("Access is denied"), 500, "failed", "Something went wrong while writing it "
+                new Case(new IOException("Access is denied"), 500, "Backup failed", "failed", "Something went wrong while writing it "
                         + "(Access is denied). Choose Back up now to try again; if it keeps happening, the app's log "
                         + "has the details."),
-                new Case(new IllegalStateException("an internal detail"), 500, "failed", "Something went wrong while "
+                new Case(new IllegalStateException("an internal detail"), 500, "Backup failed", "failed", "Something went wrong while "
                         + "writing it. Choose Back up now to try again; if it keeps happening, the app's log has the "
                         + "details."));
         for (Case c : cases) {
@@ -308,9 +312,10 @@ class BackupFailureApiTest extends ApiTestSupport {
             });
             MvcTestResult answered = backUpNow();
             assertThat(answered).as(c.reason()).hasStatus(c.status());
-            if (c.reason().equals("memory")) {
-                assertThat((String) read(answered, "$.detail")).isEqualTo(ErrorText.OUT_OF_MEMORY);
-            }
+            assertThat((String) read(answered, "$.title")).as(c.reason()).isEqualTo(c.title());
+            // code review minor 6: Back up now says at once what Backup & restore says after (it said "Something
+            // unexpected went wrong" for anything but memory and the database)
+            assertThat((String) read(answered, "$.detail")).as(c.reason()).isEqualTo("The backup failed. " + c.detail());
             Map<String, Object> failure = failure();
             assertThat(failure.get("reason")).isEqualTo(c.reason());
             assertThat(failure.get("detail")).as(c.reason()).isEqualTo(c.detail());

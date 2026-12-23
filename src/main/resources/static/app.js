@@ -13830,18 +13830,19 @@ async function backUpNow(btn, use = {}) {
     btn.disabled = true;
     btn.textContent = 'Backing up\u2026';
     let written = false;
+    const active = use.active ?? (() => document.activeElement);
     try {
         (use.say ?? toast)(backupWrittenText(await (use.run ?? api.runBackup)()));
         written = true;
         // what was typed in "Also keep a copy in…" meanwhile stays in the dialog drawn again
-        await (use.then ?? openBackupDialog)((use.typed ?? (() => copiesTyped(document)))(),
-            keyboardIn((use.active ?? (() => document.activeElement))()));
+        await (use.then ?? openBackupDialog)((use.typed ?? (() => copiesTyped(document)))(), keyboardIn(active()));
     } catch (e) {
         (use.say ?? toast)(e.message, 'error');
     } finally {
         btn.disabled = false;
         btn.textContent = label;
-        if (!written) btn.focus(); // a disabled button lets go of the focus
+        // a disabled button lets go of the focus: back on it, unless it went to the folder box meanwhile
+        if (!written && keyboardIn(active()).button) btn.focus();
     }
 }
 
