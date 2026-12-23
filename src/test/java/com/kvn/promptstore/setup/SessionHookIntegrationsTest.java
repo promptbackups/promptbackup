@@ -41,8 +41,9 @@ class SessionHookIntegrationsTest {
     }
 
     private Integrations integrations() {
-        return new Integrations(home, home.resolve("AppData/Roaming"), home.resolve("AppData/Local"), server, false,
-                false, bridge, command -> new Integrations.Commands.Result(9009, ""));
+        return new Integrations(home, home.resolve("AppData/Roaming"), home.resolve("AppData/Local"),
+                home.resolve(".copilot"), server, false, false, bridge,
+                command -> new Integrations.Commands.Result(9009, ""));
     }
 
     private void settings(String content) throws IOException {

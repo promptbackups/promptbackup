@@ -13,11 +13,13 @@ It is idempotent, keeps a `.bak` of every file it changes, and `--remove` undoes
 | Tool | MCP server | Instructions (back up every turn, notes on request, recall) |
 |------|------------|--------------------------------------------------------------|
 | Claude Code — CLI, IntelliJ plugin, VS Code | `prompt-backup` for all projects (`claude mcp add --scope user`); its tools pre-approved in `~/.claude/settings.json` (`mcp__prompt-backup`) | `~/.claude/CLAUDE.md` ← [`CLAUDE.md`](CLAUDE.md) |
-| GitHub Copilot in VS Code | `%APPDATA%\Code\User\mcp.json` | `~/.copilot/copilot-instructions.md` (Agent mode) |
+| GitHub Copilot in VS Code, and with it the Copilot CLI | Copilot's `~/.copilot/mcp-config.json`, and for older VS Code `%APPDATA%\Code\User\mcp.json` | `~/.copilot/copilot-instructions.md` (Agent mode) |
 | GitHub Copilot in IntelliJ | `%LOCALAPPDATA%\github-copilot\intellij\mcp.json` | `%LOCALAPPDATA%\github-copilot\intellij\global-copilot-instructions.md` |
 
 It also removes the PromptBackup Stop hook that earlier versions installed (`~/.promptbackup/promptbackup-hook.mjs`
 and its entry in `~/.claude/settings.json`).
+
+Where `COPILOT_HOME` is set, Copilot's `mcp-config.json` is the one in that folder, and the instructions go there too.
 
 Then restart Claude Code, reload VS Code (*Developer: Reload Window*) and restart IntelliJ. In VS Code / IntelliJ,
 start the `prompt-backup` server when asked and use **Agent** mode (tools are only offered there).

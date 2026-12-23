@@ -28,7 +28,9 @@ import java.util.regex.Pattern;
  * or {@code ~/.claude.json} when the CLI is not on the PATH), instructions in {@code ~/.claude/CLAUDE.md}, tools
  * pre-approved in {@code ~/.claude/settings.json}; the Stop hook of early versions is removed. When the setup runs from
  * an installed app on Windows, a SessionEnd hook there hands every session to PromptBackup ({@link #KEEP_SCRIPT}).</li>
- * <li>GitHub Copilot in VS Code: {@code %APPDATA%/Code/User/mcp.json} + {@code ~/.copilot/copilot-instructions.md}.</li>
+ * <li>GitHub Copilot in VS Code: Copilot's own {@code ~/.copilot/mcp-config.json} (the Copilot CLI reads it too) and
+ * VS Code's {@code %APPDATA%/Code/User/mcp.json}, which older VS Code reads, + {@code ~/.copilot/copilot-instructions.md}.
+ * {@code COPILOT_HOME} moves Copilot's folder (docs/adr/0007-copilot-own-mcp-file.md).</li>
  * <li>GitHub Copilot in IntelliJ: {@code %LOCALAPPDATA%/github-copilot/intellij/mcp.json} +
  * {@code global-copilot-instructions.md}.</li>
  * <li>Claude Desktop: {@code mcpServers.prompt-backup} in {@code claude_desktop_config.json}, which starts the app's
@@ -47,10 +49,13 @@ final class Integrations {
     /** What the setup can add, each removable on its own. */
     enum Item {
         CLAUDE_PERMISSION, CLAUDE_INSTRUCTIONS, CLAUDE_MCP, VSCODE_MCP, VSCODE_INSTRUCTIONS, INTELLIJ_MCP,
-        INTELLIJ_INSTRUCTIONS, CLAUDE_DESKTOP_MCP, CLAUDE_SESSION_HOOK
+        INTELLIJ_INSTRUCTIONS, CLAUDE_DESKTOP_MCP, CLAUDE_SESSION_HOOK, COPILOT_MCP
     }
 
     static final String DESKTOP_CONFIG = "claude_desktop_config.json";
+    /** Copilot's own list of MCP servers, in its folder: the new Copilot in VS Code and the Copilot CLI read it. */
+    static final String COPILOT_CONFIG = "mcp-config.json";
+    private static final String COPILOT_INSTRUCTIONS = "copilot-instructions.md";
     /**
      * Claude Code's SessionEnd hook, in the installed app's scripts folder: it hands every session to PromptBackup
      * before Claude Code deletes it (installer/scripts/keep-claude-code-sessions.ps1).
@@ -83,6 +88,7 @@ final class Integrations {
     private final Path home;
     private final Path appData;
     private final Path localAppData;
+    private final Path copilotFolder;
     private final String server;
     private final boolean all;
     private final boolean claudeMcp;
@@ -94,15 +100,17 @@ final class Integrations {
     private String sessionHook;
 
     /**
-     * @param bridge how Claude Desktop starts the stdio bridge (java, -jar, the app file, mcp-stdio), without
-     *               {@code --server}; null when the setup doesn't run from an installed app (Claude Desktop is then a
-     *               to-do)
+     * @param copilotFolder where Copilot keeps its files: {@code ~/.copilot}, or what {@code COPILOT_HOME} names
+     * @param bridge        how Claude Desktop starts the stdio bridge (java, -jar, the app file, mcp-stdio), without
+     *                      {@code --server}; null when the setup doesn't run from an installed app (Claude Desktop is
+     *                      then a to-do)
      */
-    Integrations(Path home, Path appData, Path localAppData, String server, boolean all, boolean claudeMcp,
-            List<String> bridge, Commands commands) {
+    Integrations(Path home, Path appData, Path localAppData, Path copilotFolder, String server, boolean all,
+            boolean claudeMcp, List<String> bridge, Commands commands) {
         this.home = home;
         this.appData = appData;
         this.localAppData = localAppData;
+        this.copilotFolder = copilotFolder;
         this.server = server.replaceAll("/+$", "");
         this.all = all;
         this.claudeMcp = claudeMcp;
@@ -130,10 +138,8 @@ final class Integrations {
             tools.add("VS Code");
             mcpEntry(vsCodeMcp(), "servers", ordered("type", "http", "url", server + "/mcp"),
                     "VS Code: prompt-backup added to the user MCP config", "VS Code", Item.VSCODE_MCP);
-            if (upsertSection(home.resolve(".copilot").resolve("copilot-instructions.md"), copilotInstructions(),
-                    Item.VSCODE_INSTRUCTIONS)) {
-                done.add("VS Code: backup instructions added to ~/.copilot/copilot-instructions.md");
-            }
+            installCopilotMcp();
+            installCopilotInstructions();
         }
         if (all || Files.isDirectory(localAppData.resolve("github-copilot"))) {
             tools.add("IntelliJ Copilot");
@@ -235,6 +241,168 @@ final class Integrations {
         } else {
             todo.add("Claude Code: run  claude mcp add --scope user --transport http " + SERVER + " " + url);
         }
+    }
+
+    /**
+     * prompt-backup in Copilot's own file. It can hold other servers and their keys: only our entry is touched, and a
+     * file the setup can't safely rewrite is left as it is, with what to add by hand.
+     */
+    private void installCopilotMcp() {
+        Path file = copilotFolder.resolve(COPILOT_CONFIG);
+        String url = server + "/mcp";
+        String byHand = "Copilot: add \"" + SERVER + "\": {\"type\": \"http\", \"url\": \"" + url
+                + "\", \"tools\": [\"*\"]} to \"mcpServers\" in " + file + " by hand (";
+        String problem = copilotProblem(file);
+        if (problem != null) {
+            todo.add(byHand + problem + ")");
+            return;
+        }
+        boolean[] existed = {false};
+        String[] other = {null};
+        boolean written;
+        try {
+            written = mergeJson(file, config -> {
+                Map<String, Object> servers = object(config, "mcpServers");
+                if ((other[0] = elsewhere(servers.get(SERVER))) == null) {
+                    existed[0] = putCopilotEntry(servers, url);
+                }
+                return config;
+            }, null, null);
+        } catch (UncheckedIOException e) {
+            todo.add(byHand + "it couldn't be written)");
+            return;
+        }
+        if (other[0] != null) {
+            done.add(kept("Copilot", other[0]));
+        } else if (written && existed[0]) {
+            done.add("Copilot: prompt-backup in " + shown(file) + " now points at " + url
+                    + " (VS Code and the Copilot CLI read this file)");
+        } else if (written) {
+            done.add("Copilot: prompt-backup added to " + shown(file)
+                    + ", for VS Code; the Copilot CLI reads this file too, so it is connected as well");
+            added.add(Item.COPILOT_MCP);
+        }
+    }
+
+    /**
+     * Why Copilot's file must not be rewritten, or null when it can be. Never with any text of the file (the parser's
+     * own message quotes it): it can hold keys, and this goes into the setup's log.
+     */
+    private static String copilotProblem(Path file) {
+        try {
+            Object servers = asObject(read(file), file).get("mcpServers");
+            if (servers != null && !(servers instanceof Map<?, ?>)) {
+                return "its \"mcpServers\" is not a list of named servers";
+            }
+            if (servers instanceof Map<?, ?> map && map.get(SERVER) != null && !(map.get(SERVER) instanceof Map<?, ?>)) {
+                return "its \"" + SERVER + "\" is not a server's settings";
+            }
+            return null;
+        } catch (Json.Unwritable e) {
+            return e.getMessage() + ", so it was not rewritten";
+        } catch (IllegalArgumentException e) {
+            return "it is " + e.getMessage().split(" \\(", 2)[0]; // "not valid JSON", without the parser's detail
+        } catch (UncheckedIOException e) {
+            return "it couldn't be read";
+        }
+    }
+
+    /**
+     * Our entry among Copilot's servers: a new one offers every tool; an existing one keeps its own settings (tools,
+     * headers) and becomes this web address (one that started a bridge to this computer loses its command). True when
+     * one existed.
+     */
+    @SuppressWarnings("unchecked")
+    private static boolean putCopilotEntry(Map<String, Object> servers, String url) {
+        if (!(servers.get(SERVER) instanceof Map<?, ?> current)) {
+            Map<String, Object> entry = ordered("type", "http", "url", url);
+            entry.put("tools", List.of("*"));
+            servers.put(SERVER, entry);
+            return false;
+        }
+        Map<String, Object> entry = (Map<String, Object>) current;
+        entry.put("type", "http");
+        entry.put("url", url);
+        entry.remove("command");
+        entry.remove("args");
+        return true;
+    }
+
+    /** Takes our prompt-backup out of Copilot's file; one that reaches another computer is not ours and stays. */
+    private void removeCopilotMcp() {
+        Path file = copilotFolder.resolve(COPILOT_CONFIG);
+        if (!Files.exists(file)) {
+            return;
+        }
+        String byHand = "Copilot: take \"" + SERVER + "\" out of \"mcpServers\" in " + file + " by hand (";
+        String problem = copilotProblem(file);
+        if (problem != null) {
+            if (mayName(file, SERVER)) {
+                todo.add(byHand + problem + ")");
+            }
+            return;
+        }
+        try {
+            mergeJson(file, config -> {
+                if (config.get("mcpServers") instanceof Map<?, ?> servers && elsewhere(servers.get(SERVER)) == null) {
+                    servers.remove(SERVER);
+                }
+                return config;
+            }, "Copilot: prompt-backup removed from " + shown(file), null);
+        } catch (UncheckedIOException e) {
+            todo.add(byHand + "it couldn't be written)");
+        }
+    }
+
+    /** Whether {@code file} mentions {@code word}; true too when it can't be read, so that nothing is passed over. */
+    private static boolean mayName(Path file, String word) {
+        try {
+            String text = read(file);
+            return text != null && text.contains(word);
+        } catch (UncheckedIOException e) {
+            return true;
+        }
+    }
+
+    /**
+     * Where Copilot's instructions go: {@code ~/.copilot}, VS Code's place, and, when {@code COPILOT_HOME} moved
+     * Copilot's folder, there too (the Copilot CLI reads them from there).
+     */
+    private List<Path> instructionFiles() {
+        Path usual = home.resolve(".copilot");
+        List<Path> folders = copilotFolder.equals(usual) ? List.of(usual) : List.of(usual, copilotFolder);
+        return folders.stream().map(folder -> folder.resolve(COPILOT_INSTRUCTIONS)).toList();
+    }
+
+    private void installCopilotInstructions() {
+        for (Path file : instructionFiles()) {
+            try {
+                if (upsertSection(file, copilotInstructions(), Item.VSCODE_INSTRUCTIONS)) {
+                    done.add("VS Code: backup instructions added to " + shown(file));
+                }
+            } catch (UncheckedIOException e) {
+                todo.add("Copilot: add the backup instructions to " + file + " by hand (it couldn't be written)");
+            }
+        }
+    }
+
+    private void removeCopilotInstructions() {
+        boolean removed = false;
+        for (Path file : instructionFiles()) {
+            try {
+                removed |= removeSection(file);
+            } catch (UncheckedIOException e) {
+                todo.add("Copilot: take the backup instructions out of " + file + " by hand (it couldn't be changed)");
+            }
+        }
+        if (removed) {
+            done.add("VS Code: backup instructions removed");
+        }
+    }
+
+    /** A file of Copilot's as the messages name it: {@code ~/.copilot/...}, unless {@code COPILOT_HOME} moved it. */
+    private String shown(Path file) {
+        return home.resolve(".copilot").equals(file.getParent()) ? "~/.copilot/" + file.getFileName() : file.toString();
     }
 
     private void installClaudeDesktop(List<Path> configs) {
@@ -434,9 +602,11 @@ final class Integrations {
                 return s;
             }, "VS Code: prompt-backup removed from the user MCP config", null);
         }
-        if (items.contains(Item.VSCODE_INSTRUCTIONS)
-                && removeSection(home.resolve(".copilot").resolve("copilot-instructions.md"))) {
-            done.add("VS Code: backup instructions removed");
+        if (items.contains(Item.COPILOT_MCP)) {
+            removeCopilotMcp();
+        }
+        if (items.contains(Item.VSCODE_INSTRUCTIONS)) {
+            removeCopilotInstructions();
         }
         if (items.contains(Item.INTELLIJ_MCP)) {
             mergeJson(intellijDir().resolve("mcp.json"), s -> {

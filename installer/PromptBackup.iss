@@ -57,7 +57,7 @@ CloseApplications=no
 SetupLogging=yes
 
 [Tasks]
-Name: "integrations"; Description: "Connect &Claude Code, GitHub Copilot (VS Code, IntelliJ) and Claude Desktop for my account, so every answer is backed up"
+Name: "integrations"; Description: "Connect &Claude Code, GitHub Copilot (VS Code with the Copilot CLI, IntelliJ) and Claude Desktop for my account, so every answer is backed up"
 
 [Files]
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -335,7 +335,7 @@ begin
   else
     Text := 'PromptBackup is running at http://localhost:' + IntToStr(AppPort) + ' and starts with Windows.';
   if WizardIsTaskSelected('integrations') then
-    Text := Text + #13#10#13#10 + 'Claude Code, GitHub Copilot and Claude Desktop are connected: restart them (VS Code: Developer: Reload Window; '
+    Text := Text + #13#10#13#10 + 'Claude Code, GitHub Copilot (the Copilot CLI too) and Claude Desktop are connected: restart them (VS Code: Developer: Reload Window; '
       + 'Claude Desktop: quit it from its icon by the clock and open it again). '
       + 'What was changed is listed in %LOCALAPPDATA%\PromptBackup\setup-integrations.log.'
   else

@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -71,7 +72,9 @@ public final class SetupCli {
         Path home = Path.of(sandbox != null ? sandbox : System.getProperty("user.home")).toAbsolutePath();
         Path appData = sandbox != null ? home.resolve("AppData").resolve("Roaming") : env("APPDATA", home.resolve("AppData").resolve("Roaming"));
         Path localAppData = sandbox != null ? home.resolve("AppData").resolve("Local") : env("LOCALAPPDATA", home.resolve("AppData").resolve("Local"));
-        Integrations integrations = new Integrations(home, appData, localAppData,
+        // a sandbox home has its own Copilot folder, never the one this person's COPILOT_HOME names
+        Path copilotFolder = copilotFolder(sandbox != null ? null : System.getenv("COPILOT_HOME"), home);
+        Integrations integrations = new Integrations(home, appData, localAppData, copilotFolder,
                 o.getOrDefault("--server", "http://localhost:18080"), o.containsKey("--all"),
                 !o.containsKey("--no-claude-mcp"), bridgeCommand(System.getProperty("java.home"),
                         System.getProperty("java.class.path"), File.separatorChar == '\\'),
@@ -140,6 +143,24 @@ public final class SetupCli {
                     java.nio.file.StandardOpenOption.APPEND);
         }
         return 0;
+    }
+
+    /**
+     * Copilot's folder: what {@code COPILOT_HOME} names by its full path, else {@code ~/.copilot}. A value that is no
+     * full path is not followed: what it means would depend on where Copilot is started.
+     */
+    static Path copilotFolder(String copilotHome, Path home) {
+        if (copilotHome != null && !copilotHome.isBlank()) {
+            try {
+                Path folder = Path.of(copilotHome);
+                if (folder.isAbsolute()) {
+                    return folder;
+                }
+            } catch (InvalidPathException e) {
+                // no path at all, e.g. one written in quotes: it must not stop the rest of the setup
+            }
+        }
+        return home.resolve(".copilot");
     }
 
     /**
