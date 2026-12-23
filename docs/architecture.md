@@ -509,6 +509,10 @@ change `updated_at`, and a count that fails never stops the copy or the command.
 strict: each prompt is restored in a savepoint, and one the library can't take is counted and left out instead of
 failing the restore. Why: [ADR 0004](adr/0004-prompt-library.md).
 
+Prompts also come and go as files (PBACKUP-28): `POST /api/templates/import/preview` and `/import` read a CSV or JSON
+file from the request body (`TemplateFiles`, at most 5 MB), `GET /api/templates/export` writes one, and
+`/export/check` first names the prompts holding something like a key. Why: [ADR 0006](adr/0006-prompt-files-and-insert.md).
+
 ## Data: what 1.26.0 adds
 
 `V43__backup_copies.sql` and `V44__import_match.sql` only add tables. The copy tables belong to this PC: backups don't

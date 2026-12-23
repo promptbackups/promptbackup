@@ -633,13 +633,14 @@ function problemMessage(data, status) {
 }
 
 async function request(method, url, body) {
+    const isFile = typeof Blob !== 'undefined' && body instanceof Blob; // sent as its bytes, not as JSON
     let res;
     try {
         res = await fetch(url, {
             method,
             headers: body === undefined ? { Accept: 'application/json' }
-                : { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: body === undefined ? undefined : JSON.stringify(body),
+                : { 'Content-Type': isFile ? 'application/octet-stream' : 'application/json', Accept: 'application/json' },
+            body: body === undefined || isFile ? body : JSON.stringify(body),
         });
     } catch (e) {
         throw new ApiError(UNREACHABLE, 0);
@@ -776,6 +777,9 @@ const api = {
     starTemplate: id => request('PUT', `/api/templates/${id}/star`),
     unstarTemplate: id => request('DELETE', `/api/templates/${id}/star`),
     templateUsed: id => request('POST', `/api/templates/${id}/used`),
+    previewPrompts: file => request('POST', '/api/templates/import/preview', file),
+    importPrompts: file => request('POST', '/api/templates/import', file),
+    checkPromptExport: ids => request('GET', `/api/templates/export/check?${query({ ids })}`),
 
     secrets: () => request('GET', '/api/secrets'),
     secretSummary: () => request('GET', '/api/secrets/summary'),
@@ -3718,7 +3722,7 @@ function libraryEmptyHtml(anyPrompts) {
             <button type="button" class="btn btn-outline btn-sm" data-act="clear">Clear the search and filters</button>`
         : `<h3>No prompts yet</h3>
             <p>Keep the prompts you reuse here, with <code>{{fields}}</code> for the parts that change: open an answer
-                and choose <b>Save to library</b>, or add one now.</p>
+                and choose <b>Save to library</b>, add one now, or <b>Import</b> a CSV or JSON file.</p>
             <button type="button" class="btn btn-primary btn-sm" data-act="new">New prompt</button>`;
 }
 
@@ -3858,6 +3862,7 @@ async function openLibrary({ focus = null, show = null, load = true } = {}) {
     q.value = libraryUi.q;
     sort.value = libraryUi.sort;
     let shown = [];
+    let exportButton = null; // made with the popup's buttons, below
 
     /** The keys back on a button after the list was drawn again: the same prompt's, else the one now in its place. */
     const refocus = ({ id = null, act, index = -1, tag = null, filter = null } = {}) => {
@@ -3886,6 +3891,7 @@ async function openLibrary({ focus = null, show = null, load = true } = {}) {
         empty.hidden = shown.length > 0;
         empty.innerHTML = shown.length ? '' : libraryEmptyHtml(state.templates.length > 0);
         for (const part of tools) part.hidden = !state.templates.length;
+        if (exportButton) exportButton.disabled = !shown.length;
         const full = libraryFull();
         newButton.disabled = full;
         fullNote.hidden = !full;
@@ -3995,15 +4001,173 @@ async function openLibrary({ focus = null, show = null, load = true } = {}) {
         if (act === 'delete') return remove(t, index);
     });
 
-    openModal({ title: 'Prompt library', body: root, foot: [fullNote, button('Close', 'btn btn-outline', closeModal),
-        newButton] });
+    exportButton = button('Export…', 'btn btn-outline', () => openPromptExport(shown), {
+        title: 'Save the prompts shown as a CSV or JSON file, to keep or share' });
+    openModal({ title: 'Prompt library', body: root, foot: [fullNote,
+        button('Import…', 'btn btn-outline', openPromptImport, { title: 'Add prompts from a CSV or JSON file' }),
+        exportButton, button('Close', 'btn btn-outline', closeModal), newButton] });
     // the sidebar is drawn anew while the page is open: closed, the keys go back to its entry all the same
     if (fromSidebar) modal.focusBack = '#templates-list .side-item[data-template="library"]';
     draw();
     refocus(focus ?? {});
 }
 
+// ---------------------------------------------------------------- prompt files (PBACKUP-28)
+
+const IMPORT_STATUS = { NEW: 'New', ALREADY_THERE: 'Already there', NOT_IMPORTABLE: 'Not importable' };
+
+/** Each prompt of a file and what becomes of it: its name, New / Already there / Not importable, and why. */
+function promptFileListHtml(items) {
+    return items.map(item => `<li class="lib-file-item">
+        <span class="chip${item.status === 'NEW' ? ' on' : ''}">${IMPORT_STATUS[item.status]}</span>
+        <span class="lib-file-name">${escapeHtml(item.name || '(no name)')}</span>
+        ${item.reason && item.status !== 'ALREADY_THERE'
+            ? `<span class="muted small">${escapeHtml(item.reason)}</span>` : ''}</li>`).join('');
+}
+
+/** "10 prompts added; 2 already there; 10 not added: the library keeps at most 200 prompts". */
+function promptImportSummary({ added, alreadyThere, notImportable, overLimit, limit }) {
+    const parts = [`${plural(added, 'prompt')} added`];
+    if (alreadyThere) parts.push(`${alreadyThere} already there`);
+    if (overLimit) parts.push(`${overLimit} not added: the library keeps at most ${limit} prompts`);
+    if (notImportable > overLimit) parts.push(`${notImportable - overLimit} not importable`);
+    return parts.join('; ');
+}
+
+function promptAddText(added) {
+    return added ? `Add ${plural(added, 'prompt')}` : 'Nothing to add';
+}
+
+/** The address of the prompts as a file; no ids: every prompt. */
+function promptExportUrl(format, ids = []) {
+    return `/api/templates/export?${query({ format, ids })}`;
+}
+
+/** What to read before exporting: keys or passwords in the prompts, and for CSV cells a spreadsheet would run. */
+function exportWarningHtml({ secrets, formulas }, format) {
+    const parts = [];
+    if (secrets.length) {
+        parts.push(`<p><b>${plural(secrets.length, 'prompt')} ${secrets.length === 1 ? 'holds' : 'hold'} something like
+            a key or password.</b> Whoever gets the file can read it.</p><ul>${secrets.map(s =>
+            `<li>${escapeHtml(s.name)}: ${escapeHtml(s.kinds.join(', '))}</li>`).join('')}</ul>`);
+    }
+    if (format === 'csv' && formulas.length) {
+        parts.push(`<p>A spreadsheet may run a cell that starts with =, + or @ as a formula. These have one:
+            ${formulas.map(escapeHtml).join(', ')}.</p>`);
+    }
+    return parts.join('');
+}
+
+/** Back from Import or Export to the library, the keys on the button they came from. */
+const backToLibrary = () => openLibrary({ load: false });
+
+/** Import: choose a file, see what becomes of each prompt in it, then confirm. */
+function openPromptImport() {
+    const body = fragment(`
+        <p>A CSV file with the columns name, prompt, description and tags (the first two are enough), or a JSON file
+            exported from a prompt library. At most 5 MB. The file stays on this PC.</p>
+        <input type="file" accept=".csv,.json,text/csv,application/json" class="form-field" aria-label="Prompt file">
+        <p class="lib-file-status" role="status"></p>
+        <ul class="lib-file-list" aria-label="Prompts in the file" tabindex="0" hidden></ul>`);
+    const file = body.querySelector('input');
+    const status = body.querySelector('.lib-file-status');
+    const list = body.querySelector('.lib-file-list');
+    let chosen = null;
+    const add = button(promptAddText(0), 'btn btn-primary', async () => {
+        add.disabled = true;
+        try {
+            const done = await api.importPrompts(chosen);
+            state.templates = await api.templates();
+            toast(promptImportSummary(done));
+            await backToLibrary();
+        } catch (e) {
+            status.textContent = e.message;
+            add.disabled = false;
+        }
+    });
+    add.disabled = true;
+    file.addEventListener('change', async () => {
+        chosen = file.files[0] ?? null;
+        add.disabled = true;
+        add.textContent = promptAddText(0);
+        list.hidden = true;
+        if (!chosen) return;
+        status.textContent = 'Reading the file…';
+        try {
+            const read = chosen;
+            const preview = await api.previewPrompts(read);
+            if (read !== chosen) return; // another file picked meanwhile
+            list.innerHTML = promptFileListHtml(preview.items);
+            list.hidden = false;
+            status.textContent = `${preview.added} new, ${preview.alreadyThere} already there, `
+                + `${preview.notImportable} not importable`
+                + (preview.overLimit ? ` (the library keeps at most ${preview.limit} prompts)` : '');
+            add.textContent = promptAddText(preview.added);
+            add.disabled = !preview.added;
+        } catch (e) {
+            status.textContent = e.message;
+        }
+    });
+    openModal({ title: 'Import prompts', body: [...body.children], escape: backToLibrary,
+        foot: [button('Back', 'btn btn-outline', backToLibrary), add] });
+    file.focus();
+}
+
+/** Export: the prompts the library shows, as CSV or JSON, after a look for keys and passwords. */
+function openPromptExport(prompts) {
+    const ids = prompts.length === state.templates.length ? [] : prompts.map(t => t.id);
+    const body = fragment(`
+        <p></p>
+        <fieldset class="lib-file-format"><legend>Format</legend>
+            <label><input type="radio" name="format" value="csv" checked> CSV, for spreadsheets and other tools</label>
+            <label><input type="radio" name="format" value="json"> JSON, an exact copy</label>
+        </fieldset>
+        <div class="lib-file-warning" role="alert"></div>`);
+    body.querySelector('p').textContent = `${plural(prompts.length, 'prompt')}${ids.length
+        ? ' (the ones your search and filters show)' : ''}: names, text, descriptions and tags. Stars and use counts `
+        + 'stay here. The file is saved on this PC; nothing is sent anywhere.';
+    const formats = body.querySelector('.lib-file-format'); // kept: the body's parts move into the popup
+    const warning = body.querySelector('.lib-file-warning');
+    let warnedOf = null; // the format whose warning is showing: the next click exports
+    const save = button('Export', 'btn btn-primary', async () => {
+        const format = formats.querySelector('input:checked').value;
+        if (warnedOf !== format) {
+            let check;
+            try {
+                check = await api.checkPromptExport(ids);
+            } catch (e) {
+                return toast(e.message, 'error');
+            }
+            const html = exportWarningHtml(check, format);
+            if (html) {
+                warning.innerHTML = html;
+                warnedOf = format;
+                save.textContent = 'Export anyway';
+                return;
+            }
+        }
+        const link = document.createElement('a');
+        link.href = promptExportUrl(format, ids);
+        link.download = '';
+        link.hidden = true;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        await backToLibrary();
+    });
+    const nodes = [...body.children];
+    nodes.forEach(n => n.addEventListener('change', () => {
+        warnedOf = null;
+        warning.innerHTML = '';
+        save.textContent = 'Export';
+    }));
+    openModal({ title: 'Export prompts', body: nodes, narrow: true, escape: backToLibrary,
+        foot: [button('Back', 'btn btn-outline', backToLibrary), save] });
+    nodes[1].querySelector('input:checked').focus();
+}
+
 // Pure helpers of the prompt library for scripts/test-markdown.js (the browser ignores these exports).
+export { exportWarningHtml, promptAddText, promptFileListHtml, promptImportSummary, promptExportUrl };
 export { addTagText, charCount, copyAndCount, firstChars, foldText, LIBRARY_FULL_TEXT, LIBRARY_ITEM_KEYS, LIBRARY_MAX,
     LIBRARY_SORT_KEY, LIBRARY_SORTS, LIBRARY_START_MAX, libraryCompare, libraryCountText, libraryEmptyHtml,
     libraryFacts, libraryFiltered, libraryFiltersHtml, libraryFull, libraryItemHtml, libraryMatches, libraryShown,

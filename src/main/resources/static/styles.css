@@ -2166,3 +2166,11 @@ dialog.modal:has(.library) .modal-body { flex: 1; min-height: 0; overflow: hidde
 .section-label .lib-full-note { margin: 0 0 0 4px; font-size: 12px; align-self: center; }
 .text-btn:disabled { opacity: .55; cursor: default; }
 .text-btn:disabled:hover { background: none; }
+/* prompt files: the import preview and the export choices */
+.lib-file-list { max-height: 45vh; overflow-y: auto; margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.lib-file-item { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.lib-file-item .chip { font-size: 12px; padding: 2px 8px; cursor: default; }
+.lib-file-name { font-weight: 600; overflow-wrap: anywhere; }
+.lib-file-format { display: grid; gap: 6px; margin: 0 0 12px; border: 0; padding: 0; }
+.lib-file-format legend { font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.lib-file-warning:not(:empty) { border-left: 3px solid var(--danger); padding-left: 10px; overflow-wrap: anywhere; }

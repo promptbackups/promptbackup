@@ -2,6 +2,8 @@ package com.kvn.promptstore.template;
 
 import java.text.Normalizer;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -133,6 +135,95 @@ public class TemplateService {
     @Transactional
     public TemplateUses used(long id) {
         return repository.used(id, MAX_USES).orElseThrow(() -> notFound(id));
+    }
+
+    /** What a prompt file would add to the library; nothing is changed. */
+    @Transactional(readOnly = true)
+    public TemplateImport previewImport(List<TemplateRequest> prompts) {
+        return plan(prompts, null);
+    }
+
+    /**
+     * Adds the new prompts of a file, each one a slash command. One the library has already (the same text under its
+     * name, or under that name numbered) is skipped; a name that is taken gets " (2)", " (3)" and so on; past
+     * {@link #MAX_TEMPLATES} the rest are left out.
+     */
+    @Transactional
+    public TemplateImport importPrompts(List<TemplateRequest> prompts) {
+        List<Checked> added = new ArrayList<>();
+        TemplateImport done = plan(prompts, added);
+        for (Checked t : added) {
+            repository.insert(t.name, t.command, t.body, new TemplateRepository.Extras(
+                            t.description == null ? "" : t.description, t.tags == null ? List.of() : t.tags, null,
+                            null, null, 0, null))
+                    .orElseThrow(() -> taken(t.command)); // saved meanwhile: nothing is imported, try again
+        }
+        if (!added.isEmpty()) {
+            events.publishEvent(new TemplatesChanged());
+        }
+        return done;
+    }
+
+    /** What becomes of each prompt of a file; those to add go to {@code add} when it is given. */
+    private TemplateImport plan(List<TemplateRequest> prompts, List<Checked> add) {
+        Map<String, String> bodies = new HashMap<>(); // by command: the library's, and what the file adds
+        repository.findAll().forEach(t -> bodies.put(t.command(), t.body()));
+        int room = Math.max(0, MAX_TEMPLATES - bodies.size());
+        List<TemplateImport.Item> items = new ArrayList<>();
+        int added = 0;
+        int there = 0;
+        int refused = 0;
+        int overLimit = 0;
+        for (TemplateRequest request : prompts) {
+            Checked t;
+            try {
+                t = check(request);
+            } catch (BadRequestException e) {
+                items.add(new TemplateImport.Item(request.name() == null ? "" : Text.truncate(request.name().strip(),
+                        MAX_NAME), TemplateImport.Status.NOT_IMPORTABLE, e.getMessage()));
+                refused++;
+                continue;
+            }
+            Checked free = t;
+            boolean same = false;
+            for (int n = 2; bodies.containsKey(free.command); n++) {
+                if (bodies.get(free.command).equals(t.body)) {
+                    same = true;
+                    break;
+                }
+                free = numbered(t, n);
+            }
+            if (same) {
+                items.add(new TemplateImport.Item(free.name, TemplateImport.Status.ALREADY_THERE,
+                        "Already in your library"));
+                there++;
+            } else if (added >= room) {
+                items.add(new TemplateImport.Item(free.name, TemplateImport.Status.NOT_IMPORTABLE,
+                        "The library keeps at most " + MAX_TEMPLATES + " prompts, and it is full"));
+                refused++;
+                overLimit++;
+            } else {
+                bodies.put(free.command, free.body);
+                items.add(new TemplateImport.Item(free.name, TemplateImport.Status.NEW, free == t ? null
+                        : "The name \"" + t.name + "\" is taken"));
+                added++;
+                if (add != null) {
+                    add.add(free);
+                }
+            }
+        }
+        return new TemplateImport(items, added, there, refused, overLimit, MAX_TEMPLATES);
+    }
+
+    /** The prompt named "name (n)", the name cut short where needed so the number stays in name and command. */
+    private static Checked numbered(Checked t, int n) {
+        String suffix = " (" + n + ")";
+        String base = t.name;
+        while (base.length() + suffix.length() > MAX_NAME || !command(base + suffix).endsWith("-" + n)) {
+            base = base.substring(0, base.offsetByCodePoints(base.length(), -1)).strip();
+        }
+        String name = base + suffix;
+        return new Checked(name, command(name), t.body, t.description, t.tags);
     }
 
     /** What became of a prompt of a backup that was restored. */

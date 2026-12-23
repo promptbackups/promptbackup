@@ -1,0 +1,220 @@
+package com.kvn.promptstore.template;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.UnsupportedEncodingException;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.web.servlet.assertj.MvcTestResult;
+import com.kvn.promptstore.ApiTestSupport;
+
+/**
+ * Prompts in files (PBACKUP-28): a CSV or JSON file is previewed and then imported into the prompt library, and the
+ * library is exported as such a file, with a check for keys and passwords first.
+ */
+class TemplateFileApiTest extends ApiTestSupport {
+
+    private MvcTestResult send(String uri, byte[] file) {
+        return mvc.post().uri(uri).contentType("application/octet-stream").content(file).exchange();
+    }
+
+    private MvcTestResult preview(String file) {
+        return send("/api/templates/import/preview", file.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private MvcTestResult importFile(String file) {
+        return send("/api/templates/import", file.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private long create(String name, String body, String description, List<String> tags) {
+        MvcTestResult created = postJson("/api/templates",
+                Map.of("name", name, "body", body, "description", description, "tags", tags));
+        assertThat(created).hasStatus(201);
+        return readLong(created, "$.id");
+    }
+
+    private List<String> names() {
+        return list(get("/api/templates"), "$[*].name");
+    }
+
+    private String body(String name) {
+        return TemplateFileApiTest.<String>list(get("/api/templates"), "$[?(@.name == '" + name + "')].body").get(0);
+    }
+
+    private static String file(MvcTestResult result) {
+        try {
+            return result.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        } catch (UnsupportedEncodingException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    void thePreviewMarksEachPromptAndChangesNothing() {
+        create("Explain", "Explain {{topic}}", "", List.of());
+
+        MvcTestResult preview = preview("""
+                name,prompt,description,tags
+                Explain,Explain {{topic}},,
+                Review,Review {{file}},Finds bugs,"java, review"
+                Explain,Explain {{topic}} simply,,
+                ,No name here,,
+                Empty,,,
+                """);
+
+        assertThat(preview).hasStatusOk();
+        assertThat(list(preview, "$.items[*].status"))
+                .containsExactly("ALREADY_THERE", "NEW", "NEW", "NOT_IMPORTABLE", "NOT_IMPORTABLE");
+        assertThat(list(preview, "$.items[*].name"))
+                .containsExactly("Explain", "Review", "Explain (2)", "", "Empty");
+        assertThat((String) read(preview, "$.items[3].reason")).contains("needs a name");
+        assertThat((String) read(preview, "$.items[4].reason")).contains("needs some text");
+        assertThat((String) read(preview, "$.items[2].reason")).contains("taken");
+        assertThat((Integer) read(preview, "$.added")).isEqualTo(2);
+        assertThat((Integer) read(preview, "$.alreadyThere")).isEqualTo(1);
+        assertThat((Integer) read(preview, "$.notImportable")).isEqualTo(2);
+        assertThat(names()).containsExactly("Explain");
+    }
+
+    @Test
+    void confirmingAddsTheNewOnesAsSlashCommands() {
+        create("Explain", "Explain {{topic}}", "", List.of());
+
+        MvcTestResult imported = importFile("""
+                name,prompt
+                Explain,Explain {{topic}}
+                Explain,Explain it twice
+                """);
+
+        assertThat(imported).hasStatusOk();
+        assertThat((Integer) read(imported, "$.added")).isEqualTo(1);
+        assertThat(list(get("/api/templates"), "$[*].command")).containsExactly("explain", "explain-2");
+        assertThat(body("Explain (2)")).isEqualTo("Explain it twice");
+        // once more: both are there now
+        MvcTestResult again = importFile("name,prompt\nExplain,Explain it twice\n");
+        assertThat((Integer) read(again, "$.added")).isZero();
+        assertThat((Integer) read(again, "$.alreadyThere")).isEqualTo(1);
+    }
+
+    @Test
+    void twoRowsOfOneNameInAFileGetDifferentNames() {
+        MvcTestResult imported = importFile("name,prompt\nA,one\nA,two\nA,one\n");
+
+        assertThat(list(imported, "$.items[*].status")).containsExactly("NEW", "NEW", "ALREADY_THERE");
+        assertThat(names()).containsExactly("A", "A (2)");
+    }
+
+    @Test
+    void aLongTakenNameIsShortenedSoTheNumberFitsInTheCommand() {
+        String name = "n".repeat(80);
+        create(name, "one", "", List.of());
+
+        MvcTestResult imported = importFile("name,prompt\n" + name + ",two\n" + name + ",three\n");
+
+        assertThat((Integer) read(imported, "$.added")).isEqualTo(2);
+        assertThat(list(get("/api/templates"), "$[*].command"))
+                .contains("n".repeat(62) + "-2", "n".repeat(62) + "-3");
+    }
+
+    @Test
+    void csvIsReadByTheRulesWithOrWithoutAByteOrderMark() {
+        String text = "Say \"hi\", then:\r\n  {{name}},\n\n😀  ";
+        String quoted = "\"Say \"\"hi\"\", then:\r\n  {{name}},\n\n😀  \"";
+
+        MvcTestResult imported = importFile("\uFEFFName,Prompt,Extra,Tags\r\nGreet," + quoted + ",ignored,\"a,b\"\r\n\r\n");
+
+        assertThat((Integer) read(imported, "$.added")).isEqualTo(1);
+        assertThat(body("Greet")).isEqualTo(text);
+        assertThat(list(get("/api/templates"), "$[0].tags[*]")).containsExactly("a", "b");
+    }
+
+    @Test
+    void aFileThatCannotBeReadSaysWhy() {
+        assertThat((String) read(preview("title,text\na,b\n"), "$.detail")).contains("name", "prompt");
+        assertThat((String) read(preview("name,prompt\na,\"never closed\n"), "$.detail")).contains("line 2");
+        assertThat((String) read(preview("{\"prompts\": [ oops"), "$.detail")).contains("JSON");
+        assertThat((String) read(preview("{\"chats\": []}"), "$.detail")).contains("prompts");
+        assertThat((String) read(preview(""), "$.detail")).contains("empty");
+        assertThat((String) read(send("/api/templates/import/preview",
+                new byte[] {'n', 'a', 'm', 'e', (byte) 0xE9}), "$.detail")).contains("UTF-8");
+        assertThat(preview("title,text\na,b\n")).hasStatus(400);
+    }
+
+    @Test
+    void aFileOverFiveMegabytesIsRefused() {
+        byte[] big = new byte[5 * 1024 * 1024 + 1];
+        java.util.Arrays.fill(big, (byte) 'a');
+
+        MvcTestResult refused = send("/api/templates/import/preview", big);
+
+        assertThat(refused).hasStatus(400);
+        assertThat((String) read(refused, "$.detail")).contains("5 MB");
+    }
+
+    @Test
+    void theLibraryLimitIsNamed() {
+        jdbc.sql("insert into prompt_template(name, command, body) select 'p' || i, 'p' || i, 'x' "
+                + "from generate_series(1, 190) i").update();
+        String csv = "name,prompt\n" + IntStream.range(0, 20).mapToObj(i -> "new " + i + ",text " + i)
+                .collect(Collectors.joining("\n"));
+
+        MvcTestResult imported = importFile(csv);
+
+        assertThat((Integer) read(imported, "$.added")).isEqualTo(10);
+        assertThat((Integer) read(imported, "$.overLimit")).isEqualTo(10);
+        assertThat((String) read(imported, "$.items[10].reason")).contains("200");
+        assertThat(jdbc.sql("select count(*) from prompt_template").query(Long.class).single()).isEqualTo(200L);
+    }
+
+    @Test
+    void anExportedFileImportsWithTheSameNamesDescriptionsTagsAndText() {
+        String text = "=1+1 \"quoted\",\r\nsecond line\n{{field}} 😀\n";
+        create("Alpha, the \"first\"", text, "What, it\nis for", List.of("Java", "code review"));
+        create("Beta", "- a list", "", List.of());
+
+        for (String format : List.of("json", "csv")) {
+            MvcTestResult exported = get("/api/templates/export?format=" + format);
+            assertThat(exported).hasStatusOk();
+            assertThat(exported.getResponse().getHeader("Content-Disposition"))
+                    .contains("attachment").contains("promptbackup-prompts-").contains("." + format);
+            String file = file(exported);
+            assertThat(file).doesNotContain("starred").doesNotContain("useCount");
+            jdbc.sql("truncate prompt_template").update();
+
+            MvcTestResult imported = importFile(file);
+
+            assertThat((Integer) read(imported, "$.added")).as(format).isEqualTo(2);
+            MvcTestResult all = get("/api/templates");
+            assertThat(list(all, "$[*].name")).containsExactly("Alpha, the \"first\"", "Beta");
+            assertThat((String) read(all, "$[0].body")).isEqualTo(text);
+            assertThat((String) read(all, "$[0].description")).isEqualTo("What, it\nis for");
+            assertThat(list(all, "$[0].tags[*]")).containsExactly("Java", "code review");
+        }
+    }
+
+    @Test
+    void onlyThePickedPromptsAreExported() {
+        create("One", "1", "", List.of());
+        long two = create("Two", "2", "", List.of());
+
+        assertThat(file(get("/api/templates/export?format=csv&ids=" + two))).contains("Two").doesNotContain("One");
+    }
+
+    @Test
+    void theExportCheckNamesPromptsWithKeysAndCellsASpreadsheetWouldRun() {
+        create("Plain", "nothing here", "", List.of());
+        create("Deploy", "Use the key ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8" + " to push", "", List.of());
+        create("Sum", "=SUM(A1:A2)", "", List.of());
+
+        MvcTestResult check = get("/api/templates/export/check");
+
+        assertThat(list(check, "$.secrets[*].name")).containsExactly("Deploy");
+        assertThat((String) read(check, "$.secrets[0].kinds[0]")).isEqualTo("GitHub token");
+        assertThat(file(check)).doesNotContain("a1B2c3D4");
+        assertThat(list(check, "$.formulas[*]")).containsExactly("Sum");
+    }
+}

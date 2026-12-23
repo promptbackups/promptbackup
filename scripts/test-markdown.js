@@ -9221,6 +9221,49 @@ const LIBRARY = [
         lastUsedAt: '2026-12-19T09:00:00Z', createdAt: '2026-12-02T10:00:00Z' },
 ];
 
+test('Prompt files: the preview lists each prompt with what becomes of it, escaped', () => {
+    const { promptFileListHtml } = render;
+    const html = promptFileListHtml([{ name: '<b>A</b>', status: 'NEW', reason: null },
+        { name: 'B', status: 'ALREADY_THERE', reason: 'Already in your library' },
+        { name: '', status: 'NOT_IMPORTABLE', reason: 'The prompt needs a name' },
+        { name: 'C (2)', status: 'NEW', reason: 'The name "C" is taken' }]);
+    assert.ok(html.includes('&lt;b&gt;A&lt;/b&gt;') && !html.includes('<b>A</b>'));
+    assert.match(html, /New<\/span>/);
+    assert.match(html, /Already there<\/span>/);
+    assert.match(html, /Not importable<\/span>[\s\S]*The prompt needs a name/);
+    assert.match(html, /\(no name\)/);
+});
+
+test('Prompt files: what was added, skipped and left out, naming the limit of 200', () => {
+    const { promptImportSummary, promptAddText } = render;
+    assert.equal(promptImportSummary({ added: 10, alreadyThere: 0, notImportable: 10, overLimit: 10, limit: 200 }),
+        '10 prompts added; 10 not added: the library keeps at most 200 prompts');
+    assert.equal(promptImportSummary({ added: 1, alreadyThere: 2, notImportable: 3, overLimit: 1, limit: 200 }),
+        '1 prompt added; 2 already there; 1 not added: the library keeps at most 200 prompts; 2 not importable');
+    assert.equal(promptImportSummary({ added: 0, alreadyThere: 3, notImportable: 0, overLimit: 0, limit: 200 }),
+        '0 prompts added; 3 already there');
+    assert.equal(promptAddText(1), 'Add 1 prompt');
+    assert.equal(promptAddText(12), 'Add 12 prompts');
+    assert.equal(promptAddText(0), 'Nothing to add');
+});
+
+test('Prompt files: the export address names the format and only the prompts picked', () => {
+    const { promptExportUrl } = render;
+    assert.equal(promptExportUrl('csv'), '/api/templates/export?format=csv');
+    assert.equal(promptExportUrl('json', [3, 5]), '/api/templates/export?format=json&ids=3&ids=5');
+});
+
+test('Prompt files: keys are warned of before an export, and cells a spreadsheet would run for CSV only', () => {
+    const { exportWarningHtml } = render;
+    const check = { secrets: [{ name: '<i>Deploy</i>', kinds: ['GitHub token'] }], formulas: ['Sum'] };
+    assert.match(exportWarningHtml(check, 'json'), /GitHub token/);
+    assert.ok(!exportWarningHtml(check, 'json').includes('<i>'));
+    assert.ok(!/formula/.test(exportWarningHtml(check, 'json')));
+    assert.match(exportWarningHtml(check, 'csv'), /formula[\s\S]*Sum/);
+    assert.equal(exportWarningHtml({ secrets: [], formulas: ['Sum'] }, 'json'), '');
+    assert.equal(exportWarningHtml({ secrets: [], formulas: [] }, 'csv'), '');
+});
+
 test('Prompt library: every tag once whatever its case, as first typed, the most used first', () => {
     const { libraryTags, libraryTagOffer, tagKey } = render;
     // writing, not Writing: Explain simply (#3) has had it longer than Bug report (#4)
@@ -9600,7 +9643,7 @@ test('Prompt library: full at 200 prompts, said before anything is typed', () =>
     // the library's New prompt and an answer's Save to library are off, with the reason next to them
     const library = functionSource(app, 'async function openLibrary(');
     assert.match(library, /newButton\.disabled = full;\s+fullNote\.hidden = !full;/);
-    assert.match(library, /foot: \[fullNote, button\('Close', 'btn btn-outline', closeModal\),\s+newButton\]/);
+    assert.match(library, /foot: \[fullNote,[\s\S]*?button\('Close', 'btn btn-outline', closeModal\), newButton\]/);
     assert.match(functionSource(app, 'async function openPrompt('), /\$\{saveToLibraryHtml\(entry\.id\)\}<\/span><\/div>/);
     const { saveToLibraryHtml } = render;
     const room = saveToLibraryHtml(5, false);
