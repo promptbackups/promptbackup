@@ -187,6 +187,20 @@ class SyncEndToEndTest {
     }
 
     @Test
+    void hidingASentChatFromAiRemovesItsCloudCopy() throws Exception {
+        long id = chat("p", "quokka question", "a");
+        on();
+        sync.syncNow();
+        assertThat(cloud("GET", "/api/prompts?q=quokka", null)).contains("quokka question");
+
+        desk.sql("update prompt_entry set ai_hidden_at = now() where id = ?").param(id).update();
+        sync.syncNow();
+
+        assertThat(cloud("GET", "/api/prompts?q=quokka", null)).doesNotContain("quokka question");
+        assertThat(cloud("GET", "/api/trash", null)).contains("quokka question");
+    }
+
+    @Test
     void removingTheCloudCopyDeletesWhatWasSentAndTurnsSyncOff() throws Exception {
         chat("p", "dingo question", "a");
         on();
