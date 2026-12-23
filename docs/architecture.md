@@ -440,8 +440,9 @@ The service runs as LocalService and can't read that folder, so the page reads i
 the files in parts. The server parses them as they stream, keeping only the fields it uses. A chat Copilot saved
 itself through MCP (`copilot-…`, or `mcp` from before its instructions named a source) stands for the request it
 answered, one chat for one request; another AI tool's chat never does. Requests VS Code or an extension sent are
-tagged `sent-by-vs-code`. Not imported yet: session files over 100 MB, chats VS Code 1.98 and older kept only in
-`state.vscdb`. Why it is split this way: [ADR 0001](adr/0001-vscode-copilot-chat-import.md).
+tagged `sent-by-vs-code`. A session file can be gigabytes, since only its chat is kept; a session whose requests and
+answers hold more than 100 million characters (or one request and its answer more than 50 million) is reported as too
+large. Not imported yet: chats VS Code 1.98 and older kept only in `state.vscdb`. Why it is split this way: [ADR 0001](adr/0001-vscode-copilot-chat-import.md).
 
 ### Import a ChatGPT download with its pictures
 

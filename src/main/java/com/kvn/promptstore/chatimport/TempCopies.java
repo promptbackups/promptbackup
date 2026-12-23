@@ -4,10 +4,13 @@ import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.DirectoryIteratorException;
+import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.time.Instant;
 import org.slf4j.Logger;
@@ -16,7 +19,8 @@ import org.slf4j.LoggerFactory;
 /**
  * The temporary copies Import from VS Code reads session files from, in a folder of this running instance's own inside
  * the temporary folder, held by a lock while it runs. One started later deletes what a stopped one left (its lock is
- * free) and never the copies another running one is reading.
+ * free) and never the copies another running one is reading. Only copies ({@code *.tmp}) and the lock are ever deleted,
+ * and no link with such a name is followed, a Windows junction neither: the temporary folder is shared.
  */
 final class TempCopies implements AutoCloseable {
 
@@ -61,12 +65,13 @@ final class TempCopies implements AutoCloseable {
     synchronized void removeLeftovers() {
         try (DirectoryStream<Path> found = Files.newDirectoryStream(temp, PREFIX + "*")) {
             for (Path left : found) {
-                if (left.equals(folder)) {
-                    continue;
+                BasicFileAttributes is = attributes(left);
+                if (is == null || left.equals(folder) || is.isSymbolicLink() || is.isOther()) {
+                    continue; // a junction is "other", and also says it is a directory
                 }
-                if (Files.isDirectory(left)) {
-                    removeUnused(left);
-                } else if (old(left)) {
+                if (is.isDirectory()) {
+                    removeUnused(left, is);
+                } else if (copy(left) && old(is)) {
                     delete(left);
                 }
             }
@@ -75,10 +80,11 @@ final class TempCopies implements AutoCloseable {
         }
     }
 
-    private static void removeUnused(Path dir) {
+    private static void removeUnused(Path dir, BasicFileAttributes is) {
         Path lockFile = dir.resolve(LOCK);
-        if (Files.exists(lockFile)) {
-            try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.WRITE)) {
+        if (Files.exists(lockFile, LinkOption.NOFOLLOW_LINKS)) {
+            try (FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.WRITE,
+                    LinkOption.NOFOLLOW_LINKS)) {
                 if (channel.tryLock() == null) {
                     return; // another running instance's
                 }
@@ -88,28 +94,48 @@ final class TempCopies implements AutoCloseable {
                 log.warn("Could not tell whether the temporary import folder {} is in use: {}", dir, e.getMessage());
                 return;
             }
-        } else if (!old(dir)) {
+        } else if (!old(is)) {
             return; // being made at this moment, perhaps
         }
         empty(dir);
     }
 
-    private static boolean old(Path path) {
+    /** What the path itself is, never what a link there leads to; null when it can't be told. */
+    private static BasicFileAttributes attributes(Path path) {
         try {
-            return Files.getLastModifiedTime(path).toInstant().isBefore(Instant.now().minus(UNCLAIMED));
+            return Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         } catch (IOException e) {
-            return false;
+            return null;
         }
     }
 
-    /** Deletes a folder of copies and what is in it. */
+    private static boolean copy(Path file) {
+        return String.valueOf(file.getFileName()).endsWith(".tmp");
+    }
+
+    private static boolean old(BasicFileAttributes is) {
+        return is.lastModifiedTime().toInstant().isBefore(Instant.now().minus(UNCLAIMED));
+    }
+
+    /** Deletes the copies and the lock of a folder, and the folder if that leaves it empty. */
     private static void empty(Path dir) {
         try (DirectoryStream<Path> files = Files.newDirectoryStream(dir)) {
-            files.forEach(TempCopies::delete);
+            for (Path file : files) {
+                BasicFileAttributes is = attributes(file);
+                if (is != null && is.isRegularFile() && (copy(file) || LOCK.equals(String.valueOf(file.getFileName())))) {
+                    delete(file);
+                }
+            }
         } catch (IOException | DirectoryIteratorException e) {
             log.warn("Could not empty the temporary import folder {}: {}", dir, e.getMessage());
         }
-        delete(dir);
+        try {
+            Files.deleteIfExists(dir);
+        } catch (DirectoryNotEmptyException e) {
+            log.debug("The temporary import folder {} holds other files, and stays", dir);
+        } catch (IOException e) {
+            log.warn("Could not delete the temporary import folder {}: {}", dir, e.getMessage());
+        }
     }
 
     static void delete(Path file) {

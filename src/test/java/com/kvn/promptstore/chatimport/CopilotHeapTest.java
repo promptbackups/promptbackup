@@ -67,6 +67,26 @@ class CopilotHeapTest extends ApiTestSupport {
     }
 
     @Test
+    void capOneAnswerInTwoLongPiecesIsRefusedAsTooLargeAndTheServiceGoesOn() throws Exception {
+        assertInstalledServicesHeap();
+        Path file = dir.resolve("cap.json");
+        try (Writer out = writer(file)) {
+            out.write("{\"version\":3,\"sessionId\":\"big\",\"creationDate\":" + T0 + ",\"requests\":[{\"requestId\":"
+                    + "\"r0\",\"timestamp\":" + T0 + ",\"message\":{\"text\":\"Question\"},\"response\":[{\"value\":\"");
+            repeat(out, WIDE, 49_400_000);
+            out.write("\"},{\"kind\":\"toolInvocationSerialized\",\"toolId\":\"t\"},{\"value\":\"");
+            repeat(out, WIDE, 49_400_000);
+            out.write("\"}],\"modelState\":{\"value\":1,\"completedAt\":" + (T0 + 1000) + "}}]}");
+        }
+
+        JsonNode refused = send("big.json", file);
+
+        assertThat(refused.get("tooLarge").asInt()).as(refused.toString()).isEqualTo(1);
+        assertThat(refused.get("added").asInt()).isZero();
+        assertThat(send("big.json", session(2, 100)).get("added").asInt()).isEqualTo(2);
+    }
+
+    @Test
     void capSessionsJustUnderTheMostTextImport() throws Exception {
         assertInstalledServicesHeap();
 

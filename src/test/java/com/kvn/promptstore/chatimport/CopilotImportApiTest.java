@@ -829,7 +829,7 @@ class CopilotImportApiTest extends ApiTestSupport {
 
     /** The copies this instance holds now. */
     private Set<Path> temporaryFiles() throws IOException {
-        Path folder = getBean(CopilotImportService.class).copies.folder();
+        Path folder = getBean(CopilotImportService.class).tempCopies.folder();
         if (folder == null) {
             return Set.of();
         }

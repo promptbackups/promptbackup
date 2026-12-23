@@ -36,8 +36,8 @@ files by their relative path, reads the session files and `workspace.json` files
   attachments, tool results, file edits, and the text of parts that aren't answer text, thinking among them), so a
   large file of tool output costs time, not heap. Skipped texts may be any length; kept data nested over 500 levels is
   damaged, with that reason (the parser itself allows 100,000, which skipping needs). What is kept does cost heap, so
-  it is capped: a text over 50,000,000 characters, or more than 100,000,000 kept in all, makes the session too large
-  (see "Large sessions" below).
+  it is capped: a text, or a request and its answer together (VS Code writes an answer in parts), over 50,000,000
+  characters, or more than 100,000,000 kept in all, makes the session too large (see "Large sessions" below).
 - Copies: candidates are ordered by where they are (a storage folder or a window without a folder before a transfer
   copy), then the place with the newest file; within a storage folder `.jsonl` before `.json`, within the places of
   windows without a folder the newest file. The first one that reads is used. A copy that could not

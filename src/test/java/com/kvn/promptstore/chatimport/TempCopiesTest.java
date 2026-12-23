@@ -1,6 +1,8 @@
 package com.kvn.promptstore.chatimport;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assumptions.assumeThat;
+import static org.junit.jupiter.api.Assumptions.abort;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -56,6 +58,64 @@ class TempCopiesTest {
         assertThat(fresh).exists();
         assertThat(old).doesNotExist();
         assertThat(other).as("another import's").exists();
+    }
+
+    @Test
+    void onlyCopiesAndTheLockAreEverDeleted() throws IOException {
+        Path left = Files.createDirectory(temp.resolve(TempCopies.PREFIX + "mine"));
+        Path notes = Files.createFile(left.resolve("notes.txt"));
+        Path copy = Files.createFile(left.resolve("7.tmp"));
+        Path loose = Files.createFile(temp.resolve(TempCopies.PREFIX + "list.txt"));
+        aged(left);
+        aged(loose);
+
+        new TempCopies(temp).removeLeftovers();
+
+        assertThat(notes).exists();
+        assertThat(loose).exists();
+        assertThat(copy).doesNotExist();
+    }
+
+    /** A folder of the person's own, old, with a file a copy could be taken for. */
+    private Path elsewhere() throws IOException {
+        Path folder = Files.createDirectory(temp.resolve("elsewhere"));
+        Files.createFile(folder.resolve("report.tmp"));
+        aged(folder);
+        return folder;
+    }
+
+    @Test
+    void aWindowsJunctionWithTheNameIsNeverFollowed() throws Exception {
+        assumeThat(System.getProperty("os.name")).startsWith("Windows");
+        Path elsewhere = elsewhere();
+        Path junction = temp.resolve(TempCopies.PREFIX + "junction");
+        Process mklink = new ProcessBuilder("cmd", "/c", "mklink", "/J", junction.toString(), elsewhere.toString())
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        assertThat(mklink.waitFor()).isZero();
+        try {
+            new TempCopies(temp).removeLeftovers();
+
+            assertThat(elsewhere.resolve("report.tmp")).exists();
+            assertThat(junction).exists();
+        } finally {
+            Files.deleteIfExists(junction); // the junction only
+        }
+    }
+
+    @Test
+    void aSymbolicLinkWithTheNameIsNeverFollowed() throws IOException {
+        Path elsewhere = elsewhere();
+        Path link = temp.resolve(TempCopies.PREFIX + "link");
+        try {
+            Files.createSymbolicLink(link, elsewhere);
+        } catch (IOException | UnsupportedOperationException e) {
+            abort("This account can't make symbolic links: " + e.getMessage());
+        }
+
+        new TempCopies(temp).removeLeftovers();
+
+        assertThat(elsewhere.resolve("report.tmp")).exists();
+        assertThat(link).exists();
     }
 
     @Test
