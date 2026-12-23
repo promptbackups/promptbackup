@@ -3,7 +3,6 @@ package com.kvn.promptstore.chatimport;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -27,14 +26,18 @@ final class SplitChat {
     /** Stands for the address of a file not decided yet; no stored text holds a NUL. */
     private static final String UNDECIDED = "\0";
 
+    /** The address of a stored file where a chat shows it. */
+    private static final Pattern ADDRESS = Pattern.compile("/api/attachments/[0-9a-f]{64}/[A-Za-z0-9._-]+(?=\\))");
+
     private final ChatGptExport.Exchange exchange;
     private final String savedPrompt;
     private final String savedResponse;
     private ChatGptExport.Version version;
     private int tried;
-    /** The files of the exchange, in the order shown, each with what the saved chat may show it as. */
-    private final Map<String, List<String>> could = new LinkedHashMap<>();
+    /** The files of the exchange, in the order shown. */
     private final List<String> files = new ArrayList<>();
+    /** The address of each file at hand. */
+    private final Map<String, String> kept = new HashMap<>();
     /** The address decided for each file so far; null: not shown. */
     private final Map<String, String> chosen = new HashMap<>();
 
@@ -53,22 +56,17 @@ final class SplitChat {
     static Optional<ChatExchange> completed(String savedPrompt, String savedResponse, ChatGptExport.Exchange exchange,
             Function<ChatGptExport.Media, String> url) {
         SplitChat saved = new SplitChat(savedPrompt, Objects.requireNonNullElse(savedResponse, ""), exchange);
-        String text = savedPrompt + "\n" + saved.savedResponse;
-        Map<String, List<ChatGptExport.Media>> byId = new LinkedHashMap<>();
+        Map<String, ChatGptExport.Media> byId = new LinkedHashMap<>();
         for (ChatGptExport.Media media : exchange.media()) {
             if (media.id() != null) {
-                byId.computeIfAbsent(media.id(), id -> new ArrayList<>()).add(media);
+                byId.putIfAbsent(media.id(), media);
             }
         }
-        // of a file at hand only the address it has now, of another whatever the saved text has beside its text
-        // alternative
-        Map<String, String> kept = new HashMap<>();
-        byId.forEach((id, occurrences) -> {
-            String at = url.apply(occurrences.getFirst());
+        byId.forEach((id, media) -> {
+            String at = url.apply(media);
             if (at != null) {
-                kept.put(id, at);
+                saved.kept.put(id, at);
             }
-            saved.could.put(id, at != null ? List.of(at) : addresses(text, occurrences));
             saved.files.add(id);
         });
         for (ChatGptExport.Version version : List.of(ChatGptExport.Version.FULL, ChatGptExport.Version.FILLED_IN)) {
@@ -76,7 +74,7 @@ final class SplitChat {
             saved.tried = 0;
             saved.chosen.clear();
             if (saved.decide(0)) {
-                saved.chosen.putAll(kept);
+                saved.chosen.putAll(saved.kept);
                 return Optional.of(exchange.render(version, resolver(saved.chosen)));
             }
         }
@@ -104,19 +102,45 @@ final class SplitChat {
             }
             return prompt.equals(savedPrompt) && response.equals(savedResponse);
         }
-        if (inPrompt >= 0 ? !savedPrompt.startsWith(certain(prompt, inPrompt))
-                : !prompt.equals(savedPrompt) || !savedResponse.startsWith(certain(response, inResponse))) {
+        if (inPrompt < 0 && !prompt.equals(savedPrompt)) {
             return false;
         }
-        String id = files.get(next);
-        for (String address : could.get(id)) {
-            chosen.put(id, address);
-            if (decide(next + 1)) {
-                return true;
-            }
+        String now = inPrompt < 0 ? response : prompt;
+        String saved = inPrompt < 0 ? savedResponse : savedPrompt;
+        int at = inPrompt < 0 ? inResponse : inPrompt;
+        if (!saved.startsWith(certain(now, at))) {
+            return false;
         }
-        chosen.remove(id);
-        return decide(next + 1);
+        // the saved chat can show this file only with the address written where this file's would be
+        String own = kept.get(files.get(next));
+        String there = saved.startsWith(now.substring(0, at)) ? address(saved, at, own) : null;
+        // the address of a file at hand is another file's only when "not shown" won't do (two files of the same
+        // bytes): else that picture would be put in once more
+        boolean anothers = there != null && own == null && kept.containsValue(there);
+        return there != null && !anothers && decideAfter(next, there)
+                || decideAfter(next, null)
+                || anothers && decideAfter(next, there);
+    }
+
+    /** Goes on with the file at {@code next} shown at {@code address}, or not shown (null). */
+    private boolean decideAfter(int next, String address) {
+        if (address != null) {
+            chosen.put(files.get(next), address);
+        }
+        if (decide(next + 1)) {
+            return true;
+        }
+        chosen.remove(files.get(next));
+        return false;
+    }
+
+    /** The address written at {@code at} that a file may have there ({@code own}: a file at hand has only that). */
+    private static String address(String saved, int at, String own) {
+        if (own != null) {
+            return saved.startsWith(own + ")", at) ? own : null;
+        }
+        Matcher m = ADDRESS.matcher(saved).region(at, saved.length());
+        return m.lookingAt() ? m.group() : null;
     }
 
     /**
@@ -141,18 +165,5 @@ final class SplitChat {
     /** How a picture or voice clip kept at {@code url} is written in a chat. */
     static String markdown(ChatGptExport.Media media, String url) {
         return "![" + ChatGptMedia.alt(media.alt()) + "](" + url + ")";
-    }
-
-    /** The addresses of the pictures or clips in the saved text with the text alternative of one of these. */
-    private static List<String> addresses(String saved, List<ChatGptExport.Media> occurrences) {
-        LinkedHashSet<String> found = new LinkedHashSet<>();
-        for (ChatGptExport.Media media : occurrences) {
-            Matcher m = Pattern.compile(Pattern.quote("![" + ChatGptMedia.alt(media.alt()) + "](")
-                    + "(/api/attachments/[0-9a-f]{64}/[A-Za-z0-9._-]+)\\)").matcher(saved);
-            while (m.find()) {
-                found.add(m.group(1));
-            }
-        }
-        return List.copyOf(found);
     }
 }

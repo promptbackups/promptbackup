@@ -18,6 +18,7 @@ class SplitChatTest {
     private static final String ADDED = "![Picture you added](";
     private static final String ADDED_BY_CHATGPT = "![" + ChatGptExport.MADE + "](";
     private static final String SAID = "![Your voice message](";
+    private static final String CHART = "![" + ChatGptExport.MADE + "](";
 
     @Test
     void aMarkerIsCompletedByThePictureAndAVoiceClipByItsOwnParagraph() {
@@ -96,16 +97,35 @@ class SplitChatTest {
     }
 
     @Test
+    void aPictureAtHandIsNeverShownTwiceForOneThatIsMissing() {
+        String saved = CHART + TWO + ")\n\nDone";
+
+        assertThat(SplitChat.completed("Plot", saved, charts("a", "b"), media -> media.id().equals("b") ? TWO : null)
+                .map(ChatExchange::response)).contains(saved);
+    }
+
+    @Test
+    void twoFilesOfTheSameBytesShowBoth() {
+        String saved = CHART + TWO + ")\n\n" + CHART + TWO + ")\n\nDone";
+
+        for (Map<String, String> now : List.of(Map.<String, String>of(), Map.of("a", TWO), Map.of("b", TWO),
+                Map.of("a", TWO, "b", TWO))) {
+            assertThat(SplitChat.completed("Plot", saved, charts("a", "b"), media -> now.get(media.id()))
+                    .map(ChatExchange::response)).as("at hand: %s", now.keySet()).contains(saved);
+        }
+    }
+
+    @Test
     void manyPicturesAlikeKeptSomeBeforeAndSomeNowAddUp() {
         List<String> parts = new ArrayList<>(List.of("\"Look\""));
-        for (int i = 0; i < 40; i++) {
+        for (int i = 0; i < 200; i++) {
             parts.add(picture("p" + i));
         }
         var exchange = exchange(String.join(",", parts), "\"Seen\"");
         String before = written(exchange, i -> i % 2 == 0);
         String after = written(exchange, i -> i % 2 == 0 || i % 3 == 0);
         Map<String, String> now = new java.util.HashMap<>();
-        for (int i = 0; i < 40; i += 3) {
+        for (int i = 0; i < 200; i += 3) {
             now.put("p" + i, url('a', i + ".png"));
         }
 
@@ -156,6 +176,20 @@ class SplitChatTest {
     private static ChatGptExport.Exchange exchange(String question, String answer) {
         String conversation = "{\"id\":\"c\",\"current_node\":\"a\",\"mapping\":{"
                 + node("q", null, "user", question) + "," + node("a", "q", "assistant", answer) + "}}";
+        return ChatGptExport.read(JsonMapper.builder().build().readTree(conversation), ChatGptFiles.NONE).getFirst();
+    }
+
+    /** An exchange answered with charts the code drew, with no words between them: they have no marker lines. */
+    private static ChatGptExport.Exchange charts(String... ids) {
+        List<String> drawn = new ArrayList<>();
+        for (String id : ids) {
+            drawn.add("{\"message_type\":\"image\",\"image_url\":\"sediment://" + id + "\"}");
+        }
+        String tool = "\"t\":{\"id\":\"t\",\"parent\":\"q\",\"message\":{\"id\":\"t\",\"author\":{\"role\":\"tool\"},"
+                + "\"content\":{\"content_type\":\"execution_output\",\"text\":\"\"},\"metadata\":{\"aggregate_result\":"
+                + "{\"messages\":[" + String.join(",", drawn) + "]}}}}";
+        String conversation = "{\"id\":\"c\",\"current_node\":\"a\",\"mapping\":{" + node("q", null, "user", "\"Plot\"")
+                + "," + tool + "," + node("a", "t", "assistant", "\"Done\"") + "}}";
         return ChatGptExport.read(JsonMapper.builder().build().readTree(conversation), ChatGptFiles.NONE).getFirst();
     }
 

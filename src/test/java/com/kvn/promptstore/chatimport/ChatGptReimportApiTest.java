@@ -5,18 +5,25 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.kvn.promptstore.ApiTestSupport;
 import com.kvn.promptstore.attachment.AttachmentService;
+import com.kvn.promptstore.prompt.PromptInput;
+import com.kvn.promptstore.prompt.PromptService;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
 /** Importing a ChatGPT download again, or a later one, over the chats already there (made-up downloads only). */
 class ChatGptReimportApiTest extends ApiTestSupport {
+
+    @Autowired
+    private PromptService prompts;
 
     private static final String PART_1 = "Conversations_abc-chatgpt-0001-part-0001.zip";
     private static final String PART_2 = "Conversations_abc-chatgpt-0001-part-0002.zip";
@@ -113,6 +120,23 @@ class ChatGptReimportApiTest extends ApiTestSupport {
         }
     }
 
+    @Test
+    void aReimportNeverShowsOnePictureTwiceForOneTheDownloadLacks() throws IOException {
+        byte[] download = chartsLackingTheFirst();
+        // as 1.26.0 left it: saved before pictures were kept, then filled in from this download
+        prompts.backup(new PromptInput("ChatGPT", null, "Plot", "Done", null, "chatgpt-export", List.of(), "c1",
+                Instant.ofEpochSecond(1_767_225_700), null, null), "chatgpt-export");
+        upload(false, download);
+        List<String> filled = rows();
+        assertThat(filled).singleElement().asString().containsOnlyOnce("![").contains(url(PNG_1));
+
+        MvcTestResult result = upload(false, download);
+
+        assertThat(readLong(result, "$.added")).isZero();
+        assertThat(readLong(result, "$.pictures.filledIn")).isZero();
+        assertThat(rows()).isEqualTo(filled);
+    }
+
     // ------------------------------------------------------------ the same turn is completed, not added again
 
     @Test
@@ -196,6 +220,23 @@ class ChatGptReimportApiTest extends ApiTestSupport {
         for (int i = 0; i < files.length; i += 2) {
             entries.put(files[i] + ".dat", (byte[]) files[i + 1]);
         }
+        return zip(entries);
+    }
+
+    /** A question answered with two charts the code drew, no words between them; only the second is downloaded. */
+    private static byte[] chartsLackingTheFirst() throws IOException {
+        String tool = ",\"t\":{\"id\":\"t\",\"parent\":\"q\",\"message\":{\"id\":\"t\",\"author\":{\"role\":\"tool\"},"
+                + "\"content\":{\"content_type\":\"execution_output\",\"text\":\"\"},\"metadata\":{\"aggregate_result\":"
+                + "{\"messages\":[{\"message_type\":\"image\",\"image_url\":\"sediment://file_lacking\"},"
+                + "{\"message_type\":\"image\",\"image_url\":\"sediment://file_chart\"}]}}}}";
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        entries.put("conversations.json", utf8("[{\"id\":\"c1\",\"title\":\"T\",\"create_time\":1767225600,"
+                + "\"current_node\":\"a\",\"mapping\":{\"root\":{\"id\":\"root\",\"parent\":null,\"message\":null}"
+                + node("q", "root", "user", "\"Plot\"", "1767225700") + tool
+                + node("a", "t", "assistant", "\"Done\"", "") + "}}]"));
+        entries.put("export_manifest.json", utf8("{\"export_files\":[{\"path\":\"file_lacking.dat\"},"
+                + "{\"path\":\"file_chart.dat\"}]}"));
+        entries.put("file_chart.dat", PNG_1);
         return zip(entries);
     }
 
