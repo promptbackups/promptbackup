@@ -17,13 +17,15 @@ The website FAQ says the setup isn't signed yet: change it when signed releases 
 
 The code currently keeps every one of these. If the code changes, change the documents too:
 
-- **The app sends nothing over the internet.** No telemetry, no update check, and the UI loads no outside resources.
-  If an update check or crash reporting is ever added, the privacy policy must say so first.
-- **The extension sends what it reads only to `localhost`** (or a PromptBackup on the local network that the user
-  chose). It reads an answer or a selection only when the user clicks Save. **Insert
-  prompt** asks for the library only when the user opens it, and looks at the chat box only to add the picked prompt
-  and check that it arrived (`chrome-extension/content/insert.js`). The extension copies other sites' files with cookies
-  only after the optional permission is granted.
+- **The app sends nothing over the internet unless you turn on Sync to cloud** (off until you sign in and confirm).
+  Then it sends your chats and notes to your PromptBackup Cloud account, and your computer's name when you sign in. No
+  telemetry, no update check, and the UI loads no outside resources. If anything more is ever sent, such as an update
+  check or crash reports, the privacy policy must say so first.
+- **The extension sends what it reads only to `localhost`**, to a PromptBackup on the local network that the user
+  chose, or to PromptBackup Cloud (`https://app.promptbackups.com`) with a token the user pasted. It reads an answer or
+  a selection only when the user clicks Save. **Insert prompt** asks for the library only when the user opens it, and
+  looks at the chat box only to add the picked prompt and check that it arrived (`chrome-extension/content/insert.js`).
+  The extension copies other sites' files with cookies only after the optional permission is granted.
 - **The website has no tracking cookies or third-party analytics.** It counts page views per page and day, plus the
   referring site's host name (`website/src/app/hit.js`, `/api/hit`): no cookies, no IP addresses, skipped under Global
   Privacy Control / Do Not Track. Anything more must be described in the privacy policy first.

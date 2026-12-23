@@ -82,7 +82,8 @@ web browser or search engine. Expected rating: 3+ / Everyone.
 
 ```text
 PromptBackup keeps a copy of the user's AI chats (prompts and answers from Claude Code, GitHub Copilot and the browser)
-on their own PC and makes them searchable. No account is needed and nothing is sent over the internet.
+on their own PC and makes them searchable. No account is needed. Nothing is sent over the internet unless the user
+turns on Sync to cloud (off by default) and signs in to their cloud account.
 
 NT services (declared): the setup installs two Windows services that are part of this product and are removed by its
 uninstaller:
@@ -111,7 +112,7 @@ Start-menu item connects them when the user asks.
 
 **Short description:**
 Never lose an AI answer again. PromptBackup saves every prompt and answer from Claude Code, GitHub Copilot, ChatGPT
-and more on your own PC, and makes them searchable. Free, no account, nothing uploaded.
+and more on your own PC, and makes them searchable. Free, no account needed, nothing uploaded unless you turn on sync.
 
 **Description** (no links or HTML in this field):
 
@@ -125,7 +126,7 @@ Find it again
 Search by words, exact phrases, close matches and patterns across every project, and filter by project, AI tool, model, tag and date. Every code block from your answers is in one code library, ready to copy.
 
 Private by design
-Your chats are saved in a database on your own computer. PromptBackup doesn't connect to the internet, needs no account and has no ads or analytics. Export everything at any time; if you uninstall, it asks before deleting anything.
+Your chats are saved in a database on your own computer. PromptBackup needs no account, has no ads or analytics, and doesn't connect to the internet unless you turn on Sync to cloud. Export everything at any time; if you uninstall, it asks before deleting anything.
 
 PromptBackup runs in the background as two Windows services, the app and its database, and opens in your browser at a local address on this PC.
 ```
@@ -146,7 +147,7 @@ Stars, related answers and the follow-up questions of a conversation in order
 Notebooks for the answers you want to keep
 Export any answer or note as a PDF, or everything at once
 Backups every night, kept until you delete them
-Everything stays on your PC: no account, no internet connection, no ads or analytics
+Everything stays on your PC unless you turn on sync: no account needed, no ads or analytics
 ```
 
 **Additional system requirements:**

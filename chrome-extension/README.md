@@ -1,8 +1,9 @@
 # PromptBackup Notes — Chrome extension
 
 Save AI answers from **ChatGPT, Gemini, Claude.ai, Microsoft Copilot and Perplexity** — or any selected text on any
-page — as notes in your PromptBackup: on this computer (http://localhost:18080, the default) or, for the Kubernetes /
-Docker setup, on your local network (such as http://192.168.1.43:31880).
+page — as notes in your PromptBackup: on this computer (http://localhost:18080, the default), for the Kubernetes /
+Docker setup on your local network (such as http://192.168.1.43:31880), or in your PromptBackup Cloud account
+(https://app.promptbackups.com, with a token from your account page).
 
 ## Install (unpacked)
 
@@ -45,9 +46,10 @@ open the panel; the panel is in a closed Shadow DOM, so the AI page does not see
 ## How it works / privacy
 
 - Nothing is sent without your click. Only the background worker talks to the server, and only to one on this computer
-  (`localhost`, `127.0.0.1`, `[::1]`) or on your local network (192.168.x.x, 10.x.x.x, 172.16-31.x.x, or a `.local` /
-  `.lan` / `.home.arpa` name), never to one on the internet; the page scripts of the AI sites never see your workspaces (the save panel lives in a closed
-  Shadow DOM).
+  (`localhost`, `127.0.0.1`, `[::1]`), on your local network (192.168.x.x, 10.x.x.x, 172.16-31.x.x, or a `.local` /
+  `.lan` / `.home.arpa` name), or PromptBackup Cloud (`https://app.promptbackups.com`, which Chrome asks you about
+  first), never to another server on the internet; the page scripts of the AI sites never see your workspaces (the save
+  panel lives in a closed Shadow DOM).
 - Media copies: files the AI page holds itself (`blob:`/`data:` URLs, same-site files) are read by the page script and
   passed to the worker in chunks. Images and videos from other sites are downloaded by the worker:
   - **Default:** only files a site shares with any page (CORS, no cookies) are copied; the rest stay links. The save

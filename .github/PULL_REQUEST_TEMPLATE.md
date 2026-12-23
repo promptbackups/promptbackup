@@ -12,5 +12,5 @@
 
 ## Promises kept
 
-- [ ] Nothing leaves the user's PC; the browser extension sends nothing without a click
+- [ ] Nothing leaves the user's PC unless they turn on Sync to cloud; the browser extension sends nothing without a click
 - [ ] Updates keep every chat and setting; database changes are a new migration that only adds

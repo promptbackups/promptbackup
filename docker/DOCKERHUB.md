@@ -8,8 +8,8 @@ Claude Desktop in a database on your own computer, and makes them searchable acr
 - **Easy to find again.** Search for exact phrases, close matches or regular expressions, and filter by project,
   model, tag and date.
 - **Keep the best.** Put the answers you want to keep in notebooks, export them as PDF, and get a backup every night.
-- **Private.** Your answers stay on your computer. PromptBackup has no cloud service and no analytics, and it only
-  answers requests addressed to `localhost`.
+- **Private.** Your answers stay on your computer unless you turn on Sync to cloud (off by default). PromptBackup has
+  no analytics, and it only answers requests addressed to `localhost`.
 
 Website: [promptbackups.com](https://promptbackups.com). The same guide, step by step:
 [promptbackups.com/docker](https://promptbackups.com/docker).
@@ -201,7 +201,7 @@ with Apple silicon.
 - PromptBackup runs as an unprivileged user inside the container.
 - It only answers requests addressed to `localhost`, and refuses requests from other websites' pages. Publish its port
   on `127.0.0.1`, as above.
-- It sends nothing over the internet.
+- It sends nothing over the internet unless you turn on Sync to cloud in Backup & restore.
 
 ## License
 

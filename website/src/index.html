@@ -105,7 +105,7 @@
         <div class="wrap">
             <h2>How it works</h2>
             <p class="section-lede">Your AI tools hand each answer to PromptBackup, which runs on your PC and keeps it
-                in a database on your own disk. Nothing goes to the cloud.</p>
+                in a database on your own disk. Nothing goes to the cloud unless you turn on Sync to cloud.</p>
 
             <div class="flow" role="img"
                  aria-label="Diagram: Claude Code and GitHub Copilot save answers automatically, and chat sites save with one click in Chrome. Both go to PromptBackup on your PC, which stores them in a database on your disk and lets you search them in your browser.">
@@ -275,12 +275,14 @@
             </div>
             <dl class="facts">
                 <div>
-                    <dt>Nothing is uploaded</dt>
-                    <dd>Your chats are saved in a database on your own computer. We never see them.</dd>
+                    <dt>Nothing is uploaded unless you ask</dt>
+                    <dd>Your chats are saved in a database on your own computer. We get a copy only if you turn on
+                        Sync to cloud.</dd>
                 </div>
                 <div>
                     <dt>No tracking</dt>
-                    <dd>The app doesn't connect to the internet and has no ads or analytics.</dd>
+                    <dd>The app connects to the internet only if you turn on Sync to cloud, and has no ads or
+                        analytics.</dd>
                 </div>
                 <div>
                     <dt>Yours to keep</dt>
@@ -304,12 +306,16 @@
                 <p>No, you can download PromptBackup without one. A free account on this website lets you ask for an
                     email when a new version is out, rate PromptBackup and suggest features: sign in with Google, or
                     with your email and a password. On a day with very many downloads, the site may ask you to sign in
-                    to download. The app itself has no account and never talks to this website.</p>
+                    to download. The app itself needs no account and never talks to this website. Only if you turn on
+                    Sync to cloud does it talk to PromptBackup Cloud (app.promptbackups.com), which has its own
+                    account.</p>
             </details>
             <details>
                 <summary>Does PromptBackup send my chats anywhere?</summary>
-                <p>No. Everything stays on your PC. The Chrome extension sends what you save only to PromptBackup on
-                    the same computer. The <a href="/privacy">privacy policy</a> has the details.</p>
+                <p>Not unless you turn on Sync to cloud, which is off until you sign in and confirm. Then your chats
+                    and notes are copied to your PromptBackup Cloud account (an invite-only beta). The Chrome extension
+                    sends what you save only to the PromptBackup you set as its server: the one on the same computer,
+                    unless you change it. The <a href="/privacy">privacy policy</a> has the details.</p>
             </details>
             <details>
                 <summary>Which AI tools does it work with?</summary>
