@@ -40,6 +40,8 @@ go to a folder on the same computer.
 The extension adds a **Save note** button to supported AI chat websites (ChatGPT, Gemini, Claude, Copilot,
 Perplexity). It also adds a **Save selection to PromptBackup** item to the right-click menu.
 
+Insert prompt gets your prompts from PromptBackup on your computer and puts the one you pick into the chat box, unsent.
+
 - **What it reads:** an answer, the question before it, and the links and media in it, only when you click
   **Save note**; or the selected text when you use the right-click menu.
 - **Where that goes:** only to PromptBackup on your own computer (`localhost`).
@@ -141,6 +143,7 @@ data protection authority.
 
 If we change this policy, we update the date at the top and say what changed on the website.
 
-- **23 December 2026:** a second copy of your backups, if you choose one (under "The PromptBackup app").
+- **23 December 2026:** a second copy of your backups, if you choose one (under "The PromptBackup app");
+  Insert prompt (under "The PromptBackup Chrome extension").
 - **2 December 2026:** you can download PromptBackup without an account; "Downloading PromptBackup" says what we
   keep then.

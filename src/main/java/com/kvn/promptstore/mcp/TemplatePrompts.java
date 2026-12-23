@@ -82,7 +82,7 @@ class TemplatePrompts implements SmartInitializingSingleton {
         try {
             all = templates.list();
         } catch (DataAccessException e) {
-            log.warn("Prompt templates are not slash commands yet, will retry: {}",
+            log.warn("Library prompts are not slash commands yet, will retry: {}",
                     e.getMostSpecificCause().getMessage());
             return;
         }
@@ -138,7 +138,8 @@ class TemplatePrompts implements SmartInitializingSingleton {
 
     private McpSchema.GetPromptResult render(McpSchema.GetPromptRequest request) {
         PromptTemplate t = templates.findByCommand(request.name()).orElseThrow(() -> new IllegalArgumentException(
-                "The template " + request.name() + " no longer exists: it was renamed or deleted in PromptBackup"));
+                "The prompt " + request.name() + " is no longer in the prompt library: it was renamed or deleted in "
+                        + "PromptBackup"));
         Map<String, String> values = new HashMap<>();
         if (request.arguments() != null) {
             request.arguments().forEach((k, v) -> {
@@ -159,7 +160,7 @@ class TemplatePrompts implements SmartInitializingSingleton {
         try {
             templates.used(t.id());
         } catch (RuntimeException e) {
-            log.debug("The use of the template {} was not counted: {}", t.command(), e.getMessage());
+            log.debug("The use of the prompt {} was not counted: {}", t.command(), e.getMessage());
         }
     }
 }

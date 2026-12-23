@@ -139,7 +139,7 @@ Brings in your whole ChatGPT and Claude history from their download files
 Search by words, exact phrases, close matches and patterns across every project at once
 Filters by project, AI tool, model, tag and date, and saved searches in the sidebar
 A code library with every code block from your answers, ready to copy
-Prompt templates, also as slash commands in Claude Code
+A prompt library, with its prompts also as slash commands in Claude Code
 Continue an earlier conversation in a new chat, in any AI tool
 Finds API keys, tokens and passwords pasted into your chats and blanks them out when you say so
 Stars, related answers and the follow-up questions of a conversation in order

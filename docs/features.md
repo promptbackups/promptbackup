@@ -7,7 +7,9 @@ Back to the [README](../README.md).
   AI tools: search them, pick by tag or **Starred**, sort by name, most used, recently used or recently added; a copy, a
   **Use** and each run of its slash command count as a use, on this PC only; tags, stars and uses go with backups: a
   restore leaves out a prompt whose slash command is already there, and those beyond the library's 200 prompts, and
-  says how many of each),
+  says how many of each; **Import** adds prompts from a CSV or JSON file after a preview, and
+  **Export** saves the prompts shown as one; in the Chrome extension, **Insert prompt** puts a prompt into an AI site's
+  chat box, unsent),
   **Continue in new chat** (an answer's whole conversation, or the selected answers or notes, as one message to paste
   into a new chat in any AI tool: pick the questions, shorten long answers, add your next message; the decisions, open
   questions and dead ends you marked in the conversation go along word for word, also from the questions left out, so a

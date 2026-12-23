@@ -1,6 +1,7 @@
 package com.kvn.promptstore.mcp;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.McpSyncClient;
@@ -64,6 +65,15 @@ class PromptLibrarySlashCommandTest extends ApiTestSupport {
         var now = get("/api/templates/{id}", id);
         assertThat(readLong(now, "$.useCount")).isEqualTo(2);
         assertThat((String) read(now, "$.lastUsedAt")).isNotBlank();
+    }
+
+    @Test
+    void aPromptGoneWhileTheMenuStillListsItIsSaidInTheLibrarysWords() {
+        create(Map.of("name", "Explain", "body", "Explain {{topic}}"));
+        jdbc.sql("delete from prompt_template").update(); // behind the app's back: the menu still lists it
+
+        assertThatThrownBy(() -> run("explain", Map.of()))
+                .hasMessageContaining("The prompt explain is no longer in the prompt library");
     }
 
     @Test

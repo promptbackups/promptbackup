@@ -41,12 +41,25 @@ window.chrome = {
                     window.__pbUploads.push({ via: 'page', ...pbChunked });
                     reply = { ok: true, attachment: pbAttachment(pbChunked.filename, pbChunked.contentType) };
                     break;
+                case 'pb:prompts':
+                    reply = window.__pbOffline
+                        ? { ok: false, error: 'PromptBackup is not reachable at http://localhost:18080 — is the app/service running?' }
+                        : { ok: true, prompts: [
+                            { id: 1, name: 'Zebra', body: 'No fields here.', tags: [] },
+                            { id: 2, name: 'Code review', description: 'Finds bugs', tags: ['java'],
+                                starredAt: '2026-12-01T00:00:00Z',
+                                body: 'Review {{file}} for bugs.\n\n  Focus on {{focus}}.' },
+                        ] };
+                    break;
                 default:
                     reply = { ok: true, message: 'Saved "test" to My Notes › General (browser-notes)' };
             }
             setTimeout(() => callback(reply), 10);
         },
-        onMessage: { addListener(listener) { window.__pbListener = listener; } },
+        onMessage: { addListener(listener) {
+            const before = window.__pbListener;
+            window.__pbListener = (...args) => { before?.(...args); listener(...args); };
+        } },
     },
 };
 // The panel uses a closed Shadow DOM in production; open it here so the check can drive it.

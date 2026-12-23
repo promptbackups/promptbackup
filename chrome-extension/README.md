@@ -35,6 +35,13 @@ Docker setup, on your local network (such as http://192.168.1.43:31880).
   notebook with a `Source: [page](url)` line. A Chrome notification confirms it.
 - Notes show up in PromptBackup under **My Notes** with source `chatgpt-web`, `gemini-web`, … and the site as a tag.
 
+## Insert a prompt from your library
+
+**Insert prompt**, beside the chat box (or **Alt+Shift+P**; change it at `chrome://extensions/shortcuts`), opens your
+PromptBackup prompt library: search it (starred prompts first), pick one, fill in its `{{fields}}` and press
+**Insert**. The text is put into the chat box, **unsent**, and counted as a use. The library is asked for only when you
+open the panel; the panel is in a closed Shadow DOM, so the AI page does not see your library.
+
 ## How it works / privacy
 
 - Nothing is sent without your click. Only the background worker talks to the server, and only to one on this computer
@@ -61,7 +68,7 @@ Docker setup, on your local network (such as http://192.168.1.43:31880).
 ## Develop / test
 
 ```bash
-node --test chrome-extension/test/common.test.mjs chrome-extension/test/media.test.mjs   # notes, settings, media
+node --test chrome-extension/test/*.test.mjs   # notes, settings, media, prompts
 ```
 
 `test/fixtures/*.html` load the real content scripts with a stubbed `chrome` API (open one in Chrome and click
