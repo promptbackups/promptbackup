@@ -100,7 +100,7 @@ public class CopilotImportService {
     private final PromptService prompts;
     private final JsonMapper json;
     /** Where the session files of a part are copied to be read. */
-    final TempCopies copies = new TempCopies(temporaryFolder());
+    final TempCopies tempCopies = new TempCopies(temporaryFolder());
     /** The bytes free where temporary copies go (a test stands in a full drive). */
     LongSupplier freeSpace = CopilotImportService::temporarySpace;
 
@@ -112,12 +112,12 @@ public class CopilotImportService {
     /** Temporary copies an import left when the service was stopped partway: they go when it starts. */
     @PostConstruct
     void removeLeftovers() {
-        copies.removeLeftovers();
+        tempCopies.removeLeftovers();
     }
 
     @PreDestroy
     void close() {
-        copies.close();
+        tempCopies.close();
     }
 
     private static Path temporaryFolder() {
@@ -342,7 +342,7 @@ public class CopilotImportService {
 
     /** The next {@code size} bytes, in a temporary file; refused if its drive fills up meanwhile. */
     private Path receive(InputStream in, long size) throws IOException {
-        Path file = copies.create();
+        Path file = tempCopies.create();
         boolean done = false;
         try (OutputStream out = Files.newOutputStream(file)) {
             for (long left = size; left > 0; left -= CHECK_EVERY) {
