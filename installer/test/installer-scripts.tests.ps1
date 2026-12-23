@@ -447,7 +447,8 @@ try {
         $task = @($lines | Where-Object { $_ -like 'Name: "integrations"; Description:*' })
         Assert ($task.Count -eq 1 -and $task[0] -match 'Copilot CLI') "the task: $task"
         $finished = @($lines | Where-Object { $_ -match 'are connected: restart them' })
-        Assert ($finished.Count -eq 1 -and $finished[0] -match 'Copilot CLI') "the finished page: $finished"
+        # the finish page can't tell whether VS Code is there, and without it the Copilot CLI is not connected
+        Assert ($finished.Count -eq 1 -and $finished[0] -match '\(with VS Code, the Copilot CLI too\)') "the finished page: $finished"
     }
     Check 'PromptBackup.iss: an install whose services did not start ends with exit code 10, not 0 (silent Store installs)' {
         $text = [IO.File]::ReadAllText((Join-Path $installer 'PromptBackup.iss'))
