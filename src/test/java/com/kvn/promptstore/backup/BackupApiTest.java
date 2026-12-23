@@ -291,6 +291,40 @@ class BackupApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aPictureThatCantBeRestoredTakesBackThePicturesRestoredBeforeIt() throws Exception {
+        // code review minor 8: the pictures are written one at a time as they are read, before the chats and notes,
+        // all in one transaction; the first is written before the second is read, and is taken back when it fails
+        byte[] first = picture(70_000, 4);
+        byte[] second = picture(50_000, 5);
+        String damaged = "0".repeat(64); // not what its bytes hash to
+        String both = HEAD + "\"attachments\":[" + attachment(sha256(first), first) + ","
+                + attachment(damaged, second) + "]}";
+
+        MvcTestResult refused = importBytes(both.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                MediaType.APPLICATION_JSON);
+
+        assertThat(refused).hasStatus(400);
+        assertThat((String) read(refused, "$.detail")).startsWith("Attachment " + damaged + " in the export is damaged");
+        assertThat(jdbc.sql("select count(*) from attachment").query(Long.class).single()).as("none kept").isZero();
+        assertThat(workspacesNamed("from-the-file")).isZero();
+        assertThat(leftInTheBackupsFolder()).isEmpty();
+
+        String alone = HEAD + "\"attachments\":[" + attachment(sha256(first), first) + "]}";
+        assertThat(importBytes(alone.getBytes(java.nio.charset.StandardCharsets.UTF_8), MediaType.APPLICATION_JSON))
+                .as("the first on its own").hasStatusOk();
+        assertThat(jdbc.sql("select data from attachment").query(byte[].class).single()).isEqualTo(first);
+    }
+
+    private static String attachment(String id, byte[] data) {
+        return "{\"id\":\"" + id + "\",\"contentType\":\"image/png\",\"filename\":\"p.png\",\"data\":\""
+                + java.util.Base64.getEncoder().encodeToString(data) + "\"}";
+    }
+
+    private static String sha256(byte[] data) throws java.security.NoSuchAlgorithmException {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(data));
+    }
+
+    @Test
     void longChatsAndBigPicturesAreRestoredWhateverTheLimitOnAPicturesOtherFields() throws Exception {
         String answer = "word ".repeat(40_000); // 200,000 characters, read past while the pictures are read
         postJson("/api/prompts", Map.of("workspace", "alpha", "prompt", "a long answer", "response", answer));

@@ -31,7 +31,7 @@ public class RestartLoop {
 
     private static final Logger log = LoggerFactory.getLogger(RestartLoop.class);
 
-    static final String FILE = "promptbackup-starts.txt";
+    public static final String FILE = "promptbackup-starts.txt";
 
     /** How many unexpected ends in a row pause the background jobs. */
     static final int STARTS = 3;

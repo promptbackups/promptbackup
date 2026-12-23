@@ -56,8 +56,11 @@ results as SQLState 53200).
 
 ## Consequences
 
-- `BackupHeapTest` (opt-in, `-Dpromptstore.heapTest=true -DargLine=-Xmx512m`) backs up, downloads and restores 1 GB of
-  pictures in a 512 MB heap over HTTP.
+- `BackupHeapTest` (opt-in: `mvn test -Pheap-test`) backs up, downloads and restores 1 GB of pictures in a 512 MB heap
+  over HTTP, the app answering meanwhile and nothing left in the backups folder, and reads past or refuses files made
+  to fill the memory (the security review's r1b and r2) through Import and the copies. The `heap-test` profile in
+  pom.xml sets the heap: `-DargLine=-Xmx512m` is overridden by an `<argLine>` in the build's surefire configuration
+  (the Mockito agent of PBACKUP-13).
 - Pictures are read 128 KB at a time, so neither a chunk nor the driver's hex text of it (twice as long) is a G1
   "humongous" object in a 512 MB heap (half of a 1 MB region or more). With 1 MB chunks they were: they went straight
   to the old generation and filled it between collections, and once a collection couldn't move them (an evacuation
