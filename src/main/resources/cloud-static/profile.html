@@ -60,7 +60,7 @@
     </form>
     <div id="made" hidden>
       <p>2. Copy this command and run it in a terminal. The token is shown only now.</p>
-      <pre id="command" tabindex="0"></pre>
+      <pre id="command" tabindex="0" role="group" aria-label="Command to copy"></pre>
       <button id="copy" type="button">Copy command</button>
       <p>3. Start Claude Code and ask it anything. The chat appears under <a href="/">my chats</a>.</p>
     </div>
@@ -71,8 +71,9 @@
     <h2 id="phone-title">Mobile number (optional)</h2>
     <p id="phone-now" class="muted"></p>
     <form id="phone-form">
-      <label for="phone">Number with country code (India: +91…)</label>
-      <input id="phone" type="tel" autocomplete="tel" pattern="\+91[0-9]{10}" required>
+      <label for="phone">Your number: +91 numbers only (India), for example +919876543210</label>
+      <input id="phone" type="tel" autocomplete="tel" pattern="\+91[0-9]{10}" required
+        title="+91 numbers only: +91, then 10 digits">
       <button id="send" type="submit">Send code</button>
     </form>
     <form id="code-form" hidden>
@@ -85,9 +86,10 @@
 
   <section aria-labelledby="data-title">
     <h2 id="data-title">Your data</h2>
-    <p><a href="/api/account/export" download>Download everything</a> (the desktop app can restore it).</p>
+    <p><a id="download" href="/api/account/export" download>Download everything</a> (the desktop app can restore it).</p>
     <button id="signout" type="button" class="plain">Sign out</button>
     <button id="delete" type="button" class="danger">Delete my account</button>
+    <p id="data-message" role="status" aria-live="polite"></p>
   </section>
 </main>
 <script type="module" src="/profile.js"></script>
