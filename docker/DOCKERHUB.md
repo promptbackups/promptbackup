@@ -171,7 +171,9 @@ A size setting out of range stops PromptBackup at start, with a message in the c
 restores and pictures are read a piece at a time, so large ones don't need more memory. If PromptBackup still runs
 out of memory, it says so, then stops at once (`-XX:+ExitOnOutOfMemoryError`) instead of running on half broken, and
 Docker starts it again, as the Compose file (`restart: unless-stopped`) and the `docker run` lines above
-(`--restart unless-stopped`) ask.
+(`--restart unless-stopped`) ask. If it stops 3 times in a row, each less than 10 minutes after it started, it
+starts with its background work paused (the code library, the keys and passwords check, checklists, automatic tags)
+and says so at the top of the page, until it starts again after a normal stop.
 
 ## Your data
 

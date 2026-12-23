@@ -63,7 +63,7 @@ flowchart TB
             copilot["CopilotImportService<br/>CopilotSession, VsCodeFolder"]
         end
         subgraph stored["attachment package"]
-            attach["AttachmentService<br/>StoredFile: 1 MB at a time"]
+            attach["AttachmentService<br/>StoredFile: 128 KB at a time"]
         end
         subgraph backup["backup package"]
             files["BackupFiles<br/>nightly at 02:30 and Back up now,<br/>why the last one failed"]
@@ -108,7 +108,7 @@ feature (see [CLAUDE.md](../CLAUDE.md)). Everything lives in PostgreSQL, the ima
 
 **Backups, of any size (since 1.26.0).** `BackupFiles` writes a gzip JSON export of everything to the backups folder
 every night at 02:30 and on **Back up now**. It never deletes a backup by itself. `BackupService` writes the export as
-it reads it, from one snapshot, each stored file 1 MB at a time, so no picture and no backup is ever whole in memory.
+it reads it, from one snapshot, each stored file 128 KB at a time, so no picture and no backup is ever whole in memory.
 A restore reads the file twice (see [Restoring a backup](#restoring-a-backup)). The format is unchanged, so older
 backups restore as before. Why: [ADR 0005](adr/0005-streamed-backups-and-restores.md).
 
@@ -120,9 +120,14 @@ again. **Backup & restore** shows it above the list of backups. When the app sta
 **Out of memory.** The app answers "PromptBackup ran out of memory" (REST: 503 `Out of memory`; MCP tools the same
 sentence) when an `OutOfMemoryError` is anywhere in the causes, never "the database is not reachable". The service runs
 with `-XX:+ExitOnOutOfMemoryError`, so the JVM ends and is started again (see [Deployment](#deployment)).
+PostgreSQL running out of memory (SQLSTATE 53200) is answered "PromptBackup's database ran out of memory" (503 `Database
+out of memory`), never "not reachable". `RestartLoop` writes each start and normal stop to `promptbackup-starts.txt` in
+the backups folder: after 3 starts in a row that ended without a normal stop, each within 10 minutes of the next, it
+leaves the background jobs that read every chat (code library, keys and passwords, checklists, automatic tags) paused
+until a start after a normal stop, and the page says so (`GET /api/background`).
 
-**Stored files.** `GET /api/attachments/{id}` sends a picture or video as it reads it from the database, 1 MB at a
-time (`StoredFile`); a range request reads only its part.
+**Stored files.** `GET /api/attachments/{id}` sends a picture or video as it reads it from the database, 128 KB
+at a time (`StoredFile`); a range request reads only its part.
 
 **Imports.** `ChatImportService` reads ChatGPT and Claude downloads and Claude Code sessions. Since 1.26.0 it keeps the
 pictures and voice clips of a ChatGPT download (`ChatGptFiles` finds them in the .zip, `ChatGptMedia` checks and
@@ -203,7 +208,7 @@ sequenceDiagram
     participant X as Folder of copies
     T->>F: run
     F->>S: write the export into promptbackup-(time).json.gz.tmp
-    S->>D: one snapshot, each stored file read 1 MB at a time
+    S->>D: one snapshot, each stored file read 128 KB at a time
     S->>B: gzip JSON, written as it is read
     alt writing fails
         F->>B: delete the .tmp, write last-backup-failed.txt
@@ -258,7 +263,7 @@ sequenceDiagram
     alt damaged or not an export
         S-->>R: 400, nothing restored
     else the file is sound
-        S->>D: one transaction: merge workspaces, notebooks, chats, notes and the rest
+        S->>D: one transaction
         S->>B: pass 2: the attachments, one at a time
         loop each picture
             alt stored here already
@@ -268,6 +273,7 @@ sequenceDiagram
                 S->>D: check it and send it from that file
             end
         end
+        S->>D: one lock per workspace, then merge workspaces, notebooks, chats, notes and the rest
         S->>D: commit, or roll it all back if anything is wrong
         S-->>R: what was added and what was skipped
     end
@@ -275,10 +281,13 @@ sequenceDiagram
 ```
 
 Import, Restore in the backups folder and a copy's Restore all go through `BackupService.restore`. The file is never
-read whole: memory doesn't grow with the pictures (about 50 MB stays in use with 1 GB of them). The cost is reading
-the file twice and temporary files: the drive of the backups folder needs room for the backup being written, an upload
-being restored and one picture. Anything wrong restores nothing. Measured with `BackupHeapTest`; see
-[ADR 0005](adr/0005-streamed-backups-and-restores.md).
+read whole: memory doesn't grow with the pictures (about 50 MB stays in use with 1 GB of them). The cost is reading the
+file twice and temporary files: the drive of the backups folder needs room for the backup being written, an upload being
+restored (and 256 MB more) and one picture. Anything wrong restores nothing. The pictures go first: they take the
+longest and need no locks. The chats and notes are then written under one lock per workspace (`chats:<id>` in
+`AdvisoryLocks`), not one per chat, so any number of chats is restored (PostgreSQL's lock table holds about 13,000); a
+save into one of those workspaces waits until the restore commits. Measured with `BackupHeapTest` and
+`BackupLocksApiTest`; see [ADR 0005](adr/0005-streamed-backups-and-restores.md).
 
 ### Allow the folder of copies
 

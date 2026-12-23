@@ -98,7 +98,10 @@ app shuts down cleanly, and lets Windows restart the service when the app exits 
 `-Xms64m -Xmx512m -XX:+ExitOnOutOfMemoryError` (`scripts/setup-services.ps1`): an app that runs out of memory ends at
 once (exit code 3) instead of running on half broken, the host writes "The app stopped on its own (exit code 3)" to
 `logs\PromptBackup.wrapper.log`, and Windows starts the service again after 10 s, 30 s, then 60 s, counting afresh
-after an hour (`sc.exe failure` and `sc.exe failureflag`, set on every install and update).
+after an hour (`sc.exe failure` and `sc.exe failureflag`, set on every install and update). If the app stops 3 times
+in a row, each less than 10 minutes after it started, it starts with its background work paused and says so on its
+page, so a job that runs it out of memory can't keep it restarting (`RestartLoop`, `promptbackup-starts.txt` in the
+backups folder).
 Licenses: [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt) and the `licenses` folder, both installed next to the
 app. `licenses\texts` and `licenses\components` come from [`installer/licenses`](licenses) (texts from the SPDX
 license list and each project's own license file at the bundled version); `licenses\java` is made by the build: the
