@@ -679,6 +679,22 @@ class CopilotSessionTest {
     }
 
     @Test
+    void aTurnWhosePromptAndAnswerTogetherPassTheLongestTextIsTooLarge() {
+        // each piece is within the longest text read; VS Code joins them into one answer, a blank line between
+        String half = "x".repeat(CopilotSession.MOST_CHARS / 2 - 2);
+        String within = "{\"version\":3,\"requests\":[" + request("r1", "hi", markdown(half) + "," + TOOL_CALL + ","
+                + markdown(half), "") + "]}";
+        assertThat(ok("s.json", within).session().turns().getFirst().response().length())
+                .isEqualTo(CopilotSession.MOST_CHARS - 2);
+
+        String more = "{\"version\":3,\"requests\":[" + request("r1", "hi!", markdown(half) + "," + TOOL_CALL + ","
+                + markdown(half), "") + "]}";
+        Read tooLong = read("s.json", more);
+        assertThat(tooLong.problem()).isEqualTo(Problem.TOO_LARGE);
+        assertThat(tooLong.why()).isEqualTo("a request and its answer hold more than 50,000,000 characters");
+    }
+
+    @Test
     void whatALogReplacesDoesntCountTowardsTheMostAndWhatItAddsDoes() {
         String rewrite = "{\"kind\":2,\"k\":[\"requests\",0,\"response\"],\"i\":0,\"v\":[" + markdown("z".repeat(900))
                 + "]}";

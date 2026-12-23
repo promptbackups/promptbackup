@@ -59,9 +59,9 @@ import tools.jackson.databind.node.ObjectNode;
  * <p>The file is read as a stream and only the fields the import uses are kept: everything else (the draft, queued
  * requests, attachments, tool input and output, file edits, result metadata but the model) is skipped as it is read,
  * so a session of many megabytes costs little memory. A session in a format this doesn't know (a newer version,
- * another shape) is reported, never guessed at; so is one with a single text longer than {@link #MOST_CHARS}, or
- * with more than {@link #MOST_KEPT} of what is kept in all (too large: the service runs in 512 MB), or data nested
- * deeper than PromptBackup reads (damaged).
+ * another shape) is reported, never guessed at; so is one with a single text, or one request and its answer together,
+ * longer than {@link #MOST_CHARS}, or with more than {@link #MOST_KEPT} of what is kept in all (too large: the service
+ * runs in 512 MB), or data nested deeper than PromptBackup reads (damaged).
  */
 final class CopilotSession {
 
@@ -116,7 +116,10 @@ final class CopilotSession {
         }
     }
 
-    /** The longest single text read: a longer one makes the session too large to import for now. */
+    /**
+     * The longest single text read, and the most one request and its answer (joined from its parts) hold together: a
+     * chat is saved whole, so a longer one makes the session too large to import for now.
+     */
     static final int MOST_CHARS = 50_000_000;
     /**
      * The most that is kept of a session, in characters (its requests and answers, and the little else read of it):
@@ -239,8 +242,8 @@ final class CopilotSession {
         } catch (JacksonIOException e) {
             throw new IOException(e.getMessage(), e.getCause());
         } catch (TooMuch e) {
-            return Read.failed(Problem.TOO_LARGE,
-                    "its requests and answers hold more than %,d characters in all".formatted(most));
+            return Read.failed(Problem.TOO_LARGE, e.why != null ? e.why
+                    : "its requests and answers hold more than %,d characters in all".formatted(most));
         }
     }
 
@@ -917,6 +920,9 @@ final class CopilotSession {
         Answer answer = new Answer();
         parts.forEach(answer::part);
         unknownParts[0] += answer.unknown;
+        if (prompt.length() + answer.length > MOST_CHARS) { // before the pieces are joined: the join needs the memory
+            throw new TooMuch("a request and its answer hold more than %,d characters".formatted(MOST_CHARS));
+        }
         JsonNode result = request.path("result");
         String model = firstOf(modelId(saveable(text(result.path("metadata").get("resolvedModel")))),
                 modelId(saveable(text(request.get("modelId")))), displayName(saveable(text(result.get("details")))),
@@ -961,6 +967,8 @@ final class CopilotSession {
 
         /** The text in pieces, joined once at the end: one piece is the file's own string, never copied. */
         private final List<String> pieces = new ArrayList<>();
+        /** The characters in them. */
+        long length;
         /** The last two characters so far. */
         private String end = "";
         private boolean apart;
@@ -985,6 +993,7 @@ final class CopilotSession {
                 add(reference(part.get("inlineReference")));
             } else if ("clearToPreviousToolInvocation".equals(kind)) {
                 pieces.clear(); // what came before was taken back
+                length = 0;
                 end = "";
                 apart = false;
             } else if ("autoModeResolution".equals(kind)) {
@@ -1012,6 +1021,7 @@ final class CopilotSession {
 
         private void append(String piece) {
             pieces.add(piece);
+            length += piece.length();
             String last = piece.length() > 1 ? piece.substring(piece.length() - 2) : end + piece;
             end = last.length() > 2 ? last.substring(last.length() - 2) : last;
         }
@@ -1238,13 +1248,20 @@ final class CopilotSession {
         return -1;
     }
 
-    /** More of a session is kept than is taken ({@link #MOST_KEPT}). */
+    /** More of a session is kept than is taken ({@link #MOST_KEPT}, or {@code why}: what else is too long). */
     private static final class TooMuch extends RuntimeException {
 
         private static final long serialVersionUID = 1L;
 
+        final String why;
+
         TooMuch() {
+            this(null);
+        }
+
+        TooMuch(String why) {
             super(null, null, false, false);
+            this.why = why;
         }
     }
 
