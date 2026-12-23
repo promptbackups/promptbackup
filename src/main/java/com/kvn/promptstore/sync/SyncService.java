@@ -51,6 +51,9 @@ public class SyncService {
             from note n join workspace w on w.id = n.workspace_id join notebook b on b.id = n.notebook_id
             where w.ai_hidden_at is null""";
 
+    /** After the cloud said its plan is full, the clock leaves new chats alone until then. */
+    private long newChatsHeldUntil;
+    private String heldBecause;
     private volatile boolean paymentFailed;
     private volatile long paymentAsked;
 
@@ -105,6 +108,7 @@ public class SyncService {
         if (enabled && (address == null || key == null)) {
             throw new BadRequestException("Sync needs the cloud address and a token.");
         }
+        newChatsHeldUntil = 0;
         paymentFailed = false; // another account, maybe: ask again
         paymentAsked = 0;
         if (key != null && (moved || !key.equals(old.token()))) {
@@ -136,13 +140,18 @@ public class SyncService {
             fixedDelayString = "${promptstore.sync.every-ms:300000}")
     void onTheClock() {
         try {
-            syncNow();
+            sync(false);
         } catch (RuntimeException e) {
             log.warn("Sync did not run: {}", e.toString()); // the database may not be up yet
         }
     }
 
+    /** Asked for by hand: everything is tried, held back or not. */
     public synchronized void syncNow() {
+        sync(true);
+    }
+
+    private synchronized void sync(boolean asked) {
         Setting s = setting();
         if (!s.enabled()) {
             return;
@@ -159,13 +168,24 @@ public class SyncService {
                     .query((rs, n) -> new Change(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
                             rs.getBoolean(4)))
                     .list();
+            boolean held = !asked && System.currentTimeMillis() < newChatsHeldUntil;
+            boolean skipped = held && changed.removeIf(Change::newChat);
             String problem = send(s, changed);
+            if (problem == null && skipped) {
+                problem = heldBecause;
+            }
             jdbc.sql("update sync_setting set last_synced_at = now(), last_error = ?").params(problem).update();
-            askAboutPayment(s);
         } catch (IOException e) {
             failed("The cloud could not be reached. It will be tried again.");
         } catch (Refused e) {
             failed(e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        // also when sending failed: a failed payment may well be why
+        try {
+            askAboutPayment(s);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -260,6 +280,12 @@ public class SyncService {
             bytes += size;
         }
         flush(s, batch, inBatch, sent);
+        if (sent.full) {
+            newChatsHeldUntil = System.currentTimeMillis() + Duration.ofHours(1).toMillis();
+            heldBecause = sent.fullBecause;
+        } else if (changes.stream().anyMatch(Change::newChat)) {
+            newChatsHeldUntil = 0; // there is room again
+        }
         return sent.problem;
     }
 
@@ -267,6 +293,7 @@ public class SyncService {
     private static final class Sent {
         String problem;
         boolean full;
+        String fullBecause;
 
         void problem(String message) {
             problem = problem == null ? message : problem;
@@ -291,7 +318,10 @@ public class SyncService {
         inBatch.clear();
         for (SyncResult.Failed failed : result.failed()) {
             sent.problem(failed.message());
-            sent.full = sent.full || "chat_limit".equals(failed.code());
+            if ("chat_limit".equals(failed.code())) {
+                sent.full = true;
+                sent.fullBecause = failed.message();
+            }
         }
     }
 
