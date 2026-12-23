@@ -3,13 +3,18 @@
 ## Decisions
 
 **Plans.** Free: 1,000 chats and 200 MB. Pro: Rs 499 a month, tax included, any number of chats, 2 GB. All are
-server settings. A chat is a row of `prompt_entry`; notes and Recently deleted don't count. Over a limit only new
-saves stop: nothing is deleted or locked. Restoring from Recently deleted is never refused (the chat would be purged
-after 30 days otherwise), but restored chats count again.
+server settings. A chat counts whether it is in the list or in Recently deleted (notes don't): otherwise deleting,
+saving and restoring would pass the limit. Over a limit only new saves stop: nothing is deleted or locked, and
+restoring is never refused. Room is made by deleting and emptying Recently deleted.
 
-**Billing off.** Without all four Razorpay settings nothing changes: no checkout, no webhook, no chat limit (nobody is
-capped without a way to upgrade). A key that isn't a test key (`rzp_test_`) also leaves billing off unless
-`promptstore.billing.allow-live=true`: real charges wait for the owner.
+**Going back to Free with more than 200 MB.** A lapsed Pro account keeps everything and can read, search, download and
+delete, but the storage rule, as before billing, refuses every other write (new chats and notes, edits, stars, tags)
+until it is under 200 MB or back on Pro. Recently deleted counts, so it must be emptied to make room.
+
+**Selling and reaching Razorpay are separate.** Selling (checkout, the chat limit) needs all four Razorpay settings,
+and a key that isn't a test key (`rzp_test_`) needs `promptstore.billing.allow-live=true` too: real charges wait for
+the owner, and nobody is capped without a way to upgrade. Cancel, account deletion, receipts, the webhook and the
+hourly pass need only the keys (the webhook its secret), so subscribers are never stranded when selling stops.
 
 **Where the plan comes from.** Only from Razorpay, asked by our server.
 
@@ -19,11 +24,17 @@ capped without a way to upgrade). A key that isn't a test key (`rzp_test_`) also
 | **Chosen:** a webhook or checkout only says "something changed"; we fetch the subscription and store that | Safe: whatever arrives, in any order, any number of times, the stored state is Razorpay's current one | one API call a notice |
 | Fetch on every page view and save, no webhooks | Always right | slow, and saving stops when Razorpay is down |
 
-The subscription's row is locked while it is fetched and written, so two refreshes can't apply in the wrong order.
+No transaction or lock is held while Razorpay is asked. Each question takes a number first, and an answer is written
+only over an older question's. A person's own billing requests take turns by a short lease on their account, and are
+limited to 30 a minute.
 Event ids are recorded so a repeat costs nothing. An hourly pass refreshes open subscriptions, for lost notices.
 
-**Pro** means: paid time that hasn't run out (except `halted`), or a paid subscription that is `active` or
-`pending` (Razorpay still retrying) and not cancelled. `paid_until` only moves when `paid_count` grows.
+**Pro** means: paid time that hasn't run out (except `halted`), a paid subscription that is `active` or `pending`
+(Razorpay still retrying) and not cancelled, or one taken out again while paid time was left, until five days after
+its first charge was due. `paid_until` only moves when `paid_count` grows.
+
+**Unused checkouts** expire at Razorpay after a day (`expire_by`). If Razorpay refuses to cancel one, the account can
+still be deleted.
 
 **Cancel** ends at the period's end for an active subscription, at once otherwise. Subscribing again while paid time
 is left starts the first charge when it runs out. Subscriptions are never changed in place (UPI ones can't be).
