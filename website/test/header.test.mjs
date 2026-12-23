@@ -10,6 +10,7 @@ import { existsSync, readFileSync } from 'node:fs';
 const path = name => new URL(`../src/${name}`, import.meta.url);
 const read = name => readFileSync(path(name), 'utf8');
 const SOURCE = 'https://github.com/promptbackups/promptbackup';
+const CLOUD = 'https://app.promptbackups.com';
 const HEADER = existsSync(path('header.html')) ? read('header.html') : '';
 const CSS = read('styles.css');
 
@@ -47,6 +48,7 @@ describe('one header for every page', () => {
             ['/#faq', 'Questions'],
             ['/docker', 'Docker'],
             ['/ideas', 'Ideas'],
+            [CLOUD, 'Cloud (invite-only)'],
             [SOURCE, 'Open source on GitHub'],
             ['/download', 'Download'],
             ['/signin', 'Sign in'],

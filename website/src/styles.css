@@ -74,13 +74,14 @@ html { scroll-padding-top: 65px; } /* a jump to a section of the home page stops
     align-items: center;
     column-gap: 28px;
     min-height: 64px;
+    max-width: 1260px; /* a little wider than the page, so one row has room for every link */
     font-size: 0.93rem;
 }
 .brand { grid-area: brand; display: inline-flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; }
 .brand:hover { color: var(--text); }
 .wordmark { font-size: 1.25rem; font-weight: 400; letter-spacing: -0.01em; }
 .wordmark b { font-weight: 800; }
-.top-links { grid-area: links; display: flex; justify-content: flex-end; align-items: center; gap: 24px; }
+.top-links { grid-area: links; display: flex; justify-content: flex-end; align-items: center; gap: 18px; }
 .top-links a, .nav-account { color: var(--muted); text-decoration: none; white-space: nowrap; }
 .top-links a:hover, .nav-account:hover { color: var(--text); }
 .top-actions { grid-area: actions; display: flex; align-items: center; gap: 12px; }
@@ -594,8 +595,8 @@ a.tile-link:focus-visible { outline: 3px solid var(--teal); outline-offset: 2px;
     .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .card-row { grid-template-columns: minmax(0, 1fr); }
 }
-@media (max-width: 72em) {
-    /* too narrow for one row (72em: 1152px at the usual text size): the plain links, all of them, get a second row,
+@media (max-width: 79em) {
+    /* too narrow for one row (79em: 1264px at the usual text size): the plain links, all of them, get a second row,
        which scrolls sideways when it does not fit */
     html { scroll-padding-top: 104px; }
     .top-row { grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 60px auto; grid-template-areas: "brand actions" "links links"; }
