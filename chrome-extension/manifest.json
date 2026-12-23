@@ -18,6 +18,12 @@
       "32": "icons/icon32.png"
     }
   },
+  "commands": {
+    "insert-prompt": {
+      "suggested_key": { "default": "Alt+Shift+P" },
+      "description": "Insert a prompt from your library into the chat box"
+    }
+  },
   "background": {
     "service_worker": "background.js",
     "type": "module"
@@ -53,7 +59,9 @@
         "vendor/turndown-plugin-gfm.js",
         "content/adapters.js",
         "content/media.js",
-        "content/content.js"
+        "content/content.js",
+        "content/prompts.js",
+        "content/insert.js"
       ],
       "css": [
         "content/content.css"

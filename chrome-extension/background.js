@@ -176,6 +176,11 @@ async function handle(message, sender) {
             const blob = new Blob(entry.parts, { type: entry.meta.contentType || '' });
             return { attachment: await postAttachment(blob, entry.meta) };
         }
+        case 'pb:prompts':
+            return { prompts: await api('/api/templates') };
+        case 'pb:prompt-used':
+            await api(`/api/templates/${encodeURIComponent(message.id)}/used`, { method: 'POST' });
+            return {};
         case 'pb:lookup':
             return lookup(message.workspace);
         case 'pb:media-access':
@@ -195,6 +200,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         .then(result => sendResponse({ ok: true, ...result }))
         .catch(error => sendResponse({ ok: false, error: error.message }));
     return true; // async response
+});
+
+// ---------------------------------------------------------------- the Insert prompt shortcut
+chrome.commands.onCommand.addListener((command, tab) => {
+    if (command !== 'insert-prompt' || tab?.id == null) return;
+    chrome.tabs.sendMessage(tab.id, { type: 'pb:insert-prompt' }).catch(() => {}); // no AI chat on this page
 });
 
 // ---------------------------------------------------------------- right-click: save selection (any page)

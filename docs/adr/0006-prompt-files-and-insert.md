@@ -13,3 +13,19 @@ Date: 2026-12-23. Stories: PBACKUP-28, PBACKUP-29. Status: accepted.
   taken slash command gets " (2)", " (3)", with the name shortened where the number would not fit.
 - **Cells are written as they are.** A spreadsheet may run a CSV cell starting with `=`, `+` or `@` as a formula.
   Prefixing such cells would change the text other tools read, so the export warns instead.
+
+
+## Insert prompt (PBACKUP-29)
+
+Options for where the panel lives: (1) a closed Shadow DOM in the page, as Save note has (chosen: no new permission,
+nothing new declared to sites); (2) an extension iframe, better isolated but needing `web_accessible_resources`, which
+lets sites detect the extension; (3) the toolbar popup, which cannot sit beside the chat box.
+
+- The library is asked for (`GET /api/templates`, by the background worker) only when the button or the shortcut
+  (`commands` in the manifest, Alt+Shift+P; no permission) is used.
+- The text goes in as a paste the extension makes itself (the clipboard is not touched), typed in line by line where an
+  editor takes no paste. ProseMirror editors also get the lines as paragraphs, or they would drop blank lines. Nothing
+  presses Enter or Send. A use is counted only once the text is seen in the box.
+- The extension has its own copy of the `{{field}}` rules; `prompts.test.mjs` compares it with the app's.
+- The page can see that the button and panel exist, and a site listening at the window can see key presses before the
+  panel does, as with Save note; it cannot read the list.
