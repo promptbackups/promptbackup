@@ -29,6 +29,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import com.kvn.promptstore.ApiTestSupport;
+import com.kvn.promptstore.support.SmallFiles;
 import tools.jackson.databind.JsonNode;
 
 /** A backup that fails is said on Backup & restore, in plain words, until one is written again (PBACKUP-30). */
@@ -351,6 +352,36 @@ class BackupFailureApiTest extends ApiTestSupport {
 
         files.recover();
         assertThat(failure()).as("said until a backup is written, also after another restart").isNotNull();
+    }
+
+    @Test
+    void whyABackupFailedIsWrittenInOneStepAndReadOnlyFromASmallFile() throws IOException {
+        // security review LOW: the record is written under a temporary name and moved into place, and read only when
+        // it is a regular file of at most 4 KB (a link or a large file put in its place is never read)
+        files.contentFrom(out -> {
+            throw new IOException("the drive says " + "a great deal ".repeat(1_000));
+        });
+        assertThat(backUpNow()).hasStatus(500);
+        Path record = DIR.resolve(BackupFiles.FAILURE_FILE);
+        assertThat(Files.size(record)).as("fits in a small file").isLessThanOrEqualTo(SmallFiles.MAX_BYTES);
+        assertThat(files.failure().detail()).startsWith("Something went wrong while writing it (the drive says a great")
+                .as("what to do is still said").endsWith("…). Choose Back up now to try again; if it keeps happening, "
+                        + "the app's log has the details.");
+        BackupFiles restarted = new BackupFiles(getBean(BackupService.class),
+                getBean(com.kvn.promptstore.database.DatabaseStatus.class), event -> { },
+                DIR.toString(), "0 30 2 * * *");
+        restarted.recover();
+        assertThat(restarted.failure()).as("read back whole after a restart").isEqualTo(files.failure());
+        assertThat(DIR.resolve(BackupFiles.FAILURE_FILE + ".tmp")).doesNotExist();
+
+        Files.delete(record);
+        Files.createDirectory(record);
+        restarted.recover();
+        assertThat(restarted.failure()).as("a folder in its place").isNull();
+        Files.delete(record);
+        Files.writeString(record, "2026-12-22T02:30:05Z\nfailed\n" + "y".repeat(SmallFiles.MAX_BYTES));
+        restarted.recover();
+        assertThat(restarted.failure()).as("a file larger than PromptBackup writes").isNull();
     }
 
     @Test

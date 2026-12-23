@@ -35,6 +35,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import com.kvn.promptstore.database.DatabaseStatus;
+import com.kvn.promptstore.support.SmallFiles;
 import com.kvn.promptstore.web.ErrorText;
 
 /**
@@ -227,13 +228,18 @@ public class BackupFiles {
         }
     }
 
-    /** Said until a backup is written; written down in the folder, so it is said after a restart too. */
+    /**
+     * Said until a backup is written; written down in the folder (a small file: {@link SmallFiles}), so it is said
+     * after a restart too.
+     */
     private void failed(Failure failed) {
-        failure = failed;
+        String head = failed.at() + "\n" + failed.reason() + "\n";
+        String detail = SmallFiles.fitted(failed.detail(),
+                SmallFiles.MAX_BYTES - head.getBytes(StandardCharsets.UTF_8).length);
+        failure = new Failure(failed.at(), failed.reason(), detail);
         try {
             Files.createDirectories(dir);
-            Files.writeString(dir.resolve(FAILURE_FILE), failed.at() + "\n" + failed.reason() + "\n" + failed.detail(),
-                    StandardCharsets.UTF_8);
+            SmallFiles.write(dir.resolve(FAILURE_FILE), head + detail);
         } catch (IOException | RuntimeException e) {
             log.warn("Why the backup failed couldn't be written down in {}: {}", dir, e.getMessage());
         }
@@ -251,8 +257,9 @@ public class BackupFiles {
         Failure saved = null;
         Path written = dir.resolve(FAILURE_FILE);
         try {
-            if (Files.isRegularFile(written)) {
-                List<String> lines = Files.readAllLines(written, StandardCharsets.UTF_8);
+            Optional<String> text = SmallFiles.read(written);
+            if (text.isPresent()) {
+                List<String> lines = text.get().lines().toList();
                 if (lines.size() >= 3) {
                     saved = new Failure(Instant.parse(lines.get(0)), lines.get(1),
                             String.join("\n", lines.subList(2, lines.size())));
@@ -351,7 +358,7 @@ public class BackupFiles {
                     : t instanceof IOException ? t.getMessage() : null;
             if (said != null && !said.isBlank()) {
                 int nl = said.indexOf('\n');
-                return (nl < 0 ? said : said.substring(0, nl)).strip();
+                return SmallFiles.fitted((nl < 0 ? said : said.substring(0, nl)).strip(), 300);
             }
         }
         return null;

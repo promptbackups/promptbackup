@@ -28,6 +28,26 @@ public final class SmallFiles {
     private SmallFiles() {
     }
 
+    /** {@code text} cut so that it takes at most {@code maxBytes} in UTF-8, never inside a character; "…" ends a cut one. */
+    public static String fitted(String text, int maxBytes) {
+        if (text.getBytes(UTF_8).length <= maxBytes) {
+            return text;
+        }
+        StringBuilder kept = new StringBuilder();
+        int bytes = "…".getBytes(UTF_8).length;
+        for (int i = 0; i < text.length(); ) {
+            int c = text.codePointAt(i);
+            int n = new String(Character.toChars(c)).getBytes(UTF_8).length;
+            if (bytes + n > maxBytes) {
+                break;
+            }
+            kept.appendCodePoint(c);
+            bytes += n;
+            i += Character.charCount(c);
+        }
+        return kept.append('…').toString();
+    }
+
     /** The file's text; empty when there is none. Throws when the name holds something else (a folder, a big file). */
     public static Optional<String> read(Path file) throws IOException {
         BasicFileAttributes found;
@@ -53,8 +73,14 @@ public final class SmallFiles {
         }
     }
 
-    /** Puts the text in the file in one step: written to {@code <file>.tmp}, then moved over it. */
+    /**
+     * Puts the text in the file in one step: written to {@code <file>.tmp}, then moved over it. A text of more than
+     * {@link #MAX_BYTES} isn't written: it couldn't be read back ({@link #fitted} cuts one to size).
+     */
     public static void write(Path file, String text) throws IOException {
+        if (text.getBytes(UTF_8).length > MAX_BYTES) {
+            throw new IOException("Over " + MAX_BYTES + " bytes, so not written to " + file);
+        }
         Path temp = file.resolveSibling(file.getFileName() + ".tmp");
         Files.deleteIfExists(temp); // one a stopped app left behind
         try {
