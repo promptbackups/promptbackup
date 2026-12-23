@@ -39,10 +39,10 @@ go to a folder on the same computer.
     conversation and date. Keys and passwords that PromptBackup recognises are blanked before sending; the check can
     miss some. Chats hidden from AI tools are not sent, nor are notes in workspaces hidden from AI tools, and neither
     are images, videos, audio, stars or highlights.
-  - **When:** once you confirm, every few minutes and when you choose Sync now. What you add, change or delete on
-    your computer follows in the cloud. A chat you hide from AI tools after it was sent is deleted there, and so are
-    the notes of a workspace you hide later; a deleted chat waits 30 days in the cloud's Recently deleted. Nothing
-    comes back to your computer.
+  - **When:** once you confirm, every few minutes and when you choose Sync now. While sync is on, what you add,
+    change or delete on your computer follows in the cloud. A chat you hide from AI tools after it was sent is then
+    deleted there, and so are the notes of a workspace you hide later; a deleted chat waits 30 days in the cloud's
+    Recently deleted. Nothing comes back to your computer.
   - **Where it is kept:** on our server, on Google Cloud in Mumbai, India, until you delete it there or delete your
     cloud account. We run that server, so we are technically able to read what is on it. We don't, unless you ask us
     to help with a problem or the law requires it. We don't sell it, use it for advertising or train models on it.
