@@ -95,3 +95,28 @@ reason `database_memory`).
 - `BackupLocksApiTest` restores 20,000 chats against a default `postgres:17-alpine`, saves the same chats meanwhile
   (no twin), runs two restores of the same workspaces in opposite orders with a move into one of them (no deadlock),
   and counts the locks each writer of many chats holds.
+
+## Measured
+
+At 2d79b95, `-Xmx512m -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError`, PostgreSQL 17 in Docker on the same PC, over HTTP;
+pictures of 90 MB of random bytes (`peak old gen` from `jstat`, the pauses from the GC log):
+
+| | 12 pictures, 1.08 GB | 26 pictures, 2.34 GB |
+| --- | --- | --- |
+| Back up now | 65.7 s | 138.0 s |
+| Download it | 2.8 s | 5.7 s |
+| 4 pictures opened at once | 1.3 s | 1.3 s |
+| Back up now while 4 pictures are opened | 63.1 s (each picture 1.33 s) | 129.4 s (1.36 s) |
+| Restore from the backups folder / Import | 26.0 s / 24.8 s | 55.4 s / 60.5 s |
+| Old generation at most | 34 MB | 35 MB |
+| GC | 256 pauses, longest 7.8 ms | 394 pauses, longest 7.0 ms |
+
+No full GC, humongous region or evacuation failure in either; every picture came back byte for byte and nothing was
+left in the backups folder. With 1 MB chunks the old generation reached 502 MB (1.08 GB) and 231 MB (2.34 GB), with an
+evacuation failure.
+
+50,000 chats (122 MB of JSON, 5 workspaces): Import 71.9 s, Back up now 6.6 s (a 21.7 MB file), restore from the
+backups folder 71.2 s; old generation at most 185, 328 and 223 MB (the chats are held in memory while a backup is
+written or restored); 80 pauses, longest 9.4 ms, no full GC. The build reviewed (5a4dbfe) answered 503 after 29 s and
+restored nothing (the lock table). A save into one of the workspaces being restored waited 65.4 s, until the restore
+ended; one into another workspace took 15 ms.
