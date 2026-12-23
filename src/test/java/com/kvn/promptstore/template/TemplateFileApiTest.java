@@ -4,12 +4,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.UnsupportedEncodingException;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import com.kvn.promptstore.ApiTestSupport;
 
 /**
@@ -78,6 +87,77 @@ class TemplateFileApiTest extends ApiTestSupport {
         assertThat((Integer) read(preview, "$.alreadyThere")).isEqualTo(1);
         assertThat((Integer) read(preview, "$.notImportable")).isEqualTo(2);
         assertThat(names()).containsExactly("Explain");
+    }
+
+    /** A file of {@code count} prompts that differ from those of another {@code prefix}. */
+    private static String many(String prefix, int count) {
+        return "name,prompt\n" + IntStream.range(0, count).mapToObj(i -> prefix + i + ",text " + prefix + i)
+                .collect(Collectors.joining("\n"));
+    }
+
+    /**
+     * Runs both at the same moment: the table takes no new row until both wait, one for it, the other for it or for
+     * its turn.
+     */
+    private List<MvcTestResult> atOnce(Callable<MvcTestResult> one, Callable<MvcTestResult> other) throws Exception {
+        TransactionTemplate tx = new TransactionTemplate(getBean(PlatformTransactionManager.class));
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<MvcTestResult>> both = new ArrayList<>();
+            tx.executeWithoutResult(status -> {
+                jdbc.sql("lock table prompt_template in share mode").update(); // read, not written
+                both.add(pool.submit(one));
+                both.add(pool.submit(other));
+                Instant until = Instant.now().plusSeconds(20);
+                while (jdbc.sql("select count(*) from pg_locks where not granted").query(Long.class).single() < 2) {
+                    assertThat(Instant.now()).as("both wait").isBefore(until);
+                    Thread.onSpinWait();
+                }
+            });
+            return List.of(both.get(0).get(60, TimeUnit.SECONDS), both.get(1).get(60, TimeUnit.SECONDS));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void twoImportsAtOnceNeverPassTheLimit() throws Exception {
+        assertThat(importFile(many("kept", 190))).hasStatusOk();
+
+        List<MvcTestResult> both = atOnce(() -> importFile(many("one", 20)), () -> importFile(many("two", 20)));
+
+        assertThat(both).allSatisfy(result -> assertThat(result).hasStatusOk());
+        assertThat(names()).hasSize(TemplateService.MAX_TEMPLATES);
+        assertThat((Integer) read(both.get(0), "$.added") + (Integer) read(both.get(1), "$.added")).isEqualTo(10);
+    }
+
+    @Test
+    void savingAPromptWhileAFileIsImportedNeverPassesTheLimit() throws Exception {
+        assertThat(importFile(many("kept", 199))).hasStatusOk();
+
+        atOnce(() -> importFile(many("one", 1)),
+                () -> postJson("/api/templates", Map.of("name", "Saved by hand", "body", "text")));
+
+        assertThat(names()).hasSize(TemplateService.MAX_TEMPLATES);
+    }
+
+    @Test
+    void theLibraryIsExportedToPromptBackupsOwnPageNeverToAnotherSite() {
+        create("Explain", "Explain {{topic}}", "", List.of());
+
+        MvcTestResult refused = mvc.get().uri("/api/templates/export").header("Sec-Fetch-Site", "cross-site")
+                .exchange();
+
+        assertThat(refused).hasStatus(403);
+        assertThat((String) read(refused, "$.detail")).isEqualTo("Prompts are exported only from PromptBackup's own "
+                + "page: open PromptBackup on this computer and choose Export… in the Prompt library.");
+        assertThat(file(refused)).doesNotContain("Explain {{topic}}");
+        for (String site : new String[] {"same-origin", "none", null}) {
+            var request = mvc.get().uri("/api/templates/export");
+            MvcTestResult ok = (site == null ? request : request.header("Sec-Fetch-Site", site)).exchange();
+            assertThat(ok).as(String.valueOf(site)).hasStatusOk();
+            assertThat(file(ok)).contains("Explain {{topic}}");
+        }
     }
 
     @Test

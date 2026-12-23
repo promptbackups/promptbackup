@@ -19,12 +19,14 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import com.kvn.promptstore.secret.Secrets;
 import com.kvn.promptstore.web.BadRequestException;
+import com.kvn.promptstore.web.OwnPage;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -63,8 +65,10 @@ class TemplateController {
 
     /** The prompts ({@code ids}, else all) as a file to keep or share. */
     @GetMapping("/export")
-    ResponseEntity<byte[]> export(@RequestParam(defaultValue = "json") String format,
-            @RequestParam(required = false) Set<Long> ids) {
+    ResponseEntity<byte[]> export(@RequestHeader(name = "Sec-Fetch-Site", required = false) String site,
+            @RequestParam(defaultValue = "json") String format, @RequestParam(required = false) Set<Long> ids) {
+        OwnPage.only(site, "Prompts are exported only from PromptBackup's own page: open PromptBackup on this computer "
+                + "and choose Export\u2026 in the Prompt library.");
         boolean csv = format.equals("csv");
         if (!csv && !format.equals("json")) {
             throw new BadRequestException("Export as csv or json");

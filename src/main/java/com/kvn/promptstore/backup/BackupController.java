@@ -19,7 +19,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.ErrorResponseException;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -31,6 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.kvn.promptstore.backup.BackupDocument.ImportResult;
 import com.kvn.promptstore.backup.BackupFiles.BackupFile;
 import com.kvn.promptstore.web.NotFoundException;
+import com.kvn.promptstore.web.OwnPage;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
@@ -177,19 +177,10 @@ class BackupController {
         }
     }
 
-    /**
-     * A 403 for a download asked by a link on another site ({@code Sec-Fetch-Site: cross-site}): a browser sends no
-     * Origin for a download, so the local-origin guard can't tell; the page's own links, an address typed in and tools
-     * that send no such header pass. {@code choose}: the words of the page's link.
-     */
+    /** A backup is every chat: only the page's own links get one ({@code choose}: the words of the link). */
     private static void ownPageOnly(String site, String choose) {
-        if ("cross-site".equalsIgnoreCase(site)) {
-            ProblemDetail refused = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, "A backup is downloaded only "
-                    + "from PromptBackup's own page: open PromptBackup on this computer and choose " + choose
-                    + " under Backup & restore.");
-            refused.setTitle("Forbidden");
-            throw new ErrorResponseException(HttpStatus.FORBIDDEN, refused, null);
-        }
+        OwnPage.only(site, "A backup is downloaded only from PromptBackup's own page: open PromptBackup on this "
+                + "computer and choose " + choose + " under Backup & restore.");
     }
 
     private static NotFoundException notFound(String name) {
