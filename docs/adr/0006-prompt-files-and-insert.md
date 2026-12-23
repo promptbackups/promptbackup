@@ -11,8 +11,9 @@ Date: 2026-12-23. Stories: PBACKUP-28, PBACKUP-29. Status: accepted.
   preview and the import are the same plan over the same bytes; the server keeps nothing in between.
 - **Same or new:** a prompt whose text the library already has under its name (or that name numbered) is skipped; a
   taken slash command gets " (2)", " (3)", with the name shortened where the number would not fit.
-- **Cells are written as they are.** A spreadsheet may run a CSV cell starting with `=`, `+` or `@` as a formula.
-  Prefixing such cells would change the text other tools read, so the export warns instead.
+- **Cells are written as they are.** A spreadsheet may run a CSV cell as a formula when it starts with `=`, `+`, `@`, a
+  tab or a carriage return, or with a `-` that is not followed by a space. Prefixing such cells would change the text
+  other tools read, so the export warns instead.
 
 
 ## Insert prompt (PBACKUP-29)
@@ -25,7 +26,7 @@ lets sites detect the extension; (3) the toolbar popup, which cannot sit beside 
   (`commands` in the manifest, Alt+Shift+P; no permission) is used.
 - The text goes in as a paste the extension makes itself (the clipboard is not touched), typed in line by line where an
   editor takes no paste. ProseMirror editors also get the lines as paragraphs, or they would drop blank lines. Nothing
-  presses Enter or Send. A use is counted only once the text is seen in the box.
+  presses Enter or Send. A use is counted only once the box holds the text one more time than before.
 - The extension has its own copy of the `{{field}}` rules; `prompts.test.mjs` compares it with the app's.
 - The page can see that the button and panel exist, and a site listening at the window can see key presses before the
   panel does, as with Save note; it cannot read the list.

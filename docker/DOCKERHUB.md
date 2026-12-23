@@ -186,7 +186,7 @@ and says so at the top of the page, until it starts again after a normal stop.
 
 - `latest`: the newest release.
 - `1.16.0`: PromptBackup 1.16.0, with everything added since 1.4.0, such as conversation titles and chapters,
-  checklists, highlights, pins, the code library, prompt templates, saved searches, a dark theme and the check for
+  checklists, highlights, pins, the code library, the prompt library, saved searches, a dark theme and the check for
   keys and passwords.
 - `1.4.0`: PromptBackup 1.4.0, which adds stars: star the answers you'll want again and find them in one click.
 - `1.3.0`: PromptBackup 1.3.0, whose Chrome extension can save to a PromptBackup on your network.

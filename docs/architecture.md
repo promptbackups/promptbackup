@@ -501,8 +501,8 @@ flowchart LR
     backup["BackupService<br/>export and restore"] --> db
 ```
 
-The prompt templates are the prompts of the library (since 1.27.0): one row is one prompt for the page, the REST API,
-MCP and backups. The page loads all of them (at most 200) and searches, filters and sorts them in the browser, so the
+One row of `prompt_template` is one prompt of the library (since 1.27.0; the code, the table and the REST paths keep the
+older word "template") for the page, the REST API, MCP and backups. The page loads all of them (at most 200) and searches, filters and sorts them in the browser, so the
 server has no library search. A use is counted by one update on the server, from **Copy** and **Use** in the page
 (`POST /api/templates/{id}/used`) and from each `prompts/get`, so slash commands run in AI tools count too; it does not
 change `updated_at`, and a count that fails never stops the copy or the command. A restore is lenient where the API is
@@ -530,8 +530,8 @@ the folder is chosen again.
 
 ## Data: what 1.27.0 adds
 
-`V45__prompt_library.sql` only adds columns, each with a default, to `prompt_template`. Existing templates join the
-library unchanged.
+`V45__prompt_library.sql` only adds columns, each with a default, to `prompt_template`. Prompts saved before 1.27.0 join
+the library unchanged.
 
 | Column | What it holds |
 |--------|---------------|
