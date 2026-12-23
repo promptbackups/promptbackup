@@ -1,7 +1,6 @@
 package com.kvn.promptstore.cloud;
 
 import com.kvn.promptstore.backup.BackupService;
-import com.kvn.promptstore.billing.Subscriptions;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -53,13 +52,13 @@ class AccountController {
     private final AccountSchemas schemas;
     private final BackupService backups;
     private final Set<String> invited;
-    private final Subscriptions subscriptions;
+    private final AccountDeletion deletion;
     private final java.util.concurrent.Semaphore exporting = new java.util.concurrent.Semaphore(1);
 
     AccountController(JdbcClient jdbc, JwtDecoder decoder, AccountStore accounts, SessionService sessions,
             TokenService tokens, AccountSchemas schemas, BackupService backups, Set<String> invitedEmails,
-            Subscriptions subscriptions) {
-        this.subscriptions = subscriptions;
+            AccountDeletion deletion) {
+        this.deletion = deletion;
         this.jdbc = jdbc;
         this.decoder = decoder;
         this.accounts = accounts;
@@ -143,19 +142,28 @@ class AccountController {
         return ResponseEntity.noContent().build();
     }
 
-    /** Everything the account holds, in the format the desktop edition restores. */
+    /** Whether a download can start now: the page asks first, so it can say why not. */
+    @GetMapping("/api/account/export/ready")
+    ResponseEntity<Object> exportReady() {
+        return exporting.availablePermits() > 0 ? ResponseEntity.noContent().build() : anotherDownload();
+    }
+
+    /**
+     * Everything the account holds, in the format the desktop edition restores. When it fails before any of it was
+     * sent, the answer is an error; after that the connection is cut, so the browser says the download failed.
+     */
     @GetMapping("/api/account/export")
-    void export(@RequestAttribute(BearerAuthFilter.ACCOUNT) Account me, HttpServletResponse response)
-            throws IOException {
-        response.setContentType("application/gzip");
-        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"promptbackup-export.json.gz\"");
+    ResponseEntity<Object> export(@RequestAttribute(BearerAuthFilter.ACCOUNT) Account me,
+            HttpServletResponse response) {
         // one export at a time: it reads everything the account holds into memory
         if (!exporting.tryAcquire()) {
-            response.sendError(429, "Another download is being prepared; try again in a minute.");
-            return;
+            return anotherDownload();
         }
         // written on this thread, which is bound to the account
         try {
+            response.setContentType("application/gzip");
+            response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
+                    "attachment; filename=\"promptbackup-export.json.gz\"");
             Tenant.call(AccountSchemas.name(me.id()), () -> {
                 try {
                     backups.writeGzip(response.getOutputStream());
@@ -164,6 +172,13 @@ class AccountController {
                 }
                 return null;
             });
+            return null; // written already
+        } catch (RuntimeException | Error e) {
+            if (!response.isCommitted()) {
+                response.reset(); // nothing was sent: answered as an error, not offered as a file
+                BearerAuthFilter.secure(response);
+            }
+            throw e;
         } finally {
             exporting.release();
         }
@@ -171,11 +186,7 @@ class AccountController {
 
     @DeleteMapping("/api/account")
     ResponseEntity<Object> delete(@RequestAttribute(BearerAuthFilter.ACCOUNT) Account me) {
-        // billing stops first. Then the account, so nothing can sign in to it while its chats are being dropped;
-        // the name is "acct_" and digits only
-        subscriptions.cancelForDeletion(me.id(),
-                () -> jdbc.sql("delete from cloud.account where id = ?").param(me.id()).update());
-        jdbc.sql("drop schema if exists " + AccountSchemas.name(me.id()) + " cascade").update();
+        deletion.delete(me.id());
         return cookie("", 0);
     }
 
@@ -191,6 +202,10 @@ class AccountController {
         ResponseCookie cookie = ResponseCookie.from(SessionService.COOKIE, value).httpOnly(true).secure(true)
                 .sameSite("Strict").path("/").maxAge(seconds).build();
         return ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE, cookie.toString()).build();
+    }
+
+    private static ResponseEntity<Object> anotherDownload() {
+        return refuse(HttpStatus.TOO_MANY_REQUESTS, "Another download is being prepared; try again in a minute.");
     }
 
     private static ResponseEntity<Object> refuse(HttpStatus status, String why) {
