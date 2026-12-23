@@ -13557,15 +13557,15 @@ async function restoreCopy(name, fromElsewhere, question) {
     }
 }
 
-/**
- * Backup & restore. `typed`: what was typed in "Also keep a copy in…" and not saved yet; `keyboard`: where the keyboard
- * was when Back up now drew the dialog again ({ caret } in the folder box, else on Back up now), so it stays there.
- */
 /** Why the last backup failed, as Backup & restore says it until a backup is written again. */
 function backupFailedText(failure) {
     return `The backup on ${formatDate(failure.at)} failed. ${failure.detail}`;
 }
 
+/**
+ * Backup & restore. `typed`: what was typed in "Also keep a copy in…" and not saved yet; `keyboard`: where the keyboard
+ * was when Back up now drew the dialog again ({ caret } in the folder box, else on Back up now), so it stays there.
+ */
 async function openBackupDialog(typed = null, keyboard = null) {
     let info;
     try {

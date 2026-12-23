@@ -40,10 +40,12 @@ import com.kvn.promptstore.web.ErrorText;
 /**
  * Backup files in {@code promptstore.backup.dir}: written nightly ({@code promptstore.backup.cron}, default 02:30) or on
  * demand, named {@code promptbackup-YYYYMMDD-HHMMSS.json.gz}. Nothing is ever deleted automatically: a backup stays
- * until the user deletes it. Other files in the folder are never touched. Each new backup is announced
- * ({@link BackupWritten}), so {@link BackupCopies} can copy it to a second folder. A backup that fails is said on
- * Backup &amp; restore until one is written again ({@link #failure}), also after a restart: it is written down in the
- * folder ({@value #FAILURE_FILE}).
+ * until the user deletes it. Besides the backups, PromptBackup keeps only its own files in the folder: the temporary
+ * files of a backup or a restore (named {@code promptbackup-…tmp}), why the last backup failed ({@value #FAILURE_FILE})
+ * and its record of starts ({@link com.kvn.promptstore.support.RestartLoop}); others are never touched. Each new
+ * backup is announced ({@link BackupWritten}), so {@link BackupCopies} can copy it to a second folder. A backup that
+ * fails is said on Backup &amp; restore until one is written again ({@link #failure}), also after a restart: it is
+ * written down in the folder.
  */
 @Component
 public class BackupFiles {
