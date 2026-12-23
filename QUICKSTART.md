@@ -94,6 +94,6 @@ Put them in `.env` (or the environment):
 - **`invalid value for parameter "TimeZone"`**: the database runs the standard image. Use `postgres:17-alpine`.
 - **The server tests don't start**: Docker isn't running (the tests start their own PostgreSQL in a container).
 
-More: [Run from source](README.md#run-from-source-spring-boot) in the README (every setting, the Windows service,
+More: [Run from source](docs/running.md#run-from-source-spring-boot) (every setting, the Windows service,
 MCP) and [CONTRIBUTING.md](CONTRIBUTING.md). To install PromptBackup on a PC without Java or Docker, use the Windows
 setup from https://promptbackups.com.
