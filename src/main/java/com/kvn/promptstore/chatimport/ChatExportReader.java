@@ -47,7 +47,7 @@ class ChatExportReader {
     /**
      * What a whole .zip over {@link #largeFrom} that can't be read is answered with: a new download would be written
      * the same way, so it never says to download it again. It doesn't say to unzip it: on a made-up download of the
-     * reported kind, File Explorer, tar and .NET open nothing. The wording waits for the owner (PBACKUP-26).
+     * reported kind, File Explorer, tar and .NET open nothing.
      */
     static final String LARGE_UNREADABLE = "This download is over 4 GB and PromptBackup can't read it. Downloading it "
             + "again would most likely give the same file. You can save the chats you need from chatgpt.com with the "
