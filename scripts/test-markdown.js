@@ -8818,12 +8818,19 @@ await testAsync('Copies: Back up now can\'t be pressed twice while it waits for 
     assert.equal(btn.textContent, 'Back up now');
 
     const fails = render.backUpNow(btn, { run: async () => { throw new Error('The disk is full'); },
-        say: (...a) => said.push(a), then: () => { drawn++; } });
+        say: (...a) => said.push(a), active: () => null, then: () => { drawn++; } });
     await fails;
     assert.deepEqual(said.at(-1), ['The disk is full', 'error']);
     assert.equal(drawn, 1, 'not drawn again');
     assert.equal(btn.disabled, false);
     assert.equal(btn.focused, 1, 'the keyboard is back on the button');
+
+    // typing in the folder box meanwhile: a failure leaves the keyboard there (code review minor 6)
+    const box = { value: 'F:\\New', selectionStart: 1, selectionEnd: 1, matches: s => s === '[data-copies-folder]' };
+    await render.backUpNow(btn, { run: async () => { throw new Error('The disk is full'); },
+        say: (...a) => said.push(a), active: () => box, then: () => { drawn++; } });
+    assert.equal(btn.focused, 1, 'not taken from the folder box');
+    assert.equal(btn.disabled, false);
 });
 
 await testAsync('Copies: a folder typed and not saved yet survives Back up now drawing the dialog again', async () => {

@@ -80,12 +80,14 @@ public class PromptMover {
         }
         Workspace target = workspaces.resolve(workspaceId, workspace, null);
         Long[] asked = wanted.toArray(Long[]::new);
-        // the locks a backup of the same chat into that workspace takes, so the two never both put it there
-        jdbc.sql("""
-                select distinct content_hash from prompt_entry where id = any(?::bigint[]) and workspace_id <> ?
-                order by 1""")
-                .params(asked, target.id()).query(String.class).list()
-                .forEach(hash -> locks.lock("prompt:" + target.id() + ":" + hash));
+        // the chats of the workspace they go to and of the ones they leave, held before any of them moves: a save of
+        // the same chat into it waits, so the two never both put it there; a restore into any of them is waited for
+        // (one lock per workspace, not per chat: PostgreSQL's lock table holds a few thousand, see AdvisoryLocks)
+        List<Long> places = new ArrayList<>(jdbc.sql(
+                "select distinct workspace_id from prompt_entry where id = any(?::bigint[])")
+                .param(asked).query(Long.class).list());
+        places.add(target.id());
+        locks.chatsOf(places);
         Map<Long, Long> from = places(jdbc.sql(MOVE).param("ids", asked).param("target", target.id()));
         Map<Long, Long> now = places(jdbc.sql("select id, workspace_id from prompt_entry where id = any(?::bigint[])")
                 .param(asked));

@@ -3,6 +3,7 @@ package com.kvn.promptstore.tagging;
 import com.kvn.promptstore.database.DatabaseStatus;
 import com.kvn.promptstore.note.NoteService;
 import com.kvn.promptstore.prompt.PromptService;
+import com.kvn.promptstore.support.RestartLoop;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -23,19 +24,21 @@ class TagBackfill {
     static final int BATCH = 100;
 
     private final DatabaseStatus status;
+    private final RestartLoop loop;
     private final PromptService prompts;
     private final NoteService notes;
 
-    TagBackfill(DatabaseStatus status, PromptService prompts, NoteService notes) {
+    TagBackfill(DatabaseStatus status, PromptService prompts, NoteService notes, RestartLoop loop) {
         this.status = status;
         this.prompts = prompts;
         this.notes = notes;
+        this.loop = loop;
     }
 
     @Scheduled(initialDelayString = "${promptstore.tagging.backfill-initial-delay-ms:20000}",
             fixedDelayString = "${promptstore.tagging.backfill-delay-ms:15000}")
     void run() {
-        if (!status.ready()) {
+        if (!status.ready() || loop.paused()) { // paused: see RestartLoop
             return;
         }
         try {

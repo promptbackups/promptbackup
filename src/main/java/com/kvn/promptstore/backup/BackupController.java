@@ -1,22 +1,30 @@
 package com.kvn.promptstore.backup;
 
 import java.io.IOException;
-import java.nio.file.Files;
+import java.nio.channels.FileChannel;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.ErrorResponseException;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
@@ -30,6 +38,8 @@ import jakarta.servlet.http.HttpServletResponse;
 @RestController
 @RequestMapping("/api/backup")
 class BackupController {
+
+    private static final Logger log = LoggerFactory.getLogger(BackupController.class);
 
     static final MediaType GZIP = MediaType.parseMediaType("application/gzip");
 
@@ -51,13 +61,32 @@ class BackupController {
     record Written(String name, long size, Instant createdAt, BackupCopies.Status copies) {
     }
 
-    /** A backup made now, written to the browser as it is made (never whole in memory). */
+    /**
+     * A backup made now, written to the browser as it is made (never whole in memory). When it fails before any of it
+     * was sent, the answer is an error, not a file; once part of it is on its way, the server ends the connection
+     * (the backup is left unfinished: see {@link BackupService#writeGzip}), so the browser says the download failed.
+     */
     @GetMapping("/export")
-    void export(HttpServletResponse response) throws IOException {
+    void export(@RequestHeader(name = "Sec-Fetch-Site", required = false) String site, HttpServletResponse response)
+            throws IOException {
+        if ("cross-site".equalsIgnoreCase(site)) { // a link on another site: a browser sends no Origin for a download
+            ProblemDetail refused = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, "A backup is downloaded only "
+                    + "from PromptBackup's own page: open PromptBackup on this computer and choose Download export "
+                    + "under Backup & restore.");
+            refused.setTitle("Forbidden");
+            throw new ErrorResponseException(HttpStatus.FORBIDDEN, refused, null);
+        }
         String name = "promptbackup-" + LocalDateTime.now().format(BackupFiles.STAMP) + ".json.gz";
         response.setContentType(GZIP.toString());
         response.setHeader(HttpHeaders.CONTENT_DISPOSITION, disposition(name));
-        service.writeGzip(response.getOutputStream());
+        try {
+            service.writeGzip(response.getOutputStream());
+        } catch (IOException | RuntimeException | Error e) {
+            if (!response.isCommitted()) {
+                response.reset(); // nothing was sent: answered as an error, not offered as a file
+            }
+            throw e;
+        }
     }
 
     /**
@@ -66,20 +95,52 @@ class BackupController {
      */
     @PostMapping("/import")
     ImportResult importFile(HttpServletRequest request) throws IOException {
-        Path spooled = files.spool(request.getInputStream());
-        try {
-            return service.restore(() -> Files.newInputStream(spooled), Long.MAX_VALUE, files.directory());
-        } finally {
-            Files.deleteIfExists(spooled);
+        try (TempFile upload = files.spool(request.getInputStream(), request.getContentLengthLong())) {
+            return service.restore(upload::reader, Long.MAX_VALUE, files.scratch());
         }
     }
 
+    /**
+     * Back up now: 201 with the backup written, else the plain words Backup & restore says the failure in from then
+     * on, at once (507 for a full drive, 503 for memory or the database, else 500).
+     */
     @PostMapping("/run")
-    @ResponseStatus(HttpStatus.CREATED)
-    Written run() throws IOException {
-        BackupFile file = files.run();
+    ResponseEntity<?> run() throws IOException {
+        BackupFile file;
+        try {
+            file = files.run();
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            BackupFiles.Failure failure = files.failure();
+            if (failure == null) {
+                throw e;
+            }
+            return failed(failure, e);
+        }
         // its copy is made on the copies' own thread: waited for a little while at most (copying: still under way)
-        return new Written(file.name(), file.size(), file.createdAt(), copies.afterBackup(file.name()));
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(new Written(file.name(), file.size(), file.createdAt(), copies.afterBackup(file.name())));
+    }
+
+    private static ResponseEntity<ProblemDetail> failed(BackupFiles.Failure failure, Throwable e) {
+        HttpStatus status = switch (failure.reason()) {
+            case "disk_full" -> HttpStatus.INSUFFICIENT_STORAGE;
+            case "memory", "database", "database_memory" -> HttpStatus.SERVICE_UNAVAILABLE;
+            default -> HttpStatus.INTERNAL_SERVER_ERROR;
+        };
+        if (status == HttpStatus.INTERNAL_SERVER_ERROR || failure.reason().endsWith("memory")) {
+            log.error("Back up now failed", e);
+        } else {
+            log.warn("Back up now failed: {}", failure.detail());
+        }
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, "The backup failed. " + failure.detail());
+        problem.setTitle(switch (failure.reason()) {
+            case "disk_full" -> "Not enough space";
+            case "memory" -> "Out of memory";
+            case "database" -> "Database unavailable";
+            case "database_memory" -> "Database out of memory";
+            default -> "Backup failed";
+        });
+        return ResponseEntity.status(status).body(problem);
     }
 
     @GetMapping("/files")
@@ -106,11 +167,18 @@ class BackupController {
                 .body(new FileSystemResource(path));
     }
 
-    /** A backup file of the backups folder, read as it is restored (twice: see {@link BackupService#restore}). */
+    /**
+     * A backup file of the backups folder, read as it is restored (twice: see {@link BackupService#restore}), through
+     * the one channel opened here, so both reads are of the same file.
+     */
     @PostMapping("/files/{name}/restore")
-    ImportResult restore(@PathVariable String name) {
+    ImportResult restore(@PathVariable String name) throws IOException {
         Path path = files.find(name).orElseThrow(() -> notFound(name));
-        return service.restore(() -> Files.newInputStream(path), Long.MAX_VALUE, files.directory());
+        try (FileChannel backup = FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            return service.restore(() -> TempFile.from(backup), Long.MAX_VALUE, files.scratch());
+        } catch (NoSuchFileException e) {
+            throw notFound(name);
+        }
     }
 
     private static NotFoundException notFound(String name) {

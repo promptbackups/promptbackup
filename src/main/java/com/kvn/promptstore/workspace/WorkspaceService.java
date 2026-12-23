@@ -83,17 +83,17 @@ public class WorkspaceService {
         String cleanPath = path == null || path.isBlank() ? null : path.strip();
         locks.lock(lockKey(id, name));
         if (id != null) {
-            return fillPath(get(id), cleanPath);
+            return fillPathClean(get(id), cleanPath);
         }
         String clean = name == null || name.isBlank() ? DEFAULT_NAME : requireName(name);
         Optional<Workspace> existing = repository.findByName(clean);
         if (existing.isPresent()) {
-            return fillPath(existing.get(), cleanPath);
+            return fillPathClean(existing.get(), cleanPath);
         }
         // A writer that skipped the advisory lock may create the same name concurrently: the insert then waits for
         // it and does nothing, and the re-read (a new statement) sees the committed row.
         return repository.insertIfAbsent(clean, cleanPath).map(this::get)
-                .or(() -> repository.findByName(clean).map(ws -> fillPath(ws, cleanPath)))
+                .or(() -> repository.findByName(clean).map(ws -> fillPathClean(ws, cleanPath)))
                 .orElseThrow(() -> new IllegalStateException("workspace '" + clean + "' vanished during creation"));
     }
 
@@ -259,7 +259,17 @@ public class WorkspaceService {
         }
     }
 
-    private Workspace fillPath(Workspace ws, String path) {
+    /**
+     * The workspace with this folder, when it has none ({@code path} blank: as it is). Without the workspace's lock:
+     * a save takes it after its chats' locks ({@link com.kvn.promptstore.support.AdvisoryLocks}), and the statement
+     * fills only a workspace that still has no folder.
+     */
+    @Transactional
+    public Workspace fillPath(Workspace ws, String path) {
+        return fillPathClean(ws, path == null || path.isBlank() ? null : path.strip());
+    }
+
+    private Workspace fillPathClean(Workspace ws, String path) {
         if (path != null && (ws.path() == null || ws.path().isBlank())) {
             repository.fillPathIfMissing(ws.id(), path);
             return get(ws.id());

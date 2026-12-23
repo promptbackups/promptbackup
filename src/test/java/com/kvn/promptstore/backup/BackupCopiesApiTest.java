@@ -1147,6 +1147,59 @@ class BackupCopiesApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aCopyFromAnotherPcWithMorePartsThanItsSizeAllowsIsRefusedBeforeItFillsTheMemory() throws Exception {
+        Path copiesDir = Files.createDirectories(tmp.resolve("shared"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        BackupCopies copies = copies();
+        long limit = copies.restoreLimit();
+        undo.add(() -> copies.restoreLimit(limit));
+        copies.restoreLimit(1 << 20); // at most 65,536 parts
+        // 100,000 chats of nothing but their numbers (security review r2): 25 bytes each in the file, over 100 in
+        // memory; the parts run out long before the bytes
+        ByteArrayOutputStream packed = new ByteArrayOutputStream();
+        try (GZIPOutputStream gz = new GZIPOutputStream(packed)) {
+            gz.write("{\"format\":\"promptbackup-export\",\"version\":2,\"prompts\":[".getBytes(StandardCharsets.UTF_8));
+            gz.write("{\"id\":0,\"workspaceId\":0},".repeat(100_000).getBytes(StandardCharsets.UTF_8));
+            gz.write("{\"id\":0,\"workspaceId\":0}]}".getBytes(StandardCharsets.UTF_8));
+        }
+        Files.write(copiesDir.resolve("promptbackup-20200101-000002.json.gz"), packed.toByteArray());
+
+        MvcTestResult refused = mvc.post().uri("/api/backup/copies/files/{name}/restore?fromElsewhere=true",
+                "promptbackup-20200101-000002.json.gz").exchange();
+
+        assertThat(refused).hasStatus(400);
+        assertThat((String) read(refused, "$.detail")).isEqualTo("This backup has too many parts to restore from "
+                + "here. To restore it, choose the file under Restore from a file, then Import");
+    }
+
+    @Test
+    void aCopyThatGrowsWhileItIsReadIsRefusedAndReadNoFurther() throws Exception {
+        // security review LOW: it was copied to its end, however far it grew (a sync app still bringing it, or a file
+        // that never ends); now at most the size it had when Restore was chosen
+        Path copiesDir = Files.createDirectories(tmp.resolve("growing"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        String mine = backUpNow();
+        BackupCopies copies = copies();
+        undo.add(() -> copies.beforeCopying(p -> { }));
+        copies.beforeCopying(p -> {
+            try {
+                Files.write(p, new byte[1 << 20], java.nio.file.StandardOpenOption.APPEND);
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+
+        MvcTestResult refused = mvc.post().uri("/api/backup/copies/files/{name}/restore", mine).exchange();
+
+        assertThat(refused).hasStatus(400);
+        assertThat((String) read(refused, "$.detail")).isEqualTo("This backup changed while it was read (a sync app may "
+                + "still be bringing it). Wait until it is complete, then try again.");
+        try (Stream<Path> left = Files.list(DIR)) {
+            assertThat(left.map(p -> p.getFileName().toString())).noneMatch(n -> n.startsWith("promptbackup-restore-"));
+        }
+    }
+
+    @Test
     void anotherPcsBackupWithPicturesLargerThanTheLimitIsRestoredFromHere() throws Exception {
         // a new PC restoring the old one's backup: its pictures are read one at a time, so only the chats and notes
         // count towards what the service reads from a shared folder
@@ -1201,6 +1254,27 @@ class BackupCopiesApiTest extends ApiTestSupport {
         assertThat(swapped).hasStatus(400);
         assertThat((String) read(swapped, "$.detail")).startsWith("The chats and notes in this backup are larger than "
                 + "0 MB once unpacked, too large");
+    }
+
+    @Test
+    void aDriveThatFillsUpWhileACopyIsReadInIsSaidAsSuchNeverAsADamagedBackup() throws Exception {
+        Path copiesDir = Files.createDirectories(tmp.resolve("synced"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        String mine = backUpNow();
+        catchUp();
+        jdbc.sql("TRUNCATE workspace CASCADE").update();
+        BackupFiles files = getBean(BackupFiles.class);
+        undo.add(() -> files.writeThrough(null));
+        files.writeThrough(BackupFailureApiTest.fullFor("restore", 100)); // the copy, read into the backups folder
+
+        MvcTestResult full = mvc.post().uri("/api/backup/copies/files/{name}/restore", mine).exchange();
+        assertThat(full).hasStatus(507);
+        assertThat((String) read(full, "$.detail")).isEqualTo(BackupFailureApiTest.noSpaceToRestore());
+        assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isZero();
+        assertThat(names(DIR)).as("nothing left in the backups folder").allMatch(n -> !n.endsWith(".tmp"));
+
+        files.writeThrough(null);
+        assertThat(mvc.post().uri("/api/backup/copies/files/{name}/restore", mine).exchange()).hasStatusOk();
     }
 
     @Test

@@ -11,8 +11,12 @@ import org.springframework.core.io.AbstractResource;
  */
 final class StoredFile extends AbstractResource {
 
-    /** Bytes asked of the database at a time (the driver holds about three times that while it reads them). */
-    static final int CHUNK = 1 << 20;
+    /**
+     * Bytes asked of the database at a time: 128 KB. The driver may hold them as hex text, twice as long, while it
+     * reads them; both stay under half a G1 region of a 512 MB heap (1 MB), so neither is a "humongous" object that goes
+     * straight to the old generation (1 MB chunks filled it while a backup was written).
+     */
+    static final int CHUNK = 1 << 17;
 
     /** Reads {@code length} bytes from {@code offset}; null when the file is no longer stored. */
     interface Chunks {

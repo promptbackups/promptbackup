@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import com.kvn.promptstore.support.Batches;
 
 @Repository
 class SecretRepository {
@@ -48,11 +49,15 @@ class SecretRepository {
         jdbc.sql("update prompt_entry set secret_version = ? where id = ?").params(version, promptId).update();
     }
 
+    /**
+     * Up to {@code limit} exchanges to check, as many as fit in one batch ({@link Batches}): each text read up to
+     * {@link Batches#MAX_CHARS} characters.
+     */
     List<Pending> pending(short version, int limit) {
-        return jdbc.sql("""
-                select id, prompt, response, content_hash from prompt_entry
-                where secret_version < ? order by id limit ?""")
-                .params(version, limit)
+        return jdbc.sql("select id, left(prompt, ?) as prompt, left(response, ?) as response, content_hash "
+                + "from prompt_entry where id in ("
+                + Batches.nextIds("prompt_entry", "secret_version < ?", "prompt", "response") + ") order by id")
+                .params(Batches.MAX_CHARS, Batches.MAX_CHARS, version, limit)
                 .query((rs, n) -> new Pending(rs.getLong("id"), rs.getString("prompt"), rs.getString("response"),
                         rs.getString("content_hash")))
                 .list();

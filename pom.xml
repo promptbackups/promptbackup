@@ -264,6 +264,27 @@
                 </plugins>
             </build>
         </profile>
+        <!-- mvn test -Pheap-test: BackupHeapTest alone, in the 512 MB heap of the installed service. The heap is set here,
+             not with -DargLine: an <argLine> in the build's own surefire configuration (such as a Java agent) would
+             override that, and the test would run in the default heap. A profile's configuration overrides the build's. -->
+        <profile>
+            <id>heap-test</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <argLine>-Xmx512m -XX:+UseG1GC</argLine>
+                            <test>BackupHeapTest</test>
+                            <systemPropertyVariables>
+                                <promptstore.heapTest>true</promptstore.heapTest>
+                            </systemPropertyVariables>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
     </profiles>
 
 </project>

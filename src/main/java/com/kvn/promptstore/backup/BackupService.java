@@ -8,8 +8,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -59,9 +57,19 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonGenerator;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
+import tools.jackson.core.ObjectReadContext;
+import tools.jackson.core.StreamReadConstraints;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.StreamWriteFeature;
+import tools.jackson.core.TokenStreamLocation;
+import tools.jackson.core.exc.StreamConstraintsException;
+import tools.jackson.core.json.JsonFactory;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DatabindException;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.ObjectWriter;
 import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Full export (one consistent snapshot) and merge restore: workspaces and notebooks are matched by name, prompts are
@@ -74,6 +82,11 @@ import tools.jackson.databind.node.ObjectNode;
 public class BackupService {
 
     private static final int MAX_NOTE_TITLE = 500;
+    /**
+     * The lock a restore holds from its first picture to its end: two never run at once, so they can't wait for each
+     * other (pictures, templates and saved searches are shared by every workspace).
+     */
+    private static final String ONE_RESTORE_AT_A_TIME = "restore";
 
     private final BackupRepository repository;
     private final WorkspaceService workspaces;
@@ -84,6 +97,12 @@ public class BackupService {
     private final HighlightService highlights;
     private final AdvisoryLocks locks;
     private final JsonMapper json;
+    /** Reads a part of an export where it is in the file (the rest of the file comes after it). */
+    private final ObjectReader part;
+    /** Reads a restore's pictures: no field but their data longer than {@link #MAX_PICTURE_FIELD}. */
+    private final JsonFactory picturesParsing;
+    /** Writes JSON that, on failure, stays unfinished: closing brackets are written only by a backup written whole. */
+    private final ObjectWriter unfinishedOnFailure;
     private final TransactionTemplate snapshot;
     private final TransactionTemplate writing;
 
@@ -100,6 +119,9 @@ public class BackupService {
         this.highlights = highlights;
         this.locks = locks;
         this.json = json.rebuild().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
+        this.unfinishedOnFailure = this.json.writer().without(StreamWriteFeature.AUTO_CLOSE_CONTENT);
+        this.part = this.json.reader().without(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+        this.picturesParsing = parsing(StreamReadConstraints.builder().maxStringLength(MAX_PICTURE_FIELD).build());
         this.snapshot = new TransactionTemplate(transactionManager);
         this.snapshot.setReadOnly(true);
         this.snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
@@ -111,12 +133,23 @@ public class BackupService {
      * read: a stored file's bytes are read {@link AttachmentService#read a piece at a time} and written out at once,
      * so no picture, nor the backup, is ever whole in memory. The file is the {@link BackupDocument} the whole
      * document would make, byte for byte (earlier versions read it).
+     * <p>
+     * When something fails on the way, what was written is left unfinished and {@code out} open: no closing brackets,
+     * no gzip trailer. So it can never pass for a whole backup with data missing, and a download that broke off is
+     * cut off for the browser (the server ends the connection), which says the download failed.
      */
     public void writeGzip(OutputStream out) throws IOException {
         try {
             snapshot.executeWithoutResult(status -> {
-                try (GZIPOutputStream gz = new GZIPOutputStream(out, 1 << 16);
-                        JsonGenerator gen = json.createGenerator(gz)) {
+                Gzip gz;
+                try {
+                    gz = new Gzip(out);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+                boolean whole = false;
+                try {
+                    JsonGenerator gen = unfinishedOnFailure.createGenerator(gz);
                     gen.writeStartObject();
                     gen.writeStringProperty("format", BackupDocument.FORMAT);
                     gen.writeNumberProperty("version", BackupDocument.VERSION);
@@ -146,12 +179,29 @@ public class BackupService {
                     gen.writePOJOProperty("templates", repository.templates());
                     gen.writePOJOProperty("highlights", repository.highlights());
                     gen.writeEndObject();
+                    gen.close(); // finishes the gzip data and closes out
+                    whole = true;
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
+                } finally {
+                    if (!whole) {
+                        gz.abandon();
+                    }
                 }
             });
         } catch (UncheckedIOException e) {
             throw e.getCause();
+        }
+    }
+
+    /** Gzip that can be given up: its compressor freed, its data left without an end. */
+    private static final class Gzip extends GZIPOutputStream {
+        Gzip(OutputStream out) throws IOException {
+            super(out, 1 << 16);
+        }
+
+        void abandon() {
+            def.end();
         }
     }
 
@@ -198,23 +248,54 @@ public class BackupService {
     static final long MAX_PICTURE = 1_000_000_000L;
 
     /**
-     * Restores an export, gzip-compressed or plain JSON, of any size, never whole in memory. It is read twice. First
-     * everything but the pictures (the attachments, skipped without being unpacked): it must be valid JSON, a
-     * PromptBackup export of a version this server reads, and at most {@code maxOutsideAttachments} bytes once
-     * unpacked (a file from a shared folder can't fill the memory: the service has 512 MB); the gzip data is read to
-     * its end, so damage anywhere is noticed before anything is restored. Then, in one transaction with the rest,
-     * the pictures one at a time: each is unpacked into a temporary file in {@code workDir} (its SHA-256 worked out on
-     * the way) and sent to the database from there; one already stored isn't unpacked at all. Anything wrong is a 400
-     * and restores nothing.
+     * The most characters a field of a picture other than its data may have (its id, type, name, address, time):
+     * PromptBackup stores at most 2,000 (an address), and reads each such field whole.
      */
-    public ImportResult restore(Source source, long maxOutsideAttachments, Path workDir) {
+    static final int MAX_PICTURE_FIELD = 1 << 16;
+
+    /**
+     * For a backup from another PC: at most one part of its JSON (a name, a value, a bracket) for every this many
+     * bytes it may unpack. Small parts take more memory than their bytes (an empty chat is 3 bytes in the file and
+     * over 100 in memory), so its size alone doesn't bound what it takes; chats and notes as PromptBackup writes them
+     * have several times fewer parts.
+     */
+    static final int BYTES_PER_PART = 32;
+
+    private static final TypeReference<List<WorkspaceRow>> WORKSPACES = new TypeReference<>() { };
+    private static final TypeReference<List<NotebookRow>> NOTEBOOKS = new TypeReference<>() { };
+    private static final TypeReference<List<PromptRow>> PROMPTS = new TypeReference<>() { };
+    private static final TypeReference<List<NoteRow>> NOTES = new TypeReference<>() { };
+    private static final TypeReference<List<SavedSearchRow>> SAVED_SEARCHES = new TypeReference<>() { };
+    private static final TypeReference<List<TemplateRow>> TEMPLATES = new TypeReference<>() { };
+    private static final TypeReference<List<HighlightRow>> HIGHLIGHTS = new TypeReference<>() { };
+
+    /** Reads exports within {@code limits}, and refuses an object with a field twice (no export has one). */
+    private JsonFactory parsing(StreamReadConstraints limits) {
+        return json.tokenStreamFactory().rebuild().streamReadConstraints(limits)
+                .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
+    }
+
+    /**
+     * Restores an export, gzip-compressed or plain JSON, of any size, never whole in memory. It is read twice. First
+     * everything but the pictures (the attachments, read past without being unpacked): it must be valid JSON without a
+     * field twice in one object, a PromptBackup export of a version this server reads, and outside the pictures at
+     * most {@code maxOutsideAttachments} bytes once unpacked, in at most one part for every {@link #BYTES_PER_PART} of
+     * them (a file from a shared folder can't fill the memory: the service has 512 MB). Each list of chats, notes and
+     * the rest is read straight into its rows; a name PromptBackup doesn't write is read past, never kept. The gzip
+     * data is read to its end, so damage anywhere is noticed before anything is restored. Then, in one transaction,
+     * the pictures one at a time, before the chats and notes: they take the longest and need no locks, so a chat saved
+     * meanwhile into one of the backup's workspaces waits only for the chats and notes. Each is unpacked into a
+     * temporary file of {@code scratch} (its SHA-256 worked out on the way) and sent to the database from there; one
+     * already stored isn't unpacked at all; its other fields have at most {@link #MAX_PICTURE_FIELD} characters.
+     * Anything wrong is a 400 and restores nothing; so does a drive too full for the temporary files (a 507 that says
+     * so).
+     */
+    ImportResult restore(Source source, long maxOutsideAttachments, TempFiles scratch) {
         Outline outline = outline(source, maxOutsideAttachments);
         return writing.execute(status -> {
+            locks.lock(ONE_RESTORE_AT_A_TIME);
+            int[] pictures = outline.pictures() ? restorePictures(source, scratch) : new int[2];
             ImportResult rows = importDocument(outline.doc());
-            if (!outline.pictures()) {
-                return rows;
-            }
-            int[] pictures = restorePictures(source, workDir);
             return new ImportResult(rows.workspacesCreated(), rows.notebooksCreated(), rows.promptsImported(),
                     rows.promptsSkipped(), rows.notesImported(), rows.notesSkipped(), pictures[0], pictures[1],
                     rows.savedSearchesImported(), rows.savedSearchesSkipped(), rows.templatesImported(),
@@ -227,10 +308,7 @@ public class BackupService {
     }
 
     /** The export unpacked as it is read: gzip when it starts like gzip, else the bytes themselves. */
-    private record Opened(InputStream in, boolean gzip) {
-    }
-
-    private static Opened opened(InputStream raw) throws IOException {
+    private static InputStream unpacked(InputStream raw) throws IOException {
         BufferedInputStream in = new BufferedInputStream(raw, 1 << 16);
         in.mark(2);
         int first = in.read();
@@ -239,21 +317,28 @@ public class BackupService {
         if (first < 0) {
             throw new BadRequestException("The file is empty");
         }
-        boolean gzip = first == 0x1f && second == 0x8b;
-        return new Opened(gzip ? new GZIPInputStream(in, 1 << 16) : in, gzip);
+        return first == 0x1f && second == 0x8b ? new GZIPInputStream(in, 1 << 16) : in;
     }
 
     /** Reads everything but the pictures (see {@link #restore}). */
     private Outline outline(Source source, long maxUnpacked) {
-        boolean gzip = false;
         AtMost unpacked = null;
-        ObjectNode root = json.createObjectNode();
+        long maxParts = maxUnpacked == Long.MAX_VALUE ? -1 : Math.max(1 << 16, maxUnpacked / BYTES_PER_PART);
+        JsonFactory parsing = parsing(StreamReadConstraints.builder().maxTokenCount(maxParts).build());
+        String format = null;
+        Integer version = null;
+        Instant exportedAt = null;
+        List<WorkspaceRow> workspaceRows = null;
+        List<NotebookRow> notebookRows = null;
+        List<PromptRow> promptRows = null;
+        List<NoteRow> noteRows = null;
+        List<SavedSearchRow> savedSearchRows = null;
+        List<TemplateRow> templateRows = null;
+        List<HighlightRow> highlightRows = null;
         boolean pictures = false;
         try (InputStream raw = source.open()) {
-            Opened opened = opened(raw);
-            gzip = opened.gzip();
-            unpacked = new AtMost(opened.in(), maxUnpacked);
-            try (JsonParser p = json.createParser(unpacked)) {
+            unpacked = new AtMost(unpacked(raw), maxUnpacked);
+            try (JsonParser p = parsing.createParser(ObjectReadContext.empty(), unpacked)) {
                 JsonToken first = p.nextToken();
                 if (first != JsonToken.START_OBJECT) {
                     throw notAnExport(first == JsonToken.VALUE_STRING ? p.getString() : null);
@@ -261,53 +346,93 @@ public class BackupService {
                 while (p.nextToken() == JsonToken.PROPERTY_NAME) {
                     String name = p.currentName();
                     JsonToken value = p.nextToken();
-                    if ("attachments".equals(name)) {
-                        if (value != JsonToken.START_ARRAY && value != JsonToken.VALUE_NULL) {
-                            throw notInOurForm();
+                    switch (name) {
+                        case "attachments" -> {
+                            if (value != JsonToken.START_ARRAY && value != JsonToken.VALUE_NULL) {
+                                throw notInOurForm();
+                            }
+                            // read past, not unpacked; their bytes, as the JSON reader counts them (there is one list
+                            // of them: a field twice is refused), don't count towards what may be read into memory
+                            pictures = value == JsonToken.START_ARRAY;
+                            long from = offset(p.currentTokenLocation());
+                            unpacked.uncounted(true);
+                            p.skipChildren();
+                            unpacked.uncounted(false);
+                            unpacked.leaveOut(offset(p.currentLocation()) - from);
                         }
-                        // read past, not unpacked: they don't count towards what may be read into memory
-                        unpacked.exempt(true);
-                        pictures = value == JsonToken.START_ARRAY;
-                        p.skipChildren();
-                        unpacked.exempt(false);
-                    } else {
-                        root.set(name, p.readValueAsTree());
+                        case "format" -> format = part.forType(String.class).readValue(p);
+                        case "version" -> version = part.forType(Integer.class).readValue(p);
+                        case "exportedAt" -> exportedAt = part.forType(Instant.class).readValue(p);
+                        case "workspaces" -> workspaceRows = part.forType(WORKSPACES).readValue(p);
+                        case "notebooks" -> notebookRows = part.forType(NOTEBOOKS).readValue(p);
+                        case "prompts" -> promptRows = part.forType(PROMPTS).readValue(p);
+                        case "notes" -> noteRows = part.forType(NOTES).readValue(p);
+                        case "savedSearches" -> savedSearchRows = part.forType(SAVED_SEARCHES).readValue(p);
+                        case "templates" -> templateRows = part.forType(TEMPLATES).readValue(p);
+                        case "highlights" -> highlightRows = part.forType(HIGHLIGHTS).readValue(p);
+                        default -> p.skipChildren(); // not PromptBackup's (or a newer one's): read past, never kept
                     }
                 }
             }
             unpacked.transferTo(OutputStream.nullOutputStream()); // the rest, so damaged gzip data is noticed
+        } catch (StreamConstraintsException e) {
+            if (unpacked != null && unpacked.over()) {
+                throw tooLargeToUnpack(maxUnpacked);
+            }
+            if (maxParts > 0 && e.getOriginalMessage() != null && e.getOriginalMessage().startsWith("Token count")) {
+                throw new BadRequestException(BackupCopies.tooMany());
+            }
+            throw new BadRequestException("This file is not a PromptBackup export: " + firstLine(e.getOriginalMessage())
+                    + ". Choose a .json.gz or .json file that PromptBackup exported.");
+        } catch (DatabindException e) {
+            if (unpacked != null && unpacked.over()) {
+                throw tooLargeToUnpack(maxUnpacked);
+            }
+            IOException io = ioCause(e);
+            if (io != null) {
+                throw unreadable(io);
+            }
+            throw new BadRequestException("This file is not a PromptBackup export: " + firstLine(e.getOriginalMessage())
+                    + ". Choose a .json.gz or .json file that PromptBackup exported.");
         } catch (JacksonException e) {
             if (unpacked != null && unpacked.over()) {
                 throw tooLargeToUnpack(maxUnpacked);
             }
-            if (gzip && e.getCause() instanceof IOException) {
-                throw damaged();
+            IOException io = ioCause(e);
+            if (io != null) {
+                throw unreadable(io);
             }
-            throw new BadRequestException("This file is not a PromptBackup export: it is not valid JSON"
-                    + (e.getLocation() == null || e.getLocation().getLineNr() <= 0 ? ""
-                            : " (line " + e.getLocation().getLineNr() + ", column " + e.getLocation().getColumnNr() + ")")
-                    + ". Choose a .json.gz or .json file that PromptBackup exported.");
+            throw notJson(e);
         } catch (IOException e) {
             if (unpacked != null && unpacked.over()) {
                 throw tooLargeToUnpack(maxUnpacked);
             }
-            throw damaged();
+            throw unreadable(e);
         }
-        BackupDocument doc;
-        try {
-            doc = json.treeToValue(root, BackupDocument.class);
-        } catch (JacksonException e) {
-            throw new BadRequestException("This file is not a PromptBackup export: " + firstLine(e.getOriginalMessage())
-                    + ". Choose a .json.gz or .json file that PromptBackup exported.");
+        if (!BackupDocument.FORMAT.equals(format)) {
+            throw notAnExport(format);
         }
-        if (!BackupDocument.FORMAT.equals(doc.format())) {
-            throw notAnExport(doc.format());
-        }
-        if (doc.version() == null || doc.version() < 1 || doc.version() > BackupDocument.VERSION) {
-            throw new BadRequestException("Unsupported PromptBackup export version " + doc.version()
+        if (version == null || version < 1 || version > BackupDocument.VERSION) {
+            throw new BadRequestException("Unsupported PromptBackup export version " + version
                     + " (this server reads versions 1 to " + BackupDocument.VERSION + ")");
         }
-        return new Outline(doc, pictures);
+        return new Outline(new BackupDocument(format, version, exportedAt, workspaceRows, notebookRows, promptRows,
+                noteRows, null, savedSearchRows, templateRows, highlightRows), pictures);
+    }
+
+    /** Where the JSON reader is, in bytes from the start (in characters for a file that isn't UTF-8). */
+    private static long offset(TokenStreamLocation at) {
+        return at.getByteOffset() >= 0 ? at.getByteOffset() : at.getCharOffset();
+    }
+
+    /** Not JSON as PromptBackup writes it: with where, when the reader knows. */
+    private static BadRequestException notJson(JacksonException e) {
+        String where = e.getLocation() == null || e.getLocation().getLineNr() <= 0 ? ""
+                : " (line " + e.getLocation().getLineNr() + ", column " + e.getLocation().getColumnNr() + ")";
+        String what = e.getOriginalMessage() != null && e.getOriginalMessage().startsWith("Duplicate ")
+                ? "it has the same field twice in one item" : "it is not valid JSON";
+        return new BadRequestException("This file is not a PromptBackup export: " + what + where
+                + ". Choose a .json.gz or .json file that PromptBackup exported.");
     }
 
     private static BadRequestException notInOurForm() {
@@ -324,9 +449,10 @@ public class BackupService {
      * Reads the export again for its pictures and restores them one at a time (see {@link #restore}):
      * {imported, skipped}.
      */
-    private int[] restorePictures(Source source, Path workDir) {
+    private int[] restorePictures(Source source, TempFiles scratch) {
         int[] counts = new int[2];
-        try (InputStream raw = source.open(); JsonParser p = json.createParser(opened(raw).in())) {
+        try (InputStream raw = source.open();
+                JsonParser p = picturesParsing.createParser(ObjectReadContext.empty(), unpacked(raw))) {
             p.nextToken();
             while (p.nextToken() == JsonToken.PROPERTY_NAME) {
                 String name = p.currentName();
@@ -340,23 +466,33 @@ public class BackupService {
                     if (next != JsonToken.START_OBJECT) {
                         throw notInOurForm();
                     }
-                    counts[restorePicture(p, workDir) ? 0 : 1]++;
+                    counts[restorePicture(p, scratch) ? 0 : 1]++;
                 }
             }
+        } catch (TempFiles.WriteFailed e) {
+            throw scratch.failed(e); // the drive, not the backup
+        } catch (StreamConstraintsException e) {
+            if (e.getOriginalMessage() != null && e.getOriginalMessage().startsWith("String value length")) {
+                throw new BadRequestException("This file is not a PromptBackup export: an attachment in it has a field "
+                        + "longer than " + MAX_PICTURE_FIELD / 1024 + " KB, which PromptBackup never writes");
+            }
+            throw new BadRequestException("This file is not a PromptBackup export: an attachment in it is damaged ("
+                    + firstLine(e.getOriginalMessage()) + ")");
         } catch (JacksonException e) {
-            if (e.getCause() instanceof IOException) {
-                throw damaged();
+            IOException io = ioCause(e);
+            if (io != null) {
+                throw unreadable(io);
             }
             throw new BadRequestException("This file is not a PromptBackup export: an attachment in it is damaged ("
                     + firstLine(e.getOriginalMessage()) + ")");
         } catch (IOException e) {
-            throw new UncheckedIOException(e);
+            throw unreadable(e);
         }
         return counts;
     }
 
     /** One picture, its fields in any order; true when it was new. */
-    private boolean restorePicture(JsonParser p, Path workDir) throws IOException {
+    private boolean restorePicture(JsonParser p, TempFiles scratch) throws IOException {
         String id = null;
         String contentType = null;
         String filename = null;
@@ -364,7 +500,7 @@ public class BackupService {
         Instant createdAt = null;
         boolean data = false;
         boolean known = false;
-        Path file = null;
+        TempFile file = null;
         long size = 0;
         String sha256 = null;
         try {
@@ -377,7 +513,7 @@ public class BackupService {
                     case "contentType" -> contentType = none ? null : p.getValueAsString();
                     case "filename" -> filename = none ? null : p.getValueAsString();
                     case "sourceUrl" -> sourceUrl = none ? null : p.getValueAsString();
-                    case "createdAt" -> createdAt = none ? null : p.readValueAs(Instant.class);
+                    case "createdAt" -> createdAt = none ? null : part.forType(Instant.class).readValue(p);
                     case "data" -> {
                         if (none) {
                             break;
@@ -388,16 +524,15 @@ public class BackupService {
                             break;
                         }
                         if (file != null) { // its data twice: the last counts
-                            Files.delete(file);
+                            file.close();
                         }
-                        Files.createDirectories(workDir);
-                        file = Files.createTempFile(workDir, "promptbackup-picture-", ".tmp");
+                        file = scratch.create("picture");
                         MessageDigest sha = sha256();
                         try (OutputStream out = new DigestOutputStream(new AtMostOut(
-                                new BufferedOutputStream(Files.newOutputStream(file), 1 << 16), MAX_PICTURE), sha)) {
+                                new BufferedOutputStream(file.writer(), 1 << 16), MAX_PICTURE), sha)) {
                             p.readBinaryValue(out);
                         }
-                        size = Files.size(file);
+                        size = file.size();
                         sha256 = HexFormat.of().formatHex(sha.digest());
                     }
                     default -> p.skipChildren();
@@ -412,10 +547,10 @@ public class BackupService {
             if (known) {
                 return false;
             }
-            return attachments.restore(id, contentType, filename, sourceUrl, createdAt, file, size, sha256);
+            return attachments.restore(id, contentType, filename, sourceUrl, createdAt, file::reader, size, sha256);
         } finally {
             if (file != null) {
-                Files.deleteIfExists(file);
+                file.close();
             }
         }
     }
@@ -459,6 +594,25 @@ public class BackupService {
         }
     }
 
+    /** What reading the file failed on, when its bytes couldn't be read ({@code null}: they were, and they are wrong). */
+    private static IOException ioCause(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof IOException io) {
+                return io;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * A file whose bytes couldn't be read: damaged when its gzip data is (the file's fault, said as such), else the
+     * drive, the network or a file that can't be opened, which is no fault of the backup (said as an error, logged).
+     */
+    private static RuntimeException unreadable(IOException e) {
+        return e instanceof java.util.zip.ZipException || e instanceof java.io.EOFException ? damaged()
+                : new UncheckedIOException(e);
+    }
+
     private static BadRequestException damaged() {
         return new BadRequestException("This file is not a PromptBackup export: its compressed (gzip) data is damaged. "
                 + "Choose a .json.gz or .json file that PromptBackup exported.");
@@ -468,12 +622,16 @@ public class BackupService {
         return new BadRequestException(BackupCopies.tooLarge(maxUnpacked));
     }
 
-    /** What is read through it, up to {@code most} bytes: reading past that fails (and says so through over()). */
+    /**
+     * What is read through it, up to {@code most} bytes besides those {@link #leaveOut left out}: reading past that
+     * fails (and says so through over()).
+     */
     private static final class AtMost extends FilterInputStream {
         private final long most;
         private long read;
+        private long leftOut;
         private boolean over;
-        private boolean exempt;
+        private boolean uncounted;
 
         AtMost(InputStream in, long most) {
             super(in);
@@ -484,9 +642,18 @@ public class BackupService {
             return over;
         }
 
-        /** While on, what is read isn't counted (the pictures, read past). */
-        void exempt(boolean on) {
-            exempt = on;
+        /** While on, reading isn't held to the most (the pictures, read past: see {@link #leaveOut}). */
+        void uncounted(boolean on) {
+            uncounted = on;
+        }
+
+        /**
+         * Leaves these bytes out of the count: the pictures', from the JSON reader's own count, so what its buffers
+         * happened to read meanwhile still counts.
+         */
+        void leaveOut(long bytes) throws IOException {
+            leftOut += bytes;
+            check();
         }
 
         @Override
@@ -521,23 +688,33 @@ public class BackupService {
 
         @Override
         public void close() {
-            // the JSON reader closes what it reads at the end: the rest is still read after it (see parse)
+            // the JSON reader closes what it reads at its end: the rest is still read after it (see outline)
         }
 
         private void count(long n) throws IOException {
-            if (exempt) {
-                return;
-            }
             read += n;
-            if (read > most) {
+            if (!uncounted) {
+                check();
+            }
+        }
+
+        private void check() throws IOException {
+            if (read - leftOut > most) {
                 over = true;
                 throw new IOException("more than " + most + " bytes once unpacked");
             }
         }
     }
 
+    /**
+     * Writes the export's rows, merging into what is here. The locks, in the order every writer takes them (see
+     * {@link AdvisoryLocks}): one restore at a time; the workspaces' names; their chats, one lock per workspace (a
+     * save, a move or a restore from Recently deleted into one of them waits until this one ends, so none makes a chat
+     * twice), taken before anything is written to them.
+     */
     @Transactional
     public ImportResult importDocument(BackupDocument doc) {
+        locks.lock(ONE_RESTORE_AT_A_TIME);
         List<WorkspaceRow> wsRows = doc.workspaces() == null ? List.of() : doc.workspaces();
         // same global lock order as bulk imports: all workspace names first, sorted
         wsRows.stream().map(w -> workspaces.lockKey(null, w.name())).distinct().sorted().forEach(locks::lock);
@@ -550,9 +727,18 @@ public class BackupService {
         record Made(Long place, long id) {
         }
         List<Made> made = new java.util.ArrayList<>();
+        // each workspace found or made (nothing written to one that is there), then their chats held, then the rest
+        List<Workspace> places = new java.util.ArrayList<>();
+        List<Boolean> there = new java.util.ArrayList<>();
         for (WorkspaceRow w : wsRows) {
-            boolean existed = workspaces.findByName(w.name()).isPresent();
-            Workspace ws = workspaces.resolve(null, w.name(), w.path());
+            there.add(workspaces.findByName(w.name()).isPresent());
+            places.add(workspaces.resolve(null, w.name(), null));
+        }
+        locks.chatsOf(places.stream().map(Workspace::id).toList());
+        for (int i = 0; i < wsRows.size(); i++) {
+            WorkspaceRow w = wsRows.get(i);
+            boolean existed = there.get(i);
+            Workspace ws = places.get(i);
             if (!arrangedHere) {
                 workspaces.placeAsInBackup(ws.id(), w.listRank());
             } else if (!existed) {
@@ -605,7 +791,7 @@ public class BackupService {
             Workspace ws = workspace(wsById, p.workspaceId(), "prompt " + p.id());
             String response = p.response() == null ? "" : p.response();
             String hash = Text.sha256(p.prompt(), response);
-            locks.lock("prompt:" + ws.id() + ":" + hash);
+            locks.chat(ws.id(), hash); // held already: its workspace's chats
             String conversation = Text.meta(p.conversationId(), PromptService.MAX_CONVERSATION);
             PromptRow clean = new PromptRow(p.id(), p.workspaceId(), p.prompt(), response,
                     Text.meta(p.model(), PromptService.MAX_MODEL), Text.meta(p.source(), PromptService.MAX_SOURCE),
