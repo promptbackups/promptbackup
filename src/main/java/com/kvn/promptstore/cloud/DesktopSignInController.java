@@ -96,7 +96,7 @@ class DesktopSignInController {
         if (!invited.contains(email.toLowerCase(Locale.ROOT))) {
             return refuse("This beta is by invitation, and this address isn't on the list.");
         }
-        String token = tokens.issue(code.get().accountId(), "Computer: " + code.get().name());
+        String token = tokens.issueForSync(code.get().accountId(), "Computer: " + code.get().name());
         return ResponseEntity.ok(Map.of("token", token, "email", email));
     }
 
@@ -106,7 +106,7 @@ class DesktopSignInController {
         String token = authorization.startsWith("Bearer ") ? authorization.substring(7).strip() : "";
         jdbc.sql("""
                 update cloud.api_token set revoked_at = now()
-                where token_hash = ? and revoked_at is null and name like 'Computer: %'""")
+                where token_hash = ? and revoked_at is null and scope = 'sync'""")
                 .param(Text.sha256(token)).update();
         return ResponseEntity.noContent().build();
     }

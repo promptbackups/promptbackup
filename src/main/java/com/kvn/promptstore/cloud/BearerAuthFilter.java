@@ -82,8 +82,9 @@ class BearerAuthFilter extends OncePerRequestFilter {
         }
         // a token that is sent but wrong is refused, not replaced by the cookie; tokens never manage the account
         Optional<String> bearer = bearer(request);
+        boolean sync = path.equals("/api/sync") || path.startsWith("/api/sync/");
         Optional<Account> account = bearer.isPresent()
-                ? (profile ? Optional.empty() : bearer.flatMap(tokens::verify))
+                ? (profile ? Optional.empty() : bearer.flatMap(token -> tokens.verify(token, sync)))
                 : sessionCookie(request).flatMap(sessions::verify);
         // taking an address off the list locks its tokens and sessions out too
         account = account.filter(a -> invited.contains(a.email().toLowerCase(java.util.Locale.ROOT)));
