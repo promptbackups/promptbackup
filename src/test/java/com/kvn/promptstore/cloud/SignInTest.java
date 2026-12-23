@@ -174,6 +174,14 @@ class SignInTest {
     }
 
     @Test
+    void thePagesSayWhatIsRemovedAndWhatTheDownloadLeavesOut() throws Exception {
+        assertThat(send("GET", "/signin.html", null).body()).contains("The keys and passwords PromptBackup "
+                + "recognises are removed from chats before they are stored. The check can miss some.");
+        assertThat(send("GET", "/profile.html", null).body())
+                .contains("It leaves out Recently deleted and the Read by AI tools list.");
+    }
+
+    @Test
     void theAppPageAsksSignedOutVisitorsToSignIn() throws Exception {
         var page = send("GET", "/", null);
         assertThat(page.statusCode()).isEqualTo(302);
