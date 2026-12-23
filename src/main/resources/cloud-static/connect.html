@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com;
+    connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com;
+    style-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect a computer · PromptBackup Cloud</title>
+  <link rel="stylesheet" href="/cloud.css">
+</head>
+<body>
+<main>
+  <h1>Connect a computer</h1>
+  <p id="message" role="status" aria-live="polite"></p>
+  <section id="ask" aria-labelledby="ask-title" hidden>
+    <h2 id="ask-title"></h2>
+    <p>It will be able to add, change and delete chats and notes in your account, <strong id="who"></strong>.</p>
+    <p>Only allow this if you have just chosen Sign in on that computer.</p>
+    <button id="allow" type="button">Allow</button>
+    <button id="deny" type="button" class="plain">Don't allow</button>
+  </section>
+</main>
+<script type="module" src="/connect.js"></script>
+</body>
+</html>

@@ -63,12 +63,14 @@ class BearerAuthFilter extends OncePerRequestFilter {
             chain.doFilter(request, response);
             return;
         }
-        if (path.equals("/api/session") && tooManySignIns(request)) {
+        if ((path.equals("/api/session") || path.equals(DesktopSignInController.TOKEN)) && tooManySignIns(request)) {
             response.sendError(429, "Too many sign-in attempts; wait a minute.");
             return;
         }
         // the scheduler's own sign-in is checked there, and Razorpay's signature by the webhook
+        // a desktop signing in proves itself with its one-time code, or its own token, checked there
         if (path.equals("/api/session") || path.equals("/internal/jobs") || path.equals(BillingController.WEBHOOK)
+                || path.equals(DesktopSignInController.TOKEN)
                 || (PUBLIC_PATHS.matcher(path).matches() && !path.contains(".."))) {
             chain.doFilter(request, response);
             return;

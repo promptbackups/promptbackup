@@ -9,7 +9,8 @@ const password = document.getElementById("password");
 
 async function enter(user) {
   await call("POST", "/api/session", { idToken: await user.getIdToken(true) });
-  location.assign("/profile.html");
+  // signing in on the way to connecting a computer: back to that
+  location.assign(sessionStorage.getItem("connect") ? "/connect.html" : "/profile.html");
 }
 
 async function attempt(action) {
