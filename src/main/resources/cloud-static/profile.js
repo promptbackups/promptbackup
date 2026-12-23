@@ -30,7 +30,7 @@ function planSays(text, bad) {
 async function loadPlan() {
   const plan = await call("GET", "/api/account/billing");
   showPlan(plan);
-  if (plan.billing) await showPayments();
+  await showPayments(); // past ones stay visible when nothing is on sale
   return plan;
 }
 
@@ -65,7 +65,7 @@ function showPlan(plan) {
   byId("plan-name").textContent = plan.plan === "pro" ? "Pro" : "Free";
   const limited = plan.chatLimit !== null;
   byId("plan-chats").textContent = limited
-    ? count(plan.chats) + " of " + count(plan.chatLimit) + " prompts used"
+    ? count(plan.chats) + " of " + count(plan.chatLimit) + " prompts used, counting Recently deleted"
     : count(plan.chats) + " prompts saved, no limit";
   const meter = byId("plan-meter");
   meter.hidden = !limited;

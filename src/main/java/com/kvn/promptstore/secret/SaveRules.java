@@ -77,10 +77,16 @@ public class SaveRules {
         }
         jdbc.sql("select pg_advisory_xact_lock(hashtextextended('pb-plan:' || current_schema(), 0))")
                 .query((rs, n) -> 0).single();
-        if (jdbc.sql("select count(*) from prompt_entry").query(Long.class).single() > limits.maxChats()) {
-            throw new PlanLimitException("Your free plan holds " + limits.maxChats() + " chats, so this one wasn't "
-                    + "saved. Your saved chats stay: you can read, search, edit, delete and download them."
-                    + limits.upgrade());
+        if (storedChats() > limits.maxChats()) {
+            throw new PlanLimitException("Your free plan holds " + limits.maxChats() + " chats, counting Recently "
+                    + "deleted, so this one wasn't saved. Your saved chats stay: you can read, search, edit, delete "
+                    + "and download them. To make room, delete chats and empty Recently deleted." + limits.upgrade());
         }
+    }
+
+    /** Chats held, those in Recently deleted too: they can all come back. */
+    public long storedChats() {
+        return jdbc.sql("select (select count(*) from prompt_entry) + (select count(*) from deleted_chat)")
+                .query(Long.class).single();
     }
 }

@@ -70,11 +70,16 @@ class PlanLimitTest extends CloudBillingSupport {
                 .isEqualTo(201);
         assertThat(browser(me, "GET", "/api/account/export", null).statusCode()).isEqualTo(200);
         assertThat(api(me, "DELETE", "/api/prompts/" + id, null).statusCode()).isEqualTo(204);
-        assertThat(save(me, "there is room now").statusCode()).isEqualTo(201);
-        // restoring is never refused (the chat would be purged later), but it counts again
+        // Recently deleted still counts: it can all come back
+        var still = save(me, "no room yet");
+        assertThat(still.statusCode()).isEqualTo(402);
+        assertThat(still.body()).contains("Recently deleted");
+        assertThat(this.<Integer>account(me, "$.chats")).isEqualTo(3);
+        // restoring is never refused
         assertThat(api(me, "POST", "/api/trash/restore", "{\"ids\":[" + id + "]}").statusCode()).isEqualTo(200);
-        assertThat(this.<Integer>account(me, "$.chats")).isEqualTo(4);
-        assertThat(save(me, "not now").statusCode()).isEqualTo(402);
+        assertThat(api(me, "DELETE", "/api/prompts/" + id, null).statusCode()).isEqualTo(204);
+        assertThat(api(me, "DELETE", "/api/trash", null).statusCode()).isBetween(200, 204);
+        assertThat(save(me, "there is room now").statusCode()).isEqualTo(201);
     }
 
     @Test

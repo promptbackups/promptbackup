@@ -13,7 +13,6 @@ import java.util.Map;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
@@ -37,13 +36,11 @@ class BillingController {
     private final BillingSettings billing;
     private final Subscriptions subscriptions;
     private final SaveRules rules;
-    private final JdbcClient jdbc;
 
-    BillingController(BillingSettings billing, Subscriptions subscriptions, SaveRules rules, JdbcClient jdbc) {
+    BillingController(BillingSettings billing, Subscriptions subscriptions, SaveRules rules) {
         this.billing = billing;
         this.subscriptions = subscriptions;
         this.rules = rules;
-        this.jdbc = jdbc;
     }
 
     @GetMapping("/api/account/billing")
@@ -54,7 +51,7 @@ class BillingController {
             Map<String, Object> view = new LinkedHashMap<>();
             view.put("billing", billing.on());
             view.put("plan", state.pro() ? "pro" : "free");
-            view.put("chats", jdbc.sql("select count(*) from prompt_entry").query(Long.class).single());
+            view.put("chats", rules.storedChats());
             view.put("chatLimit", limits.maxChats() > 0 ? limits.maxChats() : null);
             view.put("warnAt", limits.maxChats() > 0 ? limits.maxChats() - limits.maxChats() / 10 : null);
             view.put("storageBytes", rules.storedBytes());
