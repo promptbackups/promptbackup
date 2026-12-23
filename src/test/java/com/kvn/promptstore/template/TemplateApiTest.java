@@ -109,10 +109,10 @@ class TemplateApiTest extends ApiTestSupport {
 
     @Test
     void refusesWhatCannotBeUsed() {
-        refused(create(" ", "x"), 400, "name");
+        refused(create(" ", "x"), 400, "The prompt needs a name");
         refused(create("!!!", "x"), 400, "letter or digit");
         refused(create("x".repeat(81), "x"), 400, "80");
-        refused(create("Empty", " \n "), 400, "text");
+        refused(create("Empty", " \n "), 400, "The prompt needs some text");
         refused(create("Huge", "x".repeat(50_001)), 400, "50000");
         String many = IntStream.rangeClosed(1, 21).mapToObj(i -> "{{field " + i + "}}").collect(Collectors.joining(" "));
         refused(create("Many", many), 400, "20");
@@ -123,7 +123,7 @@ class TemplateApiTest extends ApiTestSupport {
         jdbc.sql("insert into prompt_template(name, command, body) select 't' || n, 't' || n, 'x' "
                 + "from generate_series(1, 200) n").update();
 
-        refused(create("one more", "x"), 400, "200");
+        refused(create("one more", "x"), 400, "Your prompt library already has 200 prompts");
     }
 
     @Test

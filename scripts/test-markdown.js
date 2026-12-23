@@ -568,7 +568,7 @@ test('import summary names saved searches only when some were added', () => {
         notesSkipped: 0, savedSearchesSkipped: 0 }), '1 prompt and 0 notes added');
     assert.equal(render.importSummary({ promptsImported: 0, notesImported: 0, savedSearchesImported: 0, promptsSkipped: 0,
         notesSkipped: 0, savedSearchesSkipped: 0, templatesImported: 3, templatesSkipped: 2 }),
-        '0 prompts, 0 notes and 3 templates added, 2 already present');
+        '0 prompts, 0 notes and 3 library prompts added, 2 already present');
 });
 
 test('sidebar: "Code" shows the code of every workspace', () => {
@@ -639,7 +639,7 @@ test('filling a template replaces every spelling, keeps empty fields and inserts
     assert.equal(fillTemplate('{{constructor}} {{ hasOwnProperty }}', {}), '{{constructor}} {{ hasOwnProperty }}');
 });
 
-test('"Save as template" suggests the first line of the prompt, cut at a word', () => {
+test('"Save to library" suggests the first line of the prompt, cut at a word', () => {
     const { defaultTemplateName } = render;
     assert.equal(defaultTemplateName('\n\n  Explain   {{topic}}  simply\nmore'), 'Explain {{topic}} simply');
     assert.equal(defaultTemplateName('Review this pull request for security issues and list every one with a fix'),
@@ -2507,9 +2507,15 @@ test('Quick actions: the places, filters and actions offered for what is on scre
     assert.deepEqual(entry('Tag: kafka').action, { tag: 'kafka' });
     assert.deepEqual(labels('Saved searches'), ['Kafka retries']);
     assert.deepEqual(entry('Kafka retries').action, { saved: 7 });
-    assert.deepEqual(labels('Templates'), ['Code review']);
+    assert.deepEqual(labels('Prompt library'), ['Code review']);
+    // the old word still finds the saved prompts and the way to add one
+    for (const label of ['Code review', 'New prompt in the library']) {
+        for (const typed of ['template', 'templates', 'library']) {
+            assert.ok(render.finderMatch(typed, entry(label)), `${typed} finds ${label}`);
+        }
+    }
     assert.deepEqual(entry('Code review').action, { template: 3 });
-    assert.deepEqual(labels('Create'), ['Add a prompt and response', 'New note', 'New workspace', 'New template']);
+    assert.deepEqual(labels('Create'), ['Add a prompt and response', 'New note', 'New workspace', 'New prompt in the library']);
     assert.deepEqual(labels('Backup and import'), ['Backup & restore', 'Import a ChatGPT or Claude export',
         'Import from Claude Code', 'Import from VS Code (GitHub Copilot)']);
     assert.deepEqual(entry('Import from VS Code (GitHub Copilot)').action, { open: 'copilot' });
@@ -8199,13 +8205,13 @@ test('Sidebar folds: the five headings are buttons that fold their own list away
     const page = readFileSync(resolve(STATIC, 'index.html'), 'utf8');
     for (const [fold, name, controls] of [['pinned', 'Pinned', 'pinned-list'],
         ['workspaces', 'Workspaces', 'workspace-list'], ['saved', 'Saved searches', 'saved-list'],
-        ['templates', 'Templates', 'templates-list templates-hint'], ['notes', 'My Notes', 'notes-list']]) {
+        ['templates', 'Prompt library', 'templates-list templates-hint'], ['notes', 'My Notes', 'notes-list']]) {
         assert.ok(page.includes(`<button type="button" class="side-fold" data-fold="${fold}" aria-expanded="true" `
             + `aria-controls="${controls}"><span class="chevron" aria-hidden="true">›</span><span `
             + `class="side-fold-name">${name}</span><span class="count" hidden></span></button>`), fold);
     }
     assert.equal(page.match(/class="side-fold"/g).length, 5, 'Filters stays open');
-    assert.ok(!/<span>(Pinned|Workspaces|Saved searches|Templates|My Notes)<\/span>/.test(page), 'no plain titles left');
+    assert.ok(!/<span>(Pinned|Workspaces|Saved searches|Prompt library|My Notes)<\/span>/.test(page), 'no plain titles left');
 
     const folds = functionSource(app, 'function renderFolds(');
     assert.match(folds, /const s = sideFoldState\(name, shut, counts\[name\] \?\? 0\);/);
