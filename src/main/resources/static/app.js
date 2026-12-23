@@ -814,14 +814,14 @@ const api = {
     restoreBackupCopy: (name, fromElsewhere = false) => request('POST',
         `/api/backup/copies/files/${encodeURIComponent(name)}/restore${fromElsewhere ? '?fromElsewhere=true' : ''}`),
     copilotFolders: folders => request('POST', '/api/import/copilot/folders', { folders }),
-    importCopilot: (part, onProgress) => upload('/api/import/copilot', part, onProgress),
+    importCopilot: (part, onProgress, signal) => upload('/api/import/copilot', part, onProgress, signal),
     claudeCodeKeeping: () => request('GET', '/api/claude-code/keeping'),
     setClaudeCodeKeeping: turnedOff => request('PUT', '/api/claude-code/keeping', { turnedOff }),
 };
 
 /** POSTs a file as the raw request body (exports are gzip or JSON). */
-async function upload(url, file, onProgress) {
-    if (onProgress) return uploadWithProgress(url, file, onProgress);
+async function upload(url, file, onProgress, signal) {
+    if (onProgress) return uploadWithProgress(url, file, onProgress, signal);
     let res;
     try {
         res = await fetch(url, {
@@ -839,14 +839,32 @@ async function upload(url, file, onProgress) {
     return data;
 }
 
-/** upload() for a large body, saying how much of it has gone ({@code fetch} can't); the same errors. */
-function uploadWithProgress(url, body, onProgress) {
+/**
+ * upload() for a large body, saying how much of it has gone ({@code fetch} can't); the same errors. {@code signal}
+ * aborts it while it is going ({@code aborted} on the error); once every byte has gone it is left to finish.
+ */
+function uploadWithProgress(url, body, onProgress, signal) {
     return new Promise((done, fail) => {
+        const stopped = () => fail(Object.assign(new ApiError('Stopped', 0), { aborted: true }));
+        if (signal?.aborted) {
+            stopped();
+            return;
+        }
         const xhr = new XMLHttpRequest();
+        let allSent = false;
+        signal?.addEventListener('abort', () => {
+            if (!allSent) xhr.abort();
+        }, { once: true });
         xhr.open('POST', url);
         xhr.setRequestHeader('Content-Type', body.type || 'application/octet-stream');
         xhr.setRequestHeader('Accept', 'application/json');
-        xhr.upload.onprogress = e => onProgress(e.loaded, e.total);
+        xhr.upload.onprogress = e => {
+            if (e.loaded >= e.total) allSent = true; // may be heard before upload.onload
+            onProgress(e.loaded, e.total);
+        };
+        xhr.upload.onload = () => {
+            allSent = true;
+        };
         xhr.onload = () => {
             let data = null;
             try {
@@ -857,7 +875,8 @@ function uploadWithProgress(url, body, onProgress) {
             if (xhr.status >= 200 && xhr.status < 300) done(data);
             else fail(new ApiError(problemMessage(data, xhr.status), xhr.status));
         };
-        xhr.onerror = xhr.onabort = () => fail(new ApiError(UNREACHABLE, 0));
+        xhr.onerror = () => fail(new ApiError(UNREACHABLE, 0));
+        xhr.onabort = stopped;
         xhr.send(body);
     });
 }
@@ -14106,24 +14125,36 @@ async function copilotChanged(part) {
 }
 
 /**
- * One part sent and its answer; {@code reading(sent, total)} hears how far a large one has got. A large file VS Code
- * wrote while it was going fails the whole upload, so the part goes once more without it.
+ * One part sent and its answer; {@code reading(sent, total)} hears how far a large one has got, and {@code signal}
+ * (Stop) aborts it while it is going. A large file VS Code wrote while it was going fails the whole upload, so the
+ * part goes once more without it.
  */
-async function sendCopilotPart(part, metas, reading) {
+async function sendCopilotPart(part, metas, reading, signal) {
     const large = copilotLargeBytes(part) > 0;
-    const send = async gone => api.importCopilot(await copilotPart(part, metas, gone), large ? reading : undefined);
+    const send = async gone => {
+        const body = await copilotPart(part, metas, gone);
+        return large ? api.importCopilot(body, reading, signal) : api.importCopilot(body);
+    };
     try {
         return await send();
     } catch (e) {
-        const gone = e.status === 0 ? await copilotChanged(part) : new Set();
+        if (e.status !== 0 || e.aborted) throw e;
+        if (signal?.aborted) throw Object.assign(e, { aborted: true });
+        const gone = await copilotChanged(part);
         if (!gone.size) throw e;
         return send(gone);
     }
 }
 
-/** "Reading a large session: 320 of 640 MB", then, once it is all there, that its chats are being saved. */
-function copilotReading(sent, total) {
-    if (sent >= total) return 'Reading a large session: saving its chats\u2026';
+/**
+ * "Reading a large session: 320 of 640 MB", then, once it is all there, that its chats are being saved, or, with Stop
+ * pressed ({@code stopping}), that the import stops after them.
+ */
+function copilotReading(sent, total, stopping = false) {
+    if (sent >= total) {
+        return stopping ? 'Stopping once this session\u2019s chats are saved\u2026'
+            : 'Reading a large session: saving its chats\u2026';
+    }
     const mb = bytes => Math.round(bytes / (1024 * 1024)).toLocaleString('en-US');
     return `Reading a large session: ${mb(sent)} of ${mb(total)} MB`;
 }
@@ -14277,6 +14308,8 @@ function wireCopilotImport(body) {
     let plan = null;
     let metas = new Map();
     let stopping = false;
+    let abort = new AbortController(); // Stop: aborts a large session still being sent
+    let allSent = false;
     choose.addEventListener('click', () => input.click());
     input.addEventListener('change', async () => {
         picked = copilotFiles([...input.files]);
@@ -14306,6 +14339,8 @@ function wireCopilotImport(body) {
         stopping = true;
         stop.disabled = true;
         stop.textContent = 'Stopping\u2026';
+        abort.abort();
+        if (!large.hidden && allSent) large.textContent = say.textContent = copilotReading(1, 1, true);
     });
     start.addEventListener('click', async () => {
         if (!plan) return;
@@ -14316,6 +14351,7 @@ function wireCopilotImport(body) {
         };
         let failure = null;
         stopping = false;
+        abort = new AbortController();
         start.disabled = choose.disabled = true;
         stop.disabled = false;
         stop.textContent = 'Stop';
@@ -14326,7 +14362,8 @@ function wireCopilotImport(body) {
         stop.focus(); // the Import button is out of reach while it runs: the keyboard goes on from Stop
         const announce = copilotAnnouncer(text => { say.textContent = text; });
         const reading = (sent, total) => {
-            large.textContent = copilotReading(sent, total);
+            allSent = sent >= total;
+            large.textContent = copilotReading(sent, total, stopping);
             large.hidden = false;
             announce(large.textContent);
         };
@@ -14334,8 +14371,9 @@ function wireCopilotImport(body) {
             if (stopping) break;
             shown();
             try {
-                addCopilotImport(totals, await sendCopilotPart(part, metas, reading));
+                addCopilotImport(totals, await sendCopilotPart(part, metas, reading, abort.signal));
             } catch (e) {
+                if (e.aborted) break; // Stop, while it was still going: PromptBackup saves nothing of it
                 if (copilotTurnedDown(e.status)) {
                     addCopilotRefusal(totals, part, e.message); // this part only: the next one may well go in
                     continue;
@@ -18012,7 +18050,7 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     keptMessage,
     claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, backupFailedText, backUpNow, keyboardIn, copiesLine, copiesTyped, copyFilesList, COPYING_RECHECK_MS, wireBackupCopies,
     addCopilotImport, addCopilotRefusal, copilotTurnedDown, copilotAnnouncer, copilotBatches, copilotChanged, copilotFiles, copilotLargeBytes, copilotReading, copilotFolder, copilotFolderList, copilotFoundText, copilotPart, copilotProblems,
-    copilotSummary, copilotTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
+    copilotSummary, copilotTotals, sendCopilotPart, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate, savedFileText, webPageDocument,
     findHighlight, firstDayOfWeek, formatBytes, handoffSize, handoffText, heatLevel, highlightAnchor, highlightPattern,

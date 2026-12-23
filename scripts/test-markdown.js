@@ -2211,6 +2211,61 @@ test('VS Code: a large session goes as the file itself, never read whole by the 
     assert.equal(JSON.parse((await without.text()).split('\n')[0]).files[0].skip, 'unreadable');
 });
 
+test('VS Code: Stop aborts a large upload still going; one already all sent is left to finish', async () => {
+    const { sendCopilotPart, copilotReading } = render;
+    const made = [];
+    const before = globalThis.XMLHttpRequest;
+    globalThis.XMLHttpRequest = class {
+        constructor() {
+            this.upload = {};
+            this.aborted = false;
+            made.push(this);
+        }
+        open() {}
+        setRequestHeader() {}
+        send() {}
+        abort() {
+            this.aborted = true;
+            this.onabort();
+        }
+    };
+    const sent = async n => {
+        while (made.length < n) await new Promise(done => setImmediate(done));
+        return made[n - 1];
+    };
+    const big = new File([new Uint8Array(9 * 1024 * 1024)], 'big.jsonl', { lastModified: 7 });
+    const part = [{ id: 'big', copies: [{ file: big, folder: null, transferred: false }] }];
+    try {
+        const stop = new AbortController();
+        const going = sendCopilotPart(part, new Map(), () => {}, stop.signal);
+        const first = await sent(1);
+        stop.abort();
+        await assert.rejects(going, e => e.aborted === true);
+        assert.equal(first.aborted, true);
+        assert.equal(made.length, 1, 'never sent again after Stop');
+
+        const late = new AbortController();
+        const whole = sendCopilotPart(part, new Map(), () => {}, late.signal);
+        const second = await sent(2);
+        second.upload.onload(); // every byte has gone: PromptBackup reads it whatever the page does now
+        late.abort();
+        assert.equal(second.aborted, false);
+        second.status = 200;
+        second.responseText = '{"added":1}';
+        second.onload();
+        assert.deepEqual(await whole, { added: 1 });
+
+        await assert.rejects(sendCopilotPart(part, new Map(), () => {}, late.signal), e => e.aborted === true);
+        assert.equal(made.length, 2, 'nothing goes once stopped');
+    } finally {
+        globalThis.XMLHttpRequest = before;
+    }
+    assert.equal(copilotReading(5, 5, true), 'Stopping once this session\u2019s chats are saved\u2026');
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const wire = functionSource(app, 'function wireCopilotImport(');
+    assert.match(wire, /stop\.addEventListener\('click', \(\) => \{[^}]*abort\.abort\(\);/);
+});
+
 test('VS Code: how far a large session has got, on screen and said at most every few seconds', () => {
     const { copilotReading, copilotAnnouncer } = render;
     const MB = 1024 * 1024;
@@ -2339,7 +2394,7 @@ test('VS Code: sessions VS Code was still writing and texts it shortened, listed
 test('VS Code: the import in Backup & restore, after Import from Claude Code, with its folder and plain help', () => {
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
     assert.match(app, /copilotFolders: folders => request\('POST', '\/api\/import\/copilot\/folders', \{ folders \}\),/);
-    assert.match(app, /importCopilot: \(part, onProgress\) => upload\('\/api\/import\/copilot', part, onProgress\),/);
+    assert.match(app, /importCopilot: \(part, onProgress, signal\) => upload\('\/api\/import\/copilot', part, onProgress, signal\),/);
     const dialog = functionSource(app, 'async function openBackupDialog(');
     assert.ok(dialog.indexOf('Import from VS Code (GitHub Copilot)') > dialog.indexOf('Import from Claude Code'));
     assert.match(dialog, /<input type="file" name="copilot-folder" webkitdirectory multiple hidden tabindex="-1" data-copilot-folder>/);
@@ -2367,7 +2422,7 @@ test('VS Code: the import in Backup & restore, after Import from Claude Code, wi
     assert.match(wire, /const box = body\.querySelector\('\.copilot-import'\);/, 'its own part of the dialog');
     assert.equal((wire.match(/\.(text|arrayBuffer)\(\)/g) ?? []).length, 0, 'the page reads files only in the helpers');
     assert.match(wire, /plan = await api\.copilotFolders\(folders\);/);
-    assert.match(wire, /addCopilotImport\(totals, await sendCopilotPart\(part, metas, reading\)\);/);
+    assert.match(wire, /addCopilotImport\(totals, await sendCopilotPart\(part, metas, reading, abort\.signal\)\);/);
     // progress of a large session: shown, and said through its own live region, there before anything is written
     assert.match(dialog, /<p class="code-count copilot-reading" aria-hidden="true" hidden><\/p>/);
     assert.match(dialog, /<span class="sr-only copilot-say" role="status"><\/span>/);
