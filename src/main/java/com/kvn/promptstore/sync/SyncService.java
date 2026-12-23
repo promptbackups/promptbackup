@@ -47,6 +47,8 @@ public class SyncService {
     private static final Logger log = LoggerFactory.getLogger(SyncService.class);
     private static final int BATCH_ITEMS = 50;
     private static final int BATCH_BYTES = 3 * 1024 * 1024; // the cloud takes 4 MB a request
+    /** How much of a conversation's first chat is read for what its name may hold: a long one is not read for each. */
+    private static final int NAMED_FROM = 100_000;
     private static final Set<String> THIS_COMPUTER = Set.of("localhost", "127.0.0.1", "[::1]");
 
     /** Every chat and note that may be sent, with a fingerprint of everything sync carries. */
@@ -582,9 +584,18 @@ public class SyncService {
      */
     private SyncItem read(Change change) {
         if (change.kind().equals("chat")) {
+            // every chat carries its conversation's name, which is usually taken from the first question: what is
+            // recognised there is looked for too
             return jdbc.sql("""
-                    select p.*, w.name as workspace from prompt_entry p join workspace w on w.id = p.workspace_id
-                    where p.sync_id = ? and p.ai_hidden_at is null and w.ai_hidden_at is null""").params(change.id())
+                    select p.*, w.name as workspace, f.first_prompt, f.first_response
+                    from prompt_entry p join workspace w on w.id = p.workspace_id
+                    left join lateral (
+                        select left(prompt, ?) as first_prompt, left(response, ?) as first_response from prompt_entry
+                        where workspace_id = p.workspace_id and conversation_id = p.conversation_id
+                            and p.conversation_title is not null
+                        order by created_at, id limit 1) f on true
+                    where p.sync_id = ? and p.ai_hidden_at is null and w.ai_hidden_at is null""")
+                    .params(NAMED_FROM, NAMED_FROM, change.id())
                     .query((rs, n) -> chat(change.id(), rs)).optional().orElse(null);
         }
         return jdbc.sql("""
@@ -598,7 +609,8 @@ public class SyncService {
         String prompt = rs.getString("prompt");
         String response = rs.getString("response");
         String name = rs.getString("conversation_title");
-        var found = Secrets.found(prompt, response, name);
+        var found = Secrets.found(prompt, response, name, rs.getString("first_prompt"),
+                rs.getString("first_response"));
         String sentPrompt = Secrets.redact(prompt, found);
         String sentResponse = Secrets.redact(response, found);
         String sentName = name == null ? null : Secrets.redactTitle(name, found, cut(name));

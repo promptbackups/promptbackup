@@ -164,6 +164,20 @@ class SyncBlankingTest extends ApiTestSupport {
     }
 
     @Test
+    void aConversationsNameIsCheckedAgainstTheQuestionItWasTakenFrom() {
+        // only the first chat shows that this is a password; every chat of the conversation carries its name
+        postJson("/api/prompts", Map.of("workspace", "blanking", "response", "a", "conversationId", "c3",
+                "conversationTitle", "try " + PASSWORD + " on the db", "capturedAt", "2026-12-01T10:00:00Z",
+                "prompt", "try " + PASSWORD + " on the db\nDB_PASSWORD=" + PASSWORD));
+        postJson("/api/prompts", Map.of("workspace", "blanking", "response", "a", "conversationId", "c3",
+                "prompt", "a later question", "capturedAt", "2026-12-01T10:05:00Z"));
+        assertThat(jdbc.sql("select count(*) from prompt_entry where conversation_title like 'try %'")
+                .query(Long.class).single()).isEqualTo(2);
+
+        assertThat(sent()).doesNotContain("Zq7");
+    }
+
+    @Test
     void aPasswordRecognisedInOnePlaceIsBlankedWhereverElseItStands() {
         postJson("/api/prompts", Map.of("workspace", "blanking", "prompt", "DB_PASSWORD=" + PASSWORD,
                 "response", "Change " + PASSWORD + " soon.", "conversationId", "c2",
