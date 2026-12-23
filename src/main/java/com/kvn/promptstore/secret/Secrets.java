@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import com.kvn.promptstore.support.Batches;
@@ -149,8 +150,9 @@ public final class Secrets {
 
     private static final Pattern JOINED_WORDS = Pattern.compile(WORD + "(?:[-_./]" + WORD + ")++");
 
+    /** The words before "PRIVATE KEY" are bounded: Java's regex recurses once for each, and many overflow the stack. */
     private static final Pattern PRIVATE_KEY_HEADER =
-            Pattern.compile("-----BEGIN ((?:[A-Z0-9]+ )*)PRIVATE KEY( BLOCK)?-----");
+            Pattern.compile("-----BEGIN ((?:[A-Z0-9]{1,20}+ ){0,5})PRIVATE KEY( BLOCK)?-----");
     private static final int PRIVATE_KEY_MAX = 20_000;
 
     /** Words and marks that make a value a placeholder or a documentation example, not someone's real secret. */
@@ -203,7 +205,7 @@ public final class Secrets {
 
     /** {@code -----BEGIN ... PRIVATE KEY-----} blocks with a real body, read in one pass over the text. */
     private static List<Finding> privateKeys(String text) {
-        if (!text.contains("PRIVATE KEY-----")) {
+        if (!text.contains("PRIVATE KEY")) { // a PGP one ends "PRIVATE KEY BLOCK-----"
             return List.of();
         }
         List<Integer> ends = new ArrayList<>();
@@ -253,7 +255,8 @@ public final class Secrets {
         if (kind.equals("connection-password")) {
             return true;
         }
-        if (value.chars().allMatch(Character::isDigit)) {
+        // code, not a value: the rest of a comparison (PASSWORD==typed) or an optional chain (user?.apiToken)
+        if (value.startsWith("=") || value.contains("?.") || value.chars().allMatch(Character::isDigit)) {
             return false;
         }
         boolean letter = value.chars().anyMatch(Character::isLetter);
@@ -265,10 +268,13 @@ public final class Secrets {
         return "!@#$%^&*+=?~".indexOf(c) >= 0;
     }
 
+    private static boolean digitOrSymbol(String value) {
+        return value.chars().anyMatch(c -> Character.isDigit(c) || symbol(c));
+    }
+
     /** A value after {@code NAME=} or {@code --password=}: with a digit or a symbol, and not a piece of code. */
     private static boolean givenOnACommandLine(String value) {
-        return value.indexOf('(') < 0 && !CODE_REFERENCE.matcher(value).matches()
-                && value.chars().anyMatch(c -> Character.isDigit(c) || symbol(c));
+        return value.indexOf('(') < 0 && !CODE_REFERENCE.matcher(value).matches() && digitOrSymbol(value);
     }
 
     /** What follows "my password is": not a word, an address or joined-up words, which say something about it. */
@@ -410,15 +416,71 @@ public final class Secrets {
         return found;
     }
 
-    /** As {@link #redact(String)}, and every other copy of a value found elsewhere is blanked with it. */
+    /** The most values looked for all over a text, as each takes one more pass over it. */
+    private static final int COPIED_MAX = 300;
+
+    /**
+     * Whether a value found in one place is blanked wherever else it stands too. An ordinary word is not, such as the
+     * password of {@code postgres://postgres:postgres@db}: every "postgres" said about it would go.
+     */
+    public static boolean distinctive(String value) {
+        return value.length() >= 16 || digitOrSymbol(value);
+    }
+
+    /**
+     * As {@link #redact(String)}, and copies of the {@link #distinctive} values found elsewhere are blanked with it,
+     * where they are not part of a longer word. Of more than {@value #COPIED_MAX} such values, only the first (from
+     * {@link #found}, the longest) are looked for.
+     */
     public static String redact(String text, Map<String, String> found) {
         String clean = redact(text);
-        if (clean != null) {
-            for (var value : found.entrySet()) {
-                clean = clean.replace(value.getKey(), value.getValue());
+        return clean == null ? null : copies(clean, found, COPIED_MAX, UnaryOperator.identity());
+    }
+
+    /** The first {@code most} distinctive values replaced in the text, each written as {@code form} makes it. */
+    private static String copies(String text, Map<String, String> found, long most, UnaryOperator<String> form) {
+        for (var value : found.entrySet().stream().filter(v -> distinctive(v.getKey())).limit(most).toList()) {
+            String written = form.apply(value.getKey());
+            if (!written.isEmpty()) {
+                text = replaceWhole(text, written, value.getValue());
             }
         }
-        return clean;
+        return text;
+    }
+
+    /** {@code value} replaced by {@code note} wherever it is not cut out of a longer word. */
+    private static String replaceWhole(String text, String value, String note) {
+        int at = text.indexOf(value);
+        if (at < 0) {
+            return text;
+        }
+        StringBuilder clean = new StringBuilder(text.length());
+        int kept = 0;
+        while (at >= 0) {
+            int end = at + value.length();
+            if (midWord(text, at) || midWord(text, end)) {
+                at = text.indexOf(value, at + 1);
+            } else {
+                clean.append(text, kept, at).append(note);
+                kept = end;
+                at = text.indexOf(value, end);
+            }
+        }
+        return clean.append(text, kept, text.length()).toString();
+    }
+
+    /**
+     * Whether {@code at} is inside a word: an ASCII letter or digit on both sides. Other scripts are written without
+     * spaces, and the n, r or t of a {@code \n} written out in a string is not a letter of a word.
+     */
+    private static boolean midWord(String text, int at) {
+        return at > 0 && at < text.length() && asciiLetterOrDigit(text.charAt(at - 1))
+                && asciiLetterOrDigit(text.charAt(at))
+                && !(at > 1 && text.charAt(at - 2) == '\\' && "nrt".indexOf(text.charAt(at - 1)) >= 0);
+    }
+
+    private static boolean asciiLetterOrDigit(char c) {
+        return c < 128 && Character.isLetterOrDigit(c);
     }
 
     /**
@@ -429,16 +491,13 @@ public final class Secrets {
      * @param cut   whether the title was cut to fit
      */
     public static String redactTitle(String title, Map<String, String> found, boolean cut) {
-        String clean = redact(title, found);
+        String clean = redact(title);
         if (clean == null) {
             return null;
         }
-        for (var value : found.entrySet()) {
-            String unmarked = unmarked(value.getKey());
-            if (!unmarked.isEmpty()) {
-                clean = clean.replace(unmarked, value.getValue());
-            }
-        }
+        // a title is short, so every distinctive value is looked for in it: as it is, and as a title holds it
+        clean = copies(clean, found, Long.MAX_VALUE, UnaryOperator.identity());
+        clean = copies(clean, found, Long.MAX_VALUE, Secrets::unmarked);
         clean = blank(clean, UNMARKED);
         return cut ? blank(cutValue(clean, found), CUT_OFF) : clean;
     }
@@ -453,9 +512,12 @@ public final class Secrets {
         int longest = SHOWN_PREFIX - 1;
         String note = null;
         for (var value : found.entrySet()) {
+            if (!distinctive(value.getKey())) {
+                continue;
+            }
             for (String form : new String[] {value.getKey(), unmarked(value.getKey())}) {
                 for (int n = Math.min(form.length() - 1, end); n > longest; n--) {
-                    if (title.regionMatches(end - n, form, 0, n)) {
+                    if (title.regionMatches(end - n, form, 0, n) && !midWord(title, end - n)) {
                         longest = n;
                         note = value.getValue();
                     }

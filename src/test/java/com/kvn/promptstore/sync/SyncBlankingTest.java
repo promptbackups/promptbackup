@@ -201,6 +201,24 @@ class SyncBlankingTest extends ApiTestSupport {
     }
 
     @Test
+    void aPasswordThatIsAnOrdinaryWordLeavesTheWordAndItsTagAlone() {
+        postJson("/api/prompts", Map.of("workspace", "blanking", "tags", List.of("postgres"), "conversationId", "c5",
+                "conversationTitle", "postgres in compose",
+                "prompt", "DATABASE_URL=postgres://postgres:postgres@db:5432/app",
+                "response", "image: postgres:17-alpine"));
+
+        sent();
+
+        assertThat(items()).singleElement().satisfies(item -> {
+            assertThat(item.path("prompt").asString())
+                    .isEqualTo("DATABASE_URL=postgres://postgres:[password removed]@db:5432/app");
+            assertThat(item.path("response").asString()).isEqualTo("image: postgres:17-alpine");
+            assertThat(item.path("conversationTitle").asString()).isEqualTo("postgres in compose");
+            assertThat(item.path("tags").toString()).isEqualTo("[\"postgres\"]");
+        });
+    }
+
+    @Test
     void whatHoldsNoKeyGoesAsItIs() {
         String longLine = "A long first line about wombats and their burrows, " + "and more of the same, ".repeat(6);
         note(Map.of("content", longLine));

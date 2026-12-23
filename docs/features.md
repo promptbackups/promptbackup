@@ -290,8 +290,10 @@ chat deleted here goes to the cloud's Recently deleted; a note deleted here is d
 
 **What is sent:** the text of each chat and note with its workspace, notebook, title or conversation name, tags, model,
 AI tool and date. The keys and passwords PromptBackup recognises are blanked in the question, the answer, the titles and
-the note's text; the check can miss some. Where something was blanked, the tags PromptBackup added from the text are
-left out. Workspace and notebook names, and your own tags, go as they are.
+the note's text; the check can miss some. A password that reads like a word (under 16 characters, with no digit and
+none of `! @ # $ % ^ & * + = ? ~`) is blanked where it is recognised, not wherever else that word stands. Where
+something was blanked, the tags PromptBackup added from the text are left out. Workspace and notebook names, and your
+own tags, go as they are, except a tag that holds any other blanked key or password.
 
 **What stays on this computer:** pictures, videos and sound (their links are part of the text), stars, highlights, the
 Prompt library, saved searches, and everything hidden from AI tools. Hiding a chat after it was sent moves its cloud

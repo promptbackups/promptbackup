@@ -646,14 +646,15 @@ public class SyncService {
 
     /**
      * The tags to send. Where something was blanked, those the app took from the text are left out, as they can be
-     * pieces of a key (the cloud tags the blanked text itself), and so is any tag that holds a value found.
+     * pieces of a key (the cloud tags the blanked text itself), and so is any tag that holds a distinctive value found.
      */
     private static List<String> tags(ResultSet rs, Map<String, String> found, boolean blanked) throws SQLException {
         var tags = new ArrayList<>(strings(rs, "tags"));
         if (blanked) {
             tags.removeAll(strings(rs, "auto_tags"));
         }
-        tags.removeIf(tag -> found.keySet().stream().anyMatch(value -> tag.contains(value.toLowerCase(Locale.ROOT))));
+        tags.removeIf(tag -> found.keySet().stream().filter(Secrets::distinctive)
+                .anyMatch(value -> tag.contains(value.toLowerCase(Locale.ROOT))));
         return tags;
     }
 

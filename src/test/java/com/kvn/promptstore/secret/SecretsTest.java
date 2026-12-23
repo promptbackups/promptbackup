@@ -1,13 +1,16 @@
 package com.kvn.promptstore.secret;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import com.kvn.promptstore.support.Batches;
@@ -229,9 +232,107 @@ class SecretsTest {
             "my password is user@example.org",
             "my password is 12345678",
             "my password is [password removed]",
-            "the password is wrong, and my password reset is broken"})
+            "the password is wrong, and my password reset is broken",
+            // code that compares a secret or reaches for it
+            "if (PASSWORD==inputPassword1)",
+            "PASSWORD==inputPassword1",
+            "const API_TOKEN=user?.apiToken;",
+            "  token: session?.user?.token2,"})
     void leavesPlaceholdersExamplesAndOrdinaryTextAlone(String text) {
         assertThat(Secrets.find(text)).isEmpty();
+    }
+
+    /** A password that is an ordinary word is blanked where it is recognised, not wherever that word stands. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            postgres | DATABASE_URL=postgres://postgres:postgres@db:5432/app | image: postgres:17-alpine, postgresql://
+            guest    | amqp://guest:guest@localhost:5672                     | The guest user may only connect locally.
+            admin    | mysql://admin:admin@127.0.0.1/shop                    | Do not keep admin as the administrator.
+            """)
+    void anOrdinaryWordFoundAsAPasswordIsNotBlankedElsewhere(String password, String prompt, String response) {
+        Map<String, String> found = Secrets.found(prompt, response);
+        assertThat(found).containsOnlyKeys(password);
+
+        assertThat(Secrets.redact(prompt, found))
+                .isEqualTo(prompt.replace(":" + password + "@", ":[password removed]@"));
+        assertThat(Secrets.redact(response, found)).isEqualTo(response);
+        assertThat(Secrets.redactTitle(password + " setup", found, false)).isEqualTo(password + " setup");
+        String cutTitle = "why does my " + password.substring(0, 4) + "…";
+        assertThat(Secrets.redactTitle(cutTitle, found, true)).isEqualTo(cutTitle);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"swordfish", "refresh_token", "correct-horse", "abcdefghijklmno"})
+    void aValueOfLettersUnderSixteenCharactersIsNotCopied(String password) {
+        Map<String, String> found = Secrets.found("amqp://app:" + password + "@db");
+        assertThat(found).containsOnlyKeys(password);
+        assertThat(Secrets.redact("it is " + password + ".", found)).isEqualTo("it is " + password + ".");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Tr0ubador", "pa#ssword!", "abcdefghijklmnop", "correct-horse-battery"})
+    void aValueWithADigitOrASymbolOrSixteenCharactersIsCopied(String password) {
+        Map<String, String> found = Secrets.found("amqp://app:" + password + "@db");
+        assertThat(found).containsOnlyKeys(password);
+        assertThat(Secrets.redact("it is " + password + ".", found)).isEqualTo("it is [password removed].");
+    }
+
+    @Test
+    void aCopyIsBlankedOnlyWhereItIsNotPartOfALongerWord() {
+        String password = "Zq7" + made(9);
+        Map<String, String> found = Secrets.found("DB_PASSWORD=" + password);
+        assertThat(Secrets.redact("(" + password + "), **" + password + "**, __" + password + "__ " + password, found))
+                .isEqualTo("([password removed]), **[password removed]**, __[password removed]__ [password removed]");
+
+        String longerWords = "x" + password + " and " + password + "5";
+        assertThat(Secrets.redact(longerWords, found)).isEqualTo(longerWords);
+        assertThat(Secrets.redactTitle(longerWords, found, false)).isEqualTo(longerWords);
+
+        // Chinese is written without spaces, and the n of a "\n" written out is not a word's letter
+        assertThat(Secrets.redact("密码是" + password + "了 \"user\\n" + password + "\\n\"", found))
+                .isEqualTo("密码是[password removed]了 \"user\\n[password removed]\\n\"");
+    }
+
+    @Test
+    void thousandsOfValuesDoNotMakeBlankingSlow() {
+        String longest = "Zq7-the-longest-of-them-all";
+        StringBuilder env = new StringBuilder("API_TOKEN=" + longest + "\n");
+        for (int i = 0; i < 80_000; i++) {
+            env.append("DB_PASSWORD=Zq7x").append(100_000 + i).append('\n');
+        }
+        String text = env.toString();
+        Map<String, String> found = Secrets.found(text);
+        assertThat(found).hasSize(80_001);
+
+        String blanked = assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> Secrets.redact(text + "again " + longest, found));
+
+        assertThat(blanked).doesNotContain("Zq7x", longest);
+    }
+
+    @Test
+    void aFewHundredValuesAreEachBlankedWhereverTheyStand() {
+        StringBuilder env = new StringBuilder();
+        StringBuilder again = new StringBuilder();
+        for (int i = 0; i < 300; i++) {
+            env.append("DB_PASSWORD=Zq7x").append(100_000 + i).append('\n');
+            again.append("then Zq7x").append(100_000 + i).append('\n');
+        }
+        assertThat(Secrets.redact(again.toString(), Secrets.found(env.toString()))).doesNotContain("Zq7x");
+    }
+
+    @Test
+    void aPrivateKeyHeaderOfEndlessWordsDoesNotOverflow() {
+        assertThat(Secrets.find("-----BEGIN " + "WORD ".repeat(100_000) + "PRIVATE KEY-----")).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"'', ''", "'EC ', ''", "'OPENSSH ', ''", "'ENCRYPTED ', ''", "'SSH2 ENCRYPTED ', ''",
+            "'PGP ', ' BLOCK'"})
+    void findsAPrivateKeyOfEveryUsualKind(String type, String block) {
+        String key = "-----BEGIN " + type + "PRIVATE KEY" + block + "-----\n" + made(64) + "\n-----END " + type
+                + "PRIVATE KEY" + block + "-----";
+        assertThat(Secrets.find("here: " + key)).extracting(Secrets.Finding::kind).containsExactly("private-key");
     }
 
     @Test
