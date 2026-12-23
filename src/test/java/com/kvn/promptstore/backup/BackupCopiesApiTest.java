@@ -1173,6 +1173,33 @@ class BackupCopiesApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aCopyThatGrowsWhileItIsReadIsRefusedAndReadNoFurther() throws Exception {
+        // security review LOW: it was copied to its end, however far it grew (a sync app still bringing it, or a file
+        // that never ends); now at most the size it had when Restore was chosen
+        Path copiesDir = Files.createDirectories(tmp.resolve("growing"));
+        assertThat(choose(copiesDir.toString(), null)).hasStatusOk();
+        String mine = backUpNow();
+        BackupCopies copies = copies();
+        undo.add(() -> copies.beforeCopying(p -> { }));
+        copies.beforeCopying(p -> {
+            try {
+                Files.write(p, new byte[1 << 20], java.nio.file.StandardOpenOption.APPEND);
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+
+        MvcTestResult refused = mvc.post().uri("/api/backup/copies/files/{name}/restore", mine).exchange();
+
+        assertThat(refused).hasStatus(400);
+        assertThat((String) read(refused, "$.detail")).isEqualTo("This backup changed while it was read (a sync app may "
+                + "still be bringing it). Wait until it is complete, then try again.");
+        try (Stream<Path> left = Files.list(DIR)) {
+            assertThat(left.map(p -> p.getFileName().toString())).noneMatch(n -> n.startsWith("promptbackup-restore-"));
+        }
+    }
+
+    @Test
     void anotherPcsBackupWithPicturesLargerThanTheLimitIsRestoredFromHere() throws Exception {
         // a new PC restoring the old one's backup: its pictures are read one at a time, so only the chats and notes
         // count towards what the service reads from a shared folder

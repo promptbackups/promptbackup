@@ -92,6 +92,8 @@ public class BackupCopies implements DisposableBean {
     private static final int LEFT = 2;
     static final String NOT_MADE_HERE = "This backup wasn't made by this PC: restore it only if you know where it came "
             + "from, such as your previous PC, or this PC before Windows was reinstalled";
+    static final String CHANGED_WHILE_READ = "This backup changed while it was read (a sync app may still be bringing "
+            + "it). Wait until it is complete, then try again.";
     private static final Logger log = LoggerFactory.getLogger(BackupCopies.class);
     private static final byte[] TEST_FILE = "PromptBackup checks that it may write here. This file is deleted at once.\n"
             .getBytes(StandardCharsets.UTF_8);
@@ -185,6 +187,8 @@ public class BackupCopies implements DisposableBean {
     private volatile BackupCopier copier = new BackupCopier();
     /** Tests: something happens to an older copy right before "Keep only the newest" deletes it. */
     private volatile java.util.function.Consumer<Path> beforeDeleting = p -> { };
+    /** Tests: something happens to a copy between Restore reading its size and copying it. */
+    private volatile java.util.function.Consumer<Path> beforeCopying = p -> { };
     /** Whether a copy that couldn't be read is kept only online by a sync app (tests: any file). */
     private volatile java.util.function.Predicate<Path> inTheCloudOnly = BackupCopies::onlyInTheCloud;
     private volatile long restoreLimit = Math.max(64L << 20, Runtime.getRuntime().maxMemory() / 4);
@@ -253,6 +257,11 @@ public class BackupCopies implements DisposableBean {
     /** Tests: something happens to an older copy right before "Keep only the newest" deletes it. */
     void beforeDeleting(java.util.function.Consumer<Path> hook) {
         this.beforeDeleting = hook;
+    }
+
+    /** Tests: something happens to a copy between Restore reading its size and copying it. */
+    void beforeCopying(java.util.function.Consumer<Path> hook) {
+        this.beforeCopying = hook;
     }
 
     /** Tests: the time between background checks that the waits after failed copies are counted in. */
@@ -529,8 +538,9 @@ public class BackupCopies implements DisposableBean {
         try (TempFile copy = scratch.create("restore")) {
             MessageDigest sha = sha256();
             long copied;
+            beforeCopying.accept(file);
             try (InputStream in = Files.newInputStream(file, NOFOLLOW)) {
-                copied = copy(in, copy.writer(), sha);
+                copied = copy(in, copy.writer(), sha, a.size());
             } catch (TempFiles.WriteFailed e) {
                 throw scratch.failed(e);
             } catch (NoSuchFileException e) {
@@ -540,6 +550,9 @@ public class BackupCopies implements DisposableBean {
                     throw new BadRequestException(onlyInTheCloudText(folder));
                 }
                 throw e;
+            }
+            if (copied > a.size()) { // never read further: it may never end
+                throw new BadRequestException(CHANGED_WHILE_READ);
             }
             boolean made = sameSize && copied == a.size()
                     && HexFormat.of().formatHex(sha.digest()).equals(mine.get().sha256());
@@ -551,11 +564,12 @@ public class BackupCopies implements DisposableBean {
     }
 
     /** Copies it all, and returns how many bytes it copied. */
-    private static long copy(InputStream in, OutputStream out, MessageDigest sha) throws IOException {
+    /** Copies to the end, but at most one byte more than {@code most}: more than {@code most} means it grew. */
+    private static long copy(InputStream in, OutputStream out, MessageDigest sha, long most) throws IOException {
         byte[] buffer = new byte[1 << 16];
         long copied = 0;
         int n;
-        while ((n = in.read(buffer)) > 0) {
+        while (copied <= most && (n = in.read(buffer, 0, (int) Math.min(buffer.length, most + 1 - copied))) > 0) {
             sha.update(buffer, 0, n);
             out.write(buffer, 0, n);
             copied += n;
