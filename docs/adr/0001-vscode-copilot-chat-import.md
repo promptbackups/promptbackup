@@ -109,3 +109,14 @@ browser streams it from disk, with `XMLHttpRequest` for upload progress. The par
 when the temporary drive hasn't room for it and 256 MB besides. Progress is what has been sent; reading and saving the
 chats follows, and the page says so. `mvn test -Pcopilot-heap-test` imports made-up sessions of 1 GB in both formats
 with a 256 MB heap. A single answer near the 50,000,000-character cap needs the installed service's 512 MB.
+
+## Cut short and interrupted imports (PBACKUP-25)
+
+A file that ends partway keeps what is complete: in a `.json` snapshot, or the `.jsonl` line the file ends in, the
+requests read whole (a pushed one replaces one with its id); a line that was writing into an answer adds nothing and
+marks that request as still running, so it waits while the file is fresh, like any running request. A snapshot counts
+as cut when the parser runs out of input, or fails within its last bytes (a word or number cut off); damage earlier in
+the file is still damage. Nothing new is stored to resume an import: running it again skips what is there (content hash
+and `savedDuring`). Temporary copies are deleted when the part ends or fails, and any left by a stopped service when it
+starts. Accepted: an old cut file imports a half answer as far as it got, and a later import of the whole file takes
+that chat for the request and does not add the full answer (as for a request left running today).

@@ -14204,8 +14204,8 @@ function addCopilotRefusal(totals, part, reason) {
 /** The lines under the summary: sessions VS Code was still writing, texts it had shortened, then the service's own. */
 function copilotProblems(t) {
     const lines = [];
-    if (t.cutShort) lines.push(`${plural(t.cutShort, 'session')} ended in a line VS Code hadn\u2019t finished writing: ${
-        t.cutShort === 1 ? 'it was' : 'they were'} imported up to that line.`);
+    if (t.cutShort) lines.push(`${plural(t.cutShort, 'session')} ${t.cutShort === 1 ? 'was' : 'were'} cut short (VS Code `
+        + `was still writing ${t.cutShort === 1 ? 'it' : 'them'}): every complete request and answer was imported.`);
     if (t.truncated) lines.push(`VS Code had already shortened a long text in ${plural(t.truncated, 'chat')} (it says `
         + `\u201cvalue truncated for persistence\u201d): imported as VS Code left ${t.truncated === 1 ? 'it' : 'them'}.`);
     return [...lines, ...t.problems];

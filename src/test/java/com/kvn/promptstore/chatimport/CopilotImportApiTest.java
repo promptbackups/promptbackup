@@ -653,7 +653,7 @@ class CopilotImportApiTest extends ApiTestSupport {
         byte[] part = part(Map.of(SHOP, SHOP_META), List.of(
                 Sent.of(SHOP, "newer.json", "{\"version\":9,\"requests\":[]}", OLD),
                 Sent.of(SHOP, "other.jsonl", "{\"kind\":0,\"v\":{\"requests\":[]}}\n{\"kind\":5}\n", OLD),
-                Sent.of(SHOP, "damaged.json", "{\"version\":3,\"requests\":[", OLD),
+                Sent.of(SHOP, "damaged.json", "{\"version\":3,\"requests\":[{]},\"more\":true}", OLD),
                 Sent.of(SHOP, "nothing.jsonl", "", OLD),
                 Sent.of(SHOP, "no-turns.json", snapshot("no-turns", null), OLD),
                 Sent.left(SHOP, "busy.jsonl", 10, "unreadable"),
@@ -847,7 +847,7 @@ class CopilotImportApiTest extends ApiTestSupport {
         assertThat(temporaryFiles()).isSubsetOf(before);
     }
 
-    // ---------------------------------------------------------------- large and interrupted imports (PBACKUP-20)
+    // ---------------------------------------------------------------- large and interrupted imports (PBACKUP-20, 25)
 
     @Test
     void aSessionOverTheOldHundredMegabyteLimitImportsWithoutItsToolOutput() {
@@ -877,6 +877,26 @@ class CopilotImportApiTest extends ApiTestSupport {
     }
 
     @Test
+    void anImportStoppedPartwayFinishesWhenRunAgainAndAddsNothingTwice() {
+        String first = request("r1", "first", text("One."), T0, T0.plusSeconds(1), "");
+        String second = request("r2", "second", text("Two."), T0.plusSeconds(60), T0.plusSeconds(61), "");
+        String whole = snapshot("s-1", null, first, second);
+        // VS Code's file as it was copied while being written, then whole
+        String cut = whole.substring(0, whole.indexOf("\"requestId\":\"r2\"") + 30);
+
+        MvcTestResult partway = upload(part(Map.of(), List.of(Sent.of(null, "s-1.json", cut, OLD))));
+        assertThat(readLong(partway, "$.added")).isEqualTo(1);
+        assertThat(readLong(partway, "$.cutShort")).isEqualTo(1);
+        assertThat(list(partway, "$.problems")).containsExactly(
+                "s-1.json was cut short: VS Code was still writing it. Every complete request and answer was kept");
+
+        MvcTestResult again = upload(part(Map.of(), List.of(Sent.of(null, "s-1.json", whole, OLD))));
+        assertThat(readLong(again, "$.added")).isEqualTo(1);
+        assertThat(readLong(again, "$.alreadyThere")).isEqualTo(1);
+        assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isEqualTo(2);
+    }
+
+    @Test
     void aFullDriveIsSaidBeforeAnyFileIsCopiedAndNothingIsSaved() throws IOException {
         CopilotImportService service = getBean(CopilotImportService.class);
         var free = service.freeSpace;
@@ -893,6 +913,15 @@ class CopilotImportApiTest extends ApiTestSupport {
         } finally {
             service.freeSpace = free;
         }
+    }
+
+    @Test
+    void temporaryCopiesLeftByAStoppedServiceGoWhenItStarts() throws IOException {
+        Path left = Files.createTempFile(CopilotImportService.TEMP_PREFIX, ".tmp");
+
+        getBean(CopilotImportService.class).removeLeftovers();
+
+        assertThat(left).doesNotExist();
     }
 
     @Test

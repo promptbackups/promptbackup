@@ -10,6 +10,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -134,8 +136,7 @@ class CopilotSessionTest {
 
     @Test
     void aDamagedOrEmptySnapshotSaysSo() {
-        assertThat(read("a.json", "{\"version\":3,\"requests\":[{\"requestId\"").problem())
-                .isEqualTo(Problem.DAMAGED);
+        assertThat(read("a.json", "{\"version\":3,\"requests\":[{]},\"more\":true}").problem()).isEqualTo(Problem.DAMAGED);
         assertThat(read("a.json", "{\"version\":3,\"requests\":[]} trailing").problem()).isEqualTo(Problem.DAMAGED);
         assertThat(read("a.json", "").problem()).isEqualTo(Problem.EMPTY);
         assertThat(read("a.json", " \n").problem()).isEqualTo(Problem.EMPTY);
@@ -241,6 +242,70 @@ class CopilotSessionTest {
 
         assertThat(read.session().cutShort()).isTrue();
         assertThat(read.session().turns()).extracting(Turn::prompt, Turn::response).containsExactly(tuple("hi", null));
+    }
+
+    // ---------------------------------------------------------------- files cut short
+
+    /** Wherever the file is cut, what was complete is kept and the session says it was cut short. */
+    private static void assertEveryCutKeepsWhatWasComplete(String name, String file) {
+        List<Turn> whole = ok(name, file).session().turns();
+        byte[] bytes = file.getBytes(StandardCharsets.UTF_8);
+        int most = 0;
+        for (int at = 1; at < bytes.length; at++) {
+            Read read = CopilotSession.read(Arrays.copyOf(bytes, at), name, MODIFIED);
+            if (at < bytes.length && bytes[at] == '\n') {
+                continue; // exactly a whole line: nothing is cut
+            }
+            assertThat(read.problem()).as("cut at %d", at).isNull();
+            List<Turn> turns = read.session().turns();
+            assertThat(turns.size()).as("cut at %d", at).isGreaterThanOrEqualTo(0).isLessThanOrEqualTo(whole.size());
+            for (int i = 0; i < turns.size(); i++) {
+                if (!turns.get(i).running()) {
+                    assertThat(turns.get(i).prompt()).as("cut at %d", at).isEqualTo(whole.get(i).prompt());
+                }
+            }
+            most = Math.max(most, turns.size());
+        }
+        assertThat(most).isEqualTo(whole.size());
+    }
+
+    @Test
+    void aSnapshotCutShortAnywhereKeepsItsCompleteRequests() {
+        String file = "{\"version\":3,\"sessionId\":\"s\",\"requests\":[" + request("r1", "first \uD83D\uDE00", markdown("One \u00e9."), "")
+                + "," + request("r2", "second", markdown("Two.") + "," + TOOL_CALL,
+                        "\"isHidden\":false,\"n\":-1.5e+3,\"z\":null,\"t\":true,\"u\":\"\\u00e9\\n\"") + "],\"customTitle\":\"T\"}";
+        assertEveryCutKeepsWhatWasComplete("s.json", file);
+
+        Read cut = ok("s.json", file.substring(0, file.indexOf("\"requestId\":\"r2\"") + 40));
+        assertThat(cut.session().cutShort()).isTrue();
+        assertThat(cut.session().turns()).extracting(Turn::prompt, Turn::response)
+                .containsExactly(tuple("first \uD83D\uDE00", "One \u00e9."));
+    }
+
+    @Test
+    void aLogCutInItsFirstLineOrInARequestBeingAddedKeepsTheCompleteRequests() {
+        String two = request("r1", "first", markdown("One."), "") + "," + request("r2", "second", markdown("Two."), "");
+        String first = kind0(two);
+        Read inSnapshot = ok("l.jsonl", first.substring(0, first.indexOf("\"requestId\":\"r2\"") + 30));
+        assertThat(inSnapshot.session().cutShort()).isTrue();
+        assertThat(inSnapshot.session().turns()).extracting(Turn::prompt, Turn::response)
+                .containsExactly(tuple("first", "One."));
+
+        String push = "{\"kind\":2,\"k\":[\"requests\"],\"v\":[" + request("r3", "third", markdown("Three."), "") + ","
+                + request("r4", "fourth", markdown("Four."), "") + "]}";
+        String log = lines(first) + push.substring(0, push.indexOf("\"requestId\":\"r4\"") + 30);
+        Read inPush = ok("l.jsonl", log);
+        assertThat(inPush.session().cutShort()).isTrue();
+        assertThat(inPush.session().turns()).extracting(Turn::prompt).containsExactly("first", "second", "third");
+    }
+
+    @Test
+    void aRequestWhoseAnswerWasBeingWrittenWhenTheFileWasCutCountsAsStillRunning() {
+        String log = lines(kind0(""), newTurn("r1", "hi", T0), done(0, T0 + 5), newTurn("r2", "more", T0 + 10))
+                + "{\"kind\":2,\"k\":[\"requests\",1,\"response\"],\"v\":[{\"value\":\"Hel";
+
+        assertThat(ok("l.jsonl", log).session().turns()).extracting(Turn::prompt, Turn::running)
+                .containsExactly(tuple("hi", false), tuple("more", true));
     }
 
     @Test

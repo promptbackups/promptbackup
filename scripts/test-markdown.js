@@ -2317,13 +2317,13 @@ test('VS Code: sessions VS Code was still writing and texts it shortened, listed
     addCopilotImport(totals, { sessions: 3, chats: 9, added: 9, cutShort: 1, truncated: 2, unknownParts: 4,
         problems: ['A chat session wasn\u2019t imported: its data is nested more than 500 levels deep'] });
     assert.deepEqual(copilotProblems(totals), [
-        '1 session ended in a line VS Code hadn\u2019t finished writing: it was imported up to that line.',
+        '1 session was cut short (VS Code was still writing it): every complete request and answer was imported.',
         'VS Code had already shortened a long text in 2 chats (it says \u201cvalue truncated for persistence\u201d): '
             + 'imported as VS Code left them.',
         'A chat session wasn\u2019t imported: its data is nested more than 500 levels deep']);
     addCopilotImport(totals, { sessions: 1, chats: 1, added: 1, cutShort: 1, truncated: 0, problems: [] });
     assert.equal(copilotProblems(totals)[0],
-        '2 sessions ended in a line VS Code hadn\u2019t finished writing: they were imported up to that line.');
+        '2 sessions were cut short (VS Code was still writing them): every complete request and answer was imported.');
     assert.deepEqual(copilotProblems(copilotTotals(1)), [], 'nothing to say');
     assert.equal(totals.unknownParts, undefined, 'parts of unknown kinds stay in the service\u2019s answer and log');
 });

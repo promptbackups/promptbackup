@@ -6,11 +6,14 @@ import com.kvn.promptstore.prompt.PromptService;
 import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.web.BadRequestException;
 import com.kvn.promptstore.web.InsufficientStorageException;
+import jakarta.annotation.PostConstruct;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -98,6 +101,16 @@ public class CopilotImportService {
     CopilotImportService(PromptService prompts, JsonMapper json) {
         this.prompts = prompts;
         this.json = json;
+    }
+
+    /** Temporary copies an import left when the service was stopped partway: they go when it starts. */
+    @PostConstruct
+    void removeLeftovers() {
+        try (DirectoryStream<Path> left = Files.newDirectoryStream(temporaryFolder(), TEMP_PREFIX + "*.tmp")) {
+            left.forEach(CopilotImportService::delete);
+        } catch (IOException | DirectoryIteratorException e) {
+            log.warn("Could not look for temporary import files left behind: {}", e.getMessage());
+        }
     }
 
     private static Path temporaryFolder() {
@@ -369,7 +382,11 @@ public class CopilotImportService {
         if (failed != null) {
             tally.note("A chat session's newest file couldn't be read, so an older copy of it was imported");
         }
-        tally.cutShort += session.cutShort() ? 1 : 0;
+        if (session.cutShort()) {
+            tally.cutShort++;
+            tally.note(used.name() + " was cut short: VS Code was still writing it. Every complete request and answer "
+                    + "was kept");
+        }
         tally.unknownParts += session.unknownParts();
         if (session.turns().isEmpty()) {
             tally.empty++;
