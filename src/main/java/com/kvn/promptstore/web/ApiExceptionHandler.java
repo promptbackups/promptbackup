@@ -137,7 +137,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return problem;
     }
 
-    /** The app ran out of memory (an installed one restarts by itself): never "the database". */
+    /** The app ran out of memory and is still running (an installed one ends instead): never "the database". */
     private static ProblemDetail outOfMemory(Throwable e) {
         log.error("Out of memory", e);
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, ErrorText.OUT_OF_MEMORY);

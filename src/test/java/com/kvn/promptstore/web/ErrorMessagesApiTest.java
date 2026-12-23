@@ -134,9 +134,10 @@ class ErrorMessagesApiTest extends ApiTestSupport {
             assertThat(problem.getDetail()).isEqualTo(ErrorText.OUT_OF_MEMORY);
         }
         assertThat(ErrorText.databaseUnreachable(translated)).isFalse();
+        // code review nit 11: true wherever it is read. An installed PromptBackup ends when memory runs out
+        // (-XX:+ExitOnOutOfMemoryError) and answers nothing; one that answers this is still running
         assertThat(ErrorText.OUT_OF_MEMORY).isEqualTo("PromptBackup ran out of memory, so this could not be finished. "
-                + "Try again in a minute: an installed PromptBackup restarts by itself. If it keeps happening, the "
-                + "app's log has the details.");
+                + "Try again; if it keeps happening, the app's log has the details.");
     }
 
     @Test
