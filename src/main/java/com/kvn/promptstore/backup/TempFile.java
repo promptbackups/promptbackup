@@ -15,7 +15,8 @@ import org.slf4j.LoggerFactory;
  * folder of the copies ({@link TempFiles#create}). It is one channel, made new (never a file that was there), written,
  * then read from its start as often as needed, and never opened again by its name, so nothing can be swapped in
  * meanwhile. It is deleted when closed, and also when PromptBackup stops (a start deletes any left:
- * {@link BackupFiles#recover}). A write that fails is a {@link TempFiles.WriteFailed}.
+ * {@link BackupFiles#recover}). A write that fails, or would leave the drive almost full ({@link TempFiles#RESERVE}),
+ * is a {@link TempFiles.WriteFailed}.
  */
 final class TempFile implements Closeable {
 
@@ -25,10 +26,10 @@ final class TempFile implements Closeable {
     private final FileChannel channel;
     private final OutputStream writer;
 
-    TempFile(Path path, FileChannel channel, TempFiles.Through through) {
+    TempFile(Path path, FileChannel channel, TempFiles.Through through, TempFiles.Free free) {
         this.path = path;
         this.channel = channel;
-        this.writer = new Failing(through.to(path, new ToChannel()));
+        this.writer = new Failing(through.to(path, TempFiles.keepingReserve(new ToChannel(), free)));
     }
 
     /** Writes at its end; closing it leaves the file open. A failed write is a {@link TempFiles.WriteFailed}. */

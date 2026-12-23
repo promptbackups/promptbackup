@@ -512,6 +512,52 @@ class BackupApiTest extends ApiTestSupport {
     }
 
     @Test
+    void everyTemporaryFileOfARestoreLeavesTheDriveItsReserve() throws Exception {
+        // re-review: only an upload was checked; a picture, and a copy read into the backups folder, took what space
+        // there was, the space the database and Windows need too
+        BackupFiles files = getBean(BackupFiles.class);
+        String almostFull = "The drive of the backups folder (" + DIR.toAbsolutePath().normalize() + ") is almost "
+                + "full: this backup would leave less than 256 MB on it, so it wasn't restored; nothing was changed. "
+                + "Free some space on it, then try again.";
+        upload(picture(70_000, 6), "kept");
+        String name = read(mvc.post().uri("/api/backup/run").exchange(), "$.name");
+        jdbc.sql("TRUNCATE workspace, attachment CASCADE").update();
+        try {
+            files.freeSpace(folder -> 255L << 20);
+            for (String kind : List.of("import", "picture", "restore")) {
+                org.assertj.core.api.Assertions.assertThatThrownBy(() -> files.scratch().create(kind)).as(kind)
+                        .isInstanceOf(com.kvn.promptstore.web.InsufficientStorageException.class)
+                        .hasMessage(almostFull);
+            }
+            // a backup of the folder, read where it is: its picture is the one temporary file
+            MvcTestResult restored = mvc.post().uri("/api/backup/files/{name}/restore", name).exchange();
+            assertThat(restored).hasStatus(507);
+            assertThat((String) read(restored, "$.detail")).isEqualTo(almostFull);
+            assertThat(jdbc.sql("select count(*) from attachment").query(Long.class).single()).isZero();
+
+            long[] asked = new long[1]; // the space runs out while one is written
+            files.freeSpace(folder -> asked[0]++ == 0 ? 1L << 40 : 255L << 20);
+            TempFiles scratch = files.scratch();
+            try (TempFile file = scratch.create("picture")) {
+                byte[] mb = new byte[1 << 20];
+                org.assertj.core.api.Assertions.assertThatThrownBy(() -> {
+                    for (int i = 0; i < 64; i++) {
+                        file.writer().write(mb);
+                    }
+                }).isInstanceOfSatisfying(TempFiles.WriteFailed.class,
+                        e -> assertThat(scratch.failed(e)).hasMessage(almostFull));
+                assertThat(file.size()).as("stopped within 8 MB").isLessThanOrEqualTo(8L << 20);
+            }
+            assertThat(asked[0]).isEqualTo(2);
+        } finally {
+            files.freeSpace(null);
+        }
+        assertThat(leftInTheBackupsFolder()).isEmpty();
+        assertThat(mvc.post().uri("/api/backup/files/{name}/restore", name).exchange()).hasStatusOk();
+        assertThat(jdbc.sql("select count(*) from attachment").query(Long.class).single()).isOne();
+    }
+
+    @Test
     void aPictureThatCantBeRestoredTakesBackThePicturesRestoredBeforeIt() throws Exception {
         // code review minor 8: the pictures are written one at a time as they are read, before the chats and notes,
         // all in one transaction; the first is written before the second is read, and is taken back when it fails
