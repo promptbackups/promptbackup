@@ -46,7 +46,8 @@ class ChecklistBackfill {
             do {
                 batch = checklists.countPending(BATCH);
                 read += batch;
-            } while (batch == BATCH && System.nanoTime() - start < BUDGET_NANOS);
+                // a batch may have fewer than BATCH chats (too big to share one) and more to read after it
+            } while (batch > 0 && System.nanoTime() - start < BUDGET_NANOS);
         } catch (DataAccessException e) {
             log.warn("Counting the checklists of answers paused, will retry: {}",
                     e.getMostSpecificCause().getMessage());
