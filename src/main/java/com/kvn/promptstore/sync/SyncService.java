@@ -24,6 +24,7 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -53,7 +54,6 @@ public class SyncService {
 
     /** After the cloud said its plan is full, the clock leaves new chats alone until then. */
     private long newChatsHeldUntil;
-    private String heldBecause;
     private volatile boolean paymentFailed;
     private volatile long paymentAsked;
 
@@ -168,11 +168,17 @@ public class SyncService {
                     .query((rs, n) -> new Change(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
                             rs.getBoolean(4)))
                     .list();
-            boolean held = !asked && System.currentTimeMillis() < newChatsHeldUntil;
+            boolean held = !asked && System.currentTimeMillis() < newChatsHeldUntil
+                    && changed.stream().anyMatch(Change::newChat);
+            // an upgrade, or room made in the cloud, is noticed at the next tick, not when the hold runs out
+            if (held && askPlan(s).path("room").asBoolean(false)) {
+                held = false;
+                newChatsHeldUntil = 0;
+            }
             boolean skipped = held && changed.removeIf(Change::newChat);
             String problem = send(s, changed);
             if (problem == null && skipped) {
-                problem = heldBecause;
+                problem = fullMessage(s);
             }
             jdbc.sql("update sync_setting set last_synced_at = now(), last_error = ?").params(problem).update();
         } catch (IOException e) {
@@ -199,17 +205,25 @@ public class SyncService {
         if (!paymentFailed && System.currentTimeMillis() - paymentAsked < Duration.ofHours(1).toMillis()) {
             return;
         }
+        askPlan(s);
+    }
+
+    /** The cloud's plan notice; empty from an older cloud or without an answer. */
+    private JsonNode askPlan(Setting s) throws InterruptedException {
         var request = HttpRequest.newBuilder(URI.create(s.url() + "/api/sync/plan")).timeout(Duration.ofSeconds(20))
                 .header("Authorization", "Bearer " + s.token()).GET().build();
         try {
             HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() == 200) {
-                paymentFailed = json.readTree(response.body()).path("paymentFailed").asBoolean(false);
+                JsonNode plan = json.readTree(response.body());
+                paymentFailed = plan.path("paymentFailed").asBoolean(false);
                 paymentAsked = System.currentTimeMillis();
+                return plan;
             }
         } catch (IOException | tools.jackson.core.JacksonException e) {
             log.debug("The cloud's plan could not be read: {}", e.toString());
         }
+        return json.createObjectNode();
     }
 
     /** Deletes from the cloud everything sync sent, then turns sync off and forgets the token. */
@@ -282,7 +296,6 @@ public class SyncService {
         flush(s, batch, inBatch, sent);
         if (sent.full) {
             newChatsHeldUntil = System.currentTimeMillis() + Duration.ofHours(1).toMillis();
-            heldBecause = sent.fullBecause;
         } else if (changes.stream().anyMatch(Change::newChat)) {
             newChatsHeldUntil = 0; // there is room again
         }
@@ -293,7 +306,6 @@ public class SyncService {
     private static final class Sent {
         String problem;
         boolean full;
-        String fullBecause;
 
         void problem(String message) {
             problem = problem == null ? message : problem;
@@ -317,12 +329,20 @@ public class SyncService {
         batch.clear();
         inBatch.clear();
         for (SyncResult.Failed failed : result.failed()) {
-            sent.problem(failed.message());
-            if ("chat_limit".equals(failed.code())) {
-                sent.full = true;
-                sent.fullBecause = failed.message();
-            }
+            boolean full = "chat_limit".equals(failed.code());
+            sent.full = sent.full || full;
+            sent.problem(full ? fullMessage(s) : failed.message());
         }
+    }
+
+    /**
+     * In the desktop's own words: the cloud's would read here as "delete your chats", and deleting on this PC only
+     * moves the cloud copy to the cloud's Recently deleted, which still counts.
+     */
+    private static String fullMessage(Setting s) {
+        return "Your free cloud plan is full, so new chats are waiting on this PC. To make room, delete chats in your "
+                + "cloud account and empty Recently deleted there, or upgrade to Pro at " + s.url() + "/profile.html. "
+                + "Keep your chats here: deleting them on this PC does not make room.";
     }
 
     private SyncItem read(Change change) {

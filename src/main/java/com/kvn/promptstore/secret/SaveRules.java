@@ -51,8 +51,10 @@ public class SaveRules {
             return;
         }
         if (storedBytes() + Math.max(0, incoming) >= limits.maxBytes()) {
+            // said in the cloud and, through sync, on the desktop: it must be clear which copies to delete
             throw new BadRequestException("Your storage is full (" + limits.maxBytes() / (1024 * 1024)
-                    + " MB). Delete some chats, or empty Recently deleted, and try again." + limits.upgrade());
+                    + " MB). In your cloud account, delete some chats and empty Recently deleted, then try again."
+                    + limits.upgrade());
         }
     }
 
@@ -80,8 +82,15 @@ public class SaveRules {
         if (storedChats() > limits.maxChats()) {
             throw new PlanLimitException("Your free plan holds " + limits.maxChats() + " chats, counting Recently "
                     + "deleted, so this one wasn't saved. Your saved chats stay: you can read, search, edit, delete "
-                    + "and download them. To make room, delete chats and empty Recently deleted." + limits.upgrade());
+                    + "and download them. To make room, delete chats in your cloud account and empty Recently deleted "
+                    + "there." + limits.upgrade());
         }
+    }
+
+    /** Whether a new chat would be taken: always, when the plan has no chat limit. */
+    public boolean hasChatRoom() {
+        long most = limits().maxChats();
+        return most <= 0 || storedChats() < most;
     }
 
     /** Chats held, those in Recently deleted too: they can all come back. */

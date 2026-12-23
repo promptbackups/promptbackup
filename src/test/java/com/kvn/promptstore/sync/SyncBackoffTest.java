@@ -20,6 +20,7 @@ class SyncBackoffTest extends ApiTestSupport {
 
     private final List<String> posted = Collections.synchronizedList(new ArrayList<>());
     private volatile int status = 200;
+    private volatile boolean room;
     private HttpServer cloud;
     private SyncService sync;
 
@@ -34,7 +35,7 @@ class SyncBackoffTest extends ApiTestSupport {
             int code = 200;
             String answer;
             if (path.equals("/api/sync/plan")) {
-                answer = "{\"paymentFailed\":true}";
+                answer = "{\"paymentFailed\":true,\"room\":" + room + "}";
             } else {
                 posted.add(body);
                 code = status;
@@ -71,9 +72,22 @@ class SyncBackoffTest extends ApiTestSupport {
         sync.onTheClock();
 
         assertThat(posted).hasSize(1);
-        assertThat(sync.status().lastError()).isEqualTo("No room");
+        assertThat(sync.status().lastError()).contains("in your cloud account", "Recently deleted there",
+                "/profile.html", "deleting them on this PC does not make room");
         assertThat(sync.status().pending()).isEqualTo(1);
         sync.syncNow();
+        assertThat(posted).hasSize(2);
+    }
+
+    @Test
+    void asSoonAsTheCloudHasRoomAgainTheClockSendsThem() {
+        sync.onTheClock();
+        sync.onTheClock();
+        assertThat(posted).hasSize(1);
+
+        room = true; // upgraded, or emptied in the cloud
+        sync.onTheClock();
+
         assertThat(posted).hasSize(2);
     }
 

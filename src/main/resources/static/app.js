@@ -14059,7 +14059,8 @@ async function showSync(box) {
         () => api.syncSave({ enabled: false, url: url.value, token: token.value })));
     remove.addEventListener('click', async () => {
         if (!await confirmDialog('Remove from the cloud everything sync sent there, and turn sync off? '
-            + 'Your chats on this PC stay. In the cloud they wait in Recently deleted for 30 days.', 'Remove')) return;
+            + 'Your chats on this PC stay. In the cloud they wait in Recently deleted for 30 days, and count toward '
+            + 'a free plan until you empty it there.', 'Remove')) return;
         await run('Removing\u2026', api.syncRemoveCopy);
     });
     await run('Checking\u2026', api.syncStatus);

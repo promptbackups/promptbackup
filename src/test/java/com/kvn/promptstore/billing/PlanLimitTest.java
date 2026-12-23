@@ -127,7 +127,7 @@ class PlanLimitTest extends CloudBillingSupport {
         sync.syncNow();
 
         assertThat(sync.status().pending()).isEqualTo(117);
-        assertThat(sync.status().lastError()).contains("wasn't saved");
+        assertThat(sync.status().lastError()).contains("free cloud plan is full", "does not make room");
         assertThat(this.<Integer>account(me, "$.chats")).isEqualTo(3);
         // saving here carries on, and notes still go
         desk.sql("insert into notebook(workspace_id, name) select id, 'General' from workspace").update();
@@ -143,5 +143,16 @@ class PlanLimitTest extends CloudBillingSupport {
         assertThat(sync.status().pending()).isZero();
         assertThat(sync.status().lastError()).isNull();
         assertThat(this.<Integer>account(me, "$.chats")).isEqualTo(120);
+    }
+
+    @Test
+    void aDesktopIsToldWhetherThereIsRoom() {
+        Person me = person();
+        assertThat(api(me, "GET", "/api/sync/plan", null).body()).contains("\"room\":true");
+        fill(me);
+        var full = api(me, "GET", "/api/sync/plan", null);
+        assertThat(full.body()).contains("\"room\":false");
+        var refused = save(me, "one too many");
+        assertThat(refused.body()).contains("in your cloud account");
     }
 }

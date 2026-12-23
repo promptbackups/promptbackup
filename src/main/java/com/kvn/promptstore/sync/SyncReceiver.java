@@ -5,6 +5,7 @@ import com.kvn.promptstore.note.NoteInput;
 import com.kvn.promptstore.note.NoteService;
 import com.kvn.promptstore.prompt.PromptInput;
 import com.kvn.promptstore.prompt.PromptService;
+import com.kvn.promptstore.secret.SaveRules;
 import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.workspace.WorkspaceService;
 import java.time.ZoneOffset;
@@ -41,9 +42,11 @@ class SyncReceiver {
     private final WorkspaceService workspaces;
 
     private final Subscriptions subscriptions;
+    private final SaveRules rules;
 
     SyncReceiver(JdbcClient jdbc, PromptService prompts, NoteService notes, WorkspaceService workspaces,
-            Subscriptions subscriptions) {
+            Subscriptions subscriptions, SaveRules rules) {
+        this.rules = rules;
         this.subscriptions = subscriptions;
         this.jdbc = jdbc;
         this.prompts = prompts;
@@ -72,12 +75,12 @@ class SyncReceiver {
     }
 
     /** What a desktop shows beside its sync status. */
-    public record PlanNotice(boolean paymentFailed) {
+    public record PlanNotice(boolean paymentFailed, boolean room) {
     }
 
     @GetMapping("/plan")
     PlanNotice plan(@RequestAttribute("promptstore.account") com.kvn.promptstore.cloud.Account account) {
-        return new PlanNotice(subscriptions.state(account.id()).paymentFailed());
+        return new PlanNotice(subscriptions.state(account.id()).paymentFailed(), rules.hasChatRoom());
     }
 
     private static <T> SyncResult each(List<T> items, java.util.function.Function<T, UUID> id,
