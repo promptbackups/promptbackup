@@ -50,6 +50,20 @@ class ChatGptPartsApiTest extends ApiTestSupport {
     }
 
     @Test
+    void aPartThatHoldsOnlyVoiceClipsIsNamedToo() throws IOException {
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        entries.put("conversations.json", utf8("[" + conversation("Voice", turn("q2", "file_one")) + "]"));
+        entries.put("export_manifest.json", manifest("conversations.json", "file_one.dat", "file_voice.dat"));
+        entries.put("file_one.dat", PNG_1);
+
+        MvcTestResult result = parts(PART_1, zip(entries));
+
+        assertThat(readLong(result, "$.pictures.notChosen")).isZero();
+        assertThat(readLong(result, "$.pictures.voiceClipsNotChosen")).isEqualTo(1);
+        assertThat(ApiTestSupport.<String>list(result, "$.pictures.absentParts")).containsExactly(PART_2);
+    }
+
+    @Test
     void theMissingPartsAddedLaterPutTheirPicturesIntoTheChatsAndNothingIsAddedTwice() throws IOException {
         parts(PART_1, first());
 

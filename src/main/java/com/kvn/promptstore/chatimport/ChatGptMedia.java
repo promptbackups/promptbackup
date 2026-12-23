@@ -93,8 +93,9 @@ final class ChatGptMedia {
     int kept;
     int keptNew;
     int missing;
-    /** Pictures in a part of the download that wasn't chosen. */
+    /** Pictures in a part of the download that wasn't chosen, and voice clips in one. */
     int notChosen;
+    int voiceClipsNotChosen;
     int voiceClips;
     int voiceClipsNew;
     int tooLarge;
@@ -144,7 +145,10 @@ final class ChatGptMedia {
                     }
                 }
                 case MISSING -> missing += picture ? 1 : 0; // a voice clip often isn't in the download: no news
-                case NOT_CHOSEN -> notChosen += picture ? 1 : 0;
+                case NOT_CHOSEN -> {
+                    notChosen += picture ? 1 : 0;
+                    voiceClipsNotChosen += picture ? 0 : 1;
+                }
                 case TOO_LARGE -> tooLarge++;
                 case UNREADABLE -> unreadable++;
                 case TOO_PACKED -> tooPacked++;

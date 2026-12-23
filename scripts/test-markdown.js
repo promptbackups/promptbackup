@@ -2085,6 +2085,12 @@ test('ChatGPT parts: several files, or one named as a part, are sent as parts; t
     assert.equal(pictureSummary({ kept: 0, missing: 0, notChosen: 34, absentParts: ['x-part-0003.zip'] }),
         '34 pictures are in parts of this download that weren\u2019t chosen (x-part-0003.zip, and any after it). '
         + 'Choose all its parts together to add them.');
+    // a part can hold nothing but voice clips: it is named all the same
+    assert.equal(pictureSummary({ kept: 0, missing: 0, notChosen: 0, voiceClipsNotChosen: 1, absentParts: [] }),
+        '1 voice clip is in parts of this download that weren\u2019t chosen. Choose all its parts together to add them.');
+    assert.equal(pictureSummary({ kept: 0, missing: 0, notChosen: 1, voiceClipsNotChosen: 2, absentParts: ['x.zip'] }),
+        '1 picture and 2 voice clips are in parts of this download that weren\u2019t chosen (x.zip, and any after it). '
+        + 'Choose all its parts together to add them.');
 });
 
 // ---------------------------------------------------------------- Import from VS Code (GitHub Copilot)
