@@ -126,6 +126,34 @@ class ChatExportReaderTest {
         assertThatThrownBy(() -> read(broken)).hasMessageContaining("Download it again");
     }
 
+    @Test
+    void aCopyUnpackedTwiceFromAPortalDownloadIsDeletedAtOnce() throws IOException {
+        byte[] inner = Files.readAllBytes(zip(Map.of("conversations.json", "[" + GPT.formatted("a") + "]")));
+        Path portal = dir.resolve("portal.zip");
+        try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(portal))) {
+            for (String name : List.of("Conversations_a-chatgpt-0001.zip", "Conversations_b-chatgpt-0001.zip")) {
+                out.putNextEntry(new ZipEntry(name));
+                out.write(inner);
+                out.closeEntry();
+            }
+        }
+        long before = copies();
+        List<Long> whileReading = new ArrayList<>();
+
+        reader.read(portal, (service, conversation) -> whileReading.add(copies() - before));
+
+        assertThat(whileReading).containsExactly(1L);
+        assertThat(copies()).isEqualTo(before);
+    }
+
+    private static long copies() {
+        try (var files = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
+            return files.filter(f -> f.getFileName().toString().startsWith("promptbackup-chats-")).count();
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
     /** Reads it as a file over the size from which "large" counts. */
     private void readAsLarge(Path file) {
         ChatExportReader reader = new ChatExportReader(JsonMapper.builder().build());

@@ -126,7 +126,7 @@ class ImportSpool {
     }
 
     /** The next {@code left} bytes of a stream; closing it or reaching its end leaves the rest unread. */
-    private static final class Slice extends FilterInputStream {
+    static final class Slice extends FilterInputStream {
         private long left;
 
         Slice(InputStream in, long left) {

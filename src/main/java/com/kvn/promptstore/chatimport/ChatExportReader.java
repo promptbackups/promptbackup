@@ -155,15 +155,19 @@ class ChatExportReader {
                     throw new BadRequestException(CRAFTED);
                 }
                 Path copy;
-                try (InputStream in = outer.zip().open(entry)) {
+                // never more than a byte past the length it says, so one that unpacks to more is not written out
+                try (InputStream in = new ImportSpool.Slice(outer.zip().open(entry), size + 1)) {
                     copy = spool.copy(in, size);
                 }
                 unpacked.add(copy);
-                if (firstByte(copy) != 'P') {
+                if (Files.size(copy) != size || firstByte(copy) != 'P') {
                     throw new BadRequestException(CRAFTED);
                 }
                 Opened opened = open(new Part(copy, name.substring(name.lastIndexOf('/') + 1)), true, open);
-                if (opened != null) {
+                if (opened == null) {
+                    unpacked.remove(copy);
+                    spool.delete(copy); // the same as one opened already
+                } else {
                     open.add(opened);
                     if (opened.conversations().isEmpty() && !inside(opened.zip()).isEmpty()) {
                         throw new BadRequestException(CRAFTED);

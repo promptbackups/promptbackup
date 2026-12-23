@@ -98,6 +98,16 @@ class ChatGptPortalApiTest extends ApiTestSupport {
         assertThat(copies()).isEqualTo(before);
     }
 
+    @Test
+    void anInnerZipWhoseBytesAreNotTheLengthItSaysIsRefused() throws IOException {
+        byte[] inner = chatGpt();
+        byte[] download = stored(Map.of(CHATS, inner));
+
+        for (int said : new int[] {inner.length - 10, inner.length + 10}) {
+            refused(ChatGptImportLimitsApiTest.sayingSize(download, CHATS, said));
+        }
+    }
+
     private void refused(byte[] download) throws IOException {
         List<Path> before = copies();
 
