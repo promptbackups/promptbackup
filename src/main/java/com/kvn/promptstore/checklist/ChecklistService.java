@@ -41,7 +41,8 @@ public class ChecklistService {
     public void index(long promptId, String response) {
         repository.answer(promptId).ifPresent(answer -> {
             List<Checklists.Item> items = Checklists.read(response);
-            List<ChecklistTick> kept = Checklists.carry(items, ticks(answer.ticks()));
+            List<ChecklistTick> kept = Checklists.carry(items, ticks(answer.ticks()),
+                    Checklists.readInPart(response));
             repository.store(promptId, items.size(), Checklists.open(items, kept), json(kept), Checklists.VERSION);
         });
     }
@@ -57,7 +58,8 @@ public class ChecklistService {
         List<ChecklistRepository.Answer> rows = repository.pending(Checklists.VERSION, limit);
         for (ChecklistRepository.Answer row : rows) {
             List<Checklists.Item> items = Checklists.read(row.response());
-            List<ChecklistTick> kept = Checklists.carry(items, ticks(row.ticks()));
+            List<ChecklistTick> kept = Checklists.carry(items, ticks(row.ticks()),
+                    Checklists.readInPart(row.response()));
             int open = Checklists.open(items, kept);
             repository.storeIfUnchanged(row, items.size(), open, json(kept), Checklists.VERSION);
         }
@@ -104,7 +106,8 @@ public class ChecklistService {
             throw new ConflictException("Item " + position + " of chat #" + id + " has other words now: the answer was"
                     + " edited. Read its checklist again");
         }
-        List<ChecklistTick> ticks = Checklists.set(items, ticks(answer.ticks()), position, done, Instant.now(), by);
+        List<ChecklistTick> ticks = Checklists.set(items, ticks(answer.ticks()), position, done, Instant.now(), by,
+                Checklists.readInPart(answer.response()));
         int open = Checklists.open(items, ticks);
         repository.store(id, items.size(), open, json(ticks), Checklists.VERSION);
         ChecklistTick kept = Checklists.applied(items, ticks)[position];
