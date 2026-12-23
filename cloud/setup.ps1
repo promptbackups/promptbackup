@@ -17,7 +17,7 @@ if (-not (gcloud services vpc-peerings list --network=default --project $p --for
 }
 Invoke-Gcloud sql instances create promptbackup-db --database-version=POSTGRES_17 --edition=enterprise `
   --tier=db-f1-micro --region=$r --network=default --no-assign-ip --storage-size=10 --storage-auto-increase `
-  --backup-start-time=20:00 --enable-point-in-time-recovery --deletion-protection
+  --no-backup --deletion-protection
 Invoke-Gcloud sql databases create promptbackup --instance=promptbackup-db
 $bytes = New-Object byte[] 24; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
 $password = [Convert]::ToBase64String($bytes) -replace '[+/=]', 'x'

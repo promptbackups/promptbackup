@@ -12,9 +12,11 @@ Firebase Hosting (`firebase.json`), which forwards to Cloud Run.
 
 A rollback doesn't undo database changes. Migrations only add, so the previous version still works.
 
-## Restore the database
+## No database backups
 
-Backups are daily and kept 7 days, with point-in-time recovery. Never restore over the live database first:
+Since 2026-12-23 the owner keeps no Cloud SQL backups, for cost: automated backups and point-in-time recovery are off.
+Don't turn them on, or make on-demand ones, without the owner's word. A lost or damaged database can only be restored
+to one of the backups made before that day, so what changed since would be lost. Never restore over the live database:
 
 1. Create an empty instance (PostgreSQL 17, private IP on the `default` network).
 2. `gcloud sql backups list --instance=promptbackup-db --project=promptbackups`, then
