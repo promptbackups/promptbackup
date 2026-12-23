@@ -20,7 +20,7 @@
   },
   "commands": {
     "insert-prompt": {
-      "suggested_key": { "default": "Alt+Shift+P" },
+      "suggested_key": { "default": "Alt+Shift+L" },
       "description": "Insert a prompt from your library into the chat box"
     }
   },

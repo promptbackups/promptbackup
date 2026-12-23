@@ -1,4 +1,4 @@
-// "Insert prompt": a button beside the AI site's chat box (and the Alt+Shift+P shortcut) opens the prompt library in a
+// "Insert prompt": a button beside the AI site's chat box (and the Alt+Shift+L shortcut) opens the prompt library in a
 // closed Shadow DOM, and puts the prompt picked, its {{fields}} filled in, into the chat box, unsent. Nothing is asked
 // of PromptBackup until the panel is opened.
 (() => {
@@ -28,7 +28,7 @@
     button.type = 'button';
     button.className = 'pb-insert-btn';
     button.textContent = 'Insert prompt';
-    button.title = 'Put a prompt from your PromptBackup library into the chat box (Alt+Shift+P)';
+    button.title = 'Put a prompt from your PromptBackup library into the chat box (Alt+Shift+L)';
     button.hidden = true;
     button.addEventListener('click', event => {
         event.preventDefault();
@@ -70,6 +70,37 @@
         return slice.outerHTML;
     }
 
+    /** True when the cursor is in the box with nothing selected and no text after it. */
+    function atEnd(box) {
+        const selection = window.getSelection();
+        if (!selection.isCollapsed || !box.contains(selection.focusNode)) return false;
+        const rest = document.createRange();
+        rest.selectNodeContents(box);
+        rest.setStart(selection.focusNode, selection.focusOffset);
+        return !squash(rest.toString().replaceAll('\u200b', ''));
+    }
+
+    /**
+     * Moves the cursor of a rich editor behind the draft. ProseMirror (ChatGPT, Claude) and Lexical (Perplexity) paste
+     * at a cursor of their own, which they move only on selectionchange, sent after this script pauses: hence the wait.
+     * False when the editor puts its old cursor or selection back: the prompt would then go into, or over, the draft.
+     */
+    async function cursorToEnd(box) {
+        // inside the last paragraph: behind it, Lexical reads the cursor as before the empty lines a draft ends in
+        const last = box.lastElementChild;
+        const end = last?.matches('p') ? last : box;
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const range = document.createRange();
+            range.selectNodeContents(end);
+            range.collapse(false);
+            window.getSelection().removeAllRanges();
+            window.getSelection().addRange(range);
+            await wait(60);
+            if (atEnd(box)) return true;
+        }
+        return false;
+    }
+
     /**
      * Puts the text after what is in the box, through the box's own input events so the site's editor takes it in.
      * Never presses Enter or Send. True when the box holds the text once more than before, and for text that is only
@@ -96,11 +127,7 @@
                 box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: added }));
             }
         } else {
-            const range = document.createRange();
-            range.selectNodeContents(box);
-            range.collapse(false);
-            window.getSelection().removeAllRanges();
-            window.getSelection().addRange(range);
+            if (!await cursorToEnd(box)) return false;
             const added = (box.textContent.trim() ? '\n' : '') + text;
             // rich editors take a paste in as their own; this one carries its own text and leaves the clipboard alone
             const data = new DataTransfer();
@@ -169,7 +196,7 @@
         host.setAttribute('data-promptbackup', 'insert');
         const root = host.attachShadow({ mode: 'closed' });
         root.innerHTML = `<style>${CSS}</style>
-          <div class="panel" role="dialog">
+          <div class="panel" role="dialog" tabindex="-1">
             <div class="head"><span></span><button type="button" class="x" aria-label="Close">×</button></div>
             <div class="body"></div>
           </div>`;
@@ -187,6 +214,12 @@
             if (e.key === 'Escape') {
                 e.preventDefault();
                 back();
+            } else if (e.key === 'Tab') { // round the panel: once the focus is in the page, Escape cannot close it
+                e.preventDefault();
+                const stops = [...root.querySelectorAll('button, input, textarea')];
+                const at = stops.indexOf(root.activeElement);
+                const next = at < 0 ? (e.shiftKey ? -1 : 0) : at + (e.shiftKey ? -1 : 1);
+                stops.at(next % stops.length).focus();
             }
         });
         const step = name => {
@@ -199,6 +232,7 @@
         step('Insert a prompt');
         const loading = message('Getting your prompts from PromptBackup…');
         body.append(loading);
+        dialog.focus(); // Escape and Tab work while the prompts are on their way
         const answer = await send({ type: 'pb:prompts' });
         if (panel !== mine) return; // closed meanwhile
         if (!answer.ok) {

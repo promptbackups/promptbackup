@@ -25,9 +25,17 @@ class Node {
         return Promise.all((this.listeners[type] ?? []).map(listener => listener(full)));
     }
     requestSubmit() { this.fire('submit'); }
-    attachShadow() { return (this.shadow = new Node('shadow')); }
+    attachShadow() {
+        const shadow = new Node('shadow');
+        // the panel's controls as the browser would list them: the close button of its head, then its body's
+        shadow.querySelectorAll = selector => [shadow.querySelector('.x'), ...shadow.querySelector('.body').all()
+            .filter(n => selector.split(', ').includes(n.tag))];
+        Object.defineProperty(shadow, 'activeElement', { get: () => Node.focused });
+        return (this.shadow = shadow);
+    }
     querySelector(selector) { return (this.found[selector] ??= new Node(selector)); }
-    focus() {}
+    contains(node) { return node === this; }
+    focus() { Node.focused = this; }
     scrollIntoView() {}
     getBoundingClientRect() { return { top: 100, right: 500 }; }
     /** Every node under this one. */
@@ -54,24 +62,69 @@ class TextArea extends Node {
 
 /**
  * A chat box that is a rich editor (contenteditable). {@code takes}: it makes the paste its own, {@code drops}: it says
- * so and shows nothing (a site that turns a long paste into a file), else the paste is not handled.
+ * so and shows nothing (a site that turns a long paste into a file), else the paste is not handled. As ProseMirror and
+ * Lexical do, it pastes at its own {@code cursor} ([from, to], by default the end), which follows the page's selection
+ * only when the selectionchange event comes; {@code restores}: that many times it puts its own back instead.
+ * {@code paragraph}: its text is in a paragraph, and as Lexical does it reads a cursor behind that paragraph as the end
+ * of its text, before the empty lines it ends in.
  */
 class Editor extends Node {
-    constructor(text, { paste = 'takes', proseMirror = false } = {}) {
+    constructor(text, { paste = 'takes', proseMirror = false, cursor = [text.length, text.length], restores = 0,
+        paragraph = false } = {}) {
         super('div');
         delete this.value;
-        Object.assign(this, { textContent: text, paste, pasted: [], dispatched: [],
+        Object.assign(this, { textContent: text, paste, cursor, restores, pasted: [], dispatched: [],
             classList: { contains: name => proseMirror && name === 'ProseMirror' } });
+        const editor = this;
+        if (paragraph) {
+            this.lastElementChild = { matches: selector => selector === 'p',
+                get textContent() { return editor.textContent; } };
+        }
     }
+    contains(node) { return node === this || node === this.lastElementChild; }
     type(text) { this.textContent += text; }
+    selectionChanged(selection) {
+        if (this.restores > 0) {
+            this.restores--;
+            const [from, to] = this.cursor;
+            Object.assign(selection, { from, to, focusOffset: to });
+        } else if (this.lastElementChild && selection.focusNode === this) {
+            const end = this.textContent.replace(/\n+$/, '').length;
+            this.cursor = [end, end];
+        } else {
+            this.cursor = [selection.from, selection.to];
+        }
+    }
     dispatchEvent(event) {
         this.dispatched.push(event.type);
         if (event.type !== 'paste') return true;
         this.pasted.push(event.clipboardData.data);
-        if (this.paste === 'takes') this.textContent += event.clipboardData.data['text/plain'];
+        const [from, to] = this.cursor;
+        if (this.paste === 'takes') {
+            this.textContent = this.textContent.slice(0, from) + event.clipboardData.data['text/plain']
+                + this.textContent.slice(to);
+        }
         return this.paste === 'ignores';
     }
 }
+
+/** The page's selection, over the chat box's text. selectionchange reaches the box only after the script pauses. */
+const domSelection = box => ({
+    from: 0, to: 0, focusNode: null, focusOffset: 0,
+    get isCollapsed() { return this.from === this.to; },
+    removeAllRanges() { this.focusNode = null; },
+    addRange(range) {
+        Object.assign(this, { from: range.start, to: range.end, focusNode: range.node, focusOffset: range.end });
+        setTimeout(() => box.selectionChanged?.(this));
+    },
+});
+
+const domRange = () => ({
+    selectNodeContents(node) { Object.assign(this, { node, start: 0, end: node.textContent.length }); },
+    collapse(toStart) { if (toStart) this.end = this.start; else this.start = this.end; },
+    setStart(_node, offset) { this.start = offset; },
+    toString() { return this.node.textContent.slice(this.start, this.end); },
+});
 
 const PLAIN = { id: 7, name: 'Plain', body: 'Do the thing', tags: [] };
 const FIELD = { id: 8, name: 'Review', body: 'Review {{file}}.', tags: [] };
@@ -85,11 +138,13 @@ function page({ box = new TextArea(''), prompts = [PLAIN], refuses = false } = {
     const commands = [];
     const copied = [];
     box.locked = refuses;
+    const selection = domSelection(box);
+    Node.focused = null;
     const context = vm.createContext({
         document: {
             documentElement: root, body: new Node('body'), activeElement: null,
             createElement: tag => new Node(tag),
-            createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+            createRange: domRange,
             execCommand(command, _ui, text) {
                 commands.push(command);
                 if (refuses) return false;
@@ -98,7 +153,7 @@ function page({ box = new TextArea(''), prompts = [PLAIN], refuses = false } = {
             },
         },
         window: { PromptBackupPrompts: Prompts, addEventListener() {},
-            getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+            getSelection: () => selection,
             PromptBackupAdapters: { detect: () => ({ findComposer: () => box }) } },
         chrome: { runtime: {
             sendMessage(message, reply) {
@@ -139,11 +194,21 @@ function page({ box = new TextArea(''), prompts = [PLAIN], refuses = false } = {
             await button.fire('click', event);
             await tick(10);
         },
-        /** Lets an insert finish: it looks at the box 100 ms after putting the text in. */
-        settle: () => tick(200),
+        /** The click alone, without waiting for PromptBackup's answer. */
+        click: () => button.fire('click'),
+        panel: () => root.children[1].shadow,
+        focused: () => Node.focused,
+        /** A key in the panel; true when the panel kept it from the browser. */
+        press(key, shiftKey = false) {
+            let kept = false;
+            this.panel().fire('keydown', { key, shiftKey, preventDefault: () => { kept = true; } });
+            return kept;
+        },
+        /** Lets an insert finish: it waits for the editor's cursor, and looks at the box 100 ms after the text. */
+        settle: () => tick(350),
         async pick(index = 0) {
             await this.options()[index].fire('click');
-            await tick(200);
+            await tick(350);
         },
         async fill(value) {
             const [field] = this.fields();
@@ -254,6 +319,83 @@ test('an editor that ignores the paste has the text typed in, line by line', asy
     assert.deepEqual(p.commands, ['insertLineBreak', 'insertText']);
     assert.equal(box.textContent, 'My draft\nDo the thing');
     assert.equal(uses(p), 1);
+});
+
+test('a rich editor gets the prompt after the draft, wherever its own cursor was and whatever was selected', async () => {
+    for (const cursor of [[0, 0], [3, 3], [3, 8], [0, 8]]) {
+        const box = new Editor('My draft', { cursor });
+        const p = page({ box });
+        await p.open();
+        await p.pick();
+        assert.equal(box.textContent, 'My draft\nDo the thing', `cursor at ${cursor}`);
+        assert.equal(uses(p), 1);
+    }
+});
+
+test('a draft ending in empty lines gets the prompt after them', async () => {
+    const box = new Editor('My draft\n\n', { paragraph: true, cursor: [0, 0] });
+    const p = page({ box });
+    await p.open();
+    await p.pick();
+    assert.equal(box.textContent, 'My draft\n\n\nDo the thing');
+    assert.equal(uses(p), 1);
+});
+
+test('an editor that puts its cursor back once is given the end again', async () => {
+    const box = new Editor('My draft', { cursor: [0, 8], restores: 1 });
+    const p = page({ box });
+    await p.open();
+    await p.pick();
+    assert.equal(box.textContent, 'My draft\nDo the thing');
+    assert.equal(uses(p), 1);
+});
+
+test('an editor that will not move its selection gets nothing over the draft; Copy the prompt is offered', async () => {
+    for (const cursor of [[0, 8], [3, 3]]) {
+        const box = new Editor('My draft', { cursor, restores: Infinity });
+        const p = page({ box });
+        await p.open();
+        await p.pick();
+        assert.equal(box.textContent, 'My draft');
+        assert.deepEqual(box.dispatched, [], 'nothing is pasted');
+        assert.deepEqual(p.commands, [], 'nothing is typed');
+        assert.equal(uses(p), 0);
+        assert.ok(p.copyButton());
+    }
+});
+
+test('Tab and Shift+Tab go round the panel, so Escape still closes it', async () => {
+    const p = page({ prompts: [FIELD] });
+    await p.open();
+    const tab = (shiftKey = false) => {
+        assert.ok(p.press('Tab', shiftKey), 'the browser would take the focus out of the panel');
+        const at = p.focused();
+        return at.textContent || at.attributes.role || at.tag;
+    };
+    assert.deepEqual([tab(), tab(), tab(true), tab(true)], ['.x', 'combobox', '.x', 'combobox']);
+    await p.pick(); // the fields: the close button, one field, Back and Insert
+    assert.deepEqual([tab(), tab(), tab(), tab()], ['Back', 'Insert', '.x', 'textarea']);
+    assert.deepEqual([tab(true), tab(true), tab(true), tab(true)], ['.x', 'Insert', 'Back', 'textarea']);
+    p.press('Escape'); // back to the list
+    assert.ok(!p.closed());
+    tab();
+    p.press('Escape');
+    assert.ok(p.closed());
+});
+
+test('the panel has the focus before the prompts arrive, and can hold it when its own text is clicked', async () => {
+    const p = page();
+    await p.click();
+    const dialog = p.panel().querySelector('.panel');
+    assert.equal(p.focused(), dialog);
+    assert.match(p.panel().innerHTML, /role="dialog" tabindex="-1"/);
+    for (const [shiftKey, to] of [[false, '.x'], [true, '.x']]) {
+        dialog.focus();
+        p.press('Tab', shiftKey);
+        assert.equal(p.focused().tag, to);
+    }
+    p.press('Escape');
+    assert.ok(p.closed());
 });
 
 test('an editor that takes the paste and shows nothing is no use; Copy the prompt, clicked by the person, is', async () => {
