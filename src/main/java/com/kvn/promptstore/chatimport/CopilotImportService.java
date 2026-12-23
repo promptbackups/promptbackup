@@ -8,13 +8,12 @@ import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.web.BadRequestException;
 import com.kvn.promptstore.web.InsufficientStorageException;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.file.DirectoryIteratorException;
-import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -94,12 +93,13 @@ public class CopilotImportService {
 
     private static final Logger log = LoggerFactory.getLogger(CopilotImportService.class);
     private static final Pattern FILE_NAME = Pattern.compile("[^/\\\\:*?\"<>|\\x00-\\x1f]{1,250}\\.(?i:jsonl|json)");
-    static final String TEMP_PREFIX = "promptbackup-copilot-";
     private static final String NOT_OURS = "This isn't a part of Import from VS Code: it starts with a line that "
             + "lists the chat files. Choose the folder in Backup & restore and import again.";
 
     private final PromptService prompts;
     private final JsonMapper json;
+    /** Where the session files of a part are copied to be read. */
+    final TempCopies copies = new TempCopies(temporaryFolder());
     /** The bytes free where temporary copies go (a test stands in a full drive). */
     LongSupplier freeSpace = CopilotImportService::temporarySpace;
 
@@ -111,11 +111,12 @@ public class CopilotImportService {
     /** Temporary copies an import left when the service was stopped partway: they go when it starts. */
     @PostConstruct
     void removeLeftovers() {
-        try (DirectoryStream<Path> left = Files.newDirectoryStream(temporaryFolder(), TEMP_PREFIX + "*.tmp")) {
-            left.forEach(CopilotImportService::delete);
-        } catch (IOException | DirectoryIteratorException e) {
-            log.warn("Could not look for temporary import files left behind: {}", e.getMessage());
-        }
+        copies.removeLeftovers();
+    }
+
+    @PreDestroy
+    void close() {
+        copies.close();
     }
 
     private static Path temporaryFolder() {
@@ -280,7 +281,7 @@ public class CopilotImportService {
                     tally.tooLarge, tally.empty, tally.unreadable, tally.cutShort, tally.truncated, tally.unknownParts);
             return tally.result();
         } finally {
-            stored.values().forEach(CopilotImportService::delete);
+            stored.values().forEach(TempCopies::delete);
         }
     }
 
@@ -340,7 +341,7 @@ public class CopilotImportService {
 
     /** The next {@code size} bytes, in a temporary file; refused if its drive fills up meanwhile. */
     private Path receive(InputStream in, long size) throws IOException {
-        Path file = Files.createTempFile(TEMP_PREFIX, ".tmp");
+        Path file = copies.create();
         boolean done = false;
         try (OutputStream out = Files.newOutputStream(file)) {
             for (long left = size; left > 0; left -= CHECK_EVERY) {
@@ -358,7 +359,7 @@ public class CopilotImportService {
             throw e;
         } finally {
             if (!done) {
-                delete(file);
+                TempCopies.delete(file);
             }
         }
     }
@@ -665,14 +666,6 @@ public class CopilotImportService {
 
     private static Instant modified(SessionFile file, Instant now) {
         return file.modified() == null || file.modified() <= 0 ? now : Instant.ofEpochMilli(file.modified());
-    }
-
-    private static void delete(Path file) {
-        try {
-            Files.deleteIfExists(file);
-        } catch (IOException e) {
-            log.warn("Could not delete the temporary import file {}: {}", file, e.getMessage());
-        }
     }
 
     private static final class Tally {

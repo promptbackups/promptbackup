@@ -134,5 +134,6 @@ time order; with no whole request it is damaged, so the next copy is read.
 A half answer an earlier import saved is completed by a later one (`PromptService.fillInImported`) when the request is
 finished, the stored answer is the start of the new one or empty, and the chat was never edited
 (`updated_at = created_at`, so nothing the person changed or blanked out comes back). Only chats the import saved: an
-AI tool's chat is never rewritten. Temporary copies are deleted when the part ends or fails, and any left by a stopped service when it
-starts.
+AI tool's chat is never rewritten. Temporary copies are deleted when the part ends or fails. Each running instance keeps them in a folder of
+its own in the temporary folder, held by a file lock, so a start deletes the folders whose lock is free (a stopped
+instance's) and never another running one's; loose copies an earlier version left go once they are an hour old.

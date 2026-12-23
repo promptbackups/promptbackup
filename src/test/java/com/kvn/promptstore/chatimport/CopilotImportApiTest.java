@@ -827,10 +827,14 @@ class CopilotImportApiTest extends ApiTestSupport {
                 "A file that isn't one of VS Code's chat sessions (by its name) was left out");
     }
 
-    private static Set<Path> temporaryFiles() throws IOException {
-        try (Stream<Path> files = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
-            return files.filter(f -> f.getFileName().toString().startsWith(CopilotImportService.TEMP_PREFIX))
-                    .collect(Collectors.toSet());
+    /** The copies this instance holds now. */
+    private Set<Path> temporaryFiles() throws IOException {
+        Path folder = getBean(CopilotImportService.class).copies.folder();
+        if (folder == null) {
+            return Set.of();
+        }
+        try (Stream<Path> files = Files.list(folder)) {
+            return files.filter(f -> !f.getFileName().toString().equals(TempCopies.LOCK)).collect(Collectors.toSet());
         }
     }
 
@@ -1097,15 +1101,6 @@ class CopilotImportApiTest extends ApiTestSupport {
         } finally {
             service.freeSpace = free;
         }
-    }
-
-    @Test
-    void temporaryCopiesLeftByAStoppedServiceGoWhenItStarts() throws IOException {
-        Path left = Files.createTempFile(CopilotImportService.TEMP_PREFIX, ".tmp");
-
-        getBean(CopilotImportService.class).removeLeftovers();
-
-        assertThat(left).doesNotExist();
     }
 
     @Test
