@@ -11,30 +11,33 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Each account's subscriptions. What is stored here only ever comes from asking Razorpay: a payment in the browser or a
- * webhook merely says when to ask, so late, repeated and out-of-order news can't leave a wrong plan behind.
+ * webhook merely says when to ask, so late, repeated and out-of-order news can't leave a wrong plan behind. No
+ * transaction or row lock is held while asking: a person's own requests take turns by a lease on their account, and
+ * answers are put in order by the number each question took before it was asked.
  */
 public class Subscriptions {
 
     /**
      * Pro: paid time that hasn't run out (not once Razorpay gave up), a paid subscription that is charging or still
-     * retrying, or one waiting for time already paid for to run out (with a day for its first charge).
+     * retrying, or one taken out again while paid time was left: it waits for that to run out, and its first charge
+     * has a few days of retries like any renewal.
      */
     private static final String PRO = """
             select exists (select 1 from cloud.subscription where account_id = ? and (
                    status <> 'halted' and paid_until > now()
                 or not cancel_at_end and status in ('active', 'pending') and paid_count > 0
-                or not cancel_at_end and status = 'authenticated' and starts_at + interval '1 day' > now()))""";
+                or not cancel_at_end and status in ('authenticated', 'pending')
+                   and starts_at + interval '5 days' > now()))""";
 
     /** Never charges again. */
     private static final Set<String> OVER = Set.of("cancelled", "completed", "expired");
@@ -46,15 +49,12 @@ public class Subscriptions {
     private final JdbcClient jdbc;
     private final Razorpay razorpay;
     private final BillingSettings settings;
-    private final TransactionTemplate tx;
     private final JsonMapper json = JsonMapper.builder().build();
 
-    public Subscriptions(JdbcClient jdbc, Razorpay razorpay, BillingSettings settings,
-            PlatformTransactionManager transactions) {
+    public Subscriptions(JdbcClient jdbc, Razorpay razorpay, BillingSettings settings) {
         this.jdbc = jdbc;
         this.razorpay = razorpay;
         this.settings = settings;
-        this.tx = new TransactionTemplate(transactions);
     }
 
     /** What checkout needs: {@code startsAt} null when the first charge is now. */
@@ -67,7 +67,7 @@ public class Subscriptions {
     }
 
     private record Row(String id, String status, int paidCount, Instant paidUntil, Instant chargeAt, Instant startsAt,
-            boolean cancelAtEnd, String shortUrl) {
+            boolean cancelAtEnd, String shortUrl, Instant createdAt) {
 
         boolean over() {
             return OVER.contains(status);
@@ -97,15 +97,14 @@ public class Subscriptions {
         return new State(pro, renewsOn, endsOn, failed != null, failed == null ? null : failed.shortUrl(),
                 !pro && renewing != null,
                 settings.on() && rows.stream().noneMatch(Row::running),
-                settings.on() && rows.stream().anyMatch(r -> !r.cancelAtEnd() && !r.over()
+                settings.reachable() && rows.stream().anyMatch(r -> !r.cancelAtEnd() && !r.over()
                         && !r.status().equals("created")));
     }
 
     /** Upgrade: a subscription for checkout to open. An unused one from a checkout that was closed is offered again. */
     public Checkout start(long account) {
         requireOn();
-        return tx.execute(status -> {
-            lock(account);
+        return inTurn(account, () -> {
             rows(account).stream().filter(r -> !r.over()).forEach(r -> refresh(r.id()));
             List<Row> rows = rows(account);
             if (rows.stream().anyMatch(Row::running)) {
@@ -117,11 +116,13 @@ public class Subscriptions {
             // time already paid for is used up first
             Instant paidUntil = rows.stream().map(Row::paidUntil).filter(java.util.Objects::nonNull)
                     .max(Comparator.naturalOrder()).filter(at -> at.isAfter(Instant.now().plusSeconds(900))).orElse(null);
+            // offered again only while there is still time to pay it
+            Instant fresh = Instant.now().minus(Razorpay.CHECKOUT_OPEN.minusHours(1));
             for (Row row : rows.stream().filter(r -> r.status().equals("created") && !r.cancelAtEnd()).toList()) {
-                if (java.util.Objects.equals(row.startsAt(), paidUntil)) {
+                if (java.util.Objects.equals(row.startsAt(), paidUntil) && row.createdAt().isAfter(fresh)) {
                     return new Checkout(settings.keyId(), row.id(), paidUntil);
                 }
-                cancelUnused(row.id()); // its first charge would be on the wrong day
+                cancelUnused(row.id()); // wrong day for its first charge, or about to expire
             }
             razorpay.requirePlanMatchesPrice();
             Razorpay.Subscription made = razorpay.create(account, paidUntil);
@@ -135,24 +136,26 @@ public class Subscriptions {
 
     /** The browser says a payment went through: checked, then Razorpay is asked. */
     public void confirm(long account, String paymentId, String subscriptionId, String signature) {
-        requireOn();
+        requireReachable();
         if (rows(account).stream().noneMatch(r -> r.id().equals(subscriptionId))) {
             throw new NotFoundException("That subscription isn't on this account.");
         }
         if (paymentId == null || !razorpay.paymentSigned(paymentId, subscriptionId, signature)) {
             throw new BadRequestException("That payment didn't check out. You have not been upgraded.");
         }
-        refresh(subscriptionId);
+        inTurn(account, () -> {
+            refresh(subscriptionId);
+            return null;
+        });
     }
 
     /**
      * No further charge. A period that is paid for runs to its end; anything else (not paid yet, or a renewal that
-     * is failing) ends at once.
+     * is failing) ends at once. Each one's outcome is kept as it happens.
      */
     public void cancel(long account) {
-        requireOn();
-        tx.executeWithoutResult(status -> {
-            lock(account);
+        requireReachable();
+        inTurn(account, () -> {
             rows(account).stream().filter(r -> !r.over() && !r.cancelAtEnd()).forEach(r -> refresh(r.id()));
             List<Row> open = rows(account).stream().filter(r -> !r.over() && !r.cancelAtEnd()).toList();
             if (open.stream().allMatch(r -> r.status().equals("created"))) {
@@ -160,25 +163,23 @@ public class Subscriptions {
             }
             for (Row row : open) {
                 if (row.status().equals("active") && row.paidCount() > 0) {
-                    razorpay.cancel(row.id(), true);
-                    jdbc.sql("update cloud.subscription set cancel_at_end = true, updated_at = now() where id = ?")
-                            .param(row.id()).update();
+                    cancelAtCycleEnd(row.id());
                 } else if (row.status().equals("created")) {
                     cancelUnused(row.id()); // must not undo the record of the cancellation that matters
                 } else {
                     cancelNow(row.id());
                 }
             }
+            return null;
         });
     }
 
     /**
-     * Runs {@code delete} once nothing of this account can be charged any more, under the same lock, so no checkout
-     * slips in between. A subscription that can't be cancelled keeps the account.
+     * Runs {@code delete} once nothing of this account can be charged any more, while no checkout can slip in between.
+     * A subscription that can't be cancelled keeps the account.
      */
     public void cancelForDeletion(long account, Runnable delete) {
-        tx.executeWithoutResult(status -> {
-            lock(account);
+        inTurn(account, () -> {
             try {
                 rows(account).stream().filter(r -> !r.over()).forEach(r -> stopForGood(r.id()));
             } catch (BadGatewayException | NotFoundException e) {
@@ -186,11 +187,12 @@ public class Subscriptions {
                         + "was not deleted. Try again in a few minutes.");
             }
             delete.run();
+            return null;
         });
     }
 
     private void stopForGood(String id) {
-        requireOn();
+        requireReachable();
         refresh(id);
         Row row = row(id);
         if (row.over()) {
@@ -199,10 +201,13 @@ public class Subscriptions {
         try {
             cancelNow(id);
         } catch (BadGatewayException e) {
-            if (!row.cancelAtEnd()) {
+            // already set to end with its period: it won't be charged again
+            boolean ending = row.cancelAtEnd();
+            // never paid and Razorpay won't cancel it: nothing to charge, and it expires within a day
+            boolean unused = row.status().equals("created") && e instanceof Razorpay.Refused;
+            if (!ending && !unused) {
                 throw e;
             }
-            // already set to end with its period: it won't be charged again
         }
     }
 
@@ -211,7 +216,7 @@ public class Subscriptions {
      * the failure is passed on, so Razorpay sends the notice again.
      */
     public void notice(byte[] body, String signature, String eventId) {
-        requireOn();
+        requireReachable();
         if (!razorpay.webhookSigned(body, signature)) {
             throw new BadRequestException("The signature doesn't match.");
         }
@@ -235,14 +240,14 @@ public class Subscriptions {
 
     /** Hourly: asks about every subscription that can still change, in case a notice never came. */
     public void reconcile() {
-        if (!settings.on()) {
+        if (!settings.reachable()) {
             return;
         }
         jdbc.sql("delete from cloud.razorpay_event where received_at < now() - interval '30 days'").update();
-        // a checkout nobody finished is given up on after two days
+        // unused checkouts too: Razorpay expires them, which takes them off this list
         List<String> open = jdbc.sql("""
                 select id from cloud.subscription where status not in ('cancelled', 'completed', 'expired')
-                and (status <> 'created' or created_at > now() - interval '2 days') order by updated_at""")
+                order by updated_at""")
                 .query(String.class).list();
         for (String id : open) {
             try {
@@ -255,49 +260,69 @@ public class Subscriptions {
 
     /** Every payment of the account, newest first, as Razorpay has them. */
     public List<Razorpay.Payment> payments(long account) {
-        if (!settings.on()) {
+        if (!settings.reachable()) {
             return List.of();
         }
-        return rows(account).stream().filter(r -> r.paidCount() > 0)
+        return inTurn(account, () -> rows(account).stream().filter(r -> r.paidCount() > 0)
                 .flatMap(r -> razorpay.payments(r.id()).stream())
                 .sorted(Comparator.comparing(Razorpay.Payment::paidAt,
                         Comparator.nullsLast(Comparator.reverseOrder())))
-                .toList();
+                .toList());
     }
 
     /**
-     * Stores what Razorpay says now. The row stays locked while asking, so an older answer can't be written after a
-     * newer one. Paid time only moves on when another payment has been counted. Unknown ids are ignored.
+     * Stores what Razorpay says now. The question takes its number first, so an answer to an earlier question never
+     * overwrites a later one. Paid time only moves on when another payment has been counted. Unknown ids are ignored.
      */
     private void refresh(String id) {
-        tx.executeWithoutResult(status -> {
-            if (jdbc.sql("select id from cloud.subscription where id = ? for update").param(id).query(String.class)
-                    .optional().isEmpty()) {
-                return;
-            }
-            Razorpay.Subscription now = razorpay.fetch(id);
-            // a count without its period's end is left for the next look
-            int counted = now.currentEnd() == null ? 0 : now.paidCount();
-            jdbc.sql("""
-                    update cloud.subscription set status = :status,
-                        paid_until = case when :counted > paid_count then greatest(paid_until, :end) else paid_until end,
-                        paid_count = greatest(paid_count, :counted), charge_at = :charge,
-                        short_url = coalesce(:url, short_url), updated_at = now()
-                    where id = :id""")
-                    .param("status", now.status()).param("counted", counted)
-                    .param("end", utc(now.currentEnd()), java.sql.Types.TIMESTAMP_WITH_TIMEZONE)
-                    .param("charge", utc(now.chargeAt()), java.sql.Types.TIMESTAMP_WITH_TIMEZONE)
-                    .param("url", now.shortUrl(), java.sql.Types.VARCHAR).param("id", id).update();
-        });
+        Optional<Long> ticket = jdbc.sql(
+                "select nextval('cloud.razorpay_question') from cloud.subscription where id = ?")
+                .param(id).query(Long.class).optional();
+        if (ticket.isEmpty()) {
+            return;
+        }
+        Razorpay.Subscription now = razorpay.fetch(id);
+        // a count without its period's end is left for the next look
+        int counted = now.currentEnd() == null ? 0 : now.paidCount();
+        jdbc.sql("""
+                update cloud.subscription set status = :status,
+                    paid_until = case when :counted > paid_count then greatest(paid_until, :end) else paid_until end,
+                    paid_count = greatest(paid_count, :counted), charge_at = :charge,
+                    short_url = coalesce(:url, short_url), question = :ticket, updated_at = now()
+                where id = :id and question < :ticket""")
+                .param("status", now.status()).param("counted", counted)
+                .param("end", utc(now.currentEnd()), java.sql.Types.TIMESTAMP_WITH_TIMEZONE)
+                .param("charge", utc(now.chargeAt()), java.sql.Types.TIMESTAMP_WITH_TIMEZONE)
+                .param("url", now.shortUrl(), java.sql.Types.VARCHAR).param("ticket", ticket.get()).param("id", id)
+                .update();
     }
 
     private void cancelNow(String id) {
         razorpay.cancel(id, false);
-        jdbc.sql("update cloud.subscription set cancel_at_end = true, status = 'cancelled' where id = ?").param(id)
+        jdbc.sql("""
+                update cloud.subscription set cancel_at_end = true, status = 'cancelled',
+                    question = nextval('cloud.razorpay_question'), updated_at = now() where id = ?""")
+                .param(id).update();
+    }
+
+    /**
+     * When the call fails Razorpay may have taken it all the same: it is asked, and a cancelled or scheduled
+     * subscription is recorded as such.
+     */
+    private void cancelAtCycleEnd(String id) {
+        try {
+            razorpay.cancel(id, true);
+        } catch (BadGatewayException e) {
+            Razorpay.Subscription now = razorpay.fetch(id);
+            if (!OVER.contains(now.status()) && !now.scheduledChange()) {
+                throw e;
+            }
+        }
+        jdbc.sql("update cloud.subscription set cancel_at_end = true, updated_at = now() where id = ?").param(id)
                 .update();
     }
 
-    /** A checkout nobody finished: cancelled if Razorpay will, else left for another time. */
+    /** A checkout nobody finished: cancelled if Razorpay will, else left to expire. */
     private void cancelUnused(String id) {
         try {
             cancelNow(id);
@@ -306,10 +331,23 @@ public class Subscriptions {
         }
     }
 
-    /** One checkout, cancellation or deletion of an account at a time. */
-    private void lock(long account) {
-        jdbc.sql("select id from cloud.account where id = ? for no key update").param(account).query(Long.class)
-                .single();
+    /**
+     * One billing request of an account at a time. A lease rather than a lock, so nothing is held in the database
+     * while Razorpay is asked; it runs out by itself if this server stops half way.
+     */
+    private <T> T inTurn(long account, java.util.function.Supplier<T> work) {
+        if (jdbc.sql("""
+                update cloud.account set billing_busy_until = now() + interval '5 minutes'
+                where id = ? and (billing_busy_until is null or billing_busy_until < now())""")
+                .param(account).update() == 0) {
+            throw new ConflictException("Another billing request for this account is still running. "
+                    + "Try again in a moment.");
+        }
+        try {
+            return work.get();
+        } finally {
+            jdbc.sql("update cloud.account set billing_busy_until = null where id = ?").param(account).update();
+        }
     }
 
     private Row row(String id) {
@@ -324,12 +362,18 @@ public class Subscriptions {
     private static Row row(ResultSet rs, int n) throws SQLException {
         return new Row(rs.getString("id"), rs.getString("status"), rs.getInt("paid_count"), instant(rs, "paid_until"),
                 instant(rs, "charge_at"), instant(rs, "starts_at"), rs.getBoolean("cancel_at_end"),
-                rs.getString("short_url"));
+                rs.getString("short_url"), instant(rs, "created_at"));
     }
 
     private void requireOn() {
         if (!settings.on()) {
             throw new NotFoundException("Billing isn't switched on.");
+        }
+    }
+
+    private void requireReachable() {
+        if (!settings.reachable()) {
+            throw new NotFoundException("Billing isn't set up on this server.");
         }
     }
 

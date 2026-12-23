@@ -39,8 +39,21 @@ public class Razorpay {
 
     /** A subscription as Razorpay has it now; the times may be null. */
     public record Subscription(String id, String status, int paidCount, Instant currentEnd, Instant chargeAt,
-            String shortUrl) {
+            String shortUrl, boolean scheduledChange) {
     }
+
+    /** Razorpay understood and said no (a 4xx), unlike not answering. */
+    static final class Refused extends BadGatewayException {
+        private static final long serialVersionUID = 1L;
+
+        Refused() {
+            super(UNREACHABLE);
+        }
+    }
+
+    /** How long a checkout can be finished; after that Razorpay expires the subscription. */
+    static final Duration CHECKOUT_OPEN = Duration.ofHours(24);
+    private static final int PAGE = 100;
 
     /** A paid invoice, with Razorpay's own receipt page. */
     public record Payment(Instant paidAt, long amountPaise, String receiptUrl) {
@@ -73,9 +86,12 @@ public class Razorpay {
         body.put("total_count", settings.totalCount());
         body.put("customer_notify", true);
         body.put("notes", Map.of("account", String.valueOf(account)));
+        Instant expires = Instant.now().plus(CHECKOUT_OPEN);
         if (startAt != null) {
             body.put("start_at", startAt.getEpochSecond());
+            expires = startAt.isBefore(expires) ? startAt : expires; // past the first charge's day it is void anyway
         }
+        body.put("expire_by", expires.getEpochSecond());
         return subscription(call("POST", "/subscriptions", body));
     }
 
@@ -89,13 +105,21 @@ public class Razorpay {
 
     List<Payment> payments(String subscription) {
         List<Payment> paid = new ArrayList<>();
-        for (JsonNode invoice : call("GET", "/invoices?subscription_id=" + encoded(subscription), null).path("items")) {
-            if ("paid".equals(invoice.path("status").asString(""))) {
-                paid.add(new Payment(time(invoice, "paid_at"), invoice.path("amount").asLong(),
-                        secureUrl(invoice, "short_url")));
+        // ten a page unless asked: read them all
+        for (int skip = 0;; skip += PAGE) {
+            JsonNode items = call("GET", "/invoices?subscription_id=" + encoded(subscription) + "&count=" + PAGE
+                    + "&skip=" + skip, null).path("items");
+            for (JsonNode invoice : items) {
+                if ("paid".equals(invoice.path("status").asString(""))) {
+                    paid.add(new Payment(time(invoice, "paid_at"), invoice.path("amount").asLong(),
+                            secureUrl(invoice, "short_url")));
+                }
+            }
+            // never more pages than there can be billing cycles
+            if (items.size() < PAGE || skip >= settings.totalCount()) {
+                return paid;
             }
         }
-        return paid;
     }
 
     /** {@code X-Razorpay-Signature}: of the webhook's body exactly as it arrived. */
@@ -138,7 +162,7 @@ public class Razorpay {
             if (response.statusCode() != 200) {
                 log.warn("Razorpay {} {} answered {}: {}", method, path, response.statusCode(),
                         answer.path("error").path("description").asString(""));
-                throw new BadGatewayException(UNREACHABLE);
+                throw response.statusCode() / 100 == 4 ? new Refused() : new BadGatewayException(UNREACHABLE);
             }
             return answer;
         } catch (IOException | JacksonException e) {
@@ -157,7 +181,8 @@ public class Razorpay {
             throw new BadGatewayException(UNREACHABLE);
         }
         return new Subscription(id, status, node.path("paid_count").asInt(), time(node, "current_end"),
-                time(node, "charge_at"), secureUrl(node, "short_url"));
+                time(node, "charge_at"), secureUrl(node, "short_url"),
+                node.path("has_scheduled_changes").asBoolean(false));
     }
 
     private static Instant time(JsonNode node, String field) {

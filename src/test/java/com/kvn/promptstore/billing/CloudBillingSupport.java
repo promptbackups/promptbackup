@@ -68,6 +68,10 @@ abstract class CloudBillingSupport {
 
     @BeforeEach
     void razorpayIsUp() {
+        RAZORPAY.refuseCancel = false;
+        RAZORPAY.failCancel = false;
+        RAZORPAY.takeThenFail = false;
+        RAZORPAY.hold = null;
         RAZORPAY.down = false;
         RAZORPAY.planAmount = 49900;
     }
@@ -156,6 +160,17 @@ abstract class CloudBillingSupport {
         String subscription = checkout(me);
         RAZORPAY.charge(subscription);
         assertThat(confirm(me, subscription, FakeRazorpay.KEY_SECRET).statusCode()).isEqualTo(200);
+        return me;
+    }
+
+    /** A paying account from before, made without this server's checkout. */
+    Person subscriber() {
+        Person me = person();
+        FakeRazorpay.Sub sub = RAZORPAY.given();
+        RAZORPAY.charge(sub.id);
+        jdbc.sql("""
+                insert into cloud.subscription(id, account_id, status, paid_count, paid_until)
+                values (?, ?, 'active', 1, now() + interval '30 days')""").params(sub.id, me.id()).update();
         return me;
     }
 

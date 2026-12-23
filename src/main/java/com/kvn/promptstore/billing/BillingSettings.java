@@ -4,8 +4,9 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
- * The cloud's billing settings. The secrets come from the environment only. Billing is on when all four Razorpay values
- * are there; a key that takes real money needs {@code allowLive} as well.
+ * The cloud's billing settings. The secrets come from the environment only. Two different questions:
+ * {@link #reachable()} (the key pair is there: subscriptions that exist can be read and cancelled) and {@link #on()}
+ * (new ones may be sold: the plan and webhook secret too, and {@code allowLive} for a key that takes real money).
  */
 @ConfigurationProperties("promptstore.billing")
 public record BillingSettings(@DefaultValue("") String keyId, @DefaultValue("") String keySecret,
@@ -16,8 +17,12 @@ public record BillingSettings(@DefaultValue("") String keyId, @DefaultValue("") 
         @DefaultValue("https://app.promptbackups.com/profile.html") String accountUrl,
         @DefaultValue("false") boolean allowLive) {
 
+    public boolean reachable() {
+        return !keyId.isBlank() && !keySecret.isBlank();
+    }
+
     public boolean on() {
-        return !keyId.isBlank() && !keySecret.isBlank() && !webhookSecret.isBlank() && !planId.isBlank()
+        return reachable() && !webhookSecret.isBlank() && !planId.isBlank()
                 && (allowLive || keyId.startsWith("rzp_test_"));
     }
 

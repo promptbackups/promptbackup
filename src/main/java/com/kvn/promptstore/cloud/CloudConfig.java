@@ -22,7 +22,6 @@ import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.Ordered;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.transaction.PlatformTransactionManager;
 
 /** Everything the {@code cloud} profile adds; the desktop edition has none of it. */
 @Configuration(proxyBeanMethods = false)
@@ -56,8 +55,8 @@ class CloudConfig {
     }
 
     @Bean
-    Subscriptions subscriptions(JdbcClient jdbc, BillingSettings billing, PlatformTransactionManager transactions) {
-        return new Subscriptions(jdbc, new Razorpay(billing), billing, transactions);
+    Subscriptions subscriptions(JdbcClient jdbc, BillingSettings billing) {
+        return new Subscriptions(jdbc, new Razorpay(billing), billing);
     }
 
     @Bean
