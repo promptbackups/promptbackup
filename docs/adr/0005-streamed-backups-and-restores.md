@@ -55,6 +55,30 @@ service host reports it, and Windows' failure actions start it again. An `OutOfM
 answered "PromptBackup ran out of memory", never "database is not reachable" (the driver reports one met while reading
 results as SQLState 53200).
 
+## Decision 3: one lock per workspace, not per chat
+
+A restore took one PostgreSQL advisory lock per chat (`prompt:<workspace>:<hash>`, so a save of the same chat waited)
+and held them all until it ended. PostgreSQL keeps those in one lock table for all connections (64 per connection by
+default; with its spare memory 12,968 advisory locks fitted in one transaction of a default `postgres:17-alpine`), so
+every restore of some 13,000 chats or more failed, since 1.8.0, with "out of shared memory" (SQLSTATE 53200), said as
+"the database is not reachable". Now a writer of many chats (a restore, a bulk import, a move, Recently deleted's
+restore) takes each of its workspaces' `chats:<workspace>` lock exclusively, in ascending id order, in one go, before
+it writes to them; a writer of one chat (a save, an edit) takes it shared, then the chat's own lock. A restore also
+takes `restore` first, so two never run at once (pictures, templates and saved searches are shared by every
+workspace). The order every writer keeps (`AdvisoryLocks`): `restore`, the workspaces' own locks, the chats locks, a
+chat's lock, the rest; nothing is written to a workspace or its chats before its chats lock is held, so a save fills a
+workspace's folder after it. The unique `(workspace_id, content_hash)` stays the last guard against twins.
+
+| Option | For | Against |
+| --- | --- | --- |
+| **A lock per workspace, shared by single saves (chosen)** | Any number of chats; no migration; a save meanwhile still converges on one chat | A save into a workspace being restored waits until the restore ends (not while its pictures are written) |
+| No lock in a restore, only the unique constraint | Nothing waits | Merges (stars, chapters) and saves of the same chat meet only on the constraint; a save could wait on a chat the restore wrote, and the restore on rows the save wrote |
+| A larger `max_locks_per_transaction` | One setting | Only installed PCs (not Docker or a database of one's own); only moves the limit |
+
+PostgreSQL running out of memory (53200 without an `OutOfMemoryError` of the app's) now has its own answer:
+"PromptBackup's database ran out of memory, so this could not be done" (503 "Database out of memory"; for Back up now,
+reason `database_memory`).
+
 ## Consequences
 
 - `BackupHeapTest` (opt-in: `mvn test -Pheap-test`) backs up, downloads and restores 1 GB of pictures in a 512 MB heap
@@ -68,3 +92,6 @@ results as SQLState 53200).
   failure, 508 MB to 45 MB of 512 MB, 467 humongous regions) while a backup was written.
 - The backups folder needs free space for the backup being written, an upload being restored (and 256 MB besides) and
   one picture.
+- `BackupLocksApiTest` restores 20,000 chats against a default `postgres:17-alpine`, saves the same chats meanwhile
+  (no twin), runs two restores of the same workspaces in opposite orders with a move into one of them (no deadlock),
+  and counts the locks each writer of many chats holds.

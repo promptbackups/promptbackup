@@ -134,16 +134,18 @@ public class PromptService {
 
     /**
      * Saves the exchange; an identical prompt+response already in the workspace is reported as a duplicate.
-     * Concurrent identical calls serialise on advisory locks (workspace name, then content identity) and converge
-     * on one row; the unique constraint with {@code ON CONFLICT DO NOTHING} remains the final guard.
+     * Concurrent identical calls serialise on advisory locks (workspace name, then the workspace's chats shared and
+     * the content identity, see {@link AdvisoryLocks}) and converge on one row; a restore into the workspace is waited
+     * for; the unique constraint with {@code ON CONFLICT DO NOTHING} remains the final guard.
      */
     @Transactional
     public BackupResult backup(PromptInput in, String defaultSource) {
         validate(in, "");
-        Workspace ws = workspaces.resolve(in.workspaceId(), in.workspace(), in.workspacePath());
+        Workspace found = workspaces.resolve(in.workspaceId(), in.workspace(), null);
         String response = in.response() == null ? "" : in.response();
         String hash = Text.sha256(in.prompt(), response);
-        locks.lock("prompt:" + ws.id() + ":" + hash);
+        locks.chat(found.id(), hash);
+        Workspace ws = workspaces.fillPath(found, in.workspacePath()); // written only once its chats are held
         String source = Optional.ofNullable(Text.meta(in.source(), MAX_SOURCE)).orElse(defaultSource);
 
         // the given tags plus tags worked out from the prompt and answer (on this PC)
@@ -186,14 +188,13 @@ public class PromptService {
                 throw new BadRequestException("items[" + i + "]: workspace #" + item.workspaceId() + " doesn't exist");
             }
         }
-        // Lock every workspace, then every content identity, in one global order before touching rows: two batches
-        // naming the same workspaces in a different order would otherwise deadlock on the advisory locks.
+        // Lock every workspace, then their chats, in one global order before touching rows: two batches naming the
+        // same workspaces in a different order would otherwise deadlock on the advisory locks. One lock per workspace,
+        // not per chat: PostgreSQL's lock table holds a few thousand (see AdvisoryLocks)
         items.stream().map(in -> workspaces.lockKey(in.workspaceId(), in.workspace())).distinct().sorted()
                 .forEach(locks::lock);
-        items.stream().map(in -> {
-            Workspace ws = workspaces.resolve(in.workspaceId(), in.workspace(), in.workspacePath());
-            return "prompt:" + ws.id() + ":" + Text.sha256(in.prompt(), in.response() == null ? "" : in.response());
-        }).distinct().sorted().forEach(locks::lock);
+        locks.chatsOf(items.stream().map(in -> workspaces.resolve(in.workspaceId(), in.workspace(), null).id())
+                .toList());
         List<BackupResult> results = new ArrayList<>();
         for (PromptInput item : items) {
             results.add(backup(item, DEFAULT_SOURCE));
@@ -791,7 +792,7 @@ public class PromptService {
         Text.requireNoNul(in.prompt(), "prompt");
         Text.requireNoNul(in.response(), "response");
         Workspace ws = in.workspaceId() != null || (in.workspace() != null && !in.workspace().isBlank())
-                ? workspaces.resolve(in.workspaceId(), in.workspace(), in.workspacePath())
+                ? workspaces.resolve(in.workspaceId(), in.workspace(), null)
                 : workspaces.get(current.workspaceId());
         String prompt = in.prompt() != null ? in.prompt() : current.prompt();
         String response = in.response() != null ? in.response() : current.response();
@@ -803,7 +804,10 @@ public class PromptService {
         // changed tags are the caller's own from now on; otherwise redo the automatic part for the new text
         Tagging.Tags tags = tagging.forEdit(in.tags(), repository.tagState(id), prompt, response);
         String hash = Text.sha256(prompt, response);
-        locks.lock("prompt:" + ws.id() + ":" + hash);
+        locks.chat(ws.id(), hash);
+        if (in.workspaceId() != null || (in.workspace() != null && !in.workspace().isBlank())) {
+            ws = workspaces.fillPath(ws, in.workspacePath()); // written only once its chats are held
+        }
         if (repository.findIdByHash(ws.id(), hash).filter(other -> other != id).isPresent()) {
             throw duplicateIn(ws);
         }

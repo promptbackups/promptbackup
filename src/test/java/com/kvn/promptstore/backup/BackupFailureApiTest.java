@@ -230,13 +230,17 @@ class BackupFailureApiTest extends ApiTestSupport {
     @Test
     void aRestoreHoldsNoLocksOnWorkspacesOrChatsWhileItReadsThePictures() throws IOException {
         // security review M3: 60,000 tiny pictures took 96 seconds, and a chat saved meanwhile into a workspace of the
-        // backup waited 84 of them; the pictures need no locks, the chats and notes take them after
+        // backup waited 84 of them; the pictures need no locks, the chats and notes take them after. Only the lock
+        // that keeps a second restore waiting is held (no save, move or edit takes it)
         String name = backupThenEmpty();
         List<Long> held = new java.util.ArrayList<>();
         files.writeThrough((file, channel) -> {
             if (file.getFileName().toString().startsWith("promptbackup-picture-")) {
-                held.add(jdbc.sql("select count(*) from pg_locks where locktype = 'advisory'").query(Long.class)
-                        .single());
+                held.add(jdbc.sql("""
+                        select count(*) from pg_locks, (select hashtextextended('restore', 0) as k) restore
+                        where locktype = 'advisory' and not (classid::bigint = (restore.k >> 32) & 4294967295
+                                                             and objid::bigint = restore.k & 4294967295)""")
+                        .query(Long.class).single());
             }
             return channel;
         });

@@ -82,6 +82,11 @@ import tools.jackson.databind.json.JsonMapper;
 public class BackupService {
 
     private static final int MAX_NOTE_TITLE = 500;
+    /**
+     * The lock a restore holds from its first picture to its end: two never run at once, so they can't wait for each
+     * other (pictures, templates and saved searches are shared by every workspace).
+     */
+    private static final String ONE_RESTORE_AT_A_TIME = "restore";
 
     private final BackupRepository repository;
     private final WorkspaceService workspaces;
@@ -288,6 +293,7 @@ public class BackupService {
     ImportResult restore(Source source, long maxOutsideAttachments, TempFiles scratch) {
         Outline outline = outline(source, maxOutsideAttachments);
         return writing.execute(status -> {
+            locks.lock(ONE_RESTORE_AT_A_TIME);
             int[] pictures = outline.pictures() ? restorePictures(source, scratch) : new int[2];
             ImportResult rows = importDocument(outline.doc());
             return new ImportResult(rows.workspacesCreated(), rows.notebooksCreated(), rows.promptsImported(),
@@ -700,8 +706,15 @@ public class BackupService {
         }
     }
 
+    /**
+     * Writes the export's rows, merging into what is here. The locks, in the order every writer takes them (see
+     * {@link AdvisoryLocks}): one restore at a time; the workspaces' names; their chats, one lock per workspace (a
+     * save, a move or a restore from Recently deleted into one of them waits until this one ends, so none makes a chat
+     * twice), taken before anything is written to them.
+     */
     @Transactional
     public ImportResult importDocument(BackupDocument doc) {
+        locks.lock(ONE_RESTORE_AT_A_TIME);
         List<WorkspaceRow> wsRows = doc.workspaces() == null ? List.of() : doc.workspaces();
         // same global lock order as bulk imports: all workspace names first, sorted
         wsRows.stream().map(w -> workspaces.lockKey(null, w.name())).distinct().sorted().forEach(locks::lock);
@@ -714,9 +727,18 @@ public class BackupService {
         record Made(Long place, long id) {
         }
         List<Made> made = new java.util.ArrayList<>();
+        // each workspace found or made (nothing written to one that is there), then their chats held, then the rest
+        List<Workspace> places = new java.util.ArrayList<>();
+        List<Boolean> there = new java.util.ArrayList<>();
         for (WorkspaceRow w : wsRows) {
-            boolean existed = workspaces.findByName(w.name()).isPresent();
-            Workspace ws = workspaces.resolve(null, w.name(), w.path());
+            there.add(workspaces.findByName(w.name()).isPresent());
+            places.add(workspaces.resolve(null, w.name(), null));
+        }
+        locks.chatsOf(places.stream().map(Workspace::id).toList());
+        for (int i = 0; i < wsRows.size(); i++) {
+            WorkspaceRow w = wsRows.get(i);
+            boolean existed = there.get(i);
+            Workspace ws = places.get(i);
             if (!arrangedHere) {
                 workspaces.placeAsInBackup(ws.id(), w.listRank());
             } else if (!existed) {
@@ -769,7 +791,7 @@ public class BackupService {
             Workspace ws = workspace(wsById, p.workspaceId(), "prompt " + p.id());
             String response = p.response() == null ? "" : p.response();
             String hash = Text.sha256(p.prompt(), response);
-            locks.lock("prompt:" + ws.id() + ":" + hash);
+            locks.chat(ws.id(), hash); // held already: its workspace's chats
             String conversation = Text.meta(p.conversationId(), PromptService.MAX_CONVERSATION);
             PromptRow clean = new PromptRow(p.id(), p.workspaceId(), p.prompt(), response,
                     Text.meta(p.model(), PromptService.MAX_MODEL), Text.meta(p.source(), PromptService.MAX_SOURCE),
