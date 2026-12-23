@@ -928,6 +928,16 @@ public class PromptService {
                     return false;
                 }
                 locks.chat(workspace.get(), hash); // as a save: waits for a restore into the workspace
+                // read again once held, as PromptMover does: a chat another writer took elsewhere meanwhile is held
+                // where it is now (once its workspace is held, it stays there)
+                for (Optional<Long> now = repository.workspaceOf(id); !now.equals(workspace);
+                        now = repository.workspaceOf(id)) {
+                    if (now.isEmpty()) {
+                        return false;
+                    }
+                    workspace = now;
+                    locks.chat(workspace.get(), hash);
+                }
                 if (repository.findIdByHash(workspace.get(), hash).filter(other -> other != id).isPresent()
                         || repository.replaceImportedText(id, before.hash(), source, conversation, prompt, answer,
                                 hash) == 0) {

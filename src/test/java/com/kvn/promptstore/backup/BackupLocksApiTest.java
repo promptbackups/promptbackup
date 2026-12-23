@@ -264,4 +264,74 @@ class BackupLocksApiTest extends ApiTestSupport {
         assertThat(jdbc.sql("select prompt from prompt_entry where id = ?").param(id).query(String.class).single())
                 .isEqualTo("A picture");
     }
+
+    @Test
+    void aChatGptImportFillingInAChatHoldsTheWorkspaceItWasTakenToMeanwhile() throws Exception {
+        // as a move does (0cdda1b): the fill-in reads where its chat is, then holds that workspace; a chat another
+        // writer took elsewhere in between was filled in without holding the workspace it is in now
+        PromptService prompts = getBean(PromptService.class);
+        java.time.Instant at = java.time.Instant.parse("2026-01-01T00:00:00Z");
+        prompts.backup(new PromptInput("ChatGPT", null, "[image not imported]", "This.", "gpt-4o", "chatgpt-export",
+                List.of(), "c-1", at, null, null), "chatgpt-export");
+        prompts.backup(new PromptInput("elsewhere", null, "Something else", "Yes.", null, null, List.of(), null, null,
+                null, null));
+        PromptService.Imported earlier = new PromptService.Imported("chatgpt-export", "c-1", "[image not imported]",
+                "This.");
+        long id = prompts.findImported("ChatGPT", earlier).orElseThrow();
+        long from = jdbc.sql("select workspace_id from prompt_entry where id = ?").param(id).query(Long.class).single();
+        long to = jdbc.sql("select id from workspace where name = 'elsewhere'").query(Long.class).single();
+        com.kvn.promptstore.support.AdvisoryLocks locks = getBean(com.kvn.promptstore.support.AdvisoryLocks.class);
+        TransactionTemplate tx = new TransactionTemplate(getBean(PlatformTransactionManager.class));
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch toHeld = new CountDownLatch(1);
+        CountDownLatch letToGo = new CountDownLatch(1);
+        try {
+            Future<?> holder = pool.submit(() -> tx.executeWithoutResult(status -> { // as a restore into "elsewhere"
+                locks.chatsOf(List.of(to));
+                toHeld.countDown();
+                awaitQuietly(letToGo);
+            }));
+            assertThat(toHeld.await(10, TimeUnit.SECONDS)).isTrue();
+            List<Future<Boolean>> filling = new ArrayList<>();
+            tx.executeWithoutResult(status -> { // another writer holds "ChatGPT" and takes the chat to "elsewhere"
+                locks.chatsOf(List.of(from));
+                filling.add(pool.submit(() -> prompts.fillInImported(id, earlier, "A picture", "This.")));
+                waitForALock();
+                jdbc.sql("update prompt_entry set workspace_id = ? where id = ?").params(to, id).update();
+            });
+            Thread.sleep(1_000);
+            assertThat(filling.getFirst()).as("filled in while the workspace it is in now was held").isNotDone();
+            letToGo.countDown();
+            assertThat(filling.getFirst().get(30, TimeUnit.SECONDS)).isTrue();
+            holder.get(10, TimeUnit.SECONDS);
+        } finally {
+            letToGo.countDown();
+            pool.shutdownNow();
+        }
+        assertThat(jdbc.sql("select prompt from prompt_entry where id = ?").param(id).query(String.class).single())
+                .isEqualTo("A picture");
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            latch.await(30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Until a transaction waits for an advisory lock (10 seconds at most). */
+    private void waitForALock() {
+        java.time.Instant until = java.time.Instant.now().plusSeconds(10);
+        while (jdbc.sql("select count(*) from pg_locks where locktype = 'advisory' and not granted")
+                .query(Long.class).single() == 0) {
+            assertThat(java.time.Instant.now()).as("a transaction waits for a lock").isBefore(until);
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
 }
