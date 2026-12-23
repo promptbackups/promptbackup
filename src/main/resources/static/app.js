@@ -1279,7 +1279,7 @@ const state = {
     page: 0,
     workspaces: [],
     savedSearches: [],      // sidebar "Saved searches", sorted by name
-    templates: [],          // sidebar "Templates" (prompts to reuse), sorted by name
+    templates: [],          // sidebar "Prompt library" (prompts to reuse), sorted by name
     secrets: null,          // sidebar "Keys and passwords": { count, answers, pending } or null before the first look
     trash: null,            // sidebar "Recently deleted": { count, keepDays } or null before the first look
     reminders: null,        // sidebar "Reminders": { count, due } or null before the first look
@@ -2329,7 +2329,7 @@ const SIDE_FOLDS = ['pinned', 'workspaces', 'saved', 'templates', 'notes'];
 
 /** What each section's heading shows, or folds away. */
 const SIDE_FOLD_WHAT = { pinned: 'the pinned conversations', workspaces: 'the workspaces',
-    saved: 'the saved searches', templates: 'the templates', notes: 'your notes' };
+    saved: 'the saved searches', templates: 'the prompt library', notes: 'your notes' };
 
 /** Where this browser keeps the folded sections (on this PC, like the theme). */
 const SIDE_FOLDS_KEY = 'promptbackup.sideFolds';
@@ -2604,7 +2604,7 @@ function renderSidebar() {
         data: { saved: s.id } })));
 
     el.templatesList.replaceChildren(...state.templates.map(t => sideItem({ name: t.name, count: null, icon: 'template',
-        actions: true, kind: 'template', editLabel: 'Edit', title: templateTitle(t), active: false,
+        actions: true, kind: 'prompt', editLabel: 'Edit', title: templateTitle(t), active: false,
         data: { template: t.id } })));
     el.templatesHint.hidden = state.templates.length > 0;
 
@@ -3158,7 +3158,7 @@ function fillTemplate(body, values) {
         (whole, label) => fieldValue(values, fieldId(label.trim())) || whole);
 }
 
-/** The name "Save as template" suggests: the prompt's first line, cut at a word. */
+/** The name "Save to library" suggests: the prompt's first line, cut at a word. */
 function defaultTemplateName(prompt) {
     const line = String(prompt ?? '').split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).find(Boolean) ?? '';
     if (line.length <= TEMPLATE_NAME_SUGGEST) return line;
@@ -3255,7 +3255,7 @@ function openTemplate(t) {
         <div class="template-preview" role="region" aria-label="The prompt as it will be copied" tabindex="0"></div>
         <p class="template-command">In Claude Code, type <code></code>
             <button type="button" class="text-btn" data-copy-command>Copy command</button></p>
-        <p class="muted small template-note">A new or renamed template shows up there once Claude Code reconnects:
+        <p class="muted small template-note">A new or renamed prompt shows up there once Claude Code reconnects:
             restart it, or reconnect PromptBackup in /mcp.</p>`);
     const preview = body.querySelector('.template-preview');
     const show = () => { preview.innerHTML = templatePreviewHtml(t.body, values); };
@@ -3341,7 +3341,7 @@ function openTemplateForm(template = null, { body = '', back = null } = {}) {
     tools.append(addField, fieldsLine);
     const hint = document.createElement('p');
     hint.className = 'muted small';
-    hint.textContent = 'Find it in the sidebar under Templates: fill in the fields, copy, paste into any AI chat. '
+    hint.textContent = 'Find it in the Prompt library: fill in the fields, copy, paste into any AI chat. '
         + 'AI tools connected to PromptBackup also get it as a slash command.';
     const error = errorSpan();
     const done = saved => (back ? back(saved) : closeModal());
@@ -3352,7 +3352,7 @@ function openTemplateForm(template = null, { body = '', back = null } = {}) {
             const saved = template ? await api.updateTemplate(template.id, request) : await api.createTemplate(request);
             state.templates = await api.templates();
             renderSidebar();
-            toast(template ? `Template “${saved.name}” saved` : `Saved as template “${saved.name}”: find it under Templates`);
+            toast(template ? `“${saved.name}” saved` : `Saved “${saved.name}” to the prompt library`);
             if (back) return done(saved);
             closeModal();
             el.templatesList.querySelector(`.side-item[data-template="${saved.id}"]`)?.focus();
@@ -3362,10 +3362,10 @@ function openTemplateForm(template = null, { body = '', back = null } = {}) {
     };
     name.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
     openModal({
-        title: template ? 'Edit template' : body ? 'Save as template' : 'New template',
+        title: template ? 'Edit prompt' : body ? 'Save to library' : 'New prompt',
         body: [formRow('Name', name), formRow('Prompt', text), tools, hint],
         foot: [error, button('Cancel', 'btn btn-outline', () => leaveModal(back && template ? () => back(template)
-            : back ?? closeModal)), button('Save template', 'btn btn-primary', save)],
+            : back ?? closeModal)), button(template ? 'Save' : 'Save to library', 'btn btn-primary', save)],
         form: true,
     });
     name.focus();
@@ -3374,11 +3374,12 @@ function openTemplateForm(template = null, { body = '', back = null } = {}) {
 
 /** Asks first; true when the template was deleted. */
 async function deleteTemplate(t) {
-    const message = `Delete the template "${t.name}"? Its slash command goes too; the answers it came from stay.`;
-    if (!await confirmDialog(message, 'Delete template')) return false;
+    const message = `Delete "${t.name}" from the prompt library? Its slash command goes too; the answers it came from `
+        + 'stay.';
+    if (!await confirmDialog(message, 'Delete prompt')) return false;
     try {
         await api.deleteTemplate(t.id);
-        toast(`Template "${t.name}" deleted`);
+        toast(`"${t.name}" deleted from the prompt library`);
         await reloadTemplates();
         return true;
     } catch (e) {
@@ -10314,7 +10315,7 @@ async function openPrompt(id, { focusTitle = false, code = null, highlightId = n
             title="${QUESTION_NAME_TITLE}">${entry.questionName ? 'Rename' : 'Name it'}</button>
             <button class="text-btn" data-raw>Raw</button>
             <button class="text-btn" data-copy="prompt">Copy</button>
-            <button class="text-btn" data-template title="Keep this prompt to reuse, with {{fields}} for the parts that change">Save as template</button></span></div>
+            <button class="text-btn" data-template title="Keep this prompt in your prompt library to reuse, with {{fields}} for the parts that change">Save to library</button></span></div>
         <div class="prompt-full md"></div>
         <div class="section-label">Response <span><button class="text-btn" data-sections aria-expanded="false"
             aria-controls="sections-${entry.id}" title="Go to a part of this answer by its headings"
@@ -12935,7 +12936,7 @@ function importSummary(r) {
     const counts = [plural(r.promptsImported, 'prompt'), plural(r.notesImported, 'note')];
     if (r.attachmentsImported) counts.push(plural(r.attachmentsImported, 'attachment'));
     if (r.savedSearchesImported) counts.push(plural(r.savedSearchesImported, 'saved search', 'saved searches'));
-    if (r.templatesImported) counts.push(plural(r.templatesImported, 'template'));
+    if (r.templatesImported) counts.push(plural(r.templatesImported, 'library prompt'));
     if (r.highlightsImported) counts.push(plural(r.highlightsImported, 'highlight'));
     const added = `${counts.slice(0, -1).join(', ')} and ${counts.at(-1)} added`;
     const skipped = r.promptsSkipped + r.notesSkipped + (r.attachmentsSkipped ?? 0) + (r.savedSearchesSkipped ?? 0)
@@ -16275,7 +16276,7 @@ function finderEntries(s) {
     }
     for (const saved of s.savedSearches) add('Saved searches', saved.name, { saved: saved.id }, { icon: 'search' });
     for (const t of s.templates) {
-        add('Templates', t.name, { template: t.id }, { words: 'prompt reuse fill in', icon: 'template' });
+        add('Prompt library', t.name, { template: t.id }, { words: 'prompt library reuse fill in templates', icon: 'template' });
     }
     // the highlights, the bin and the conversations list have none
     const filters = !['highlights', 'trash', 'conversations'].includes(s.view);
@@ -16305,7 +16306,7 @@ function finderEntries(s) {
     add('Create', 'Add a prompt and response', { create: 'chat' }, { words: 'new add chat answer by hand' });
     add('Create', 'New note', { create: 'note' }, { words: 'add write' });
     add('Create', 'New workspace', { create: 'workspace' }, { words: 'add project' });
-    add('Create', 'New template', { create: 'template' }, { words: 'add prompt reuse' });
+    add('Create', 'New prompt in the library', { create: 'template' }, { words: 'add prompt reuse templates' });
     add('Tags', 'Manage tags', { open: 'tags' }, { words: 'tags labels rename merge delete remove tidy clean up' });
     if (!cloudEdition) add('Backup and import', 'Backup & restore', { open: 'backup' }, { words: 'export download restore copy' });
     if (!cloudEdition) add('Backup and import', 'Import a ChatGPT or Claude export', { open: 'import-chats' },
@@ -16405,7 +16406,7 @@ function closeFinder() {
 }
 
 /** What an entry is, when typed words list entries of every kind together. */
-const FINDER_KINDS = { Workspaces: 'Workspace', 'Saved searches': 'Saved search', Templates: 'Template',
+const FINDER_KINDS = { Workspaces: 'Workspace', 'Saved searches': 'Saved search', 'Prompt library': 'Prompt',
     Filters: 'Filter' };
 
 /**

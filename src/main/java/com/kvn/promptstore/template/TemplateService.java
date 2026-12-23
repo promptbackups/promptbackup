@@ -54,8 +54,8 @@ public class TemplateService {
     public PromptTemplate create(TemplateRequest request) {
         Checked t = check(request);
         if (repository.count() >= MAX_TEMPLATES) {
-            throw new BadRequestException("You already have " + MAX_TEMPLATES + " templates, the most PromptBackup "
-                    + "keeps. Delete one you no longer use, then save this one.");
+            throw new BadRequestException("Your prompt library already has " + MAX_TEMPLATES + " prompts, the most "
+                    + "PromptBackup keeps. Delete one you no longer use, then save this one.");
         }
         long id = repository.insert(t.name, t.command, t.body, null, null).orElseThrow(() -> taken(t.command));
         events.publishEvent(new TemplatesChanged());
@@ -146,7 +146,7 @@ public class TemplateService {
 
     private static Checked check(TemplateRequest r) {
         if (r == null || r.name() == null || r.name().isBlank()) {
-            throw new BadRequestException("The template needs a name");
+            throw new BadRequestException("The prompt needs a name");
         }
         String name = r.name().strip();
         if (name.length() > MAX_NAME) {
@@ -154,20 +154,20 @@ public class TemplateService {
         }
         String command = command(name);
         if (command.isEmpty()) {
-            throw new BadRequestException("The name needs at least one letter or digit: it becomes the template's "
+            throw new BadRequestException("The name needs at least one letter or digit: it becomes the prompt's "
                     + "slash command in your AI tools");
         }
         String body = r.body();
         if (body == null || body.isBlank()) {
-            throw new BadRequestException("The template needs some text: the prompt you want to reuse");
+            throw new BadRequestException("The prompt needs some text: the words you want to reuse");
         }
         if (body.length() > MAX_BODY) {
-            throw new BadRequestException("The template is too long (" + body.length() + " characters): use at most "
+            throw new BadRequestException("The prompt is too long (" + body.length() + " characters): use at most "
                     + MAX_BODY);
         }
         int fields = Placeholders.fields(body).size();
         if (fields > MAX_FIELDS) {
-            throw new BadRequestException("Use at most " + MAX_FIELDS + " different {{fields}}: this template has "
+            throw new BadRequestException("Use at most " + MAX_FIELDS + " different {{fields}}: this prompt has "
                     + fields);
         }
         return new Checked(name, command, body);
@@ -175,11 +175,11 @@ public class TemplateService {
 
     private ConflictException taken(String command) {
         String other = repository.findByCommand(command).map(PromptTemplate::name).orElse(command);
-        return new ConflictException("A template named \"" + other + "\" already has the slash command " + command
+        return new ConflictException("A prompt named \"" + other + "\" already has the slash command " + command
                 + ": choose another name");
     }
 
     private static NotFoundException notFound(long id) {
-        return new NotFoundException("Template #" + id + " doesn't exist; it may have been deleted");
+        return new NotFoundException("Prompt #" + id + " isn't in the prompt library; it may have been deleted");
     }
 }

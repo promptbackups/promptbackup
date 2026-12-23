@@ -127,7 +127,7 @@ class TemplatePrompts implements SmartInitializingSingleton {
 
     private McpSchema.GetPromptResult render(McpSchema.GetPromptRequest request) {
         PromptTemplate t = templates.findByCommand(request.name()).orElseThrow(() -> new IllegalArgumentException(
-                "The template " + request.name() + " no longer exists: it was renamed or deleted in PromptBackup"));
+                "The prompt " + request.name() + " no longer exists: it was renamed or deleted in PromptBackup"));
         Map<String, String> values = new HashMap<>();
         if (request.arguments() != null) {
             request.arguments().forEach((k, v) -> {

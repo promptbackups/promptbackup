@@ -81,7 +81,7 @@
 
 <div class="layout">
     <aside class="sidebar" id="sidebar"
-           aria-label="Pinned conversations, workspaces, saved searches, templates, notes and filters">
+           aria-label="Pinned conversations, workspaces, saved searches, the prompt library, notes and filters">
         <div class="side-head">
             <button type="button" class="btn btn-outline btn-sm" id="side-close" aria-label="Close the sidebar">Close</button>
         </div>
@@ -112,12 +112,12 @@
 
         <section class="side-section" id="templates-section">
             <div class="side-title">
-                <button type="button" class="side-fold" data-fold="templates" aria-expanded="true" aria-controls="templates-list templates-hint"><span class="chevron" aria-hidden="true">›</span><span class="side-fold-name">Templates</span><span class="count" hidden></span></button>
-                <button class="icon-btn" id="add-template" title="New template" aria-label="New template">+</button>
+                <button type="button" class="side-fold" data-fold="templates" aria-expanded="true" aria-controls="templates-list templates-hint"><span class="chevron" aria-hidden="true">›</span><span class="side-fold-name">Prompt library</span><span class="count" hidden></span></button>
+                <button class="icon-btn" id="add-template" title="New prompt in the library" aria-label="New prompt in the library">+</button>
             </div>
             <ul class="side-list" id="templates-list"></ul>
             <p class="side-hint" id="templates-hint">Prompts you reuse, with <code>{{fields}}</code> to fill in each
-                time. Open an answer, then <b>Save as template</b>.</p>
+                time. Open an answer, then <b>Save to library</b>.</p>
         </section>
 
         <section class="side-section">
