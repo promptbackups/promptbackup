@@ -6,8 +6,9 @@ and why it is built that way. Decisions that shape the code have their own recor
 - [Context](#context): the product, the people and programs around it
 - [Building blocks](#building-blocks): what runs inside the app and where it keeps things
 - [Key flows](#key-flows): saving a chat, a backup and its second copy, restoring a backup, the allow step, restoring
-  a copy, importing from VS Code, importing a ChatGPT download with its pictures
+  a copy, importing from VS Code, importing a ChatGPT download with its pictures, the prompt library
 - [Data: what 1.26.0 adds](#data-what-1260-adds)
+- [Data: what 1.27.0 adds](#data-what-1270-adds)
 - [Deployment](#deployment): where each part runs, and checks after an update
 
 ## Context
@@ -488,6 +489,26 @@ per chat (2,000 pictures ChatGPT made) keep a crafted .zip cheap. Snippets show 
 Tagging version 2 skips the pictures' links, so the background job tags every chat and note again once after the
 update. Details: [ADR 0003](adr/0003-chatgpt-download-pictures.md).
 
+### The prompt library
+
+```mermaid
+flowchart LR
+    ui["Web UI<br/>Prompt library page"] -->|"/api/templates, star, used"| svc["TemplateService"]
+    tool["AI tool<br/>slash command"] -->|"MCP prompts/get"| prompts["mcp/TemplatePrompts"]
+    prompts --> svc
+    svc --> db[("prompt_template")]
+    svc -->|"TemplatesChanged"| prompts
+    backup["BackupService<br/>export and restore"] --> db
+```
+
+The prompt templates are the prompts of the library (since 1.27.0): one row is one prompt for the page, the REST API,
+MCP and backups. The page loads all of them (at most 200) and searches, filters and sorts them in the browser, so the
+server has no library search. A use is counted by one update on the server, from **Copy** and **Use** in the page
+(`POST /api/templates/{id}/used`) and from each `prompts/get`, so slash commands run in AI tools count too; it does not
+change `updated_at`, and a count that fails never stops the copy or the command. A restore is lenient where the API is
+strict: each prompt is restored in a savepoint, and one the library can't take is counted and left out instead of
+failing the restore. Why: [ADR 0004](adr/0004-prompt-library.md).
+
 ## Data: what 1.26.0 adds
 
 `V43__backup_copies.sql` and `V44__import_match.sql` only add tables. The copy tables belong to this PC: backups don't
@@ -502,6 +523,20 @@ carry them, a restore never brings another PC's folder, and updates keep them li
 
 **Stop copying** deletes the `backup_copies` row only. The records stay, so the copies are still known as this PC's if
 the folder is chosen again.
+
+## Data: what 1.27.0 adds
+
+`V45__prompt_library.sql` only adds columns, each with a default, to `prompt_template`. Existing templates join the
+library unchanged.
+
+| Column | What it holds |
+|--------|---------------|
+| `description` | Up to 500 characters; empty when there is none. |
+| `tags` | Up to 10 tags of up to 40 characters, as typed, one of each whatever its case. |
+| `starred_at` | When it was starred; null when it isn't. |
+| `use_count`, `last_used_at` | How often it was used on this PC, and when last. |
+
+Backups (format version 2, as before) carry these five with each prompt.
 
 ## Deployment
 
