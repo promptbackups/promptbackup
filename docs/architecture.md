@@ -112,10 +112,11 @@ it reads it, from one snapshot, each stored file 128 KB at a time, so no picture
 A restore reads the file twice (see [Restoring a backup](#restoring-a-backup)). The format is unchanged, so older
 backups restore as before. Why: [ADR 0005](adr/0005-streamed-backups-and-restores.md).
 
-**A failed backup.** `BackupFiles` keeps why the last backup failed (`memory`, `stopped`, `disk_full`, `database` or
-`failed`), with the time and plain words, in `last-backup-failed.txt` in the backups folder, until a backup is written
-again. **Backup & restore** shows it above the list of backups. When the app starts, a backup left half written
-(`promptbackup-*.json.gz.tmp`) is said as "stopped while writing it", and what a cut-off restore left is deleted.
+**A failed backup.** `BackupFiles` keeps why the last backup failed (`memory`, `stopped`, `disk_full`, `database`,
+`database_memory` or `failed`), with the time and plain words, in `last-backup-failed.txt` in the backups folder, until
+a backup is written again. **Backup & restore** shows it above the list of backups. When the app starts, a backup left
+half written (`promptbackup-*.json.gz.tmp`) is said as "stopped while writing it", and what a cut-off restore left is
+deleted.
 
 **Out of memory.** The app answers "PromptBackup ran out of memory" (REST: 503 `Out of memory`; MCP tools the same
 sentence) when an `OutOfMemoryError` is anywhere in the causes, never "the database is not reachable". The service runs
@@ -282,12 +283,16 @@ sequenceDiagram
 
 Import, Restore in the backups folder and a copy's Restore all go through `BackupService.restore`. The file is never
 read whole: memory doesn't grow with the pictures (about 50 MB stays in use with 1 GB of them). The cost is reading the
-file twice and temporary files: the drive of the backups folder needs room for the backup being written, an upload being
-restored (and 256 MB more) and one picture. Anything wrong restores nothing. The pictures go first: they take the
-longest and need no locks. The chats and notes are then written under one lock per workspace (`chats:<id>` in
-`AdvisoryLocks`), not one per chat, so any number of chats is restored (PostgreSQL's lock table holds about 13,000); a
-save into one of those workspaces waits until the restore commits. Measured with `BackupHeapTest` and
-`BackupLocksApiTest`; see [ADR 0005](adr/0005-streamed-backups-and-restores.md).
+file twice and temporary files: the drive of the backups folder needs room for the backup being written, an upload or a
+copy being restored and one picture, and 256 MB more for the database and Windows: `TempFiles` checks every file a
+restore writes there, and `BackupFiles` every backup, when it is made and every 8 MB, and stops it (507, nothing written
+or restored) before it would leave less. Anything wrong restores nothing. The pictures go first: they take the longest
+and need no locks. The chats and notes are then written under one lock per workspace (`chats:<id>` in `AdvisoryLocks`)
+and one `highlights` lock for all their highlights, not one per chat, so any number of chats is restored (PostgreSQL's
+lock table holds about 13,000); a save into one of those workspaces, or a highlight added, waits until the restore
+commits. A move, and an import filling pictures into a chat it saved before, read where their chats are again once those
+workspaces are held, and hold the ones they are in now. Measured with `BackupHeapTest` and `BackupLocksApiTest`; see
+[ADR 0005](adr/0005-streamed-backups-and-restores.md).
 
 ### Allow the folder of copies
 
