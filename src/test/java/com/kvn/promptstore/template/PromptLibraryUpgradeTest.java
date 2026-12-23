@@ -18,8 +18,8 @@ import com.kvn.promptstore.ApiTestSupport;
  */
 class PromptLibraryUpgradeTest extends ApiTestSupport {
 
-    /** The newest migration before the prompt library on the branch it was built on (V43 and V44 came with others). */
-    private static final String BEFORE_LIBRARY = "42";
+    /** 1.26.0's newest migration, the last before the prompt library: what an update starts from. */
+    private static final String BEFORE_LIBRARY = "44";
 
     @Autowired
     PostgreSQLContainer postgres;

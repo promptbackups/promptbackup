@@ -806,6 +806,15 @@ const api = {
     deleteBackup: name => request('DELETE', `/api/backup/files/${encodeURIComponent(name)}`),
     importBackup: file => upload('/api/backup/import', file),
     importChats: (file, workspace) => upload(`/api/import/chats?${query({ workspace })}`, file),
+    backupCopies: () => request('GET', '/api/backup/copies'),
+    chooseBackupCopies: (folder, keepNewest) => request('PUT', '/api/backup/copies', { folder, keepNewest }),
+    stopBackupCopies: () => request('DELETE', '/api/backup/copies'),
+    syncBackupCopies: () => request('POST', '/api/backup/copies/sync'),
+    backupCopyFiles: () => request('GET', '/api/backup/copies/files'),
+    restoreBackupCopy: (name, fromElsewhere = false) => request('POST',
+        `/api/backup/copies/files/${encodeURIComponent(name)}/restore${fromElsewhere ? '?fromElsewhere=true' : ''}`),
+    copilotFolders: folders => request('POST', '/api/import/copilot/folders', { folders }),
+    importCopilot: part => upload('/api/import/copilot', part),
     claudeCodeKeeping: () => request('GET', '/api/claude-code/keeping'),
     setClaudeCodeKeeping: turnedOff => request('PUT', '/api/claude-code/keeping', { turnedOff }),
 };
@@ -1320,6 +1329,7 @@ const el = typeof document === 'undefined' ? {} : {
     continueBar: $('#continue-bar'),
     datalist: $('#workspace-names'),
     banner: $('#db-banner'),
+    pausedBanner: $('#paused-banner'),
     sideFooter: $('#side-footer'),
     finder: $('#finder'), finderQ: $('#finder-q'), finderList: $('#finder-list'), finderStatus: $('#finder-status'),
     finderBtn: $('#finder-btn'),
@@ -4004,7 +4014,7 @@ export { addTagText, charCount, copyAndCount, firstChars, foldText, LIBRARY_FULL
 
 /** Ids that PromptBackup's own connections and imports save as a chat's AI tool (its source), by their names. */
 const TOOL_NAMES = {
-    'copilot-mcp': 'GitHub Copilot', 'manual-ui': 'Added by hand', manual: 'Unnamed tool', mcp: 'Unnamed AI tool (MCP)',
+    'copilot-mcp': 'GitHub Copilot', 'copilot-import': 'GitHub Copilot (imported)', 'manual-ui': 'Added by hand', manual: 'Unnamed tool', mcp: 'Unnamed AI tool (MCP)',
 };
 /** How an id ends says how the chat or note came in. */
 const TOOL_ENDINGS = [['-export', ' (imported)'], ['-import', ' (imported)'], ['-web', ' (web)'],
@@ -10864,8 +10874,11 @@ function fragment(html) {
     return div;
 }
 
-/** Confirmation in a native dialog (never window.confirm). Resolves true when confirmed; Escape cancels. */
-function confirmDialog(message, confirmLabel = 'Delete', confirmClass = 'btn btn-danger') {
+/**
+ * Confirmation in a native dialog (never window.confirm). Resolves true when confirmed; Escape cancels. The confirming
+ * button has the focus, or Cancel when `cancelFirst` (a question to think about: Enter doesn't say yes to it).
+ */
+function confirmDialog(message, confirmLabel = 'Delete', confirmClass = 'btn btn-danger', cancelFirst = false) {
     return new Promise(resolve => {
         const dialog = document.createElement('dialog');
         dialog.className = 'modal narrow';
@@ -10876,11 +10889,12 @@ function confirmDialog(message, confirmLabel = 'Delete', confirmClass = 'btn btn
             <div class="modal-body" id="confirm-body">${escapeHtml(message)}</div><footer class="modal-foot"></footer>`;
         let confirmed = false;
         const ok = button(confirmLabel, confirmClass, () => { confirmed = true; dialog.close(); });
-        dialog.querySelector('.modal-foot').append(button('Cancel', 'btn btn-outline', () => dialog.close()), ok);
+        const cancel = button('Cancel', 'btn btn-outline', () => dialog.close());
+        dialog.querySelector('.modal-foot').append(cancel, ok);
         dialog.addEventListener('close', () => { dialog.remove(); resolve(confirmed); });
         document.body.append(dialog);
         dialog.showModal();
-        ok.focus();
+        (cancelFirst ? cancel : ok).focus();
     });
 }
 
@@ -11619,7 +11633,7 @@ async function showRelated(id, box) {
 /** One related answer: its question as text, where and when it was asked, and a star when it has one. */
 function relatedItemHtml(item) {
     return `<li><button type="button" class="related-item" data-related="${Number(item.id)}"><span class="related-star">${
-        item.starredAt ? ICONS.star : ''}</span><span class="related-q">${escapeHtml(item.promptPreview)}</span>
+        item.starredAt ? ICONS.star : ''}</span><span class="related-q">${promptPreviewHtml(item.promptPreview)}</span>
         <span class="related-meta">${meta(item.workspace, formatDate(item.createdAt), item.model)}</span></button></li>`;
 }
 
@@ -13604,6 +13618,79 @@ function chatImportSummary(r) {
     return `Imported from ${r.service} into ${r.workspace}: ${counts.join(', ')}.`;
 }
 
+/** The marker an import leaves where a picture was that the download didn't hold. */
+const MISSING_PICTURE = '[image not imported]';
+
+/** A size limit as the import's problems say it (ChatGptMedia.size): "1.5 GB", "100 MB", "512 KB", "32 bytes". */
+function limitSize(bytes) {
+    const kb = 1024;
+    const mb = kb * kb;
+    const gb = mb * kb;
+    if (bytes >= gb) return `${(Math.ceil(bytes / gb * 10) / 10).toLocaleString('en-US')} GB`;
+    if (bytes >= mb) return `${Math.ceil(bytes / mb).toLocaleString('en-US')} MB`;
+    if (bytes >= kb) return `${Math.ceil(bytes / kb).toLocaleString('en-US')} KB`;
+    return bytes === 1 ? '1 byte' : `${bytes} bytes`;
+}
+
+/**
+ * How many pictures (or voice clips) an import kept, and how many of them were new: "3 pictures kept", "3 pictures
+ * kept, 1 of them new", "All 4 pictures were already kept" (an import of the same download again).
+ */
+function keptSummary(kept, fresh, word) {
+    if (!kept) return `No ${word}s kept`;
+    if (fresh === undefined || fresh >= kept) return `${plural(kept, word)} kept`;
+    if (fresh === 0) return kept === 1 ? `The ${word} was already kept` : `All ${plural(kept, word)} were already kept`;
+    return `${plural(kept, word)} kept, ${fresh.toLocaleString('en-US')} of them new`;
+}
+
+/**
+ * What became of a ChatGPT download's pictures (ChatImportResult.Pictures): "1,556 pictures kept; 132 are named in the
+ * chats but missing from this download." and the rest that happened; '' when there were none.
+ */
+function pictureSummary(p) {
+    if (!p) return '';
+    const lines = [];
+    const n = count => count.toLocaleString('en-US');
+    if (p.kept || p.missing) {
+        const kept = keptSummary(p.kept, p.keptNew, 'picture');
+        lines.push(p.missing ? `${kept}; ${n(p.missing)} ${p.missing === 1 ? 'is' : 'are'} named in the chats but `
+            + 'missing from this download.' : `${kept}.`);
+    }
+    if (p.voiceClips) lines.push(`${keptSummary(p.voiceClips, p.voiceClipsNew, 'voice clip')}.`);
+    if (p.filledIn) lines.push(`Pictures added to ${plural(p.filledIn, 'chat')} imported before.`);
+    if (p.tooLarge) {
+        const limit = limitSize(p.limitBytes);
+        lines.push(`${plural(p.tooLarge, 'file')} ${p.tooLarge === 1 ? 'is' : 'are'} over the ${limit} limit for `
+            + `stored files and ${p.tooLarge === 1 ? 'wasn\u2019t' : 'weren\u2019t'} kept.`);
+    }
+    if (p.unreadable) {
+        lines.push(`${plural(p.unreadable, 'file')} couldn\u2019t be read as a picture or a sound and `
+            + `${p.unreadable === 1 ? 'wasn\u2019t' : 'weren\u2019t'} kept.`);
+    }
+    if (p.tooPacked) {
+        lines.push(`${plural(p.tooPacked, 'file')} ${p.tooPacked === 1 ? 'unpacks' : 'unpack'} to far more than a `
+            + `picture or a sound does and ${p.tooPacked === 1 ? 'wasn\u2019t' : 'weren\u2019t'} kept.`);
+    }
+    if (p.overLimit) {
+        lines.push(p.overLimit === 1 ? '1 file wasn\u2019t kept: it was past the most one import keeps.'
+            : `${plural(p.overLimit, 'file')} weren\u2019t kept: they were past the most one import keeps.`);
+    }
+    return lines.join(' ');
+}
+
+/** The search that lists the ChatGPT chats with a picture the download didn't hold, in one workspace or all. */
+function missingPicturesSearch(workspaceId) {
+    return { view: 'prompts', workspaceId: workspaceId ?? null, q: MISSING_PICTURE, mode: 'exact',
+        source: 'chatgpt-export' };
+}
+
+/** Closes the dialog and lists the chats of the import's workspace whose pictures weren't in the download. */
+function showMissingPictures(workspace) {
+    const name = (workspace ?? '').toLowerCase();
+    closeModal();
+    applySavedSearch(missingPicturesSearch(state.workspaces.find(w => w.name.toLowerCase() === name)?.id));
+}
+
 // ---------------------------------------------------------------- Claude Code sessions kept automatically
 
 const CONNECT_TO_KEEP = 'open PromptBackup - Connect AI tools from the Start menu';
@@ -13834,6 +13921,362 @@ function wireClaudeCodeImport(body) {
     });
 }
 
+// ---------------------------------------------------------------- import from VS Code (GitHub Copilot)
+
+/** Where VS Code keeps its settings and Copilot chats, written the way this system's folder window takes it. */
+function copilotFolder(userAgent) {
+    const agent = userAgent ?? '';
+    if (/Windows/.test(agent)) return '%APPDATA%\\Code\\User';
+    if (/Macintosh|Mac OS X/.test(agent)) return '~/Library/Application Support/Code/User';
+    return '~/.config/Code/User';
+}
+
+/**
+ * The only files Import from VS Code opens, by where they are in the chosen folder (which can be Code, Code\User,
+ * workspaceStorage or a copy of them): a chat session of a storage folder, the folder's workspace.json, its obsolete
+ * mark (only seen, never opened), a chat of a window without a folder, a chat VS Code copied while moving it.
+ */
+const COPILOT_SESSION = /^((?:.*\/)?workspaceStorage\/([^/]+))\/chatSessions\/([^/]+)\.(?:jsonl|json)$/i;
+const COPILOT_META = /^((?:.*\/)?workspaceStorage\/[^/]+)\/workspace\.json$/i;
+const COPILOT_OBSOLETE = /^((?:.*\/)?workspaceStorage\/[^/]+)\/obsolete$/i;
+const COPILOT_NO_FOLDER = /^(?:.*\/)?emptyWindowChatSessions\/([^/]+)\.(?:jsonl|json)$/i;
+const COPILOT_TRANSFERRED = /^(?:.*\/)?transferredChatSessions\/([^/]+)\.(?:jsonl|json)$/i;
+/** One part of an import: at most this many sessions and (but for one large session) this many bytes. */
+const COPILOT_PART_SESSIONS = 20;
+const COPILOT_PART_BYTES = 8 * 1024 * 1024;
+
+/**
+ * The chat sessions in a chosen folder, by their id (the file name): each with every copy of it (a storage folder's
+ * key, or null for a window without a folder), the oldest first; the storage folders that hold any, with their
+ * workspace.json (not read yet) and obsolete mark; how many sessions only windows without a folder hold, and how many
+ * other files there were. Nothing is read here: the files are only sorted by their paths.
+ */
+function copilotFiles(files) {
+    const sessions = new Map();
+    const folders = new Map();
+    let other = 0;
+    const folder = key => {
+        if (!folders.has(key)) folders.set(key, { key, meta: null, obsolete: false, ids: new Set() });
+        return folders.get(key);
+    };
+    const add = (id, copy) => {
+        if (!sessions.has(id)) sessions.set(id, []);
+        sessions.get(id).push(copy);
+    };
+    for (const file of files) {
+        const path = file.webkitRelativePath || file.name;
+        let m;
+        if ((m = COPILOT_SESSION.exec(path))) {
+            // workspaceStorage\no-workspace: where VS Code 1.99 kept the chats of windows without a folder
+            const noFolder = m[2].toLowerCase() === 'no-workspace';
+            if (!noFolder) folder(m[1]).ids.add(m[3]);
+            add(m[3], { file, folder: noFolder ? null : m[1], transferred: false });
+        } else if ((m = COPILOT_META.exec(path))) {
+            folder(m[1]).meta = file;
+        } else if ((m = COPILOT_OBSOLETE.exec(path))) {
+            folder(m[1]).obsolete = true;
+        } else if ((m = COPILOT_NO_FOLDER.exec(path))) {
+            add(m[1], { file, folder: null, transferred: false });
+        } else if ((m = COPILOT_TRANSFERRED.exec(path))) {
+            add(m[1], { file, folder: null, transferred: true });
+        } else {
+            other++;
+        }
+    }
+    const list = [...sessions].map(([id, copies]) => ({ id, copies,
+        newest: Math.max(...copies.map(c => c.file.lastModified ?? 0)) }))
+        .sort((a, b) => a.newest - b.newest || a.id.localeCompare(b.id));
+    const withChats = [...folders.values()].filter(f => f.ids.size).sort((a, b) => a.key.localeCompare(b.key))
+        .map(({ key, meta, obsolete }) => ({ key, meta, obsolete }));
+    return { sessions: list, folders: withChats, noFolder: list.filter(s => s.copies.every(c => !c.folder)).length,
+        other };
+}
+
+/** The storage folders as the server looks at them: each one's workspace.json read (the only other file opened). */
+async function copilotFolderList(folders) {
+    const list = [];
+    for (const f of folders) {
+        let meta = null;
+        if (f.meta) {
+            try {
+                meta = await f.meta.text();
+            } catch {
+                meta = null; // gone or locked: the folder is one VS Code no longer names
+            }
+        }
+        list.push({ key: f.key, meta, modified: f.meta ? f.meta.lastModified : null, obsolete: f.obsolete });
+    }
+    return list;
+}
+
+/** The sessions in parts of at most {@code most} sessions and about {@code bytes} bytes (a larger session alone). */
+function copilotBatches(sessions, mostBytes, most = COPILOT_PART_SESSIONS, bytes = COPILOT_PART_BYTES) {
+    const parts = [];
+    let part = [];
+    let size = 0;
+    for (const session of sessions) {
+        const sent = session.copies.reduce((n, c) => n + (c.file.size <= mostBytes ? c.file.size : 0), 0);
+        if (part.length && (part.length >= most || size + sent > bytes)) {
+            parts.push(part);
+            part = [];
+            size = 0;
+        }
+        part.push(session);
+        size += sent;
+    }
+    if (part.length) parts.push(part);
+    return parts;
+}
+
+/**
+ * One part as the server takes it: a line naming each file (and each storage folder's workspace.json, as read), then
+ * the files' bytes. A file over {@code mostBytes} isn't read ("too-large"); one that can't be read, which VS Code may
+ * be writing, is sent without its bytes ("unreadable").
+ */
+async function copilotPart(part, metas, mostBytes) {
+    const folders = {};
+    const files = [];
+    const bytes = [];
+    for (const session of part) {
+        for (const copy of session.copies) {
+            const entry = { folder: copy.folder, name: copy.file.name, size: copy.file.size,
+                modified: copy.file.lastModified, transferred: copy.transferred };
+            if (copy.file.size > mostBytes) {
+                entry.skip = 'too-large';
+            } else {
+                try {
+                    const read = await copy.file.arrayBuffer();
+                    entry.size = read.byteLength;
+                    bytes.push(read);
+                } catch {
+                    entry.skip = 'unreadable';
+                }
+            }
+            if (copy.folder) folders[copy.folder] = metas.get(copy.folder) ?? null;
+            files.push(entry);
+        }
+    }
+    return new Blob([`${JSON.stringify({ folders, files })}\n`, ...bytes]);
+}
+
+/** " (VS Code no longer shows 3 of them)" after a number of folders; "" when it shows them all. */
+function copilotNotShown(folders, notShown) {
+    if (!notShown) return '';
+    if (folders === 1) return ' (VS Code no longer shows it)';
+    if (notShown === folders) return ' (VS Code no longer shows any of them)';
+    return ` (VS Code no longer shows ${notShown.toLocaleString('en-US')} of them)`;
+}
+
+/** "Found 1,216 chat sessions: 1,204 in 14 folders (VS Code no longer shows 3 of them) and 12 from windows …" */
+function copilotFoundText(picked, plan) {
+    const total = picked.sessions.length;
+    if (!total) return 'No Copilot chats in this folder. Choose the folder named below.';
+    const inFolders = total - picked.noFolder;
+    const folders = `${plural(plan.count, 'folder')}${copilotNotShown(plan.count, plan.notShown)}`;
+    if (!picked.noFolder) return `Found ${plural(total, 'chat session')} in ${folders}.`;
+    if (!inFolders) return `Found ${plural(total, 'chat session')} from windows without a folder.`;
+    return `Found ${plural(total, 'chat session')}: ${inFolders.toLocaleString('en-US')} in ${folders} and ${
+        picked.noFolder.toLocaleString('en-US')} from windows without a folder.`;
+}
+
+/** The counts of one import from VS Code, added up over its parts. */
+function copilotTotals(planned) {
+    return { planned, sessions: 0, stopped: false, failure: null, chats: 0, added: 0, alreadyThere: 0, skipped: 0,
+        inProgress: 0,
+        workspaces: [], unknownFormat: 0, damaged: 0, tooLarge: 0, empty: 0, unreadable: 0, refused: 0, cutShort: 0,
+        truncated: 0, problems: [] };
+}
+
+const COPILOT_COUNTS = ['sessions', 'chats', 'added', 'alreadyThere', 'skipped', 'inProgress', 'unknownFormat',
+    'damaged', 'tooLarge', 'empty', 'unreadable', 'cutShort', 'truncated'];
+
+function copilotProblem(totals, problem) {
+    if (totals.problems.length < 5 && !totals.problems.includes(problem)) totals.problems.push(problem);
+}
+
+function addCopilotImport(totals, r) {
+    for (const key of COPILOT_COUNTS) totals[key] += r[key] ?? 0;
+    for (const name of r.workspaces ?? []) {
+        if (!totals.workspaces.includes(name)) totals.workspaces.push(name);
+    }
+    for (const problem of r.problems ?? []) copilotProblem(totals, problem);
+    return totals;
+}
+
+/**
+ * Whether the service turned a part down for something in it (a 4xx), so the next part may well go in. Not a 403:
+ * that is the guard letting only PromptBackup's own page in, and it would turn every part down; nor PromptBackup
+ * out of reach (0) or failing (5xx).
+ */
+function copilotTurnedDown(status) {
+    return status >= 400 && status < 500 && status !== 403;
+}
+
+/** A part the service turned down (a 4xx, with its reason): its sessions aren't imported, and the others go on. */
+function addCopilotRefusal(totals, part, reason) {
+    totals.sessions += part.length;
+    totals.refused += part.length;
+    copilotProblem(totals, reason);
+    return totals;
+}
+
+/** The lines under the summary: sessions VS Code was still writing, texts it had shortened, then the service's own. */
+function copilotProblems(t) {
+    const lines = [];
+    if (t.cutShort) lines.push(`${plural(t.cutShort, 'session')} ended in a line VS Code hadn\u2019t finished writing: ${
+        t.cutShort === 1 ? 'it was' : 'they were'} imported up to that line.`);
+    if (t.truncated) lines.push(`VS Code had already shortened a long text in ${plural(t.truncated, 'chat')} (it says `
+        + `\u201cvalue truncated for persistence\u201d): imported as VS Code left ${t.truncated === 1 ? 'it' : 'them'}.`);
+    return [...lines, ...t.problems];
+}
+
+/**
+ * "312 chats from 14 folders (VS Code no longer shows 3 of them): 280 added, 32 already there." with where they went
+ * and the sessions skipped, by why; "Stopped after 20 of 1,216 sessions." first, with why when it wasn't Stop ({@code
+ * failure}). {@code found}: the folders found ({@code count}, {@code notShown}) and whether any chat came from a window
+ * without a folder ({@code noFolder}).
+ */
+function copilotSummary(t, found) {
+    const n = count => count.toLocaleString('en-US');
+    const sentences = [];
+    if (t.stopped) sentences.push(`Stopped after ${n(t.sessions)} of ${plural(t.planned, 'session')}.`);
+    if (t.failure) sentences.push(/[.!?\u2026]$/.test(t.failure) ? t.failure : `${t.failure}.`);
+    if (t.chats || t.inProgress) {
+        let from = '';
+        if (!t.stopped && found.count) from = ` from ${plural(found.count, 'folder')}${copilotNotShown(found.count, found.notShown)}`;
+        if (!t.stopped && found.noFolder) from += `${from ? ' and' : ''} from windows without a folder`;
+        const counts = [`${n(t.added)} added`];
+        if (t.alreadyThere) counts.push(`${n(t.alreadyThere)} already there`);
+        if (t.skipped) counts.push(`${n(t.skipped)} skipped`);
+        if (t.inProgress) counts.push(stillInProgress(t.inProgress));
+        sentences.push(`${plural(t.chats, 'chat')}${from}: ${counts.join(', ')}.`);
+    } else {
+        sentences.push('No Copilot chats were imported.');
+    }
+    if (t.workspaces.length) sentences.push(`Workspaces: ${nameList(t.workspaces)}.`);
+    const why = [];
+    if (t.unknownFormat) why.push(`${n(t.unknownFormat)} in a format PromptBackup doesn\u2019t know yet`);
+    if (t.damaged) why.push(`${n(t.damaged)} damaged`);
+    if (t.tooLarge) why.push(`${n(t.tooLarge)} too large to import for now`);
+    if (t.empty) why.push(`${n(t.empty)} empty`);
+    if (t.unreadable) why.push(`${n(t.unreadable)} that couldn\u2019t be read (VS Code may have been writing ${
+        t.unreadable === 1 ? 'it' : 'them'}: import again)`);
+    if (t.refused) why.push(`${n(t.refused)} that PromptBackup turned down (why is below)`);
+    const skipped = t.unknownFormat + t.damaged + t.tooLarge + t.empty + t.unreadable + t.refused;
+    if (skipped) sentences.push(`Skipped ${plural(skipped, 'session')}: ${why.join(', ')}.`);
+    return sentences.join(' ');
+}
+
+/**
+ * Backup & restore › Import from VS Code (GitHub Copilot): choose the folder; the server names each storage folder's
+ * workspace; then the sessions go to it a part at a time, so a long history shows how far it got and can stop
+ * between two parts.
+ */
+function wireCopilotImport(body) {
+    const box = body.querySelector('.copilot-import');
+    const input = box.querySelector('[data-copilot-folder]');
+    const choose = box.querySelector('[data-choose-copilot]');
+    const found = box.querySelector('.copilot-found');
+    const start = box.querySelector('[data-import-copilot]');
+    const progress = box.querySelector('.copilot-progress');
+    const bar = progress.querySelector('progress');
+    const count = progress.querySelector('.copilot-count');
+    const stop = box.querySelector('[data-stop-copilot]');
+    const result = box.querySelector('.copilot-result');
+    const folder = copilotFolder(navigator.userAgent);
+    box.querySelector('.copilot-folder-path').textContent = folder;
+    box.querySelector('[data-copy-copilot-folder]').addEventListener('click', () => navigator.clipboard
+        .writeText(folder).then(() => toast('Folder copied'), () => toast(`Copy it by hand: ${folder}`, 'error')));
+
+    let picked = copilotFiles([]);
+    let plan = null;
+    let metas = new Map();
+    let stopping = false;
+    choose.addEventListener('click', () => input.click());
+    input.addEventListener('change', async () => {
+        picked = copilotFiles([...input.files]);
+        plan = null;
+        start.hidden = true;
+        result.hidden = true;
+        if (!picked.sessions.length) {
+            found.textContent = copilotFoundText(picked, null);
+            return;
+        }
+        found.textContent = 'Looking at the folders\u2026';
+        choose.disabled = true;
+        try {
+            const folders = await copilotFolderList(picked.folders);
+            metas = new Map(folders.map(f => [f.key, f.meta]));
+            plan = await api.copilotFolders(folders);
+            found.textContent = copilotFoundText(picked, plan);
+            start.textContent = `Import ${plural(picked.sessions.length, 'session')}`;
+            start.hidden = false;
+        } catch (e) {
+            found.textContent = `The folders couldn\u2019t be looked at. ${e.message}`;
+        } finally {
+            choose.disabled = false;
+        }
+    });
+    stop.addEventListener('click', () => {
+        stopping = true;
+        stop.disabled = true;
+        stop.textContent = 'Stopping\u2026';
+    });
+    start.addEventListener('click', async () => {
+        if (!plan) return;
+        const totals = copilotTotals(picked.sessions.length);
+        const shown = () => {
+            bar.value = totals.sessions / totals.planned;
+            count.textContent = `${totals.sessions.toLocaleString('en-US')} of ${plural(totals.planned, 'session')}`;
+        };
+        let failure = null;
+        stopping = false;
+        start.disabled = choose.disabled = true;
+        stop.disabled = false;
+        stop.textContent = 'Stop';
+        progress.hidden = false;
+        result.replaceChildren(); // an empty live region on the page now, so what is written into it at the end is heard
+        result.hidden = false;
+        progress.scrollIntoView({ block: 'nearest' });
+        stop.focus(); // the Import button is out of reach while it runs: the keyboard goes on from Stop
+        for (const part of copilotBatches(picked.sessions, plan.mostBytes)) {
+            if (stopping) break;
+            shown();
+            try {
+                addCopilotImport(totals, await api.importCopilot(await copilotPart(part, metas, plan.mostBytes)));
+            } catch (e) {
+                if (copilotTurnedDown(e.status)) {
+                    addCopilotRefusal(totals, part, e.message); // this part only: the next one may well go in
+                    continue;
+                }
+                failure = e.message; // unreachable, failing or not letting this page in: the next parts would fail too
+                break;
+            }
+        }
+        totals.stopped = (stopping || failure !== null) && totals.sessions < totals.planned;
+        totals.failure = failure;
+        const focusHere = progress.contains(document.activeElement) || document.activeElement === document.body;
+        progress.hidden = true;
+        result.hidden = false;
+        result.textContent = copilotSummary(totals, { count: plan.count, notShown: plan.notShown,
+            noFolder: picked.noFolder > 0 });
+        const problems = copilotProblems(totals);
+        if (problems.length) {
+            const list = document.createElement('ul');
+            for (const problem of problems) {
+                list.append(Object.assign(document.createElement('li'), { textContent: problem }));
+            }
+            result.append(list);
+        }
+        result.scrollIntoView({ block: 'nearest' });
+        start.disabled = choose.disabled = false;
+        if (focusHere) start.focus({ preventScroll: true }); // Stop goes away: back on Import, unless it went elsewhere
+        toast(failure ?? (totals.added ? `Added ${plural(totals.added, 'chat')} from VS Code`
+            : 'Nothing new from VS Code'), failure ? 'error' : 'info');
+        if (totals.added) await refreshAll();
+    });
+}
+
 /** Space used, in all: the chats, the notes, the files and Recently deleted. */
 function spaceInAll(s) {
     return s.chats.bytes + s.notes.bytes + s.files.bytes + s.recentlyDeleted.bytes;
@@ -13902,7 +14345,335 @@ async function showSpaceUsed(box) {
     box.removeAttribute('aria-busy');
 }
 
-async function openBackupDialog() {
+// ---------------------------------------------------------------- Backup & restore › Also keep a copy in…
+
+/** Days without a copy, while a backup waits for one, after which the line starts by saying so. */
+const COPY_OVERDUE_DAYS = 7;
+const ALLOW_COPIES = 'open PromptBackup - Allow backup copies from the Start menu';
+/** Asked before a backup in the folder of the copies that this PC didn't make is restored (BackupCopies.NOT_MADE_HERE). */
+const COPY_NOT_MADE_HERE = 'This backup wasn\u2019t made by this PC: restore it only if you know where it came from, '
+    + 'such as your previous PC, or this PC before Windows was reinstalled.';
+/** How often the line is asked again while a copy is being made, as long as the dialog is open. */
+const COPYING_RECHECK_MS = 3000;
+
+/**
+ * The line in Backup & restore › Also keep a copy in…, from GET /api/backup/copies: where the copies go and when the
+ * last one was made and checked (read back: same size and SHA-256), or that one is being made, or why the newest
+ * backup waits for its copy and what to do about it (unplugged: the drive isn't there; missing: the drive is, the
+ * folder isn't; denied: PromptBackup may not see or write to it; failed: the reason, and when it's tried again).
+ * Whenever a backup waits for its copy and none was made for 7 days, it starts by saying so. A folder chosen while a
+ * copy was being made is used once it ends (next), and one that couldn't be used then says why (refused).
+ * { state: none, ok, waiting or overdue; text }.
+ */
+function copiesLine(c, now = Date.now()) {
+    const line = copiesLineNow(c, now);
+    const ended = () => /[.\u2026]$/.test(line.text) ? line.text : `${line.text}.`;
+    if (c?.folder && c.next) {
+        line.text = ended() + (c.next.folder === c.folder ? ' Once this copy ends, your change is saved.'
+            : ` Once this copy ends, the copies go to ${c.next.folder}.`);
+    }
+    if (c?.refused) {
+        line.text = `${ended()} ${c.refused.folder} wasn\u2019t saved. ${c.refused.reason.replace(/\.$/, '')}.`;
+        if (line.state !== 'overdue') line.state = 'waiting';
+    }
+    return line;
+}
+
+function copiesLineNow(c, now) {
+    if (!c?.folder && c?.next) return { state: 'ok', text: `Copies: checking ${c.next.folder}\u2026` };
+    if (!c?.folder) return { state: 'none', text: 'No second copy yet: your backups are only on this PC\u2019s disk.' };
+    const last = c.lastCopyAt ? formatDate(c.lastCopyAt) : null; // as the list of backups there shows it
+    let text;
+    if (c.copying) {
+        text = `Copies: ${c.folder}, copying the newest backup now\u2026`;
+    } else if (c.problem === 'unplugged') {
+        // a network drive a person mapped can't be seen by the service either: it looks unplugged
+        text = `Copies: ${c.folder} isn\u2019t there. Is the drive plugged in?`
+            + (c.windows ? ' (Network drives can\u2019t be used.)' : '')
+            + (c.waiting ? ' The newest backup waits and is copied when it\u2019s back.' : '');
+    } else if (c.problem === 'missing') {
+        text = `Copies: ${c.folder} isn\u2019t there, though its drive is. Make the folder, or choose another one`
+            + (c.waiting ? '; the newest backup waits until then.' : '.');
+    } else if (c.problem === 'unusable') {
+        // a network folder, Google Drive's own drive, the backups folder: the reason says what to choose instead
+        text = `Copies: ${c.folder} can\u2019t be used. ${(c.problemDetail || 'Choose another folder').replace(/\.$/, '')}.`;
+    } else if (c.problem === 'denied') {
+        text = `Copies: PromptBackup may not see or write to ${c.folder} yet. ` + (c.windows
+            ? `If the folder isn\u2019t there, make it first. Then, to allow it once, ${ALLOW_COPIES}: Windows asks `
+                + 'for your permission, then PromptBackup may write to this folder only.'
+            : 'Give the account PromptBackup runs as permission to write to this folder.')
+            + (c.waiting ? ' The newest backup waits until then.' : '');
+    } else if (c.problem) {
+        text = `Copies: the last copy to ${c.folder} didn\u2019t work (${(c.problemDetail || 'no reason given')
+            .replace(/\.$/, '')}). It\u2019s tried again ${c.nextTryAt ? `at ${formatDate(c.nextTryAt)}` : 'in a few minutes'}.`;
+    } else if (!c.waiting) {
+        return { state: 'ok', text: last ? `Copies: ${c.folder}. Last copy: ${last}, checked.`
+            : `Copies: ${c.folder}. The first one is made after the next backup.` };
+    } else {
+        text = `Copies: ${c.folder}. The newest backup is copied in a few minutes.`;
+    }
+    if (last) text += ` Last copy: ${last}, checked.`;
+    const days = Math.floor((now - Date.parse(c.lastCopyAt ?? c.chosenAt)) / 86_400_000);
+    if (c.waiting && days >= COPY_OVERDUE_DAYS) {
+        return { state: 'overdue', text: `No copy for ${plural(days, 'day')}, so your newest backups are only on this `
+            + `PC\u2019s disk. ${text}` };
+    }
+    return { state: c.problem ? 'waiting' : 'ok', text };
+}
+
+/** The toast after Back up now: its size, and whether its copy was made and checked (POST /api/backup/run). */
+function backupWrittenText(file) {
+    const written = `Backup written (${formatBytes(file.size)})`;
+    const c = file.copies;
+    if (!c?.folder) return written;
+    if (c.copying) return `${written}. Its copy to ${c.folder} is still being made: see Also keep a copy in\u2026`;
+    return !c.problem && !c.waiting ? `${written} and copied to ${c.folder}, checked`
+        : `${written}. Its copy waits: see Also keep a copy in\u2026`;
+}
+
+/**
+ * Backup & restore › Also keep a copy in…: the line, the folder (Keep copies here; then Save, Try again now and Stop
+ * copying), "Keep only the newest N copies" (off unless ticked) and the backups in that folder to restore from.
+ * What the person types stays: the folder, the tick box and the number are filled when the dialog opens and after Save
+ * or Stop only. While a copy is being made the line and its buttons are asked for again every few seconds (an answer
+ * to an earlier question is dropped); the backups there are listed again only when the copy ends or the folder
+ * changes, so the focus stays where it is. `use` (tests): the calls to the server, the timer and the list.
+ */
+/**
+ * What the person typed in "Also keep a copy in…" and hasn't saved yet ({ folder, prune, count }), null when the fields
+ * show what is saved: Back up now draws the dialog again once its backup is written, and this is put back in.
+ */
+function copiesTyped(root) {
+    const folder = root.querySelector('[data-copies-folder]');
+    if (!folder?.dataset.edited) return null;
+    return { folder: folder.value, prune: root.querySelector('[data-copies-prune]').checked,
+        count: root.querySelector('[data-copies-count]').value };
+}
+
+async function wireBackupCopies(body, use = {}) {
+    const ask = use.copies ?? api.backupCopies;
+    const choose = use.choose ?? api.chooseBackupCopies;
+    const sync = use.sync ?? api.syncBackupCopies;
+    const stopCopies = use.stop ?? api.stopBackupCopies;
+    const later = use.later ?? setTimeout;
+    const confirm = use.confirm ?? confirmDialog;
+    const cancel = use.cancel ?? clearTimeout;
+    const status = body.querySelector('.copies-status');
+    const folder = body.querySelector('[data-copies-folder]');
+    const save = body.querySelector('[data-copies-save]');
+    const again = body.querySelector('[data-copies-sync]');
+    const stop = body.querySelector('[data-copies-stop]');
+    const prune = body.querySelector('[data-copies-prune]');
+    const count = body.querySelector('[data-copies-count]');
+    const list = use.list ?? copyFilesList(body.querySelector('.copies-files'));
+    let recheck = null;
+    let asked = 0; // each question to the server; only the answer to the latest one is shown
+    let listed = null; // what the list shows: the folder, the last copy and the last try's problem
+    let wasCopying = false;
+    let inUse = null; // the folder the copies go to, as the line last said
+    const fill = copies => { // the copies' settings, or the folder chosen next
+        folder.value = copies.folder ?? '';
+        prune.checked = copies.keepNewest != null;
+        if (copies.keepNewest != null) count.value = copies.keepNewest;
+        count.disabled = !prune.checked;
+        delete folder.dataset.edited;
+    };
+    const edited = () => { folder.dataset.edited = '1'; };
+    const show = copies => {
+        inUse = copies.folder ?? null;
+        const line = copiesLine(copies);
+        status.textContent = line.text;
+        status.dataset.state = line.state;
+        save.textContent = copies.folder ? 'Save' : 'Keep copies here';
+        again.hidden = !copies.folder || copies.copying || (!copies.problem && !copies.waiting);
+        stop.hidden = !copies.folder;
+        const shown = JSON.stringify([copies.folder ?? null, copies.lastCopyAt ?? null, copies.problem ?? null]);
+        if (shown !== listed || (wasCopying && !copies.copying)) {
+            listed = shown;
+            list(copies.folder);
+        }
+        wasCopying = Boolean(copies.copying);
+        // while a copy is being made, the line is asked again until it's done (as long as the dialog is open)
+        cancel(recheck);
+        if (copies.copying) {
+            recheck = later(() => {
+                if (status.isConnected) answer(ask).catch(() => {});
+            }, COPYING_RECHECK_MS);
+        }
+    };
+    // the answer to a question, shown (and the fields filled) unless a later question was asked meanwhile
+    const answer = async (call, refill = false) => {
+        const mine = ++asked;
+        const copies = await call();
+        if (mine !== asked) return;
+        if (refill) fill(copies.next ?? copies); // a folder that comes next stays in the field
+        show(copies);
+    };
+    const act = async (button, call, refill) => {
+        button.disabled = true;
+        try {
+            await answer(call, refill); // the line is a live region (role=status): it says what happened, no toast
+        } catch (e) {
+            toast(e.message, 'error');
+        } finally {
+            button.disabled = false;
+            // a disabled button lets go of the focus: back to it, or, once it's hidden (the copy worked), to the line
+            (button.hidden ? status : button).focus();
+        }
+    };
+    prune.addEventListener('change', () => {
+        edited();
+        count.disabled = !prune.checked;
+        if (prune.checked) count.focus();
+    });
+    folder.addEventListener('input', edited);
+    count.addEventListener('input', edited);
+    save.addEventListener('click', () => act(save, () => choose(folder.value,
+        prune.checked ? Number(count.value) : null), true));
+    folder.addEventListener('keydown', event => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        save.click();
+    });
+    again.addEventListener('click', () => act(again, sync));
+    stop.addEventListener('click', async () => {
+        const stopping = inUse; // not what may be typed in the field meanwhile
+        if (!await confirm(`Stop copying backups to ${stopping}? The copies already there stay.`,
+            'Stop copying', 'btn btn-primary')) return;
+        try {
+            await stopCopies();
+            await answer(ask, true);
+            // the line (a live region) says it once: later, as when the dialog opens again, it says there is no copy
+            if (!inUse) status.textContent = `Not copying any more. The copies already in ${stopping} stay there.`;
+            folder.focus();
+        } catch (e) {
+            toast(e.message, 'error');
+        }
+    });
+    try {
+        await answer(ask, true);
+    } catch (e) {
+        status.textContent = `Copies: couldn\u2019t be checked. ${e.message}`;
+    }
+    if (use.typed && asked === 1) { // typed before the dialog was drawn again, still to be saved
+        folder.value = use.typed.folder;
+        prune.checked = use.typed.prune;
+        count.value = use.typed.count;
+        count.disabled = !prune.checked;
+        edited();
+    }
+    // the folder box was filled again, which puts the caret at its end: back where it was, if the keyboard is still there
+    if (use.caret && (folder.ownerDocument?.activeElement ?? folder) === folder) putCaret(folder, use.caret);
+}
+
+/**
+ * The list of the backups in the folder of the copies (a new PC or a fresh install starts here): show(folder) lists
+ * them. One request at a time: asked again while one is under way, it asks once more when that answer is in, and an
+ * answer meant for an earlier folder is dropped. The list is replaced only once the answer is in. `load` and `draw`:
+ * tests.
+ */
+function copyFilesList(box, load = api.backupCopyFiles, draw = drawCopyFiles) {
+    let wanted = 0; // each folder asked for; an answer to an earlier one is dropped
+    let busy = false;
+    let folderNow = null;
+    const show = async folder => {
+        folderNow = folder ?? null;
+        const ticket = ++wanted;
+        if (!folder) {
+            box.hidden = true;
+            box.replaceChildren();
+            return;
+        }
+        if (busy) return; // asked again once the answer under way is in
+        busy = true;
+        let listing = null;
+        let error = null;
+        try {
+            listing = await load();
+        } catch (e) {
+            error = e;
+        } finally {
+            busy = false;
+        }
+        if (ticket !== wanted) return folderNow ? show(folderNow) : undefined;
+        draw(box, listing, error);
+    };
+    return show;
+}
+
+/** The backups in the folder of the copies, newest first, each to restore; the focus stays on its Restore button. */
+function drawCopyFiles(box, listing, error) {
+    const focused = box.contains(document.activeElement) ? document.activeElement.dataset.copy : null;
+    box.hidden = false;
+    box.replaceChildren();
+    const say = text => box.append(Object.assign(document.createElement('p'), { className: 'muted small', textContent: text }));
+    if (error) return say(`The backups there couldn\u2019t be listed: ${error.message}`);
+    const heading = `Backups in ${listing.folder}`;
+    if (listing.problem || !listing.files.length) {
+        box.append(Object.assign(document.createElement('p'), { className: 'copies-sub', textContent: heading }));
+        return say(listing.problem ? 'They are listed here once PromptBackup can reach the folder (see above).'
+            : 'No backups in this folder yet.');
+    }
+    const table = document.createElement('table');
+    table.className = 'backup-table copies-table';
+    table.innerHTML = '<caption class="copies-sub"></caption><thead><tr><th>Created</th><th>Size</th><th>Made by</th>'
+        + '<th><span class="sr-only">Actions</span></th></tr></thead><tbody></tbody>';
+    table.caption.textContent = heading;
+    for (const f of listing.files) {
+        const row = table.tBodies[0].insertRow();
+        row.insertCell().textContent = formatDate(f.createdAt);
+        row.insertCell().textContent = formatBytes(f.size);
+        row.insertCell().textContent = f.madeHere ? 'This PC' : 'Another PC or an earlier install';
+        const actions = row.insertCell();
+        actions.className = 'actions';
+        const restore = button('Restore', 'text-btn', async () => {
+            const question = `Restore the backup from ${formatDate(f.createdAt)} in ${listing.folder}? It merges `
+                + 'into the current data; nothing is deleted.';
+            if (!await (f.madeHere ? confirmDialog(question, 'Restore')
+                : confirmDialog(`${COPY_NOT_MADE_HERE} ${question}`, 'Restore', 'btn btn-danger', true))) return;
+            try {
+                const result = await restoreCopy(f.name, !f.madeHere, question);
+                if (!result) return;
+                toast(`Restored: ${importSummary(result)}`);
+                closeModal();
+                await Promise.all([refreshAll(), loadTemplates()]);
+            } catch (e) {
+                toast(e.message, 'error');
+            }
+        });
+        restore.title = `Restore ${f.name}`;
+        restore.dataset.copy = f.name;
+        actions.append(restore);
+    }
+    box.append(table);
+    if (focused) [...box.querySelectorAll('button[data-copy]')].find(b => b.dataset.copy === focused)?.focus();
+}
+
+/**
+ * Restores a backup from the folder of the copies. One listed as made by this PC that no longer matches what this PC
+ * wrote down (changed, or replaced since) is refused (409): the person is asked as for any other file there, and it's
+ * restored only when they confirm. Null when they don't.
+ */
+async function restoreCopy(name, fromElsewhere, question) {
+    try {
+        return await api.restoreBackupCopy(name, fromElsewhere);
+    } catch (e) {
+        if (fromElsewhere || e.status !== 409) throw e;
+        if (!await confirmDialog(`${COPY_NOT_MADE_HERE} ${question}`, 'Restore', 'btn btn-danger', true)) return null;
+        return api.restoreBackupCopy(name, true);
+    }
+}
+
+/** Why the last backup failed, as Backup & restore says it until a backup is written again. */
+function backupFailedText(failure) {
+    return `The backup on ${formatDate(failure.at)} failed. ${failure.detail}`;
+}
+
+/**
+ * Backup & restore. `typed`: what was typed in "Also keep a copy in…" and not saved yet; `keyboard`: where the keyboard
+ * was when Back up now drew the dialog again ({ caret } in the folder box, else on Back up now), so it stays there.
+ */
+async function openBackupDialog(typed = null, keyboard = null) {
     let info;
     try {
         info = await api.backupFiles();
@@ -13912,9 +14683,42 @@ async function openBackupDialog() {
     const body = fragment(`
         <p class="backup-meta">Automatic backups run <b></b>. They are kept until you delete them; nothing is deleted
             automatically.<br>Folder: <code class="backup-dir"></code></p>
+        <p class="backup-failed" role="alert" hidden></p>
         <div class="section-label">Backups</div>
         <div class="backup-files"></div>
         <p class="muted small backup-total" hidden></p>
+        <div class="section-label" id="copies-label">Also keep a copy in\u2026</div>
+        <div class="copies" role="group" aria-labelledby="copies-label">
+            <p class="copies-status" role="status" data-state="none" tabindex="-1">Checking\u2026</p>
+            <div class="file-row">
+                <input type="text" class="form-field copies-folder" data-copies-folder spellcheck="false"
+                    autocomplete="off" placeholder="E:\\PromptBackup" aria-label="Folder for a second copy of each backup">
+                <button type="button" class="btn btn-outline" data-copies-save>Keep copies here</button>
+                <button type="button" class="btn btn-outline" data-copies-sync hidden>Try again now</button>
+                <button type="button" class="text-btn" data-copies-stop hidden>Stop copying</button>
+            </div>
+            <div class="copies-keep">
+                <label><input type="checkbox" data-copies-prune> Keep only the newest</label>
+                <input type="number" class="form-field copies-count" data-copies-count min="1" max="1000" step="1"
+                    value="10" aria-label="How many copies to keep there" disabled>
+                <span>copies there</span>
+            </div>
+            <div class="note-box copies-note">
+                <p>After each backup, PromptBackup copies it to this folder, reads the copy back and checks that it
+                    matches. Choose a folder on another drive, a USB drive, or a folder that OneDrive or Google Drive
+                    syncs, so a failed or stolen disk, or a fresh install of Windows, can\u2019t take your chats and
+                    every backup at once. For Google Drive, use a folder inside My Drive with Google Drive set to
+                    Mirror files. If the drive isn\u2019t plugged in, the copy waits and is made when it\u2019s
+                    back. Nothing there is deleted unless you keep only the newest copies: then, after each new copy,
+                    only older copies this PC made are deleted. Other PCs\u2019 backups and every other file there are
+                    never touched.</p>
+                <p>About synced folders: if OneDrive, Google Drive or a similar app syncs the folder, that app uploads
+                    each copy to its cloud. A backup holds every chat and note word for word, so choose a synced folder
+                    only if you\u2019re happy for your chats to be kept there. PromptBackup itself never connects to
+                    the internet: it only writes the file to the folder.</p>
+            </div>
+            <div class="copies-files" hidden></div>
+        </div>
         <div class="section-label" id="space-label">Space used</div>
         <div class="space-used" role="region" aria-labelledby="space-label" aria-busy="true">
             <p class="muted small">Adding up what your chats, notes and files take\u2026</p>
@@ -13940,7 +14744,9 @@ async function openBackupDialog() {
         <p class="note-box">First download your history: in ChatGPT, Settings → Data controls → Export data; in Claude,
             Settings → Privacy → Export data. Choose the .zip you receive, unchanged. Each of your messages and the
             answer after it becomes a saved prompt with its original date, in the workspace ChatGPT or Claude unless
-            you name another. Chats imported before are skipped; images and files aren't imported.</p>
+            you name another. The pictures and voice clips in a ChatGPT download are kept with their chats; other
+            files are listed by name, without their contents. Chats imported before are skipped: they only get the
+            pictures they were missing.</p>
         <p class="chats-result" role="status" hidden></p>
         <div class="section-label" id="keeping-label">Claude Code sessions</div>
         <div class="keeping-row" role="group" aria-labelledby="keeping-label">
@@ -13967,12 +14773,53 @@ async function openBackupDialog() {
                 and importing again adds only what is new. Once Claude Code is connected to PromptBackup, each
                 session is also kept by itself when it ends (see above).</p>
             <p>Folder: <code class="code-folder"></code>
-                <button type="button" class="text-btn" data-copy-code-folder>Copy</button><br>
+                <button type="button" class="text-btn" data-copy-code-folder
+                    aria-label="Copy the Claude Code folder path">Copy</button><br>
                 Paste it into the folder box of the window that opens. Your browser asks before this page may read the
                 folder; nothing leaves this PC.</p>
+        </div>
+        <div class="copilot-import">
+            <div class="section-label">Import from VS Code (GitHub Copilot)</div>
+            <div class="file-row">
+                <input type="file" name="copilot-folder" webkitdirectory multiple hidden tabindex="-1" data-copilot-folder>
+                <button type="button" class="btn btn-outline" data-choose-copilot>Keep the Copilot chats still on this PC\u2026</button>
+                <span class="code-found copilot-found" role="status"></span>
+                <button type="button" class="btn btn-outline" data-import-copilot hidden>Import</button>
+            </div>
+            <div class="code-progress copilot-progress" hidden>
+                <progress max="1" value="0" aria-label="Copilot chat sessions imported"></progress>
+                <span class="code-count copilot-count" aria-hidden="true"></span>
+                <button type="button" class="text-btn" data-stop-copilot>Stop</button>
+            </div>
+            <p class="chats-result copilot-result" role="status" hidden></p>
+            <div class="note-box code-note">
+                <p>VS Code lists only your latest Copilot chats, and none from a folder you renamed, moved or cloned
+                    again, yet it keeps their files. Import them to keep them here: each request and Copilot's answer
+                    become a chat with its original date and model, in a workspace named after the project folder
+                    (chats from windows without a folder go to GitHub Copilot (no folder)). Tool calls and file
+                    contents stay out, chats Copilot already saved through PromptBackup aren't added twice, and
+                    importing again adds only what is new.</p>
+                <p>Folder: <code class="copilot-folder-path"></code>
+                    <button type="button" class="text-btn" data-copy-copilot-folder
+                        aria-label="Copy the VS Code folder path">Copy</button>
+                    (for VS Code Insiders, <code>Code - Insiders</code> in place of <code>Code</code>)</p>
+                <p>In the window that opens, paste it into the address box at the top and press Enter. Then click
+                    Upload with no subfolder selected (a selected subfolder would be picked instead). Stay on this tab
+                    while the browser lists the files; with many VS Code folders this can take a minute. When it asks
+                    to upload the files to this site, click Upload (Enter cancels): they go only to PromptBackup on
+                    this PC, and nothing leaves it. Only the chat files and each folder's workspace.json are read.</p>
+                <p>If your browser won't open that folder, copy its <code>workspaceStorage</code> folder, and the
+                    <code>emptyWindowChatSessions</code> folder inside <code>globalStorage</code>, into a new folder in
+                    Documents and choose that one.</p>
+            </div>
         </div>`);
     body.querySelector('.backup-meta b').textContent = describeSchedule(info.schedule);
     body.querySelector('.backup-dir').textContent = info.directory;
+    const failed = body.querySelector('.backup-failed');
+    if (info.failure) {
+        failed.textContent = backupFailedText(info.failure);
+        failed.hidden = false;
+    }
     const space = body.querySelector('.space-used');
     space.addEventListener('click', event => {
         const open = event.target.closest('[data-act="space-open"]');
@@ -14056,6 +14903,12 @@ async function openBackupDialog() {
         try {
             const r = await api.importChats(file, body.querySelector('[data-chats-workspace]').value.trim());
             chatsResult.textContent = chatImportSummary(r);
+            const pictures = pictureSummary(r.pictures);
+            if (pictures) chatsResult.append(` ${pictures}`);
+            if (r.pictures?.missing) {
+                chatsResult.append(' ', button('Show the chats with missing pictures', 'text-btn',
+                    () => showMissingPictures(r.workspace)));
+            }
             if (r.problems.length) {
                 const list = document.createElement('ul');
                 for (const problem of r.problems) {
@@ -14074,8 +14927,10 @@ async function openBackupDialog() {
         }
     });
 
+    wireBackupCopies(body, { typed, caret: keyboard?.caret });
     wireClaudeCodeKeeping(body);
     wireClaudeCodeImport(body);
+    wireCopilotImport(body);
 
     const exportLink = document.createElement('a');
     exportLink.className = 'btn btn-outline';
@@ -14084,6 +14939,8 @@ async function openBackupDialog() {
     exportLink.textContent = 'Download export';
     const spacer = document.createElement('span');
     spacer.className = 'spacer';
+    const folderBox = body.querySelector('[data-copies-folder]');
+    const backUp = button('Back up now', 'btn btn-primary', event => backUpNow(event.currentTarget));
     openModal({
         title: 'Backup & restore',
         body,
@@ -14091,17 +14948,54 @@ async function openBackupDialog() {
             exportLink,
             spacer,
             button('Close', 'btn btn-outline', closeModal),
-            button('Back up now', 'btn btn-primary', async () => {
-                try {
-                    const file = await api.runBackup();
-                    toast(`Backup written (${formatBytes(file.size)})`);
-                    openBackupDialog();
-                } catch (e) {
-                    toast(e.message, 'error');
-                }
-            }),
+            backUp,
         ],
     });
+    // drawn again by Back up now: the keyboard stays where it was, not on the page behind the dialog
+    if (keyboard?.caret) putCaret(folderBox, keyboard.caret);
+    else if (keyboard) backUp.focus();
+}
+
+/** Where the keyboard is, for Backup & restore drawn again: in the folder box (with its caret), or anywhere else. */
+function keyboardIn(active) {
+    if (!active?.matches?.('[data-copies-folder]')) return { button: true };
+    const end = active.value.length;
+    return { caret: [active.selectionStart ?? end, active.selectionEnd ?? end, active.selectionDirection ?? 'none'] };
+}
+
+/** The keyboard in a text box, with the caret (or the selection) where it was: [start, end, direction]. */
+function putCaret(box, [start, end, direction]) {
+    box.focus();
+    const length = box.value.length;
+    box.setSelectionRange?.(Math.min(start, length), Math.min(end, length), direction);
+}
+
+/**
+ * Back up now: the button is disabled, and says so, while the backup is written and its copy made (which waits a
+ * little while for a slow drive), so it isn't pressed twice. Then the dialog is drawn again, with the keyboard where
+ * it was: in the folder box, with its caret, when someone typed there meanwhile; else on Back up now (a disabled
+ * button lets go of the focus). When it failed, the keyboard is back on the button. `use` (tests): the call to the
+ * server, the toast, where the keyboard is and what follows.
+ */
+async function backUpNow(btn, use = {}) {
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Backing up\u2026';
+    let written = false;
+    const active = use.active ?? (() => document.activeElement);
+    try {
+        (use.say ?? toast)(backupWrittenText(await (use.run ?? api.runBackup)()));
+        written = true;
+        // what was typed in "Also keep a copy in…" meanwhile stays in the dialog drawn again
+        await (use.then ?? openBackupDialog)((use.typed ?? (() => copiesTyped(document)))(), keyboardIn(active()));
+    } catch (e) {
+        (use.say ?? toast)(e.message, 'error');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = label;
+        // a disabled button lets go of the focus: back on it, unless it went to the folder box meanwhile
+        if (!written && keyboardIn(active()).button) btn.focus();
+    }
 }
 
 // ---------------------------------------------------------------- continue in a new chat
@@ -15545,7 +16439,7 @@ function applySidebar() {
     else delete root.dataset.sidebar;
     const open = narrow && sidebarUi.open;
     root.classList.toggle('side-open', open);
-    for (const part of [el.topbar, el.banner, el.main]) part.inert = open;
+    for (const part of [el.topbar, el.banner, el.pausedBanner, el.main]) part.inert = open;
     const { expanded, title } = sidebarButton({ narrow, ...sidebarUi });
     el.sideToggle.setAttribute('aria-expanded', String(expanded));
     el.sideToggle.title = title;
@@ -15967,6 +16861,8 @@ function finderEntries(s) {
     add('Backup and import', 'Import a ChatGPT or Claude export', { open: 'import-chats' },
         { words: 'zip json conversations file' });
     add('Backup and import', 'Import from Claude Code', { open: 'claude-code' }, { words: 'sessions jsonl folder kept automatically hook' });
+    add('Backup and import', 'Import from VS Code (GitHub Copilot)', { open: 'copilot' },
+        { words: 'copilot vscode chats sessions folder workspace' });
     add('Appearance', s.theme === 'dark' ? 'Light theme' : 'Dark theme', { theme: 'switch' },
         { words: 'dark mode light mode night day theme colours colors look', icon: 'moon' });
     add('Appearance', s.sidebar ? 'Hide the sidebar' : 'Show the sidebar', { sidebar: 'switch' }, {
@@ -16172,7 +17068,8 @@ function finderAction(a) {
     }
     const opens = { recap: () => openRecap(), secrets: () => openSecrets(), backup: () => openBackupDialog(),
         tags: () => openTags(),
-        'claude-code': () => openBackupAt('[data-choose-code]'), 'import-chats': () => openBackupAt('[data-chats-file]') };
+        'claude-code': () => openBackupAt('[data-choose-code]'), 'import-chats': () => openBackupAt('[data-chats-file]'),
+        copilot: () => openBackupAt('[data-choose-copilot]') };
     if (a.open) return opens[a.open]?.();
     const creates = { chat: () => openPromptForm(), note: () => openNoteForm(), workspace: () => openWorkspaceForm(),
         template: () => openTemplateForm() };
@@ -16964,6 +17861,22 @@ async function checkHealth() {
     healthTimer = setTimeout(checkHealth, 10000);
 }
 
+/**
+ * Says at the top of the page when PromptBackup paused its background work because it kept stopping soon after
+ * starting (the server's RestartLoop): why, and when the work starts again.
+ */
+async function showPausedWork() {
+    try {
+        const res = await fetch('/api/background', { headers: { Accept: 'application/json' } });
+        if (!res.ok) return;
+        const work = await res.json();
+        el.pausedBanner.textContent = work.paused ? work.message : '';
+        el.pausedBanner.hidden = !work.paused;
+    } catch {
+        // not reached: the connection banner says so
+    }
+}
+
 if (typeof document !== 'undefined') {
     // the toasts move into a popup as it opens, and back as it closes (before it can be taken off the page)
     const popupsOpening = { subtree: true, attributes: true, attributeFilter: ['open'] };
@@ -16979,6 +17892,7 @@ if (typeof document !== 'undefined') {
     bindFinder();
     refreshAll();
     loadTemplates();
+    showPausedWork();
     if (linked) reopenPlace(linked);
     else offerContinue(); // the place read last, offered over the list
     // back from the AI tool (a terminal, an editor): the suggestions it made meanwhile show at once, and what it read
@@ -16999,14 +17913,16 @@ export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, 
     conversationNoteText, KEEP_MOST, keepChoice, keepCountText, keepListHtml, keepProblem, keepSummary, keepToolsHtml,
     readerAsideLine, asideTitle, asideMessage,
     keptMessage,
-    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
+    claudeCodeSessions, claudeCodeSummary, claudeCodeTotals, keepingLine, backupWrittenText, backupFailedText, backUpNow, keyboardIn, copiesLine, copiesTyped, copyFilesList, COPYING_RECHECK_MS, wireBackupCopies,
+    addCopilotImport, addCopilotRefusal, copilotTurnedDown, copilotBatches, copilotFiles, copilotFolder, copilotFolderList, copilotFoundText, copilotPart, copilotProblems,
+    copilotSummary, copilotTotals, calendarTotal, calendarWeeks, codePattern, codeStats, compareTexts,
     compareView, containsChoices, defaultSearchName, defaultTemplateName, deletedLine, deletedMessage, describeSchedule, describeSearch, escapeHtml,
     exportFileName, fillTemplate, savedFileText, webPageDocument,
     findHighlight, firstDayOfWeek, formatBytes, handoffSize, handoffText, heatLevel, highlightAnchor, highlightPattern,
     highlightRanges, highlightStats, importSummary, insideItems, languageName, parseContains, readableQuote,
     markdown, markdownDocument, monthTitle, movedBackMessage, movedMessage, moveSuggestions, moveThreadChoice,
     nothingBackedUpHtml, pickDates, plural, promptPreviewHtml, relatedItemHtml, restoreLineEndings,
-    restoredMessage, savedSearchState,
+    restoredMessage, savedSearchState, missingPicturesSearch, pictureSummary,
     searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,
     sidebarTarget, snippetHtml, templateFields, texForCopy, threadNav, toggleContains, tokenEstimate, conversationGauge, lengthMeterHtml, CONTEXT_WINDOWS, windowLabel,
     storedContextWindow, storeContextWindow, SIZE_ESTIMATE_TITLE, toolChoices, toolName,

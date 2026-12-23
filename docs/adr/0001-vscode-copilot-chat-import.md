@@ -1,0 +1,100 @@
+# 1. Importing the Copilot chats VS Code keeps on disk
+
+Date: 2026-12-19, revised 2026-12-22 after review. Story: PBACKUP-13. Status: accepted.
+
+## Context
+
+VS Code keeps every GitHub Copilot chat as a file under `%APPDATA%\Code\User` (`workspaceStorage\<id>\chatSessions`,
+`globalStorage\emptyWindowChatSessions`, ...), in two formats: a JSON snapshot (`<sessionId>.json`, VS Code 1.99 to
+1.108) and an append log (`<sessionId>.jsonl`, 1.109 on) whose records set, push and delete parts of the snapshot. Its
+chat list shows only the newest sessions and none from a storage folder it no longer uses, so many chats are still on
+the PC but out of sight. The app's service runs as LocalService and cannot read the person's `%APPDATA%`; the page
+can, after the browser asks, through `<input type="file" webkitdirectory>` (as the Claude Code import does). A session
+file can be hundreds of megabytes (tool results, file contents) while the service runs with `-Xmx512m`.
+
+## Options
+
+1. **Parse in the page, send finished chats as JSON.** No new upload format, but the format logic (log replay, which
+   parts are the answer) lives in `app.js`, a large file read in the page's own thread, and the server would trust
+   what the page made of it.
+2. **One request per session file, parsed on the server** (like the Claude Code import). Simple, but the page would
+   have to pick between copies of one session (two folders, `.json` and `.jsonl`) without reading them, and thousands
+   of sessions mean thousands of requests.
+3. **Batches of whole sessions, parsed on the server** (chosen). The page groups the files it may read by session id
+   (from the file name) and sends a few sessions at a time: one JSON line describing the files, then their bytes as
+   they are. The server reads each file into a temporary file, replays it, picks the copy VS Code would show and saves
+   the chats through `PromptService.backup`.
+
+## Decision
+
+Option 3. Format knowledge sits in two classes with unit tests: `CopilotSession` (both session formats, the replay,
+the answer text) and `VsCodeFolder` (a storage folder's `workspace.json` to a workspace name). The page only lists
+files by their relative path, reads the session files and `workspace.json` files, and sends them in parts.
+
+- Memory: the session is read with a streaming parser that keeps only the fields the import uses (a list per level:
+  session, request, message, result, answer part) and skips the rest unread (the draft, queued requests,
+  attachments, tool results, file edits), so a large file costs time, not heap. A kept text over 10,000,000
+  characters makes the session too large for now (skipped ones may be any length); kept data nested over 500 levels
+  is damaged, with that reason (the parser itself allows 100,000, which skipping needs). Session files over 100 MB
+  (the attachment limit) are counted as too large for now; the page never reads them. A part holds at most 20
+  sessions and about 8 MB (a larger session goes alone), with every copy of a session in the same part; the server
+  takes at most 2,000 files, a 4 MB file list and 400 MB of files per part, and refuses a body longer than its list.
+- Copies: candidates are ordered by where they are (a storage folder or a window without a folder before a transfer
+  copy), then the place with the newest file; within a storage folder `.jsonl` before `.json`, within the places of
+  windows without a folder the newest file. The first one that reads is used. A copy that is too large or could not
+  be read stops there (it is what VS Code shows); a damaged or unknown one falls back to the next.
+- Already there: the content hash of `PromptService.backup`, plus `savedDuring`: the same question saved by Copilot
+  itself (its source, in any case, starting with `copilot-`, `ChatService.tools()`: its MCP backups, `copilot-mcp`; or
+  `mcp`, `ChatService.unnamed()`: a backup naming no source, as every Copilot backup was before its instructions asked
+  for `copilot-mcp`) or by an earlier import of the same session (this import's source and the session's conversation
+  id, or a chat it took), whatever the question's length, from the turn's start to 30 seconds after it ended, or 10
+  minutes when VS Code doesn't say, never past the next turn's start. Another AI tool's answer to the same question
+  never counts (the question asked of Claude Code side by side: a second copy is better than an answer lost), nor does
+  a chat added by hand (`manual`) or another import's or an export's chat. The Claude Code import uses the same rule
+  with `claude-code-` (its MCP backups and the old Stop hook's `claude-code-hook`) and no unnamed source, so the two
+  never take each other's chats. Counting `mcp` as Copilot's keeps the import from adding a second copy of almost
+  every earlier Copilot backup; the cost, accepted: another AI tool naming no source, asking the same question in the
+  same workspace while a Copilot request ran, is taken for Copilot's, and Copilot's own answer is not added. Of
+  several, the session's own comes first, then the one with the same answer, then the one saved nearest the turn's
+  end. One chat stands for one request at most: within a part by the run's taken set, and for an AI tool's chat across
+  parts and imports by a row in `import_match` (V44: the chat's id, this import's source and the session id; the chat
+  itself never changes, and the row goes with the chat). A chat with a request's exact text that `backup` finds is
+  claimed the same way, unless another AI tool saved it (`ChatService.otherTools()`, any case: Claude Code's own chat
+  stays for Claude Code's import to find) or an import did.
+- Workspace: the storage folder's project; a session imported before keeps the workspace it went to, wherever its
+  file is now (a moved chat, a folder saved as a workspace).
+- Not finished: a request waiting for input is always left for the next import; one still being answered, or
+  cancelled within 5 minutes of the file's date, waits while VS Code wrote the file in the last 5 minutes.
+- What is saved: requests VS Code or an extension sent (`isSystemInitiated`, `requestHiddenFromTranscript`) with the
+  tag `sent-by-vs-code`; the title VS Code gave the session, else the first line (200 characters at most) of the
+  first message typed that can be saved; the model resolved, else the one chosen, else the one auto mode picked
+  (never "auto" or "copilot/auto" itself, wherever VS Code wrote it).
+- Errors stay with what they are about: a chat whose question or answer holds a null character, or one the database
+  turns down (a data integrity error), is skipped; a null character in a detail drops only that detail (the file's
+  name stands for the session id, the title falls back to the first message, the model or working directory is left
+  out, a folder name sends the chats to the no-folder workspace); a file not named like a session is counted as
+  unknown; a chat that fails is skipped and the session's others go on, a session that fails before its chats is
+  counted as damaged (each logged once per part), and the other sessions go on; any other database error (the database
+  down, or a query failing for every session) fails the part. The page counts a part the service turns down (4xx) and
+  goes on, and stops when the service can't be reached, fails, or won't let the page in (403, the local-origin guard).
+  Under the summary it lists sessions VS Code hadn't finished writing and chats holding a text VS Code had shortened
+  ("value truncated for persistence"); answer parts of unknown kinds are only counted in the answer and the log.
+- "Folders VS Code no longer shows": a storage folder without `workspace.json`, with an `obsolete` marker, or one of
+  several storage folders of the same project (the same decoded folder or workspace URI, any case for `file:` URIs)
+  that is not the newest (by its `workspace.json` date).
+
+## Consequences
+
+A new endpoint pair, `POST /api/import/copilot/folders` (JSON) and `POST /api/import/copilot` (the batch), with the
+same local-origin guard as every other endpoint; nothing reaches the internet. Sessions over 100 MB, and chats VS Code
+1.98 and older kept only in `state.vscdb`, are not imported yet. A request left waiting for input is not imported
+while it waits. Every copy of a session is in the same part. Within a part a chat holding a request's answer word for
+word goes to that request first, whichever session comes first; the other requests then pair by time and the ranking
+above. Across parts the first session imported takes an AI tool's chat that requests of two sessions could both be
+(the same question in overlapping times), and the other saves its own answer: every request keeps a chat, but when the
+chat was in fact the other one's, the first one's own wording is the one not kept. `import_match` doesn't travel with
+backups or come back with a chat restored from Recently deleted: an import after that pairs again, and a session's own
+chats come first, so a request that saved its own answer keeps it. `V44__import_match.sql` is numbered after
+PBACKUP-14's `V43__backup_copies.sql`, which this branch doesn't hold: PBACKUP-14 merges and ships first or in the
+same release, because Flyway (no out-of-order migrations) would refuse to start once V43 reached a database already at
+V44.

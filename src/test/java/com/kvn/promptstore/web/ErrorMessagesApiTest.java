@@ -1,6 +1,7 @@
 package com.kvn.promptstore.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.kvn.promptstore.ApiTestSupport;
 import java.io.IOException;
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 
@@ -78,7 +80,10 @@ class ErrorMessagesApiTest extends ApiTestSupport {
     @Test
     void emptyOrForeignFilesToImport() {
         says(postRaw("/api/backup/import", MediaType.parseMediaType("application/gzip"), null), 400, "The file is empty");
+        // refused from its first bytes, before any of it is written (security review LOW)
         says(postRaw("/api/backup/import", MediaType.APPLICATION_JSON, "not json at all"), 400,
+                "not a PromptBackup export", "neither a .json.gz nor a .json file", "Choose a .json.gz or .json file");
+        says(postRaw("/api/backup/import", MediaType.APPLICATION_JSON, "{\"format\": nope}"), 400,
                 "not a PromptBackup export", "not valid JSON", "Choose a .json.gz or .json file");
         says(postRaw("/api/backup/import", MediaType.parseMediaType("application/gzip"),
                 "\u001f\u008b not really gzip"), 400, "not a PromptBackup export");
@@ -111,6 +116,77 @@ class ErrorMessagesApiTest extends ApiTestSupport {
         assertThat(problem.getDetail()).isEqualTo(ErrorText.DATABASE_DOWN);
         assertThat(new ApiExceptionHandler().unexpected(new IllegalStateException("wrapped", noConnection), request)
                 .getStatus()).isEqualTo(503);
+    }
+
+    @Test
+    void theDatabaseRunningOutOfMemoryIsSaidAsSuchNeverAsUnreachable() {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/backup/import");
+        // as PostgreSQL says it (SQLSTATE 53200, here its lock table full) and Spring translates it (class 53: a
+        // resource failure); it said "not reachable or busy", which was not so
+        var server = new java.sql.SQLException("ERROR: out of shared memory\n  Hint: You might need to increase "
+                + "\"max_locks_per_transaction\".", "53200");
+        var translated = new org.springframework.dao.DataAccessResourceFailureException("PreparedStatementCallback",
+                server);
+        ApiExceptionHandler handler = new ApiExceptionHandler();
+        for (ProblemDetail problem : java.util.List.of(handler.database(translated),
+                handler.transaction(new org.springframework.transaction.TransactionSystemException("commit failed",
+                        server)),
+                handler.unexpected(new IllegalStateException("wrapped", translated), request))) {
+            assertThat(problem.getStatus()).isEqualTo(503);
+            assertThat(problem.getTitle()).isEqualTo("Database out of memory");
+            assertThat(problem.getDetail()).isEqualTo(ErrorText.DATABASE_OUT_OF_MEMORY);
+        }
+        assertThat(ErrorText.databaseUnreachable(translated)).isFalse();
+        assertThat(ErrorText.DATABASE_OUT_OF_MEMORY).isEqualTo("PromptBackup's database ran out of memory, so this "
+                + "could not be done. Try again in a moment; if it keeps happening, the app's log has the details.");
+    }
+
+    @Test
+    void runningOutOfMemoryIsSaidAsSuchNeverAsTheDatabase() {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/backup/run");
+        // as the PostgreSQL driver reports it while reading results (SQLState 53200), which Spring translates as a
+        // resource failure; and as Spring passes on an error thrown by a controller
+        var driver = new java.sql.SQLException("Ran out of memory retrieving query results.", "53200",
+                new OutOfMemoryError("Java heap space"));
+        var translated = new org.springframework.dao.DataAccessResourceFailureException("PreparedStatementCallback",
+                driver);
+        ApiExceptionHandler handler = new ApiExceptionHandler();
+        for (ProblemDetail problem : java.util.List.of(handler.database(translated),
+                handler.unexpected(new IllegalStateException("wrapped", translated), request),
+                handler.unexpected(new jakarta.servlet.ServletException("Handler dispatch failed",
+                        new OutOfMemoryError("Java heap space")), request))) {
+            assertThat(problem.getStatus()).isEqualTo(503);
+            assertThat(problem.getTitle()).isEqualTo("Out of memory");
+            assertThat(problem.getDetail()).isEqualTo(ErrorText.OUT_OF_MEMORY);
+        }
+        assertThat(ErrorText.databaseUnreachable(translated)).isFalse();
+        // code review nit 11: true wherever it is read. An installed PromptBackup ends when memory runs out
+        // (-XX:+ExitOnOutOfMemoryError) and answers nothing; one that answers this is still running
+        assertThat(ErrorText.OUT_OF_MEMORY).isEqualTo("PromptBackup ran out of memory, so this could not be finished. "
+                + "Try again; if it keeps happening, the app's log has the details.");
+    }
+
+    @Test
+    void anAnswerAlreadyOnItsWayIsNeverTurnedIntoAnErrorTheServerBreaksItOff() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/backup/export");
+        MockHttpServletResponse started = new MockHttpServletResponse();
+        started.getOutputStream().write(new byte[] {0x1f, (byte) 0x8b});
+        started.flushBuffer(); // part of a download sent (PBACKUP-30 review, MAJOR 1)
+        ApiExceptionHandler handler = new ApiExceptionHandler();
+        var database = new org.springframework.jdbc.BadSqlGrammarException("PreparedStatementCallback",
+                "select ... from prompt_template", new java.sql.SQLException("relation does not exist", "42P01"));
+        var unexpected = new IllegalStateException("a bug");
+        var transaction = new org.springframework.transaction.CannotCreateTransactionException("no connection");
+        assertThatThrownBy(() -> handler.database(database, started)).isSameAs(database);
+        assertThatThrownBy(() -> handler.transaction(transaction, started)).isSameAs(transaction);
+        assertThatThrownBy(() -> handler.unexpected(unexpected, request, started)).isSameAs(unexpected);
+
+        MockHttpServletResponse notStarted = new MockHttpServletResponse();
+        assertThat(handler.database(database, notStarted).getStatus()).isEqualTo(500);
+        assertThat(handler.transaction(transaction, notStarted).getStatus()).isEqualTo(503);
+        assertThat(handler.unexpected(unexpected, request, notStarted).getStatus()).isEqualTo(500);
+        assertThat(handler.unexpected(new IOException("Broken pipe"), request, started))
+                .as("a client gone is still nothing to answer").isNull();
     }
 
     @Test

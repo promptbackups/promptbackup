@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import com.kvn.promptstore.support.Batches;
 import com.kvn.promptstore.workspace.AiHidden;
 
 @Repository
@@ -45,12 +46,16 @@ class ChecklistRepository {
                 .params(items, open, ticks, version, id).update();
     }
 
-    /** Up to {@code limit} answers the current reader hasn't counted (the background job). */
+    /**
+     * Up to {@code limit} answers the current reader hasn't counted (the background job), as many as fit in one batch
+     * ({@link Batches}): each read up to one character more than {@link Batches#MAX_CHARS}, so that an answer read only
+     * in part is known as such ({@link Checklists#readInPart}).
+     */
     List<Answer> pending(short version, int limit) {
-        return jdbc.sql("""
-                select id, response, checklist_ticks::text as ticks, content_hash from prompt_entry
-                where checklist_version < ? order by id limit ?""")
-                .params(version, limit).query(ChecklistRepository::answer).list();
+        return jdbc.sql("select id, left(response, ?) as response, checklist_ticks::text as ticks, content_hash "
+                + "from prompt_entry where id in ("
+                + Batches.nextIds("prompt_entry", "checklist_version < ?", "response") + ") order by id")
+                .params(Batches.MAX_CHARS + 1, version, limit).query(ChecklistRepository::answer).list();
     }
 
     /**

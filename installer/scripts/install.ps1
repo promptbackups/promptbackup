@@ -153,6 +153,14 @@ function Install-Elevated {
     $shortcut.IconLocation = Join-Path $AppDir 'PromptBackup.ico'
     $shortcut.Description = 'Open PromptBackup in your browser'
     $shortcut.Save()
+    # the page's Backup copies says to open it when the service may not write to the folder chosen (as the setup's)
+    $allow = (New-Object -ComObject WScript.Shell).CreateShortcut(
+        (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\$AppService - Allow backup copies.lnk"))
+    $allow.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $allow.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$AppDir\scripts\allow-backup-copies.ps1`" -Server http://localhost:$appPort"
+    $allow.IconLocation = Join-Path $AppDir 'PromptBackup.ico'
+    $allow.Description = 'Let PromptBackup write its backup copies to the folder you chose in Backup & restore'
+    $allow.Save()
     $uninstall = "`"$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe`" -NoProfile -ExecutionPolicy Bypass " +
         "-File `"$AppDir\scripts\uninstall.ps1`" -AppDir `"$AppDir`" -DataDir `"$DataDir`" -AppService $AppService -DbService $DbService"
     $key = Join-Path $UninstallRoot "$AppService-script"

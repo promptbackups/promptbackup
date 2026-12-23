@@ -7,14 +7,20 @@ no database, no Node.js. The person installing needs administrator rights (one U
 
 | Part | Where | Notes |
 |------|-------|-------|
-| The app (`prompt-store.war`) and its own Java runtime (Eclipse Temurin 21) | `C:\Program Files\PromptBackup` | service **PromptBackup**, http://localhost:18080, starts with Windows, restarts on failure |
+| The app (`prompt-store.war`) and its own Java runtime (Eclipse Temurin 21) | `C:\Program Files\PromptBackup` | service **PromptBackup**, http://localhost:18080, starts with Windows, restarts on failure (running out of memory included) |
 | Its own PostgreSQL 17 | `C:\Program Files\PromptBackup\pgsql`, data in `%ProgramData%\PromptBackup\pgdata` | service **PromptBackupDB**, listens on `127.0.0.1:18432` only, password logins only (random passwords made at install) |
 | Claude Code + GitHub Copilot connection (optional checkbox) | the installing user's settings | MCP server `prompt-backup` and the backup instructions for Claude Code (`~/.claude`), Copilot in VS Code and in IntelliJ — only for the tools that are installed; result in `%LOCALAPPDATA%\PromptBackup\setup-integrations.log` |
 | Chrome extension | `C:\Program Files\PromptBackup\chrome-extension` | Chrome does not let installers add extensions: `chrome://extensions` → Developer mode → **Load unpacked** → that folder (the finish page says so) |
 | Start menu entry **PromptBackup** | | opens http://localhost:18080 |
 | Start menu entry **PromptBackup - Connect AI tools** | | connects Claude Code, Copilot and Claude Desktop of whoever clicks it (no admin rights) and says what it did: for installs without the checkbox (silent ones, such as the Microsoft Store's) and AI tools installed later; uninstalling removes what it added (`scripts\connect-ai-tools.ps1`) |
+| Start menu entry **PromptBackup - Allow backup copies** | | lets the app's service write its backup copies to the folder chosen under **Backup & restore → Also keep a copy in…**, such as a folder OneDrive syncs: it asks the app for the folder, checks it, asks the person, then Windows (UAC), and grants that one folder to the service alone (`scripts\allow-backup-copies.ps1`; why, and what it checks: [ADR 2](../docs/adr/0002-backup-copies-setting-and-allow-step.md)) |
 
-Both services run as `NT AUTHORITY\LocalService`. Everything else lives in `%ProgramData%\PromptBackup`: `.env` (the
+Both services run as `NT AUTHORITY\LocalService`. The app's service also has a SID of its own,
+`NT SERVICE\PromptBackup` (`sc.exe sidtype PromptBackup unrestricted`, set on every install and update): the allow
+step above grants a backup-copies folder to that SID only, never to LocalService. The program folder can be changed
+only by Administrators and SYSTEM, wherever it is installed: the setup refuses a program folder with a link in it,
+makes Administrators the owner of all of it, replaces the folder's own permissions (users, LocalService and app packages
+read and run it) and resets everything in it to take only those. Everything else lives in `%ProgramData%\PromptBackup`: `.env` (the
 app's settings: the setup rewrites only its database login, so settings added below it, such as
 `PROMPTSTORE_BACKUP_CRON`, stay), `secrets\` (PostgreSQL superuser password, Administrators only), `logs\`
 (`setup.log`, app and database logs), `backups\` (nightly exports, kept until the user deletes them).
@@ -60,7 +66,8 @@ powershell -ExecutionPolicy Bypass -File installer\build\payload\scripts\install
 
 It installs exactly what the setup installs (same folders, services, ports page logic: busy defaults move to the next
 free port, `-Port` / `-DbPort` must be free) and connects Claude Code / Copilot of the user who ran it (`-NoIntegrations`
-skips that). It also adds a Start-menu entry and **Settings → Apps → PromptBackup**, whose Uninstall runs
+skips that). It also adds the Start-menu entries **PromptBackup** and **PromptBackup - Allow backup copies** and
+**Settings → Apps → PromptBackup**, whose Uninstall runs
 `scripts\uninstall.ps1` (it is installed next to the app):
 
 ```powershell
@@ -87,7 +94,14 @@ whose checksum differs): Temurin JRE 21, PostgreSQL 17 server binaries (`io.zonk
 EnterpriseDB build, from Maven Central). PostgreSQL gets the Visual C++ runtime DLLs it needs from the JRE. The app runs
 as a service through `service\PromptBackup.exe`, a small host compiled from [`service`](service) by the build (with the
 C# compiler that comes with Windows): it starts Java, keeps its output in size-rolled logs, stops it with Ctrl+C so the
-app shuts down cleanly, and lets Windows restart the service when the app exits on its own.
+app shuts down cleanly, and lets Windows restart the service when the app exits on its own. Java runs with
+`-Xms64m -Xmx512m -XX:+ExitOnOutOfMemoryError` (`scripts/setup-services.ps1`): an app that runs out of memory ends at
+once (exit code 3) instead of running on half broken, the host writes "The app stopped on its own (exit code 3)" to
+`logs\PromptBackup.wrapper.log`, and Windows starts the service again after 10 s, 30 s, then 60 s, counting afresh
+after an hour (`sc.exe failure` and `sc.exe failureflag`, set on every install and update). If the app stops 3 times
+in a row, each less than 10 minutes after it started, it starts with its background work paused and says so on its
+page, so a job that runs it out of memory can't keep it restarting (`RestartLoop`, `promptbackup-starts.txt` in the
+backups folder).
 Licenses: [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt) and the `licenses` folder, both installed next to the
 app. `licenses\texts` and `licenses\components` come from [`installer/licenses`](licenses) (texts from the SPDX
 license list and each project's own license file at the bundled version); `licenses\java` is made by the build: the
@@ -127,6 +141,7 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1 -Release -CertThumb
 | `scripts/remove-services.ps1` | stops (`-StopOnly`, before an update) or removes the services of this installation |
 | `scripts/install.ps1` / `scripts/uninstall.ps1` | install / uninstall without the setup exe (above); they run the scripts below |
 | `scripts/connect-ai-tools.ps1` | the Start-menu item "PromptBackup - Connect AI tools": runs `setup integrations --installer` as the person who clicks it, shows the result |
+| `scripts/allow-backup-copies.ps1` | the Start-menu item "PromptBackup - Allow backup copies": checks the folder chosen in the app, asks, then runs itself elevated to grant it to `NT SERVICE\PromptBackup` (Modify, that folder only) |
 | `signatures.ps1` | (build) finds program files without a valid signature of their own; `build.ps1 -Release` stops on any |
 | `scripts/ports.ps1` | `-Check <port>` / `-Next <port>`: whether a port is usable (nothing listens, Windows does not reserve it), the next usable one — the wizard's port checks |
 | `java -jar prompt-store.war setup integrations` | Claude Code / Copilot setup for the current user (`--remove` undoes it) — run by the wizard as the installing user |

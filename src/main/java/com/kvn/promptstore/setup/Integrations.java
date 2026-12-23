@@ -792,10 +792,20 @@ final class Integrations {
         return resource("/integrations/claude-code/CLAUDE.md");
     }
 
-    /** Copilot instructions: mcp/copilot-instructions-template.md with its own heading. */
+    /**
+     * Copilot instructions: mcp/copilot-instructions-template.md with its own heading, asking backup_prompt for
+     * Copilot's source, copilot-mcp, so that Import from VS Code knows Copilot's chats from other tools' (see
+     * ChatService.COPILOT). The template names no source: it is for Cursor, Gemini and AGENTS.md as well.
+     */
     static String copilotInstructions() {
-        return resource("/integrations/mcp/copilot-instructions-template.md")
-                .replaceFirst("^# [^\\n]*\\n", Matcher.quoteReplacement("# Prompt Backup (MCP server `prompt-backup`)\n"));
+        String template = resource("/integrations/mcp/copilot-instructions-template.md");
+        String copilot = template.replaceFirst("(?m)^(- `model`: [^\\r\\n]*)(\\r?\\n)",
+                "$1$2- `source`: `copilot-mcp` (so PromptBackup knows the chat is Copilot's)$2");
+        if (copilot.equals(template)) {
+            throw new IllegalStateException("The instructions template no longer lists backup_prompt's `model`");
+        }
+        return copilot.replaceFirst("^# [^\\n]*\\n",
+                Matcher.quoteReplacement("# Prompt Backup (MCP server `prompt-backup`)\n"));
     }
 
     private static String resource(String name) {

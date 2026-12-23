@@ -1,6 +1,7 @@
 package com.kvn.promptstore.web;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.sql.SQLException;
 import java.util.Collection;
@@ -66,6 +67,15 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
     }
 
+    /** The drive PromptBackup writes to is full: 507, with what to do. */
+    @ExceptionHandler(InsufficientStorageException.class)
+    ProblemDetail noSpace(InsufficientStorageException e) {
+        log.warn("Not enough space: {}", e.getMessage());
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.INSUFFICIENT_STORAGE, e.getMessage());
+        problem.setTitle("Not enough space");
+        return problem;
+    }
+
     @ExceptionHandler(DatabaseUnavailableException.class)
     ProblemDetail unavailable(DatabaseUnavailableException e) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage());
@@ -78,6 +88,11 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
      * contended database → 503 "Database unavailable"; anything else → 500 "Database error" (logged with its cause).
      */
     @ExceptionHandler(DataAccessException.class)
+    ProblemDetail database(DataAccessException e, HttpServletResponse response) {
+        breakOffWhenStarted(e, response);
+        return database(e);
+    }
+
     public ProblemDetail database(DataAccessException e) {
         String state = sqlState(e);
         if (state != null && state.startsWith("22")) {
@@ -85,6 +100,12 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
                     ? "The text contains a NUL character (U+0000), which can't be stored. Remove it and try again."
                     : "A value could not be stored: " + firstLine(e.getMostSpecificCause().getMessage());
             return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, detail);
+        }
+        if (ErrorText.outOfMemory(e)) {
+            return outOfMemory(e);
+        }
+        if (ErrorText.databaseOutOfMemory(e)) {
+            return databaseOutOfMemory(e);
         }
         if (ErrorText.databaseUnreachable(e)) {
             return databaseDown(e);
@@ -97,9 +118,20 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return problem;
     }
 
-    /** A transaction that can't start (no connection) or can't commit: the database, not the request. */
     @ExceptionHandler(TransactionException.class)
+    ProblemDetail transaction(TransactionException e, HttpServletResponse response) {
+        breakOffWhenStarted(e, response);
+        return transaction(e);
+    }
+
+    /** A transaction that can't start (no connection) or can't commit: the database, not the request. */
     ProblemDetail transaction(TransactionException e) {
+        if (ErrorText.outOfMemory(e)) {
+            return outOfMemory(e);
+        }
+        if (ErrorText.databaseOutOfMemory(e)) {
+            return databaseOutOfMemory(e);
+        }
         if (ErrorText.databaseUnreachable(e)) {
             return databaseDown(e);
         }
@@ -108,6 +140,23 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
                 "PromptBackup's database could not complete this request. Try again; if it keeps happening, "
                         + "the app's log has the details.");
         problem.setTitle("Database error");
+        return problem;
+    }
+
+    /** The app ran out of memory and is still running (an installed one ends instead): never "the database". */
+    private static ProblemDetail outOfMemory(Throwable e) {
+        log.error("Out of memory", e);
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, ErrorText.OUT_OF_MEMORY);
+        problem.setTitle("Out of memory");
+        return problem;
+    }
+
+    /** PostgreSQL ran out of memory (SQLSTATE 53200): it answers, so it is not "unreachable". */
+    private static ProblemDetail databaseOutOfMemory(Throwable e) {
+        log.error("Database out of memory", e);
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE,
+                ErrorText.DATABASE_OUT_OF_MEMORY);
+        problem.setTitle("Database out of memory");
         return problem;
     }
 
@@ -122,12 +171,36 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return problem;
     }
 
-    /** Anything not handled above is a bug or an unexpected failure: logged in full, answered in plain words. */
     @ExceptionHandler(Exception.class)
+    ProblemDetail unexpected(Exception e, HttpServletRequest request, HttpServletResponse response) throws Exception {
+        if (!clientGone(e)) {
+            breakOffWhenStarted(e, response);
+        }
+        return unexpected(e, request);
+    }
+
+    /**
+     * An answer already on its way (part of a download sent) can't become an error any more: the failure goes on to
+     * the server, which logs it and ends the connection, so the browser or tool sees the answer broke off instead of
+     * keeping what came as if it were whole.
+     */
+    private static <E extends Exception> void breakOffWhenStarted(E e, HttpServletResponse response) throws E {
+        if (response.isCommitted()) {
+            throw e;
+        }
+    }
+
+    /** Anything not handled above is a bug or an unexpected failure: logged in full, answered in plain words. */
     ProblemDetail unexpected(Exception e, HttpServletRequest request) {
         if (clientGone(e)) {
             log.debug("The client went away during {} {}", request.getMethod(), request.getRequestURI());
             return null; // nobody is listening for an answer
+        }
+        if (ErrorText.outOfMemory(e)) {
+            return outOfMemory(e);
+        }
+        if (ErrorText.databaseOutOfMemory(e)) {
+            return databaseOutOfMemory(e);
         }
         if (ErrorText.databaseUnreachable(e)) {
             return databaseDown(e);

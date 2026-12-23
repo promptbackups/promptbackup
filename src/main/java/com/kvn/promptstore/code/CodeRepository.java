@@ -11,6 +11,7 @@ import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import com.kvn.promptstore.code.CodePage.LanguageCount;
+import com.kvn.promptstore.support.Batches;
 
 @Repository
 class CodeRepository {
@@ -43,9 +44,14 @@ class CodeRepository {
     record Pending(long id, String response, String hash) {
     }
 
+    /**
+     * Up to {@code limit} answers to read, as many as fit in one batch ({@link Batches}): each read up to
+     * {@link Batches#MAX_CHARS} characters.
+     */
     List<Pending> pending(short version, int limit) {
-        return jdbc.sql("select id, response, content_hash from prompt_entry where code_version < ? order by id limit ?")
-                .params(version, limit)
+        return jdbc.sql("select id, left(response, ?) as response, content_hash from prompt_entry where id in ("
+                + Batches.nextIds("prompt_entry", "code_version < ?", "response") + ") order by id")
+                .params(Batches.MAX_CHARS, version, limit)
                 .query((rs, n) -> new Pending(rs.getLong("id"), rs.getString("response"), rs.getString("content_hash")))
                 .list();
     }

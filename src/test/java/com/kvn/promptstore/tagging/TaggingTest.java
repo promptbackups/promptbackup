@@ -78,6 +78,35 @@ class TaggingTest {
     }
 
     @Test
+    void anExtractorThatRunsOutOfStackNeverCostsTheSave() {
+        Tagging broken = new Tagging((primary, secondary, max) -> {
+            throw new StackOverflowError();
+        });
+        assertThat(broken.forNew(List.of("Kafka"), PROMPT, "answer")).isEqualTo(new Tagging.Tags(List.of("kafka"), List.of()));
+    }
+
+    /**
+     * The backfill and an edit redo the automatic tags; an extractor that fails says nothing about them, so the item
+     * keeps every tag it had (the backfill then marks it done, as its own catch would).
+     */
+    @Test
+    void aFailingExtractorLeavesARedoneItemItsAutomaticTags() {
+        for (Tagging broken : List.of(new Tagging((primary, secondary, max) -> {
+            throw new IllegalStateException("dictionary bug");
+        }), new Tagging((primary, secondary, max) -> {
+            throw new StackOverflowError();
+        }))) {
+            Tagging.Tags redone = broken.redo(List.of("mine", "kafka", "spring"), List.of("kafka", "spring"), PROMPT,
+                    "answer");
+            assertThat(redone).isEqualTo(new Tagging.Tags(List.of("mine", "kafka", "spring"), List.of("kafka", "spring")));
+
+            Tagging.State saved = new Tagging.State(List.of("mine", "kafka"), List.of("kafka"), Tagging.VERSION);
+            assertThat(broken.forEdit(null, saved, "Docker", "")).isEqualTo(new Tagging.Tags(List.of("mine", "kafka"),
+                    List.of("kafka")));
+        }
+    }
+
+    @Test
     void chosenTagsAreTheOnesNotAddedAutomatically() {
         assertThat(new Tagging.State(List.of("a", "kafka"), List.of("kafka"), Tagging.VERSION).chosen()).containsExactly("a");
         assertThat(new Tagging.State(List.of("a", "b"), List.of(), (short) 0).chosen()).containsExactly("a", "b");

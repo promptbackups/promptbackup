@@ -309,8 +309,11 @@ const dockerFiles = {
         .replace(/\(the Windows service `PromptBackup`, or\s+`mvn spring-boot:run` in prompt-store\)/,
             '(with Docker, start it with `docker compose up -d` in its folder; on Kubernetes, check the `promptbackup`\n'
             + '  deployment)'),
-    'copilot-instructions.md': '\n' + readFileSync(join(root, 'mcp', 'copilot-instructions-template.md'), 'utf8')
-        .replace(/^# [^\n]*\n/, '# Prompt Backup (MCP server `prompt-backup`)\n'),
+    // GitHub Copilot's (the pages send only Copilot users here): the Copilot copy, which is the text the setup writes
+    // for Copilot (IntegrationsTest keeps the two the same) and asks backup_prompt for the source copilot-mcp, under
+    // the setup's heading; the generic mcp/copilot-instructions-template.md names no source and is for other AI tools
+    'copilot-instructions.md': '\n' + readFileSync(join(root, 'integrations', 'copilot', '.github', 'copilot-instructions.md'),
+        'utf8').replace(/^# [^\n]*\n/, '# Prompt Backup (MCP server `prompt-backup`)\n'),
     // /kubernetes: the manifest with the newest published image (the file in the repository says :latest)
     'kubernetes.yaml': pinImage(readFileSync(join(root, 'k8s', 'kubernetes.yaml'), 'utf8')),
 };

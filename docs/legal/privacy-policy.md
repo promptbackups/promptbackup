@@ -1,6 +1,6 @@
 # Privacy policy
 
-*Last updated: 2 December 2026*
+*Last updated: 23 December 2026*
 
 This policy explains what information PromptBackup handles and what PromptBackup, Hyderabad, India ("we", "us"),
 does with it. Contact: the form at https://promptbackups.com/contact.
@@ -30,6 +30,10 @@ go to a folder on the same computer.
 - **Your AI tools:** the setup can connect Claude Code and GitHub Copilot to PromptBackup by changing their settings
   files on your computer. Those tools are run by other companies and send your conversations to their own services
   under their own privacy policies. PromptBackup doesn't change that.
+- **A second copy of your backups (if you choose one):** in Backup & restore you can have each backup copied to a
+  folder you choose, such as a USB drive or a folder OneDrive or Google Drive syncs. PromptBackup only writes the file
+  there. If an app such as OneDrive or Google Drive syncs that folder, that app uploads the copy, with every chat and
+  note in it, to its own service under its own privacy policy.
 
 ## The PromptBackup Chrome extension
 
@@ -137,5 +141,6 @@ data protection authority.
 
 If we change this policy, we update the date at the top and say what changed on the website.
 
+- **23 December 2026:** a second copy of your backups, if you choose one (under "The PromptBackup app").
 - **2 December 2026:** you can download PromptBackup without an account; "Downloading PromptBackup" says what we
   keep then.

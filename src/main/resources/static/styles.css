@@ -619,6 +619,9 @@ mark { background: var(--teal-200); color: inherit; padding: 0 1px; border-radiu
 .md hr { border: 0; border-top: 1px solid var(--teal-200); margin: 10px 0; }
 /* stored attachments (the only media markdown.js emits) */
 .md img { max-width: 100%; height: auto; vertical-align: middle; border-radius: 4px; }
+/* a picture's link (it opens the picture full size) wraps the picture, so its focus ring goes round all of it */
+.md a:has(> img) { display: inline-block; max-width: 100%; vertical-align: middle; border-radius: 4px; }
+.md a:has(> img):focus-visible { box-shadow: none; outline: 2px solid var(--teal-700); outline-offset: 2px; }
 .md video { display: block; max-width: 100%; max-height: 70vh; margin: 8px 0; border-radius: 6px; background: #000; }
 .md audio { display: block; width: min(100%, 480px); margin: 8px 0; }
 /* a code block's bar: its language, Copy and Save; it stays at the top of the view while the block scrolls by */
@@ -673,6 +676,8 @@ dialog.modal {
 }
 dialog.modal[open] { display: flex; flex-direction: column; }
 dialog.modal.narrow { width: min(520px, 94vw); }
+/* a long folder path in a question wraps inside the box ("Restore the backup ... in C:\Users\...?") */
+#confirm-body { overflow-wrap: anywhere; }
 dialog.modal::backdrop { background: var(--backdrop); }
 .modal-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px; background: var(--bar); color: var(--on-fill); }
 .modal-head h2 { margin: 0; flex: 1; min-width: 0; font-size: 16px; font-weight: 600; }
@@ -765,6 +770,7 @@ dialog.modal.full .template-preview { max-height: none; }
 /* ---------- backup & restore ---------- */
 .backup-meta { margin: 0; line-height: 1.55; }
 .backup-meta code { font-family: var(--mono); font-size: 12px; background: var(--teal-50); padding: 1px 5px; border-radius: 4px; }
+.backup-failed { margin: 10px 0 0; padding: 8px 12px; border-radius: 6px; color: var(--danger); background: var(--danger-soft); font-weight: 500; line-height: 1.5; }
 .backup-files { max-height: 260px; overflow-y: auto; }
 .backup-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .backup-table th { text-align: left; font-size: 12px; font-weight: 700; color: var(--teal-800); padding: 6px 8px; border-bottom: 1px solid var(--teal-200); }
@@ -773,6 +779,21 @@ dialog.modal.full .template-preview { max-height: none; }
 .file-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .file-row input[type=file] { flex: 1 1 200px; min-width: 200px; }
 .note-box { margin: 0; padding: 8px 10px; background: var(--teal-50); border-radius: 6px; font-size: 13px; }
+/* Backup & restore › Also keep a copy in…: the line (a heads-up after 7 days without a copy), the folder, keep only
+   the newest, the backups there */
+.copies { display: grid; gap: 8px; margin-bottom: 4px; }
+.copies-status { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.copies-status:focus-visible { outline: 2px solid var(--teal-500); outline-offset: 2px; border-radius: 2px; }
+.copies-status[data-state="none"] { color: var(--muted); }
+.copies-status[data-state="overdue"] { color: var(--warn-text); font-weight: 600; }
+.file-row .copies-folder { flex: 1 1 260px; min-width: 0; font-family: var(--mono); font-size: 13px; }
+.copies-keep { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+.copies-keep label { display: inline-flex; align-items: center; gap: 6px; }
+.copies-count { width: 5.5em; }
+.copies-note p { margin: 0; }
+.copies-note p + p { margin-top: 6px; }
+.copies-sub { margin: 4px 0 0; font-size: 13px; font-weight: 600; color: var(--teal-800); overflow-wrap: anywhere; }
+.copies-table caption { caption-side: top; text-align: left; margin: 4px 0 2px; }
 /* Space used, in Backup & restore */
 /* Tidy up (Conversations): what it lists, its two choices, and what to do with the ticked ones */
 .tidy-btn[aria-pressed="true"] { border-color: var(--fill); background: var(--fill); color: var(--on-fill); }
@@ -812,6 +833,7 @@ dialog.modal.full .template-preview { max-height: none; }
     color: var(--on-fill);
     box-shadow: 0 6px 20px rgba(var(--shade), .25);
     font-size: 13px;
+    overflow-wrap: anywhere; /* a folder path, e.g. where a backup was copied to, wraps inside the toast */
 }
 .toast.error { background: var(--pop); }
 /* a toast that offers Undo: the message, then the button, white on the toast's teal (4.5:1 and more) */

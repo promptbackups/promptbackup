@@ -18,6 +18,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -48,6 +50,8 @@ import com.kvn.promptstore.workspace.WorkspaceService;
  */
 @Service
 public class PromptService {
+
+    private static final Logger log = LoggerFactory.getLogger(PromptService.class);
 
     public static final int PROMPT_PREVIEW = 300;
     /** The most exchanges "find in this conversation" lists (it counts them all). */
@@ -109,6 +113,7 @@ public class PromptService {
     private final ChecklistService checklists;
     private final TrashService trash;
     private final TransactionTemplate readOnly;
+    private final TransactionTemplate writes;
     private final ApplicationEventPublisher events;
 
     PromptService(PromptRepository repository, WorkspaceService workspaces, AdvisoryLocks locks,
@@ -124,6 +129,7 @@ public class PromptService {
         this.trash = trash;
         this.readOnly = new TransactionTemplate(transactionManager);
         this.readOnly.setReadOnly(true);
+        this.writes = new TransactionTemplate(transactionManager);
         this.events = events;
     }
 
@@ -134,16 +140,18 @@ public class PromptService {
 
     /**
      * Saves the exchange; an identical prompt+response already in the workspace is reported as a duplicate.
-     * Concurrent identical calls serialise on advisory locks (workspace name, then content identity) and converge
-     * on one row; the unique constraint with {@code ON CONFLICT DO NOTHING} remains the final guard.
+     * Concurrent identical calls serialise on advisory locks (workspace name, then the workspace's chats shared and
+     * the content identity, see {@link AdvisoryLocks}) and converge on one row; a restore into the workspace is waited
+     * for; the unique constraint with {@code ON CONFLICT DO NOTHING} remains the final guard.
      */
     @Transactional
     public BackupResult backup(PromptInput in, String defaultSource) {
         validate(in, "");
-        Workspace ws = workspaces.resolve(in.workspaceId(), in.workspace(), in.workspacePath());
+        Workspace found = workspaces.resolve(in.workspaceId(), in.workspace(), null);
         String response = in.response() == null ? "" : in.response();
         String hash = Text.sha256(in.prompt(), response);
-        locks.lock("prompt:" + ws.id() + ":" + hash);
+        locks.chat(found.id(), hash);
+        Workspace ws = workspaces.fillPath(found, in.workspacePath()); // written only once its chats are held
         String source = Optional.ofNullable(Text.meta(in.source(), MAX_SOURCE)).orElse(defaultSource);
 
         // the given tags plus tags worked out from the prompt and answer (on this PC)
@@ -186,14 +194,13 @@ public class PromptService {
                 throw new BadRequestException("items[" + i + "]: workspace #" + item.workspaceId() + " doesn't exist");
             }
         }
-        // Lock every workspace, then every content identity, in one global order before touching rows: two batches
-        // naming the same workspaces in a different order would otherwise deadlock on the advisory locks.
+        // Lock every workspace, then their chats, in one global order before touching rows: two batches naming the
+        // same workspaces in a different order would otherwise deadlock on the advisory locks. One lock per workspace,
+        // not per chat: PostgreSQL's lock table holds a few thousand (see AdvisoryLocks)
         items.stream().map(in -> workspaces.lockKey(in.workspaceId(), in.workspace())).distinct().sorted()
                 .forEach(locks::lock);
-        items.stream().map(in -> {
-            Workspace ws = workspaces.resolve(in.workspaceId(), in.workspace(), in.workspacePath());
-            return "prompt:" + ws.id() + ":" + Text.sha256(in.prompt(), in.response() == null ? "" : in.response());
-        }).distinct().sorted().forEach(locks::lock);
+        locks.chatsOf(items.stream().map(in -> workspaces.resolve(in.workspaceId(), in.workspace(), null).id())
+                .toList());
         List<BackupResult> results = new ArrayList<>();
         for (PromptInput item : items) {
             results.add(backup(item, DEFAULT_SOURCE));
@@ -203,11 +210,53 @@ public class PromptService {
     }
 
     /**
-     * Whether the workspace already holds this question (the same characters besides white space, any case), saved
-     * between {@code from} and {@code until}: an import's way to see an exchange some other tool saved already.
+     * A chat that may be the exchange an import is saving; {@code ours}: this import's conversation's already (saved
+     * by it, or an AI tool's chat it took before), else an AI tool's chat to {@link #claim} first; {@code sameAnswer}:
+     * it holds the exchange's answer word for word.
      */
-    public boolean askedDuring(String workspace, String prompt, java.time.Instant from, java.time.Instant until) {
-        return readOnly.execute(status -> repository.askedDuring(workspace, prompt, from, until));
+    public record SavedChat(long id, boolean ours, boolean sameAnswer) {
+    }
+
+    /**
+     * The chats of the workspace asking this question, saved from {@code from} up to (not including) {@code until}: an
+     * import's way to see an exchange it is saving already there. That is a chat the importing AI tool saved itself
+     * while the exchange ran, its source starting with {@code tools} or being {@code unnamed} (see
+     * {@link com.kvn.promptstore.chatimport.ChatService#tools}; never one of the {@code imports}), that no other
+     * imported request took; or one this import ({@code source}) saved or took before for the same
+     * {@code conversation}; whatever the question's length. Another AI tool's answer to the same question, a chat added
+     * by hand and a chat another import or export saved are never one: a second copy is better than an answer lost.
+     * Best first: the conversation's own, then the one with the same {@code response}, then the one saved nearest the
+     * exchange's {@code end}.
+     */
+    public List<SavedChat> savedDuring(String workspace, String prompt, String response, java.time.Instant from,
+            java.time.Instant until, java.time.Instant end, java.util.Collection<String> imports, String source,
+            String conversation, String tools, String unnamed) {
+        if (workspace == null || prompt == null || !until.isAfter(from)) {
+            return List.of();
+        }
+        String name = workspace.strip(); // as resolve() names it
+        return readOnly.execute(status -> repository.savedDuring(name, prompt, response, from, until, end, imports,
+                source, conversation, tools, unnamed));
+    }
+
+    /**
+     * Makes a chat stand for a request of this import's {@code conversation}, so no request of another session takes it
+     * too, in a later part or import: whether it does now (false when another request's already, or the chat is one
+     * an import saved, one of the {@code imports}, or another AI tool's own, its source matching {@code others} in
+     * lower case (see {@link com.kvn.promptstore.chatimport.ChatService#otherTools}), which that tool's import must
+     * still find). The chat itself doesn't change.
+     */
+    public boolean claim(long id, java.util.Collection<String> imports, String others, String source,
+            String conversation) {
+        return conversation != null && repository.claim(id, imports, others, source, conversation);
+    }
+
+    /** The workspace an import ({@code source}) put this conversation's chats in, if it did. */
+    public Optional<String> conversationWorkspace(String source, String conversation) {
+        if (source == null || conversation == null) {
+            return Optional.empty();
+        }
+        return readOnly.execute(status -> repository.conversationWorkspace(source, conversation));
     }
 
     /** The tags someone chose for a prompt, without the ones added automatically. */
@@ -273,7 +322,9 @@ public class PromptService {
         long deadline = System.nanoTime() + FIND_SNIPPETS_NANOS;
         List<ThreadFind.Item> items = rows.stream().map(row -> new ThreadFind.Item(row.id(), row.position(),
                 row.createdAt(), Text.preview(row.head(), PromptRepository.THREAD_PREVIEW),
-                row.inAnswer() ? Snippets.window(row.answer(), words, FIND_SNIPPET, deadline) : null, row.starredAt()))
+                row.inAnswer()
+                        ? Snippets.window(Snippets.pictureWords(row.answer(), deadline), words, FIND_SNIPPET, deadline)
+                        : null, row.starredAt()))
                 .toList();
         return new ThreadFind(terms, rows.isEmpty() ? 0 : rows.getFirst().matches(), items);
     }
@@ -791,7 +842,7 @@ public class PromptService {
         Text.requireNoNul(in.prompt(), "prompt");
         Text.requireNoNul(in.response(), "response");
         Workspace ws = in.workspaceId() != null || (in.workspace() != null && !in.workspace().isBlank())
-                ? workspaces.resolve(in.workspaceId(), in.workspace(), in.workspacePath())
+                ? workspaces.resolve(in.workspaceId(), in.workspace(), null)
                 : workspaces.get(current.workspaceId());
         String prompt = in.prompt() != null ? in.prompt() : current.prompt();
         String response = in.response() != null ? in.response() : current.response();
@@ -803,7 +854,10 @@ public class PromptService {
         // changed tags are the caller's own from now on; otherwise redo the automatic part for the new text
         Tagging.Tags tags = tagging.forEdit(in.tags(), repository.tagState(id), prompt, response);
         String hash = Text.sha256(prompt, response);
-        locks.lock("prompt:" + ws.id() + ":" + hash);
+        locks.chat(ws.id(), hash);
+        if (in.workspaceId() != null || (in.workspace() != null && !in.workspace().isBlank())) {
+            ws = workspaces.fillPath(ws, in.workspacePath()); // written only once its chats are held
+        }
         if (repository.findIdByHash(ws.id(), hash).filter(other -> other != id).isPresent()) {
             throw duplicateIn(ws);
         }
@@ -816,6 +870,87 @@ public class PromptService {
         secrets.index(id, prompt, response);
         checklists.index(id, response); // the ticks of the items still in it stay
         return get(id);
+    }
+
+    /** A chat as an import saved it: from {@code source}, of conversation {@code conversationId}, with this text. */
+    public record Imported(String source, String conversationId, String prompt, String response) {
+
+        String hash() {
+            return Text.sha256(prompt, response == null ? "" : response);
+        }
+
+        /** The source as {@link #backup} stores it (stripped, cut), null when there is none. */
+        String storedSource() {
+            return Text.meta(source, MAX_SOURCE);
+        }
+
+        /** The conversation id as {@link #backup} stores it (stripped, cut), null when there is none. */
+        String storedConversation() {
+            return Text.meta(conversationId, MAX_CONVERSATION);
+        }
+    }
+
+    /**
+     * The chat of the workspace (by name) that an import from the same source saved for the same conversation, with
+     * exactly this question and answer; never one another tool saved or one of another conversation.
+     */
+    public Optional<Long> findImported(String workspace, Imported chat) {
+        String source = chat.storedSource();
+        String conversation = chat.storedConversation();
+        if (source == null || conversation == null) {
+            return Optional.empty();
+        }
+        return workspaces.findByName(workspace).flatMap(ws -> repository.findImported(ws.id(), chat.hash(), source,
+                conversation));
+    }
+
+    /**
+     * Puts what an import found into a chat it saved before (the pictures where its marker lines were): the question
+     * and answer become this text, and what is read from the text (code, keys and passwords, checklists) is read
+     * again; tags, dates, the star and the rest stay as they are. Only while chat {@code id} is still {@code before}
+     * (same source, conversation and text): false, changing nothing, when it was edited, moved to the bin or isn't
+     * one, or when another chat of the workspace already holds this text.
+     */
+    public boolean fillInImported(long id, Imported before, String prompt, String response) {
+        Text.requireNoNul(prompt, "prompt");
+        Text.requireNoNul(response, "response");
+        String source = before.storedSource();
+        String conversation = before.storedConversation();
+        if (source == null || conversation == null) {
+            return false;
+        }
+        String answer = response == null ? "" : response;
+        String hash = Text.sha256(prompt, answer);
+        try {
+            return Boolean.TRUE.equals(writes.execute(status -> {
+                Optional<Long> workspace = repository.workspaceOf(id);
+                if (workspace.isEmpty()) {
+                    return false;
+                }
+                locks.chat(workspace.get(), hash); // as a save: waits for a restore into the workspace
+                // read again once held, as PromptMover does: a chat another writer took elsewhere meanwhile is held
+                // where it is now (once its workspace is held, it stays there)
+                for (Optional<Long> now = repository.workspaceOf(id); !now.equals(workspace);
+                        now = repository.workspaceOf(id)) {
+                    if (now.isEmpty()) {
+                        return false;
+                    }
+                    workspace = now;
+                    locks.chat(workspace.get(), hash);
+                }
+                if (repository.findIdByHash(workspace.get(), hash).filter(other -> other != id).isPresent()
+                        || repository.replaceImportedText(id, before.hash(), source, conversation, prompt, answer,
+                                hash) == 0) {
+                    return false;
+                }
+                code.index(id, answer);
+                secrets.index(id, prompt, answer);
+                checklists.index(id, answer);
+                return true;
+            }));
+        } catch (DuplicateKeyException e) { // rolled back: another chat took this text meanwhile
+            return false;
+        }
     }
 
     /** Moves the chat to Recently deleted, where it waits {@value TrashService#KEEP_DAYS} days to be brought back. */
@@ -836,8 +971,15 @@ public class PromptService {
     public int tagUntagged(int limit) {
         List<PromptRepository.Untagged> rows = repository.untagged(Tagging.VERSION, limit);
         for (PromptRepository.Untagged row : rows) {
-            repository.retag(row.id(), tagging.redo(row.tags(), row.autoTags(), row.prompt(), row.response()),
-                    Tagging.VERSION);
+            Tagging.Tags tags;
+            try {
+                tags = tagging.redo(row.tags(), row.autoTags(), row.prompt(), row.response());
+            } catch (RuntimeException | StackOverflowError e) {
+                // one chat the tagger can't read never stops the others: it keeps its tags and isn't tried again
+                log.warn("Could not add automatic tags to prompt #{}; keeping its tags", row.id(), e);
+                tags = new Tagging.Tags(row.tags(), row.autoTags());
+            }
+            repository.retag(row.id(), tags, Tagging.VERSION);
         }
         return rows.size();
     }
@@ -880,10 +1022,16 @@ public class PromptService {
             long deadline = System.nanoTime() + SNIPPET_BUDGET_NANOS;
             items = items.stream().map(p -> p.withSnippets(
                     p.promptSnippet() == null ? null
-                            : Snippets.window(p.promptSnippet(), parts.pattern(), Snippets.PROMPT_WIDTH, deadline),
+                            : Snippets.window(Snippets.pictureWords(p.promptSnippet(), deadline), parts.pattern(),
+                                    Snippets.PROMPT_WIDTH, deadline),
                     p.responseSnippet() == null ? null
-                            : Snippets.window(p.responseSnippet(), parts.pattern(), Snippets.RESPONSE_WIDTH, deadline)))
+                            : Snippets.window(Snippets.pictureWords(p.responseSnippet(), deadline), parts.pattern(),
+                                    Snippets.RESPONSE_WIDTH, deadline)))
                     .toList();
+        } else if (parts.snippets() == TextSearchSql.SnippetKind.HEADLINE) {
+            long deadline = System.nanoTime() + SNIPPET_BUDGET_NANOS;
+            items = items.stream().map(p -> p.withSnippets(Snippets.headlinePictures(p.promptSnippet(), deadline),
+                    Snippets.headlinePictures(p.responseSnippet(), deadline))).toList();
         }
         long tookMs = (System.nanoTime() - start) / 1_000_000;
         return new PageResult<>(items, page.total(), criteria.page(), criteria.size(), tookMs);

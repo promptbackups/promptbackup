@@ -157,11 +157,23 @@ If you started PromptBackup without Compose, the container is called `promptback
 | `DB_USERNAME` | `promptbackup` | The database user |
 | `DB_PASSWORD` | empty | The database password |
 | `PROMPTSTORE_BACKUP_CRON` | `0 30 2 * * *` | When the nightly backup runs (second, minute, hour, day, month, weekday) |
-| `PROMPTSTORE_ATTACHMENTS_MAX_BYTES` | `104857600` | The largest image, video or audio file kept with a note (100 MB) |
+| `PROMPTSTORE_ATTACHMENTS_MAX_BYTES` | `104857600` | The largest image, video or audio file kept with a note or an imported chat (100 MB; at most 1 GiB, `1073741824`) |
+| `PROMPTSTORE_IMPORT_MAX_MEDIA_BYTES` | `17179869184` | The most bytes of pictures and voice clips one import of a ChatGPT download keeps (16 GB; it also stops at about twice the size of the file chosen) |
+| `PROMPTSTORE_IMPORT_MAX_MEDIA_FILES` | `50000` | The most picture and voice clip files one import of a ChatGPT download keeps |
 | `PROMPTSTORE_ALLOWED_HOSTS` | `localhost,127.0.0.1,[::1],::1` | The host names PromptBackup answers to |
 
 The Compose file also reads `PROMPTBACKUP_PORT` (default `18080`) and `PROMPTBACKUP_DB_PASSWORD` (default
 `promptbackup`; only the app can reach the database, but you can choose your own the first time you start it).
+
+A size setting out of range stops PromptBackup at start, with a message in the container's log that names it.
+
+**Memory.** Java's heap is at most 75% of the memory the container may use (`-XX:MaxRAMPercentage=75`). Backups,
+restores and pictures are read a piece at a time, so large ones don't need more memory. If PromptBackup still runs
+out of memory, it says so, then stops at once (`-XX:+ExitOnOutOfMemoryError`) instead of running on half broken, and
+Docker starts it again, as the Compose file (`restart: unless-stopped`) and the `docker run` lines above
+(`--restart unless-stopped`) ask. If it stops 3 times in a row, each less than 10 minutes after it started, it
+starts with its background work paused (the code library, the keys and passwords check, checklists, automatic tags)
+and says so at the top of the page, until it starts again after a normal stop.
 
 ## Your data
 

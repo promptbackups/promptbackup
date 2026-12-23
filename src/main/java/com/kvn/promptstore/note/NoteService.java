@@ -5,6 +5,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,6 +32,8 @@ import com.kvn.promptstore.workspace.WorkspaceService;
 /** Curated notes in workspace notebooks. Content and source prompt are stored verbatim. */
 @Service
 public class NoteService {
+
+    private static final Logger log = LoggerFactory.getLogger(NoteService.class);
 
     public static final int CONTENT_PREVIEW = 600;
     public static final int MAX_TITLE = 500;
@@ -151,8 +155,15 @@ public class NoteService {
     public int tagUntagged(int limit) {
         List<NoteRepository.Untagged> rows = repository.untagged(Tagging.VERSION, limit);
         for (NoteRepository.Untagged row : rows) {
-            repository.retag(row.id(), tagging.redo(row.tags(), row.autoTags(), row.title(), row.content()),
-                    Tagging.VERSION);
+            Tagging.Tags tags;
+            try {
+                tags = tagging.redo(row.tags(), row.autoTags(), row.title(), row.content());
+            } catch (RuntimeException | StackOverflowError e) {
+                // one note the tagger can't read never stops the others: it keeps its tags and isn't tried again
+                log.warn("Could not add automatic tags to note #{}; keeping its tags", row.id(), e);
+                tags = new Tagging.Tags(row.tags(), row.autoTags());
+            }
+            repository.retag(row.id(), tags, Tagging.VERSION);
         }
         return rows.size();
     }

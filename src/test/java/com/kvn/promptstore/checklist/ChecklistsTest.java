@@ -206,4 +206,23 @@ class ChecklistsTest {
                 .as("a moved tick never lands on an item that has one").containsExactly(tick(0, "test", true),
                         tick(1, "test", false));
     }
+
+    @Test
+    void theTicksOfItemsPastWhatIsReadOfAVeryLongAnswerAreKept() {
+        // re-review: of an answer longer than Batches.MAX_CHARS only its start is read, and the ticks of the items
+        // after it were dropped, as if those were gone, whenever it was counted again or another item was ticked
+        String answer = "- [ ] first\n" + "x".repeat(com.kvn.promptstore.support.Batches.MAX_CHARS)
+                + "\n- [ ] second\n- [x] third\n";
+        List<Checklists.Item> items = Checklists.read(answer);
+        assertThat(items).extracting(Checklists.Item::text).containsExactly("first");
+        List<ChecklistTick> ticks = List.of(tick(0, "first", true), tick(1, "second", true), tick(2, "third", false));
+
+        assertThat(Checklists.readInPart(answer)).isTrue();
+        assertThat(Checklists.carry(items, ticks, true)).containsExactlyElementsOf(ticks);
+        assertThat(Checklists.set(items, ticks, 0, false, AT, null, true)).as("the first unticked: as written")
+                .containsExactly(tick(1, "second", true), tick(2, "third", false));
+        // an answer read whole: a tick whose item is gone goes with it, as before
+        assertThat(Checklists.readInPart("- [ ] first\n")).isFalse();
+        assertThat(Checklists.carry(items, ticks, false)).containsExactly(tick(0, "first", true));
+    }
 }

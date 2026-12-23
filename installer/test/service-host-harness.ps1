@@ -8,8 +8,9 @@ param(
     [Parameter(Mandatory)] [string]$Work,
     [Parameter(Mandatory)] [string]$Java,
     [Parameter(Mandatory)] [string]$Child,
-    [Parameter(Mandatory)] [ValidateSet('graceful', 'crash', 'stubborn', 'rolling', 'bytes', 'orphan')] [string]$Scenario,
-    [Parameter(Mandatory)] [string]$Result
+    [Parameter(Mandatory)] [ValidateSet('graceful', 'crash', 'stubborn', 'rolling', 'bytes', 'orphan', 'oom')] [string]$Scenario,
+    [Parameter(Mandatory)] [string]$Result,
+    [string]$JavaOptions = '' # put before the program, as the setup puts the service's
 )
 $ErrorActionPreference = 'Stop'
 $outcome = [ordered]@{ scenario = $Scenario; ok = $false; error = $null }
@@ -45,7 +46,7 @@ function Wait-ForText([string]$Path, [string]$Text, [int]$Seconds) {
 try {
     Add-Type -TypeDefinition ([IO.File]::ReadAllText($Source)) -ReferencedAssemblies System.ServiceProcess, System.Xml, System.Xml.Linq
     $childArgs = switch ($Scenario) {
-        'crash' { 'crash 7' } 'stubborn' { 'stubborn' } 'rolling' { 'chatty 3000' } 'bytes' { 'bytes' } default { 'run' }
+        'crash' { 'crash 7' } 'stubborn' { 'stubborn' } 'rolling' { 'chatty 3000' } 'bytes' { 'bytes' } 'oom' { 'oom' } default { 'run' }
     }
     $stopTimeout = if ($Scenario -eq 'stubborn') { '2 sec' } else { '20 sec' }
     $sizeKb = if ($Scenario -eq 'rolling') { 64 } else { 10240 }
@@ -55,7 +56,7 @@ try {
   <id>TestHost</id>
   <description>ignored by the host: the setup registers the service</description>
   <executable>$([Security.SecurityElement]::Escape($Java))</executable>
-  <arguments>"$([Security.SecurityElement]::Escape($Child))" $childArgs</arguments>
+  <arguments>$([Security.SecurityElement]::Escape($JavaOptions)) "$([Security.SecurityElement]::Escape($Child))" $childArgs</arguments>
   <workingdirectory>%BASE%</workingdirectory>
   <env name="PORT" value="18555"/>
   <onfailure action="restart" delay="10 sec"/>
@@ -70,7 +71,7 @@ try {
     $runner.Start()
     $outcome.childPid = $runner.ProcessId
 
-    if ($Scenario -eq 'crash') {
+    if ($Scenario -eq 'crash' -or $Scenario -eq 'oom') {
         $outcome.exitedOnItsOwn = $runner.ExitedOnItsOwn.WaitOne(60000)
         $outcome.exitCode = $runner.LastExitCode
     } else {

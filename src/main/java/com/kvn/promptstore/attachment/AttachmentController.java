@@ -3,7 +3,6 @@ package com.kvn.promptstore.attachment;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.time.Duration;
-import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
@@ -47,11 +46,12 @@ class AttachmentController {
         return ResponseEntity.status(stored.created() ? HttpStatus.CREATED : HttpStatus.OK).body(stored.attachment());
     }
 
+    /** The file, sent as it is read from the database a chunk at a time ({@link StoredFile}), whole or in ranges. */
     @GetMapping({"/api/attachments/{id}", "/api/attachments/{id}/{name}"})
     ResponseEntity<Resource> download(@PathVariable String id) {
-        Attachment.Content content = service.load(id)
+        StoredFile file = service.open(id)
                 .orElseThrow(() -> new NotFoundException("This image, video or audio file (" + id + ") isn't stored in PromptBackup"));
-        Attachment a = content.attachment();
+        Attachment a = file.attachment();
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(a.contentType()))
                 .cacheControl(CacheControl.maxAge(Duration.ofDays(365)).cachePrivate().immutable())
@@ -59,6 +59,6 @@ class AttachmentController {
                         ContentDisposition.inline().filename(a.filename()).build().toString())
                 .header("X-Content-Type-Options", "nosniff")
                 .header("Content-Security-Policy", CSP)
-                .body(new ByteArrayResource(content.data()));
+                .body(file);
     }
 }

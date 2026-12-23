@@ -205,6 +205,27 @@
                     <failOnMissing>true</failOnMissing>
                 </configuration>
             </plugin>
+            <!-- Mockito as a Java agent in the tests, as its documentation says: it no longer attaches itself while the
+                 tests run, which newer JDKs will refuse. dependency:properties names each dependency's jar
+                 (${org.mockito:mockito-core:jar}). -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>properties</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <argLine>-javaagent:${org.mockito:mockito-core:jar}</argLine>
+                </configuration>
+            </plugin>
             <!-- the shipped war carries no build files (Maven would add META-INF/maven/.../pom.xml) -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -238,6 +259,27 @@
                         <artifactId>maven-war-plugin</artifactId>
                         <configuration>
                             <packagingExcludes>WEB-INF/classes/application-k8s.properties</packagingExcludes>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <!-- mvn test -Pheap-test: BackupHeapTest alone, in the 512 MB heap of the installed service. The heap is set here,
+             not with -DargLine: an <argLine> in the build's own surefire configuration (such as a Java agent) would
+             override that, and the test would run in the default heap. A profile's configuration overrides the build's. -->
+        <profile>
+            <id>heap-test</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <argLine>-Xmx512m -XX:+UseG1GC</argLine>
+                            <test>BackupHeapTest</test>
+                            <systemPropertyVariables>
+                                <promptstore.heapTest>true</promptstore.heapTest>
+                            </systemPropertyVariables>
                         </configuration>
                     </plugin>
                 </plugins>

@@ -342,8 +342,14 @@ Without settings the app uses the database the Windows installer sets up (`127.0
 | `SERVER_ADDRESS` | `127.0.0.1` | bind address — loopback only, the app has no authentication |
 | `PROMPTSTORE_ALLOWED_HOSTS` | `localhost,127.0.0.1,[::1],::1` | browser `Origin` / `Host` values accepted (others get 403) |
 | `UI_DIR` | `file:src/main/resources/static/` | UI served from source first, so edits show on refresh |
+| `PROMPTSTORE_BACKUP_CRON` | `0 30 2 * * *` | when the nightly backup runs |
+| `PROMPTSTORE_ATTACHMENTS_MAX_BYTES` | `104857600` (100 MB) | the largest image, video or audio file kept, uploaded or from an imported ChatGPT download; 1 to 1073741824 (1 GiB) |
+| `PROMPTSTORE_IMPORT_MAX_MEDIA_BYTES` | `17179869184` (16 GiB) | the most bytes of pictures and voice clips one import of a ChatGPT download keeps (it also stops at about twice the download's size) |
+| `PROMPTSTORE_IMPORT_MAX_MEDIA_FILES` | `50000` | the most picture and voice clip files one import of a ChatGPT download keeps |
 
-Flyway creates/updates the schema on startup.
+Flyway creates/updates the schema on startup. A size setting out of range stops the app at start with a message that
+names it. The installed app reads these from `%ProgramData%\PromptBackup\.env` (lines added below the database login
+stay through updates; restart the PromptBackup service after a change).
 
 ## Install on another PC (no Java, no database needed)
 
@@ -356,13 +362,33 @@ can be changed on a Ports page. Updates keep the data and the ports; uninstallin
 ## Run as a Windows service / save notes from the browser
 
 - **Windows service** — the Windows setup installs PromptBackup as a service that starts with Windows and restarts
-  after a failure; from a build without the setup: `installer\scripts\install.ps1` (see [installer](installer/README.md)).
+  after a failure; when the app runs out of memory it ends at once (`-XX:+ExitOnOutOfMemoryError`) and Windows starts
+  it again, and the page and AI tools are told "PromptBackup ran out of memory", not that the database is down (when
+  PostgreSQL runs out, "PromptBackup's database ran out of memory"). After 3 unexpected stops in a row, each less than
+  10 minutes after it started, it starts with its background work paused (code library, keys and passwords check,
+  checklists, automatic tags) and says so at the top of the page, until it starts again after a normal stop. From a
+  build without the setup: `installer\scripts\install.ps1` (see [installer](installer/README.md)).
 - **Backups** — every night at 02:30 the app writes a gzip JSON export (all workspaces, notebooks, prompts, notes and
   stored images/videos) to its `backups` folder. Nothing is deleted automatically: backups stay until you delete them
   in **Backup & restore** (sidebar), which also shows **Space used** (what the chats, the notes, the stored images,
   video and audio and Recently deleted take, and the ten largest files with the chats and notes that show each, one
   click away; nothing is deleted from there), backs up now, downloads an export, and restores a backup or an uploaded
-  export (a merge: nothing is deleted, duplicates are skipped). It imports ChatGPT and Claude history downloads too,
+  export (a merge: nothing is deleted, duplicates are skipped). Backups and restores of any size and any number of chats
+  fit in the installed service's 512 MB heap: a backup is written as it is read, a picture 128 KB at a time, and a
+  restore reads the file twice, first everything but the pictures (so a damaged file restores nothing), then the
+  pictures one at a time, and holds one lock per workspace, not per chat (while it runs, a chat saved into one of its
+  workspaces waits until it ends); an uploaded export must be gzip or JSON and is first saved in the backups folder,
+  which needs room for it. Backups and every file a restore writes there (an upload, a copy, each picture) leave 256 MB
+  free on its drive: checked when made and every 8 MB, else nothing is written or restored. When a backup fails, the
+  page (and **Back up now** at once) says when and why (out of memory, stopped while writing, disk full or almost full,
+  database unreachable or out of memory, or what the file system said) until one is written again, also after a restart.
+  It imports ChatGPT and Claude history downloads too (a ChatGPT download keeps its pictures and voice clips, shown
+  where they were in the chat; importing it again fills them into chats imported before; the ones the download lacks
+  stay `[image not imported]`, and **Show the chats with missing pictures** lists those chats), the **Copilot chats VS
+  Code keeps** (**Import from VS Code (GitHub Copilot)**: choose
+  `%APPDATA%\Code\User` and each request with Copilot's answer becomes a chat with its date and model, in the
+  workspace of its project folder, also from folders VS Code no longer lists; what Copilot saved itself through the
+  MCP server isn't added twice, and importing again adds only what is new),
   and **Claude Code sessions**: choose the `.claude\projects` folder (Claude Code deletes sessions after 30 days
   unless its `cleanupPeriodDays` setting says otherwise) and
   each message you typed, with Claude's reply, becomes a chat in the workspace of its project; importing again adds
@@ -375,6 +401,22 @@ can be changed on a Ports page. Updates keep the data and the ports; uninstallin
   while reading it on one page opens that conversation in your browser, and a Claude Code session has **Copy resume
   command** (`cd '<project folder>'; claude --resume <session id>`). They are built only from the id the service
   itself made (a UUID), show nothing for other chats, and open only on your click: the app sends nothing.
+- **A second copy of the backups** — so a failed or stolen disk, or a fresh install of Windows, can't take the chats
+  and every backup at once: in **Backup & restore**, **Also keep a copy in…** takes a folder on another drive, a USB
+  drive, or a folder OneDrive or Google Drive syncs (not a network drive or folder, not Google Drive's own `G:` drive:
+  a folder inside My Drive with Google Drive set to Mirror files, and no symbolic link on the way, which could lead to
+  another computer). After each backup the app copies it there,
+  reads the copy back and checks its size and SHA-256. If the drive isn't plugged in, the copy waits and is made when
+  it is back; after 7 days without a copy the page says so. **Back up now** waits at most 20 s for the copy, then says
+  it is still being made. Nothing there is deleted unless **Keep only the newest N copies** is ticked, and then only
+  older copies this PC made. The same section lists the backups in that folder, **Made by** "This PC" or "Another PC
+  or an earlier install", to restore on a new PC or after Windows was reinstalled; one this PC didn't make is restored
+  only after you confirm. On Windows the service can't write to your own folders at first: **PromptBackup - Allow
+  backup copies** in the Start menu asks Windows for permission and lets the app's service write to that one folder
+  only (an empty folder, or one holding only PromptBackup's backups): it adds the service's one entry without Windows
+  working out the folder's permissions again, checks that nobody else's access changed, and otherwise puts every
+  permission back as it was. A sync app uploads the copies, with every chat and note in them, to its own cloud;
+  PromptBackup only writes the file. How it works: [docs/architecture.md](docs/architecture.md).
 - **Database outages** — the app starts and keeps serving the UI while PostgreSQL is unreachable; the API and MCP
   answer `503 Database unavailable`, the UI shows a banner, and migrations retry every 15 s until it is back.
 - **Chrome extension** — load `chrome-extension` unpacked: a **Save note** button on ChatGPT, Gemini, Claude.ai,
@@ -447,7 +489,8 @@ This repository already contains a root `.mcp.json` and `CLAUDE.md`, so Claude C
 Scope (`scope`/`field`): prompt + response / prompt / response. Filters: workspace, model, tags (all must match,
 `tags=a,b` or repeated `tag=`), date range (`from`/`to`, whole days inclusive). Sort: auto, relevance, newest, oldest.
 Snippets: `promptSnippet` / `responseSnippet` with `[[HL]]…[[/HL]]` markers (windows of 220 / 420 chars outside
-full-text). Page size 1–200.
+full-text); a picture stored here shows in them as its words in brackets (`[Sunset over the sea]`, or `[image]`,
+`[video]`, `[audio clip]` without words), not its address. Page size 1–200.
 
 The calendar above the date filter shows, for the search on screen, on which days of a month there are chats (darker =
 more). Pick a day to see its chats; hold Shift to pick a range; the arrows jump to the nearest month with chats. Keys:
@@ -547,19 +590,47 @@ Example: `kafka retry "dead letter" -spring ^@Transactional`
 | GET | `/api/notes/search` | prompt-search params + `notebookId`, `notebook`, `order` (`newest`, `oldest` or `title` hold while searching too); full-text OR substring over title/content/tags |
 | GET | `/api/notes/facets` | `workspaceId` → tag counts (≤100) |
 | POST | `/api/attachments` | raw image/video/audio body, its type as `Content-Type`, `?filename=&sourceUrl=` → 201 (200 if already stored) `{id, url, contentType, filename, size, sourceUrl, createdAt}`; `id` = SHA-256 of the bytes; ≤100 MB (`promptstore.attachments.max-bytes`), other types `415` |
-| GET | `/api/attachments/{id}[/{name}]` | the file (range requests for video), served sandboxed (`Content-Security-Policy: sandbox`, `nosniff`). Notes show it with `![alt](/api/attachments/{id}/{name})`; files no note or prompt mentions are deleted nightly at 03:15 once 24 h old |
-| GET | `/api/backup/export` | gzip JSON download (`promptbackup-export` v2: everything, attachments base64, saved searches, templates, highlights; v1 files still import) |
-| POST | `/api/backup/import` | body = an export (`.json.gz` or `.json`) → merge restore `{workspacesCreated, notebooksCreated, promptsImported, promptsSkipped, notesImported, notesSkipped, attachmentsImported, attachmentsSkipped, savedSearchesImported, savedSearchesSkipped, templatesImported, templatesSkipped, templatesLibraryFull, templatesInvalid, highlightsImported, highlightsSkipped}`; a saved search whose name is taken is skipped, and a highlight the chat already has; a prompt of the prompt library whose slash command is taken is skipped (`templatesSkipped`), as are those beyond its 200 prompts (`templatesLibraryFull`) and those with no name or text, over the limits of name and text, or with a NUL character in either, which can't be stored (`templatesInvalid`, even when the library is full). A prompt beyond today's other limits (a file edited by hand, or from another version) never fails the restore: its first 10 tags that can be tags are kept, its description is cut to 500 characters, its uses kept between 0 and 1,000,000,000, and a time in the future becomes the time of the restore |
-| POST | `/api/backup/run` | write a backup file now → 201 `{name, size, createdAt}` |
-| GET | `/api/backup/files`, `/api/backup/files/{name}` | backup folder, schedule, files (newest first) / download one |
+| GET | `/api/attachments/{id}[/{name}]` | the file (range requests for video), served sandboxed (`Content-Security-Policy: sandbox`, `nosniff`), read from the database 128 KB at a time as it is sent (never whole in memory; a range reads only its part). Notes show it with `![alt](/api/attachments/{id}/{name})`; files no note or prompt mentions are deleted nightly at 03:15 once 24 h old |
+| GET | `/api/backup/export` | gzip JSON download (`promptbackup-export` v2: everything, attachments base64, saved searches, templates, highlights; v1 files still import), written as it is read from the database; a request the browser marks `Sec-Fetch-Site: cross-site` (a link on another site) → 403; a failure part way breaks the download off, never ending it as a whole-looking file |
+| POST | `/api/backup/import` | body = an export (`.json.gz` or `.json`, any size: refused with 400 unless its first bytes are gzip or JSON, written to the backups folder as it arrives (507 `Not enough space` when that would leave less than 256 MB on the drive), restored from there, then deleted) → merge restore `{workspacesCreated, notebooksCreated, promptsImported, promptsSkipped, notesImported, notesSkipped, attachmentsImported, attachmentsSkipped, savedSearchesImported, savedSearchesSkipped, templatesImported, templatesSkipped, templatesLibraryFull, templatesInvalid, highlightsImported, highlightsSkipped}`; a saved search whose name is taken is skipped, and a highlight the chat already has; a prompt of the prompt library whose slash command is taken is skipped (`templatesSkipped`), as are those beyond its 200 prompts (`templatesLibraryFull`) and those with no name or text, over the limits of name and text, or with a NUL character in either, which can't be stored (`templatesInvalid`, even when the library is full). A prompt beyond today's other limits (a file edited by hand, or from another version) never fails the restore: its first 10 tags that can be tags are kept, its description is cut to 500 characters, its uses kept between 0 and 1,000,000,000, and a time in the future becomes the time of the restore. Read twice: everything but the attachments first (valid JSON, a PromptBackup export of a version this server reads, gzip read to its end), then the attachments one at a time; anything wrong → 400 and nothing restored |
+| POST | `/api/backup/run` | write a backup file now → 201 `{name, size, createdAt, copies}`; `copies`: how its second copy went, as `GET /api/backup/copies` gives it (waits at most 20 s for it: `copying` while it is still being made), null when no folder was chosen; a failure → "The backup failed. " and what Backup & restore shows, as 507 `Not enough space`, 503 `Out of memory`, `Database unavailable` or `Database out of memory`, else 500 `Backup failed` |
+| GET / DELETE | `/api/backup/files`, `/api/backup/files/{name}` | backup folder, schedule, files (newest first) and `failure` / download one (a request the browser marks `Sec-Fetch-Site: cross-site` → 403) / delete one → 204. `failure`: why the last backup failed, `{at, reason, detail}` (`reason`: `memory`, `stopped` (PromptBackup stopped while writing it), `disk_full`, `database`, `database_memory` (PostgreSQL ran out of memory) or `failed`; `detail`: plain words with what to do), until a backup is written again; null when the last one was written. It is kept in `last-backup-failed.txt` in the backups folder, so a restart keeps it |
 | GET | `/api/space` | Space used (it only reads) → `{chats, notes, files, recentlyDeleted, largest}`: each part `{count, bytes}` (text in UTF-8 bytes as stored; a note counts its title, text and the question it was kept from); `largest`: the 10 largest stored files, the biggest first, each `{id (SHA-256), filename, contentType, size, createdAt, usedIn, usedMore, inRecentlyDeleted}`, `usedIn` the 3 newest chats and notes that show it (`{kind: chat or note, id, title}`, a chat by its conversation's name else its question, cut to 80 characters), `usedMore` how many more, `inRecentlyDeleted` whether a chat in Recently deleted shows it |
-| POST | `/api/backup/files/{name}/restore` | merge restore from a backup file |
+| GET | `/api/background` | → `{paused, message}`: `paused` when PromptBackup stopped unexpectedly 3 times in a row, each less than 10 minutes after it started, and so paused its background work (code library, keys and passwords check, checklists, automatic tags) until a start after a normal stop; `message`: the line the page shows at the top, else null |
+| POST | `/api/backup/files/{name}/restore` | merge restore from a backup file (507 `Not enough space` when a picture it unpacks would leave less than 256 MB on the drive) |
+| GET / PUT / DELETE | `/api/backup/copies` | Also keep a copy in…: GET → `{folder, chosenAt, keepNewest, lastCopyName, lastCopyAt, waiting, copying, problem, problemDetail, triedAt, nextTryAt, windows}` (`folder` null: none chosen; `problem`: `unplugged`, `missing`, `denied`, `unusable` (it never can be: a network folder, Google Drive's own drive, a symbolic link on the way; why in `problemDetail`), `failed` or null; `nextTryAt`: the next background try); PUT `{folder, keepNewest}` chooses the folder (made when the folder it goes in is there; a test file says whether the app may write there; a network path such as `\\server\share`, Google Drive's own drive (`G:\My Drive\…`, with what to use instead), a folder reached through a symbolic link, the backups folder, a folder in it or one holding it, or a folder in PromptBackup's data folder → 400; a mapped network drive letter isn't there for the service, so it shows as `unplugged`) and copies the newest backup, waiting at most 20 s; `keepNewest` 1-1000, or null to keep every copy; DELETE → 204, no more copies, the ones there stay. The folder belongs to this PC: backups don't carry it |
+| POST | `/api/backup/copies/sync` | try again now (**Try again now**, and the Start-menu step **PromptBackup - Allow backup copies** once it allowed the folder) → the same as GET `/api/backup/copies` |
+| GET | `/api/backup/copies/files` | the backups in the folder of the copies, newest first → `{folder, problem, problemDetail, files}`, each `{name, size, createdAt, madeHere}` (`madeHere`: this PC made it; shown as **Made by** "This PC" or "Another PC or an earlier install") |
+| POST | `/api/backup/copies/files/{name}/restore` | `?fromElsewhere=true` once the person confirmed → merge restore, the same answer as `/api/backup/import`. The copy is first read into the backups folder (and hashed on the way), then restored from there (507 `Not enough space` when the copy or a picture would leave less than 256 MB on the drive). A backup this PC didn't make, or that changed since (not the size and SHA-256 written down when it was made), → 409 without `fromElsewhere`. This PC's copies restore at any size; for one from elsewhere only its chats and notes count towards a limit (a quarter of the app's memory, at least 64 MB, once unpacked; pictures don't count), and past it the 400 points to **Restore from a file**. A copy OneDrive keeps only online → 400 saying to choose **Always keep on this device**; a symbolic link on the way to the folder → 400 |
 | POST | `/api/claude-code/sessions` | body = one Claude Code session (a `.jsonl` file), `?round=` the hook's run → the same answer as `/api/import/chats`; only a session is taken (400 otherwise), and 409 while keeping is turned off. What Claude Code's SessionEnd hook calls |
 | GET, PUT | `/api/claude-code/keeping` | the line in Backup & restore → `{turnedOff, turnedOffAt, hookAddedAt, hookRemovedAt, lastKeptAt, lastAdded, sessionsKept}` (`lastAdded`: what the hook's last run added); PUT `{turnedOff}` turns keeping off or on again. POST `/keeping/connected` (Connect AI tools put the hook in) and `/keeping/hook-removed` (the hook took itself out) |
-| POST | `/api/import/chats` | body = a ChatGPT or Claude history download (the `.zip`, or its conversations JSON) or one Claude Code session (a `.jsonl` file from `.claude/projects`), `?workspace=` optional → `{service, workspace, chats, exchanges, added, alreadyThere, skipped, problems, savedByTool, inProgress}`. Each exchange is saved like a backed-up prompt (same dedupe, its original date). A Claude Code session: each typed message with all the text Claude wrote back (no thinking, tool calls or tool output), in the workspace named after the project folder; not added again: what Claude Code saved itself through the MCP server (`savedByTool`) and the same question the workspace already holds from the time the exchange ran (`alreadyThere`); the last exchange of a session still running waits for the next import (`inProgress`) |
+| POST | `/api/import/chats` | body = a ChatGPT or Claude history download (the `.zip`, or its conversations JSON) or one Claude Code session (a `.jsonl` file from `.claude/projects`), `?workspace=` optional → `{service, workspace, chats, exchanges, added, alreadyThere, skipped, problems, savedByTool, inProgress, pictures}`. Each exchange is saved like a backed-up prompt (same dedupe, its original date). A ChatGPT `.zip`: the pictures and voice clips its messages point at are stored (`/api/attachments`, each once) and shown in the chat where they were; other files are listed by name (`[file not imported: report.pdf]`), pictures the download lacks stay `[image not imported]`; a chat an earlier import saved with those marker lines gets its pictures in their place (nothing else of it changes). `pictures`: `{kept, keptNew, missing, voiceClips, voiceClipsNew, filledIn, tooLarge, limitBytes, unreadable, tooPacked, overLimit}` (all 0 for other imports). Limits: a file over `promptstore.attachments.max-bytes`, one whose bytes are no image, sound or video, or one that unpacks to more than 20 times its packed size is not kept; one import keeps at most about twice the upload's size, `PROMPTSTORE_IMPORT_MAX_MEDIA_BYTES` (16 GiB) and `PROMPTSTORE_IMPORT_MAX_MEDIA_FILES` (50,000) of them, and 2,000 pictures ChatGPT made per chat; a `.zip` of more than 100,000 entries, or whose names come to more than 16 million characters, → 400. A Claude Code session: each typed message with all the text Claude wrote back (no thinking, tool calls or tool output), in the workspace named after the project folder; not added again: what Claude Code saved itself through the MCP server (`savedByTool`) and the same question saved while the exchange ran by Claude Code itself (a source starting with `claude-code-`: its MCP backups, the old Stop hook) or by an earlier import of the session (`alreadyThere`), never another AI tool's chat, one added by hand or another import's (the VS Code import, `POST /api/import/copilot`, counts only Copilot's own the same way: `copilot-…` and backups saved without a source, `mcp`); the last exchange of a session still running waits for the next import (`inProgress`); a question or answer holding a NUL character is skipped with a note, a NUL in the session id, title or model leaves only that detail out, and one in its folder sends the chats to the workspace of a session without a folder |
+| POST | `/api/import/copilot/folders` | Import from VS Code (GitHub Copilot), before importing: `{folders: [{key, meta, modified, obsolete}]}` (each VS Code storage folder that holds a chat session: `key` its path in the chosen folder, `meta` its `workspace.json` as read or null, `modified` that file's date in ms, `obsolete` VS Code marked it so; at most 100,000) → `{folders: [{key, workspace, shown}], count, notShown, mostBytes, noFolderWorkspace}`: the workspace each folder's chats go to (null for the Agents window, whose chats name their own; `GitHub Copilot (no folder)` for windows without a folder), whether VS Code still shows the folder, and the largest session file imported (`mostBytes`, 100 MB) |
+| POST | `/api/import/copilot` | one part of Import from VS Code, as the page builds it: a first line of JSON `{folders: {key: workspace.json}, files: [{folder, name, size, modified, transferred, skip}]}`, then each file's bytes in that order (at most 2,000 files, a 4 MB first line and 400 MB of files; the page sends at most 20 sessions or about 8 MB, every copy of a session in the same part) → `{sessions, chats, added, alreadyThere, skipped, inProgress, workspaces, unknownFormat, damaged, tooLarge, empty, unreadable, cutShort, truncated, unknownParts, problems}`. Both VS Code formats (`.json`, `.jsonl`) are read as they stream; of several copies of a session the one VS Code shows is used. Each request with Copilot's answer is saved with source `copilot-import`, its date and model, in the workspace of its project folder (requests VS Code or an extension sent get the tag `sent-by-vs-code`); not added again: a chat Copilot saved itself in the request's time (source `copilot-…`, or `mcp`, a backup naming no source) or an earlier import of the session, never another AI tool's chat (`import_match` keeps one such chat for one request across parts and imports); a request still waiting for input, or still being answered in a file written in the last 5 minutes, waits for the next import |
 
 Errors are RFC 9457 problem details (`400` invalid input/regex or text with a NUL character, `403` foreign origin/host,
-`404` missing, `409` duplicate, `413` attachment too large, `415` not an image/video/audio file, `503` database unavailable, `500` database error — details in the server log).
+`404` missing, `409` duplicate or a backup copy this PC didn't make, `413` attachment too large, `415` not an
+image/video/audio file, `503` database unavailable, `Database out of memory` when PostgreSQL ran out of memory, or
+`Out of memory` when the app ran out of memory (an installed one then restarts by itself), `507` the drive of the
+backups folder is full, or almost full (less than 256 MB would be left), `500` database error — details in the server
+log).
+
+## More documentation
+
+- [QUICKSTART.md](QUICKSTART.md) — run it from source, step by step
+- [docs/architecture.md](docs/architecture.md) — how it is built, in diagrams: context, building blocks, key flows
+  (saving a chat, a backup and its second copy, restoring a backup, the allow step, restoring a copy, importing from
+  VS Code, importing a ChatGPT download with its pictures) and deployment, with checks after an update
+- [docs/adr/](docs/adr/) — decision records
+- [docs/release-notes/](docs/release-notes/) — what changed in each release, in plain words
+- [installer/README.md](installer/README.md) — the Windows setup; [docker/README.md](docker/README.md) and
+  [k8s/kubernetes.yaml](k8s/kubernetes.yaml) — containers
+- [mcp/README.md](mcp/README.md), [integrations/claude-code](integrations/claude-code/README.md),
+  [integrations/copilot](integrations/copilot/README.md) — connecting AI tools
+- [chrome-extension/README.md](chrome-extension/README.md) — the browser extension
+- [website/README.md](website/README.md) — the download site promptbackups.com
+- [docs/legal/](docs/legal/README.md) — license, privacy policy and the promises they make;
+  [docs/store/microsoft-store.md](docs/store/microsoft-store.md) — the Microsoft Store listing
 
 ## Develop and verify
 

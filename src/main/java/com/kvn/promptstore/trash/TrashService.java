@@ -1,7 +1,9 @@
 package com.kvn.promptstore.trash;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -126,7 +128,11 @@ public class TrashService {
         Map<Long, TrashRepository.Deleted> taken = repository.takeOut(clean).stream()
                 .collect(Collectors.toMap(TrashRepository.Deleted::id, Function.identity()));
         boolean readNow = taken.size() <= READ_AT_ONCE;
-        Map<String, Workspace> places = new HashMap<>(); // workspaces looked up once per restore
+        // workspaces looked up once per restore, made in the chats' order
+        Map<String, Workspace> places = places(clean.stream().map(taken::get).filter(Objects::nonNull).toList());
+        // their chats held before any comes back: a save of the same chat waits, and so does a restore of a backup
+        // (one lock per workspace, not per chat: PostgreSQL's lock table holds a few thousand, see AdvisoryLocks)
+        locks.chatsOf(places.values().stream().map(Workspace::id).toList());
         List<RestoreResult.Restored> restored = new ArrayList<>();
         List<Long> readLater = new ArrayList<>();
         List<Long> missing = new ArrayList<>();
@@ -136,10 +142,7 @@ public class TrashService {
                 missing.add(id);
                 continue;
             }
-            Workspace ws = places.computeIfAbsent(chat.workspaceId() + "/" + chat.workspace(),
-                    key -> Optional.ofNullable(chat.workspaceId()).flatMap(workspaces::findById)
-                            .orElseGet(() -> workspaces.findOrCreate(chat.workspace())));
-            RestoreResult.Restored back = putBack(chat, ws, readNow);
+            RestoreResult.Restored back = putBack(chat, places.get(place(chat)), readNow);
             if (!readNow && !back.merged()) {
                 readLater.add(back.id());
             }
@@ -168,9 +171,32 @@ public class TrashService {
         return repository.deleteOlderThan(KEEP_DAYS);
     }
 
+    /**
+     * Where the chats go back to: each its own workspace, else one of its workspace's name (made on first use, the
+     * names locked in one order, so two restores never wait for each other in a circle).
+     */
+    private Map<String, Workspace> places(Collection<TrashRepository.Deleted> chats) {
+        Map<String, Workspace> places = new HashMap<>();
+        Map<String, String> byName = new LinkedHashMap<>();
+        for (TrashRepository.Deleted chat : chats) {
+            String key = place(chat);
+            if (!places.containsKey(key) && !byName.containsKey(key)) {
+                Optional.ofNullable(chat.workspaceId()).flatMap(workspaces::findById).ifPresentOrElse(
+                        ws -> places.put(key, ws), () -> byName.put(key, chat.workspace()));
+            }
+        }
+        byName.values().stream().map(name -> workspaces.lockKey(null, name)).distinct().sorted().forEach(locks::lock);
+        byName.forEach((key, name) -> places.put(key, workspaces.findOrCreate(name)));
+        return places;
+    }
+
+    private static String place(TrashRepository.Deleted chat) {
+        return chat.workspaceId() + "/" + chat.workspace();
+    }
+
     /** Puts one chat back; {@code readNow}: read its code blocks and keys now, not in the background. */
     private RestoreResult.Restored putBack(TrashRepository.Deleted chat, Workspace ws, boolean readNow) {
-        locks.lock("prompt:" + ws.id() + ":" + chat.contentHash()); // the same lock a save of this chat takes
+        locks.chat(ws.id(), chat.contentHash()); // held already (restore): the locks a save of this chat takes
         if (repository.putBack(chat, ws.id())) {
             if (readNow) {
                 code.index(chat.id(), chat.response());

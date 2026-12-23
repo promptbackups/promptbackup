@@ -31,8 +31,10 @@ public final class TextSearchSql {
 
     /** pg_trgm word_similarity threshold for fuzzy mode. */
     public static final String FUZZY_THRESHOLD = "0.3";
+    /** What ts_headline puts between the fragments of a snippet. */
+    public static final String FRAGMENT_DELIMITER = " … ";
     public static final String HEADLINE_OPTIONS = "StartSel=[[HL]], StopSel=[[/HL]], MaxWords=40, MinWords=15, "
-            + "ShortWord=2, MaxFragments=3, FragmentDelimiter=\" … \"";
+            + "ShortWord=2, MaxFragments=3, FragmentDelimiter=\"" + FRAGMENT_DELIMITER + "\"";
 
     private static final Pattern WEBSEARCH_SYNTAX = Pattern.compile("\"|(?i:(?:^|\\s)or(?:\\s|$))|(?:^|\\s)-\\S");
     private static final Pattern TOKEN = Pattern.compile("[\\p{L}\\p{N}_]+");
