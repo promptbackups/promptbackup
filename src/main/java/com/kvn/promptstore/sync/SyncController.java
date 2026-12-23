@@ -1,11 +1,17 @@
 package com.kvn.promptstore.sync;
 
+import jakarta.servlet.http.HttpServletRequest;
+import java.net.URI;
+import java.util.Map;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /** The desktop's "Sync to cloud" settings. */
@@ -18,9 +24,38 @@ class SyncController {
     }
 
     private final SyncService sync;
+    private final SyncSignIn signIn;
 
-    SyncController(SyncService sync) {
+    SyncController(SyncService sync, SyncSignIn signIn) {
         this.sync = sync;
+        this.signIn = signIn;
+    }
+
+    /** The cloud page the browser should open to sign in. */
+    @PostMapping("/signin")
+    Map<String, String> signIn(HttpServletRequest request) {
+        return Map.of("url", signIn.start(request.getServerName(), request.getServerPort()));
+    }
+
+    /** Where the cloud sends the browser back. Guarded by the state of the sign-in this app started. */
+    @GetMapping("/callback")
+    ResponseEntity<Void> callback(@RequestParam(required = false) String code,
+            @RequestParam(required = false) String state) {
+        String result = signIn.finish(code, state) ? "done" : "failed";
+        return ResponseEntity.status(HttpStatus.FOUND).location(URI.create("/?signin=" + result)).build();
+    }
+
+    @PostMapping("/confirm")
+    SyncStatus confirm() {
+        sync.confirm();
+        sync.syncNow();
+        return sync.status();
+    }
+
+    @PostMapping("/signout")
+    SyncStatus signOut() {
+        sync.signOut();
+        return sync.status();
     }
 
     @GetMapping

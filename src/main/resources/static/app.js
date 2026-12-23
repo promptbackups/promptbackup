@@ -800,6 +800,9 @@ const api = {
     syncSave: body => request('PUT', '/api/sync', body),
     syncNow: () => request('POST', '/api/sync/now'),
     syncRemoveCopy: () => request('POST', '/api/sync/remove-copy'),
+    syncSignIn: () => request('POST', '/api/sync/signin'),
+    syncConfirm: () => request('POST', '/api/sync/confirm'),
+    syncSignOut: () => request('POST', '/api/sync/signout'),
     backupFiles: () => request('GET', '/api/backup/files'),
     space: () => request('GET', '/api/space'),
     runBackup: () => request('POST', '/api/backup/run'),
@@ -14022,25 +14025,40 @@ function paymentFailedHtml(state) {
         rel="noopener noreferrer">Fix the payment on your account page</a>.`;
 }
 
+/** What to ask before the first upload to the account signed in to; '' when there is nothing to ask. */
+function syncAskText(state) {
+    if (state.enabled || !state.email) return '';
+    const before = state.syncedEmail && state.syncedEmail.toLowerCase() !== state.email.toLowerCase()
+        ? `This computer synced to ${state.syncedEmail} before; that copy stays there. ` : '';
+    return `Signed in as ${state.email}. ${before}Upload ${plural(state.chats, 'chat')} and `
+        + `${plural(state.notes, 'note')} to this account, and keep them up to date?`;
+}
+
 /** Fills and wires the Sync to cloud part of Backup & restore. */
 async function showSync(box) {
-    const url = box.querySelector('[data-sync-url]');
-    const token = box.querySelector('[data-sync-token]');
     const status = box.querySelector('.sync-status');
-    const [on, now, off, remove] = ['on', 'now', 'off', 'remove'].map(n => box.querySelector(`[data-sync-${n}]`));
+    const [signIn, on, now, off, out, remove] = ['signin', 'on', 'now', 'off', 'signout', 'remove']
+        .map(n => box.querySelector(`[data-sync-${n}]`));
+    const ask = box.querySelector('[data-sync-ask]');
 
     const show = state => {
-        status.textContent = syncText(state);
+        status.textContent = syncText(state) + (state.enabled && state.email ? ` Signed in as ${state.email}.` : '');
         const payment = box.querySelector('[data-sync-payment]');
         payment.innerHTML = paymentFailedHtml(state);
         payment.hidden = !state.fixPaymentUrl;
-        url.value = state.url ?? 'https://app.promptbackups.com';
-        token.value = '';
-        token.placeholder = state.hasToken ? 'Token saved (paste a new one to replace it)'
-            : 'Token from your cloud profile';
-        on.hidden = state.enabled;
+        ask.textContent = syncAskText(state);
+        ask.hidden = !ask.textContent;
+        signIn.hidden = state.hasToken && !!state.email; // a pasted token can be replaced by a sign-in
+        on.hidden = state.enabled || !state.hasToken;
+        on.textContent = state.email ? 'Upload and turn on sync' : 'Turn on sync';
+        on.onclick = () => run('Syncing\u2026', state.email ? api.syncConfirm : async () => {
+            await api.syncSave({ enabled: true });
+            return api.syncNow();
+        });
         now.hidden = off.hidden = !state.enabled;
-        remove.hidden = !state.hasToken;
+        out.hidden = !state.hasToken;
+        // only the account this computer's chats went to can have them removed
+        remove.hidden = !state.hasToken || (!!state.email && state.email !== state.syncedEmail);
     };
     const run = async (working, call) => {
         status.textContent = working;
@@ -14050,20 +14068,35 @@ async function showSync(box) {
             status.textContent = e.message;
         }
     };
-    on.addEventListener('click', () => run('Syncing\u2026', async () => {
-        await api.syncSave({ enabled: true, url: url.value, token: token.value });
-        return api.syncNow();
-    }));
+    signIn.addEventListener('click', async () => {
+        status.textContent = 'Opening your cloud account\u2026';
+        try {
+            location.assign((await api.syncSignIn()).url);
+        } catch (e) {
+            status.textContent = e.message;
+        }
+    });
     now.addEventListener('click', () => run('Syncing\u2026', api.syncNow));
-    off.addEventListener('click', () => run('Turning off\u2026',
-        () => api.syncSave({ enabled: false, url: url.value, token: token.value })));
+    off.addEventListener('click', () => run('Turning off\u2026', () => api.syncSave({ enabled: false })));
+    out.addEventListener('click', () => run('Signing out\u2026', api.syncSignOut));
     remove.addEventListener('click', async () => {
-        if (!await confirmDialog('Remove from the cloud everything sync sent there, and turn sync off? '
+        if (!await confirmDialog('Remove from the cloud everything sync sent there, and sign this PC out? '
             + 'Your chats on this PC stay. In the cloud they wait in Recently deleted for 30 days, and count toward '
             + 'a free plan until you empty it there.', 'Remove')) return;
         await run('Removing\u2026', api.syncRemoveCopy);
     });
     await run('Checking\u2026', api.syncStatus);
+}
+
+/** Back from signing in to the cloud: open Backup & restore on it, and take the note out of the address. */
+function afterSignIn() {
+    const params = new URLSearchParams(location.search);
+    const result = params.get('signin');
+    if (!result) return;
+    params.delete('signin');
+    history.replaceState(history.state, '', location.pathname + (params.size ? `?${params}` : ''));
+    if (result !== 'done') toast('The sign-in was not finished. Choose Sign in to try again.', 'error');
+    openBackupDialog().then(() => document.getElementById('sync-label')?.scrollIntoView());
 }
 
 async function openBackupDialog(typed = null, keyboard = null) {
@@ -14116,20 +14149,17 @@ async function openBackupDialog(typed = null, keyboard = null) {
         <div class="sync copies" role="group" aria-labelledby="sync-label">
             <p class="sync-status" role="status" tabindex="-1">Checking\u2026</p>
             <p class="backup-failed" role="alert" data-sync-payment hidden></p>
+            <p data-sync-ask hidden></p>
             <div class="file-row">
-                <input type="url" class="form-field" data-sync-url spellcheck="false" autocomplete="off"
-                    aria-label="Cloud address">
-                <input type="password" class="form-field" data-sync-token autocomplete="off" aria-label="Cloud token"
-                    placeholder="Token from your cloud profile">
-            </div>
-            <div class="file-row">
-                <button type="button" class="btn btn-outline" data-sync-on>Turn on sync</button>
+                <button type="button" class="btn btn-outline" data-sync-signin hidden>Sign in</button>
+                <button type="button" class="btn btn-outline" data-sync-on hidden>Turn on sync</button>
                 <button type="button" class="btn btn-outline" data-sync-now hidden>Sync now</button>
                 <button type="button" class="text-btn" data-sync-off hidden>Turn off</button>
+                <button type="button" class="text-btn" data-sync-signout hidden>Sign out</button>
                 <button type="button" class="text-btn" data-sync-remove hidden>Remove the cloud copy</button>
             </div>
             <div class="note-box">
-                <p>Off until you turn it on. Then your chats and notes are sent to your cloud account every few
+                <p>Off until you sign in and confirm. Then your chats and notes are sent to your cloud account every few
                     minutes: new ones, edits and deletions. Keys and passwords are blanked before sending, and anything
                     hidden from AI tools stays here. Changes made in the cloud don\u2019t come back to this PC, and
                     attachments, stars and highlights are not sent yet.</p>
@@ -17286,6 +17316,7 @@ if (typeof document !== 'undefined') {
     refreshAll();
     loadTemplates();
     readEdition();
+    afterSignIn();
     if (linked) reopenPlace(linked);
     else offerContinue(); // the place read last, offered over the list
     // back from the AI tool (a terminal, an editor): the suggestions it made meanwhile show at once, and what it read

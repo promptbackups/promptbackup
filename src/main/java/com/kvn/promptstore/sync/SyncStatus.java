@@ -4,8 +4,10 @@ import java.time.Instant;
 
 /**
  * What the desktop shows about sync. The token itself is never given out. {@code fixPaymentUrl}: the cloud account
- * page, while its last Pro payment failed; else null.
+ * page, while its last Pro payment failed; else null. {@code email}: the account signed in to (null for a pasted token);
+ * {@code syncedEmail}: the one this computer's chats last went to; {@code chats} and {@code notes}: what turning sync on
+ * would upload, counted while it is off.
  */
 public record SyncStatus(boolean enabled, String url, boolean hasToken, long pending, Instant lastSyncedAt,
-        String lastError, String fixPaymentUrl) {
+        String lastError, String fixPaymentUrl, String email, String syncedEmail, long chats, long notes) {
 }

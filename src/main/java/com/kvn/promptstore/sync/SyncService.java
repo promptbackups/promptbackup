@@ -65,7 +65,8 @@ public class SyncService {
         this.jdbc = jdbc;
     }
 
-    private record Setting(boolean enabled, String url, String token, OffsetDateTime lastSyncedAt, String lastError) {
+    private record Setting(boolean enabled, String url, String token, OffsetDateTime lastSyncedAt, String lastError,
+            String email, String syncedEmail) {
     }
 
     private record Change(UUID id, String kind, String fingerprint, boolean sentBefore) {
@@ -76,10 +77,11 @@ public class SyncService {
     }
 
     private Setting setting() {
-        return jdbc.sql("select enabled, url, token, last_synced_at, last_error from sync_setting")
+        return jdbc.sql("select enabled, url, token, last_synced_at, last_error, account_email, synced_email "
+                + "from sync_setting")
                 .query((rs, n) -> new Setting(rs.getBoolean(1), rs.getString(2), rs.getString(3),
-                        rs.getObject(4, OffsetDateTime.class), rs.getString(5)))
-                .optional().orElse(new Setting(false, null, null, null, null));
+                        rs.getObject(4, OffsetDateTime.class), rs.getString(5), rs.getString(6), rs.getString(7)))
+                .optional().orElse(new Setting(false, null, null, null, null, null, null));
     }
 
     public SyncStatus status() {
@@ -91,7 +93,88 @@ public class SyncService {
                 + "        (select 1 from c where c.sync_id = s.sync_id))").query(Long.class).single();
         return new SyncStatus(s.enabled(), s.url(), s.token() != null, pending,
                 s.lastSyncedAt() == null ? null : s.lastSyncedAt().toInstant(), s.lastError(),
-                s.enabled() && paymentFailed ? s.url() + "/profile.html" : null);
+                s.enabled() && paymentFailed ? s.url() + "/profile.html" : null, s.email(), s.syncedEmail(),
+                upload(s, "chat"), upload(s, "note"));
+    }
+
+    private long upload(Setting s, String kind) {
+        return s.enabled() || s.token() == null ? 0 : jdbc.sql("with c as (" + CURRENT + ") "
+                + "select count(*) from c where kind = ?").param(kind).query(Long.class).single();
+    }
+
+    /**
+     * A sign-in in the browser gave this computer a token. Sync stays off until {@link #confirm}: nothing is uploaded
+     * to an account before the person has seen which one and what.
+     */
+    public synchronized void signedIn(String url, String token, String email) {
+        signOut(); // the token there was, if it was a sign-in's, is not left alive
+        fresh();
+        jdbc.sql("""
+                insert into sync_setting (enabled, url, token, account_email) values (false, ?, ?, ?)
+                on conflict (one) do update set enabled = false, url = excluded.url, token = excluded.token,
+                    account_email = excluded.account_email, last_error = null""")
+                .params(address(url), token, email).update();
+    }
+
+    /** Yes, upload to the account signed in to. */
+    public synchronized void confirm() {
+        Setting s = setting();
+        if (s.token() == null || s.email() == null) {
+            throw new BadRequestException("Sign in first.");
+        }
+        if (s.syncedEmail() != null && !s.syncedEmail().equalsIgnoreCase(s.email())) {
+            jdbc.sql("delete from sync_sent").update(); // nothing has been sent to this account
+        } else {
+            jdbc.sql("update sync_sent set fingerprint = ''").update();
+        }
+        fresh();
+        jdbc.sql("update sync_setting set enabled = true, synced_email = account_email, last_error = null").update();
+    }
+
+    /**
+     * Forgets the token and turns sync off; a sign-in's token is revoked in the cloud too (a pasted one may be in use by
+     * AI tools). What was sent stays in the cloud, what is here stays here.
+     */
+    public synchronized void signOut() {
+        Setting s = setting();
+        if (s.token() == null) {
+            return;
+        }
+        if (s.email() != null) {
+            var request = HttpRequest.newBuilder(URI.create(s.url() + "/api/desktop/token"))
+                    .timeout(Duration.ofSeconds(20)).header("Authorization", "Bearer " + s.token()).DELETE().build();
+            try {
+                http.send(request, HttpResponse.BodyHandlers.discarding());
+            } catch (IOException e) {
+                log.warn("The cloud could not be told of the sign-out: {}", e.toString());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        forget(null);
+    }
+
+    /** A sign-in's token that stopped working turns sync off; a pasted one is only reported. */
+    private void refused(Setting s) {
+        if (s.email() == null) {
+            failed("The cloud refused the token. Sign in to sync again.");
+            return;
+        }
+        forget("This computer was signed out of your cloud account. Nothing more is sent, and both copies stay. "
+                + "Sign in to sync again.");
+    }
+
+    private void forget(String why) {
+        fresh();
+        jdbc.sql("update sync_setting set enabled = false, token = null, account_email = null, last_synced_at = null, "
+                + "last_error = ?").params(why).update();
+    }
+
+    /** What was learnt from the cloud belongs to the account it was learnt from. */
+    private void fresh() {
+        newChatsHeldUntil = 0;
+        paymentFailed = false;
+        paymentAsked = 0;
     }
 
     /** A blank {@code token} keeps the stored one. A new address or token sends everything again. */
@@ -108,9 +191,7 @@ public class SyncService {
         if (enabled && (address == null || key == null)) {
             throw new BadRequestException("Sync needs the cloud address and a token.");
         }
-        newChatsHeldUntil = 0;
-        paymentFailed = false; // another account, maybe: ask again
-        paymentAsked = 0;
+        fresh(); // another account, maybe: ask again
         if (key != null && (moved || !key.equals(old.token()))) {
             jdbc.sql("update sync_sent set fingerprint = ''").update(); // kept, so deletes still follow
         }
@@ -118,9 +199,12 @@ public class SyncService {
                 insert into sync_setting (enabled, url, token) values (?, ?, ?)
                 on conflict (one) do update set enabled = excluded.enabled, url = excluded.url,
                     token = excluded.token, last_error = null""").params(enabled, address, key).update();
+        if (typed && !key.equals(old.token())) {
+            jdbc.sql("update sync_setting set account_email = null").update(); // a pasted token: whose isn't known
+        }
     }
 
-    private static String address(String url) {
+    static String address(String url) {
         URI uri;
         try {
             uri = URI.create(url);
@@ -159,7 +243,6 @@ public class SyncService {
         try {
             List<UUID> gone = jdbc.sql("with c as (" + CURRENT + ") select s.sync_id from sync_sent s "
                     + "where not exists (select 1 from c where c.sync_id = s.sync_id)").query(UUID.class).list();
-            delete(s, gone);
             List<Change> changed = jdbc.sql("with c as (" + CURRENT + ") "
                     + "select c.sync_id, c.kind, c.fingerprint, s.sync_id is not null from c "
                     + "left join sync_sent s using (sync_id) where s.fingerprint is distinct from c.fingerprint "
@@ -168,10 +251,14 @@ public class SyncService {
                     .query((rs, n) -> new Change(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
                             rs.getBoolean(4)))
                     .list();
+            // asked before anything is sent: a computer revoked on the account page sends nothing more
+            boolean news = !gone.isEmpty() || !changed.isEmpty();
+            JsonNode plan = news ? askPlan(s) : null;
+            delete(s, gone);
             boolean held = !asked && System.currentTimeMillis() < newChatsHeldUntil
                     && changed.stream().anyMatch(Change::newChat);
             // an upgrade, or room made in the cloud, is noticed at the next tick, not when the hold runs out
-            if (held && askPlan(s).path("room").asBoolean(false)) {
+            if (held && plan.path("room").asBoolean(false)) {
                 held = false;
                 newChatsHeldUntil = 0;
             }
@@ -183,6 +270,9 @@ public class SyncService {
             jdbc.sql("update sync_setting set last_synced_at = now(), last_error = ?").params(problem).update();
         } catch (IOException e) {
             failed("The cloud could not be reached. It will be tried again.");
+        } catch (SignedOut e) {
+            refused(s);
+            return;
         } catch (Refused e) {
             failed(e.getMessage());
         } catch (InterruptedException e) {
@@ -192,6 +282,8 @@ public class SyncService {
         // also when sending failed: a failed payment may well be why
         try {
             askAboutPayment(s);
+        } catch (SignedOut e) {
+            refused(s);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -214,6 +306,9 @@ public class SyncService {
                 .header("Authorization", "Bearer " + s.token()).GET().build();
         try {
             HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 401) {
+                throw new SignedOut();
+            }
             if (response.statusCode() == 200) {
                 JsonNode plan = json.readTree(response.body());
                 paymentFailed = plan.path("paymentFailed").asBoolean(false);
@@ -236,14 +331,15 @@ public class SyncService {
             delete(s, jdbc.sql("select sync_id from sync_sent").query(UUID.class).list());
         } catch (IOException e) {
             throw new BadRequestException("The cloud could not be reached. Nothing was turned off; try again.");
+        } catch (SignedOut e) {
+            throw new BadRequestException("The cloud no longer accepts this computer. Sign in again.");
         } catch (Refused e) {
             throw new BadRequestException(e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return;
         }
-        jdbc.sql("update sync_setting set enabled = false, token = null, last_synced_at = null, last_error = null")
-                .update();
+        signOut();
     }
 
     private void failed(String message) {
@@ -380,6 +476,11 @@ public class SyncService {
         return rs.getObject("created_at", OffsetDateTime.class).toInstant();
     }
 
+    /** The cloud no longer takes the token: revoked, or the account is gone. */
+    private static final class SignedOut extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
     /** The cloud said no: the message is for the user. */
     private static final class Refused extends RuntimeException {
         private static final long serialVersionUID = 1L;
@@ -399,7 +500,7 @@ public class SyncService {
             return json.readValue(response.body(), SyncResult.class);
         }
         if (status == 401) {
-            throw new Refused("The cloud refused the token. Make a new one in your cloud profile.");
+            throw new SignedOut();
         }
         if (status == 429) {
             throw new Refused("The cloud asked to slow down. The rest goes next time.");
