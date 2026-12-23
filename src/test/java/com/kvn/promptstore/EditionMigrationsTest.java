@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -49,7 +50,9 @@ class EditionMigrationsTest extends ApiTestSupport {
     /** Version to the lines of the file (line endings aside, which Flyway's checksum ignores too). */
     private static Map<String, List<String>> migrations(String folder) throws IOException {
         Map<String, List<String>> files = new TreeMap<>();
-        for (var resource : new PathMatchingResourcePatternResolver().getResources("classpath*:" + folder + "/*.sql")) {
+        // subfolders too: Flyway runs what is in them
+        for (var resource : new PathMatchingResourcePatternResolver()
+                .getResources("classpath*:" + folder + "/**/*.sql")) {
             var name = VERSIONED.matcher(resource.getFilename());
             assertThat(name.matches()).as(resource.getFilename()).isTrue();
             var lines = resource.getContentAsString(StandardCharsets.UTF_8).lines().toList();
@@ -60,8 +63,10 @@ class EditionMigrationsTest extends ApiTestSupport {
 
     @Test
     void theSharedFolderStopsAt44AndTheEditionsHoldTheSameChangesUnderTheirOwnNumbers() throws IOException {
-        assertThat(migrations("db/migration").keySet()).as("shared again from V49: nothing else goes in here before")
-                .allMatch(version -> Integer.parseInt(version) <= 44 || Integer.parseInt(version) >= 49);
+        assertThat(migrations("db/migration").keySet().stream().map(Integer::parseInt).filter(version -> version < 49))
+                .as("below V49 the shared folder holds V1 to V44 and nothing new: the next shared migration is V49 "
+                        + "(docs/adr/0009)")
+                .containsExactlyInAnyOrderElementsOf(IntStream.rangeClosed(1, 44).boxed().toList());
         var desktop = migrations("db/edition/desktop");
         var cloud = migrations("db/edition/cloud");
         assertThat(desktop.keySet()).containsExactlyInAnyOrderElementsOf(TWINS.keySet());
