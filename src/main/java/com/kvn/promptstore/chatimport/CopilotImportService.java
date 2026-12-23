@@ -67,8 +67,9 @@ import tools.jackson.databind.json.JsonMapper;
 public class CopilotImportService {
 
     /**
-     * The most a part's files may weigh together. A session file of any real size fits: it is read from a temporary
-     * copy, keeping only the chat. What the drive can hold is checked before any is copied.
+     * The most a part's files may weigh together. A file is read from a temporary copy, keeping only the chat (at most
+     * {@link CopilotSession#MOST_KEPT} characters of it), so its size costs drive space and time, not memory. What the
+     * drive can hold is checked before any is copied, and while it is.
      */
     public static final long MOST_BYTES = 16L * 1024 * 1024 * 1024;
     /** What a temporary copy leaves free on its drive. */
