@@ -593,7 +593,7 @@ icacls "E:\PromptBackup"                     # the folder of copies: NT SERVICE\
 
 | Where | How | The second copy there |
 |-------|-----|-----------------------|
-| From source, any OS | `./mvnw spring-boot:run`, PostgreSQL in Docker ([README](../README.md#run-from-source-spring-boot)) | Works where the person running it may write; no allow step |
+| From source, any OS | `./mvnw spring-boot:run`, PostgreSQL in Docker ([running](running.md#run-from-source-spring-boot)) | Works where the person running it may write; no allow step |
 | Docker image | [docker/](../docker/README.md): the app in a container, backups in the `/data/backups` volume; heap at most 75% of the container's memory, `-XX:+ExitOnOutOfMemoryError`, restarted by Docker | The folder must be a mounted volume, or the copies stay inside the container |
 | Kubernetes | [k8s/kubernetes.yaml](../k8s/kubernetes.yaml): PostgreSQL and the app, each with a volume (the app's memory limit is 1 GiB) | As for Docker |
 | promptbackups.com | [website/](../website/README.md): Firebase Hosting, Authentication, Firestore, Cloud Storage and the Cloud Function `api`; it serves the Copilot copy of the instructions as `copilot-instructions.md` | Not part of the app: it hands out the setup |
