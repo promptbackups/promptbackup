@@ -25,6 +25,8 @@ app's settings: the setup rewrites only its database login, so settings added be
 `PROMPTSTORE_BACKUP_CRON`, stay), `secrets\` (PostgreSQL superuser password, Administrators only), `logs\`
 (`setup.log`, app and database logs), `backups\` (nightly exports, kept until the user deletes them).
 
+Other AI tools are connected by hand: [docs/connect-ai-tools.md](../docs/connect-ai-tools.md).
+
 **Updates keep everything:** run the new setup over the old one. The program files are replaced; the database and
 everything else in `%ProgramData%\PromptBackup` stay (the database is migrated, never recreated:
 `UpgradeKeepsDataTest`), as do the chosen ports, the integrations choice, and any `prompt-backup` connection that

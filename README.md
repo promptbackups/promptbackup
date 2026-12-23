@@ -30,13 +30,14 @@ All of it, feature by feature: [docs/features.md](docs/features.md).
 | You want to | Read |
 |---|---|
 | Run it from source in three steps | [QUICKSTART.md](QUICKSTART.md) |
-| Settings, Windows service, backups, connecting AI tools | [docs/running.md](docs/running.md) |
+| Connect your AI tool: MCP settings for each one | [docs/connect-ai-tools.md](docs/connect-ai-tools.md) |
+| Settings, Windows service, backups | [docs/running.md](docs/running.md) |
 | Add the browser extension | [chrome-extension/README.md](chrome-extension/README.md) |
 | Call the REST API | [docs/rest-api.md](docs/rest-api.md) |
 | See how it is built | [docs/architecture.md](docs/architecture.md), [decisions](docs/adr/) |
 | See what changed | [release notes](docs/release-notes/) |
 | Build the Windows setup, or run containers | [installer](installer/README.md), [Docker](docker/README.md), [Kubernetes](k8s/kubernetes.yaml) |
-| Connect one AI tool by hand | [MCP](mcp/README.md), [Claude Code](integrations/claude-code/README.md), [Copilot](integrations/copilot/README.md) |
+| Ready-made files for the MCP connection | [MCP](mcp/README.md), [Claude Code](integrations/claude-code/README.md), [Copilot](integrations/copilot/README.md) |
 | Work on the website or legal texts | [website](website/README.md), [legal](docs/legal/README.md), [Microsoft Store](docs/store/microsoft-store.md) |
 
 ## Develop and verify
@@ -47,7 +48,7 @@ mvn test                                   # Testcontainers postgres:17-alpine â
 node scripts/test-markdown.js              # UI rendering helpers (snippet markers are HTML-safe)
 python scripts/test-roundtrip.py           # against a running instance (default http://localhost:18080)
 python scripts/test-workspace-notes.py
-python scripts/mcp-smoke-test.py           # /mcp and /sse handshakes, 8 tools, origin guard
+python scripts/mcp-smoke-test.py           # /mcp and /sse handshakes, 18 tools, origin guard
 ```
 
 The scripts create their own workspaces and delete them afterwards. Layout: `workspace`, `prompt`, `notebook`, `note`,
