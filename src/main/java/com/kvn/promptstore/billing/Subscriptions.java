@@ -150,6 +150,65 @@ public class Subscriptions {
     }
 
     /**
+     * No further charge. A period that is paid for runs to its end; anything else (not paid yet, or a renewal that
+     * is failing) ends at once.
+     */
+    public void cancel(long account) {
+        requireOn();
+        tx.executeWithoutResult(status -> {
+            lock(account);
+            rows(account).stream().filter(r -> !r.over() && !r.cancelAtEnd()).forEach(r -> refresh(r.id()));
+            List<Row> open = rows(account).stream().filter(r -> !r.over() && !r.cancelAtEnd()).toList();
+            if (open.stream().allMatch(r -> r.status().equals("created"))) {
+                throw new ConflictException("There is no subscription to cancel.");
+            }
+            for (Row row : open) {
+                if (row.status().equals("active") && row.paidCount() > 0) {
+                    razorpay.cancel(row.id(), true);
+                    jdbc.sql("update cloud.subscription set cancel_at_end = true, updated_at = now() where id = ?")
+                            .param(row.id()).update();
+                } else {
+                    cancelNow(row.id());
+                }
+            }
+        });
+    }
+
+    /**
+     * Runs {@code delete} once nothing of this account can be charged any more, under the same lock, so no checkout
+     * slips in between. A subscription that can't be cancelled keeps the account.
+     */
+    public void cancelForDeletion(long account, Runnable delete) {
+        tx.executeWithoutResult(status -> {
+            lock(account);
+            try {
+                rows(account).stream().filter(r -> !r.over()).forEach(r -> stopForGood(r.id()));
+            } catch (BadGatewayException | NotFoundException e) {
+                throw new BadGatewayException("Your subscription could not be cancelled with Razorpay, so your account "
+                        + "was not deleted. Try again in a few minutes.");
+            }
+            delete.run();
+        });
+    }
+
+    private void stopForGood(String id) {
+        requireOn();
+        refresh(id);
+        Row row = row(id);
+        if (row.over()) {
+            return;
+        }
+        try {
+            cancelNow(id);
+        } catch (BadGatewayException e) {
+            if (!row.cancelAtEnd()) {
+                throw e;
+            }
+            // already set to end with its period: it won't be charged again
+        }
+    }
+
+    /**
      * A webhook, its body as it arrived. Anything about a subscription of ours makes us ask Razorpay; when that fails
      * the failure is passed on, so Razorpay sends the notice again.
      */
@@ -246,15 +305,19 @@ public class Subscriptions {
                 .single();
     }
 
+    private Row row(String id) {
+        return jdbc.sql("select * from cloud.subscription where id = ?").param(id).query(Subscriptions::row).single();
+    }
+
     private List<Row> rows(long account) {
-        return jdbc.sql("""
-                select id, status, paid_count, paid_until, charge_at, starts_at, cancel_at_end, short_url
-                from cloud.subscription where account_id = ? order by created_at desc""")
-                .param(account)
-                .query((rs, n) -> new Row(rs.getString("id"), rs.getString("status"), rs.getInt("paid_count"),
-                        instant(rs, "paid_until"), instant(rs, "charge_at"), instant(rs, "starts_at"),
-                        rs.getBoolean("cancel_at_end"), rs.getString("short_url")))
-                .list();
+        return jdbc.sql("select * from cloud.subscription where account_id = ? order by created_at desc")
+                .param(account).query(Subscriptions::row).list();
+    }
+
+    private static Row row(ResultSet rs, int n) throws SQLException {
+        return new Row(rs.getString("id"), rs.getString("status"), rs.getInt("paid_count"), instant(rs, "paid_until"),
+                instant(rs, "charge_at"), instant(rs, "starts_at"), rs.getBoolean("cancel_at_end"),
+                rs.getString("short_url"));
     }
 
     private void requireOn() {

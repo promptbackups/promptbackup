@@ -83,6 +83,7 @@ function showPlan(plan) {
     : plan.renewsOn && !plan.paymentFailed ? "Next charge on " + day(plan.renewsOn) + "."
       : plan.endsOn ? "Pro ends on " + day(plan.endsOn) + ". You will not be charged again." : "";
   byId("upgrade").hidden = !plan.canSubscribe || !byId("upgrade-terms").hidden;
+  byId("cancel").hidden = !plan.canCancel;
   byId("upgrade").textContent = plan.endsOn ? "Subscribe again" : "Upgrade to Pro";
   byId("upgrade-price").textContent = rupees(plan.pricePaise) + " a month, taxes included."
     + (plan.endsOn ? " The first charge is on " + day(plan.endsOn) + ", when your paid time ends." : "");
@@ -98,6 +99,15 @@ function showTerms(open) {
 
 byId("upgrade").onclick = () => { showTerms(true); byId("pay").focus(); };
 byId("not-now").onclick = () => { showTerms(false); byId("upgrade").focus(); };
+
+byId("cancel").onclick = () => attempt(async () => {
+  const keeps = shown.renewsOn && !shown.paymentFailed && !shown.waiting
+    ? "Pro stays until " + day(shown.renewsOn) + " and you are not charged again. "
+    : "The subscription ends now and you are not charged again. ";
+  if (!confirm("Cancel Pro? " + keeps + "No chat is deleted.")) return;
+  showPlan(await call("POST", "/api/account/billing/cancel", {}));
+  planSays("Cancelled.");
+});
 
 /** Razorpay's script is loaded only when someone is about to pay. */
 function razorpay() {
@@ -230,7 +240,8 @@ byId("signout").onclick = () => attempt(async () => {
 });
 
 byId("delete").onclick = () => attempt(async () => {
-  if (prompt("This deletes every chat for good. Type DELETE to confirm.") !== "DELETE") return;
+  if (prompt("This deletes every chat for good and cancels a Pro subscription. Type DELETE to confirm.")
+    !== "DELETE") return;
   await call("DELETE", "/api/account");
   await signOut(auth);
   location.assign("/signin.html");

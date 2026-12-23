@@ -83,6 +83,12 @@ class BillingController {
         return view(me);
     }
 
+    @PostMapping("/api/account/billing/cancel")
+    Map<String, Object> cancel(@RequestAttribute(BearerAuthFilter.ACCOUNT) Account me) {
+        subscriptions.cancel(me.id());
+        return view(me);
+    }
+
     @GetMapping("/api/account/billing/payments")
     List<Razorpay.Payment> payments(@RequestAttribute(BearerAuthFilter.ACCOUNT) Account me) {
         return subscriptions.payments(me.id());

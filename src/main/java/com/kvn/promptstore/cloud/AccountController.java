@@ -1,6 +1,7 @@
 package com.kvn.promptstore.cloud;
 
 import com.kvn.promptstore.backup.BackupService;
+import com.kvn.promptstore.billing.Subscriptions;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -52,10 +53,13 @@ class AccountController {
     private final AccountSchemas schemas;
     private final BackupService backups;
     private final Set<String> invited;
+    private final Subscriptions subscriptions;
     private final java.util.concurrent.Semaphore exporting = new java.util.concurrent.Semaphore(1);
 
     AccountController(JdbcClient jdbc, JwtDecoder decoder, AccountStore accounts, SessionService sessions,
-            TokenService tokens, AccountSchemas schemas, BackupService backups, Set<String> invitedEmails) {
+            TokenService tokens, AccountSchemas schemas, BackupService backups, Set<String> invitedEmails,
+            Subscriptions subscriptions) {
+        this.subscriptions = subscriptions;
         this.jdbc = jdbc;
         this.decoder = decoder;
         this.accounts = accounts;
@@ -167,9 +171,10 @@ class AccountController {
 
     @DeleteMapping("/api/account")
     ResponseEntity<Object> delete(@RequestAttribute(BearerAuthFilter.ACCOUNT) Account me) {
-        // the account goes first, so nothing can sign in to it while its chats are being dropped;
+        // billing stops first. Then the account, so nothing can sign in to it while its chats are being dropped;
         // the name is "acct_" and digits only
-        jdbc.sql("delete from cloud.account where id = ?").param(me.id()).update();
+        subscriptions.cancelForDeletion(me.id(),
+                () -> jdbc.sql("delete from cloud.account where id = ?").param(me.id()).update());
         jdbc.sql("drop schema if exists " + AccountSchemas.name(me.id()) + " cascade").update();
         return cookie("", 0);
     }
