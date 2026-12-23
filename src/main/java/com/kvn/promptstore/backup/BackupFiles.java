@@ -4,11 +4,13 @@ import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.DigestOutputStream;
@@ -237,8 +239,10 @@ public class BackupFiles {
 
     /**
      * When PromptBackup starts: what failed before is said again, and what a backup or a restore that was cut off
-     * left in the folder is deleted. A backup left half written is said: PromptBackup stopped while writing it (it
-     * ran out of memory and ended, or the computer was turned off).
+     * left in the folder is deleted. A backup left half written is said, unless a backup was written after it:
+     * PromptBackup stopped while writing it (it ran out of memory and ended, or the computer was turned off). The page
+     * already answers by then, so what was made since this PromptBackup started belongs to a backup or a restore under
+     * way, and is left alone.
      */
     @EventListener(ApplicationReadyEvent.class)
     void recover() {
@@ -259,17 +263,27 @@ public class BackupFiles {
         if (!Files.isDirectory(dir)) {
             return;
         }
+        Instant started = Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean().getStartTime());
         Instant cutOff = null;
+        Instant newest = null;
         try (DirectoryStream<Path> all = Files.newDirectoryStream(dir)) {
             for (Path p : all) {
                 String name = p.getFileName().toString();
+                if (NAME.matcher(name).matches()) {
+                    Instant at = modified(p);
+                    newest = at != null && (newest == null || at.isAfter(newest)) ? at : newest;
+                    continue;
+                }
                 boolean half = HALF_WRITTEN.matcher(name).matches();
                 if (!half && !LEFT_BY_A_RESTORE.matcher(name).matches()) {
                     continue;
                 }
                 try {
+                    Instant at = Files.getLastModifiedTime(p, LinkOption.NOFOLLOW_LINKS).toInstant();
+                    if (!at.isBefore(started)) {
+                        continue; // a backup or a restore under way
+                    }
                     if (half) {
-                        Instant at = Files.getLastModifiedTime(p).toInstant();
                         cutOff = cutOff == null || at.isAfter(cutOff) ? at : cutOff;
                     }
                     Files.deleteIfExists(p);
@@ -281,8 +295,18 @@ public class BackupFiles {
         } catch (IOException | RuntimeException e) {
             log.warn("What a backup or a restore that was cut off left in {} can't be listed: {}", dir, e.getMessage());
         }
-        if (cutOff != null && (saved == null || saved.at().isBefore(cutOff))) {
+        boolean writtenSince = newest != null && !newest.isBefore(cutOff == null ? Instant.MAX : cutOff);
+        if (cutOff != null && !writtenSince && (saved == null || saved.at().isBefore(cutOff))) {
             failed(new Failure(cutOff, "stopped", detail("stopped", null)));
+        }
+    }
+
+    /** When a file was last written; {@code null} when that can't be read. */
+    private static Instant modified(Path p) {
+        try {
+            return Files.getLastModifiedTime(p, LinkOption.NOFOLLOW_LINKS).toInstant();
+        } catch (IOException e) {
+            return null;
         }
     }
 

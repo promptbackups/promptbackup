@@ -16,6 +16,7 @@ import java.nio.file.attribute.FileTime;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
@@ -328,10 +329,13 @@ class BackupFailureApiTest extends ApiTestSupport {
         Path half = Files.writeString(DIR.resolve("promptbackup-20261222-023000.json.gz.tmp"), "half");
         Instant when = Instant.parse("2026-12-22T02:30:05Z");
         Files.setLastModifiedTime(half, FileTime.from(when));
-        Files.writeString(DIR.resolve("promptbackup-import-0b6f.tmp"), "an upload");
-        Files.writeString(DIR.resolve("promptbackup-picture-81.tmp"), "a picture");
-        Files.writeString(DIR.resolve("promptbackup-restore-9c.tmp"), "a copy");
+        for (String left : List.of("promptbackup-import-0b6f.tmp", "promptbackup-picture-81.tmp",
+                "promptbackup-restore-9c.tmp")) { // from before this PromptBackup started
+            Files.setLastModifiedTime(Files.writeString(DIR.resolve(left), "an upload, a picture, a copy"),
+                    FileTime.from(when));
+        }
         Path backup = Files.writeString(DIR.resolve("promptbackup-20261221-023000.json.gz"), "a backup");
+        Files.setLastModifiedTime(backup, FileTime.from(Instant.parse("2026-12-21T02:30:40Z")));
         Path theirs = Files.writeString(DIR.resolve("notes.tmp"), "not PromptBackup's");
 
         files.recover();
@@ -347,5 +351,36 @@ class BackupFailureApiTest extends ApiTestSupport {
 
         files.recover();
         assertThat(failure()).as("said until a backup is written, also after another restart").isNotNull();
+    }
+
+    @Test
+    void aBackupLeftHalfWrittenBeforeTheNewestBackupIsDeletedNotSaid() throws IOException {
+        // code review nit 10: a backup was written since (by hand, or the leftover couldn't be deleted then): the
+        // backups are fine
+        Path half = Files.writeString(DIR.resolve("promptbackup-20261222-023000.json.gz.tmp"), "half");
+        Files.setLastModifiedTime(half, FileTime.from(Instant.parse("2026-12-22T02:30:05Z")));
+        Path backup = Files.writeString(DIR.resolve("promptbackup-20261222-100000.json.gz"), "a backup");
+        Files.setLastModifiedTime(backup, FileTime.from(Instant.parse("2026-12-22T10:00:20Z")));
+
+        files.recover();
+
+        assertThat(half).doesNotExist();
+        assertThat(failure()).isNull();
+    }
+
+    @Test
+    void whatABackupOrRestoreUnderWayIsWritingIsLeftAlone() throws IOException {
+        // code review nit 14: the page answers before the leftovers are looked for, so a restore or a backup may
+        // already be under way: what was made since PromptBackup started is theirs
+        List<Path> underWay = new ArrayList<>();
+        for (String name : List.of("promptbackup-20261223-090000.json.gz.tmp", "promptbackup-import-1a.tmp",
+                "promptbackup-picture-2b.tmp", "promptbackup-restore-3c.tmp")) {
+            underWay.add(Files.writeString(DIR.resolve(name), "being written"));
+        }
+
+        files.recover();
+
+        assertThat(underWay).allSatisfy(p -> assertThat(p).exists());
+        assertThat(failure()).as("a backup being written hasn't failed").isNull();
     }
 }
