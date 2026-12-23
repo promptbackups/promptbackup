@@ -95,7 +95,7 @@ class ChatGptReimportApiTest extends ApiTestSupport {
     void aChatEditedSinceItsImportIsNotRewrittenWhenItsPicturesArrive() throws IOException {
         parts(PART_1, download(List.of(turn(100, "file_one"))));
         long id = jdbc.sql("select id from prompt_entry").query(Long.class).single();
-        edit(id, "Look\n[image not imported]", "Seen", List.of("mine")); // only a tag
+        edit(id, "Look\n[image not imported]", "Seen", List.of("mine")); // only a tag, saved in the editor
         String edited = rows().getFirst();
 
         MvcTestResult result = parts(PART_1, download(List.of(turn(100, "file_one"))), PART_2,
@@ -104,6 +104,19 @@ class ChatGptReimportApiTest extends ApiTestSupport {
         assertThat(readLong(result, "$.added")).isZero();
         assertThat(readLong(result, "$.pictures.filledIn")).isZero();
         assertThat(rows()).containsExactly(edited);
+    }
+
+    @Test
+    void aChatTaggedWithTagSelectedIsStillFilledIn() throws IOException {
+        parts(PART_1, download(List.of(turn(100, "file_one"))));
+        long id = jdbc.sql("select id from prompt_entry").query(Long.class).single();
+        assertThat(postJson("/api/prompts/tags", Map.of("ids", List.of(id), "add", List.of("mine")))).hasStatusOk();
+
+        MvcTestResult result = parts(PART_1, download(List.of(turn(100, "file_one"))), PART_2,
+                zip(Map.of("file_one.dat", PNG_1)));
+
+        assertThat(readLong(result, "$.pictures.filledIn")).isEqualTo(1);
+        assertThat(rows()).singleElement().asString().contains(url(PNG_1), "mine");
     }
 
     @Test

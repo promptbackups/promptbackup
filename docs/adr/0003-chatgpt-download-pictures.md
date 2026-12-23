@@ -74,9 +74,10 @@ Option 2.
   dates (`updated_at` too), the star and everything else stay (highlights are found by their words, so they stay);
   code, keys and checklists are read again. **This rewrites the text of chats imported before, only where their marker
   lines were (and the line breaks around them), where a voice clip was and at the end of an answer for a picture
-  ChatGPT made; file names are not added to them.** A chat edited in any way (`updated_at` differs from `created_at`:
-  its text, its tags or anything else) is never rewritten, and the turn it still matches isn't added again, so a voice
-  line the user deleted doesn't come back. A chat another tool saved, one of another conversation or time, or one whose
+  ChatGPT made; file names are not added to them.** An edited chat (`updated_at` differs from `created_at`: its text or
+  tags saved in the editor, or a key blanked out) is never rewritten, and the turn it still matches isn't added again,
+  so a voice line the user deleted doesn't come back. Tag selected, the star and a move don't change `updated_at`: such
+  a chat is still filled in and keeps them. A chat another tool saved, one of another conversation or time, or one whose
   words differ is left alone, and the exchange is saved as any other. A second import of the same download changes
   nothing. Turn
   boundaries follow EARLIER, so a message that holds only a file or a voice clip without words starts no exchange, as
@@ -119,8 +120,8 @@ Option 2.
   then. The work on split downloads changes it, because a chat saved from some parts and one saved from a download that
   lacked a picture look the same. **To be confirmed by the owner before this ships.**
 - A turn is recognised by its time, so one without a time, or one a later download dates differently (not seen; not
-  checked with two real downloads), is added again rather than changed. A chat edited only by a tag keeps its marker
-  lines.
+  checked with two real downloads), is added again rather than changed. A chat whose tags were saved in the editor
+  keeps its marker lines.
 - Backups load every stored file in memory (`BackupRepository.attachments`); a picture library of several hundred MB
   can exceed the installed service's 512 MB heap. Not changed here (PBACKUP-14 works in `backup`); needs a story.
   Since done in PBACKUP-30, the same release: backups and restores stream
