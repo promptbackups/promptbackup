@@ -19,6 +19,25 @@
     <meter id="plan-meter" aria-labelledby="plan-chats" hidden></meter>
     <p id="plan-warning" class="bad" role="status" hidden></p>
     <p id="plan-storage" class="muted"></p>
+    <p id="plan-dates"></p>
+    <p id="plan-message" role="status" aria-live="polite"></p>
+    <button id="upgrade" type="button" aria-expanded="false" aria-controls="upgrade-terms" hidden>Upgrade to Pro</button>
+    <div id="upgrade-terms" hidden>
+      <h3>Pro</h3>
+      <ul class="points">
+        <li id="upgrade-price"></li>
+        <li id="upgrade-includes"></li>
+        <li>It renews by itself every month until you cancel.</li>
+        <li>Cancel any time here, under Your plan. Pro then stays until the paid month ends.</li>
+        <li>You pay on Razorpay's page. Your card or UPI details stay with Razorpay.</li>
+      </ul>
+      <button id="pay" type="button">Continue to payment</button>
+      <button id="not-now" type="button" class="plain">Not now</button>
+    </div>
+    <div id="payments-part" hidden>
+      <h3>Payments</h3>
+      <ul id="payments"></ul>
+    </div>
   </section>
 
   <section aria-labelledby="connect-title">

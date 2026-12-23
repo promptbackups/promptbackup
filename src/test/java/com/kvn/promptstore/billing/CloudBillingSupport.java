@@ -26,7 +26,10 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 /** The cloud edition over real HTTP, billing on against {@link FakeRazorpay}; the free plan holds 3 chats. */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "promptstore.billing.key-id=" + FakeRazorpay.KEY_ID, "promptstore.billing.key-secret=" + FakeRazorpay.KEY_SECRET,
+        "promptstore.billing.webhook-secret=" + FakeRazorpay.WEBHOOK_SECRET,
+        "promptstore.billing.plan-id=" + FakeRazorpay.PLAN, "promptstore.billing.free-chats=3"})
 @ActiveProfiles("cloud")
 @Import(TestcontainersConfiguration.class)
 abstract class CloudBillingSupport {
@@ -36,11 +39,6 @@ abstract class CloudBillingSupport {
     @DynamicPropertySource
     static void billing(DynamicPropertyRegistry registry) {
         registry.add("promptstore.billing.api", RAZORPAY::url);
-        registry.add("promptstore.billing.key-id", () -> FakeRazorpay.KEY_ID);
-        registry.add("promptstore.billing.key-secret", () -> FakeRazorpay.KEY_SECRET);
-        registry.add("promptstore.billing.webhook-secret", () -> FakeRazorpay.WEBHOOK_SECRET);
-        registry.add("promptstore.billing.plan-id", () -> FakeRazorpay.PLAN);
-        registry.add("promptstore.billing.free-chats", () -> "3");
         registry.add("promptstore.cloud.invited", () -> IntStream.range(0, 200).mapToObj(i -> "u" + i + "@b.test")
                 .collect(Collectors.joining(",")));
     }
@@ -59,6 +57,8 @@ abstract class CloudBillingSupport {
     SessionService sessions;
     @Autowired
     JdbcClient jdbc;
+    @Autowired
+    Subscriptions subscriptions;
 
     final HttpClient http = HttpClient.newHttpClient();
 
@@ -120,6 +120,48 @@ abstract class CloudBillingSupport {
         var response = browser(who, "GET", "/api/account/billing", null);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         return JsonPath.read(response.body(), path);
+    }
+
+    /** Upgrade pressed: the id of the subscription the checkout would open. */
+    String checkout(Person who) {
+        var response = browser(who, "POST", "/api/account/billing/checkout", "{}");
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        return json(response, "$.subscriptionId");
+    }
+
+    /** What Razorpay's checkout hands the page after a payment, sent to our server. */
+    HttpResponse<String> confirm(Person who, String subscription, String secret) {
+        String signature = FakeRazorpay.sign("pay_1|" + subscription, secret);
+        return browser(who, "POST", "/api/account/billing/confirm", "{\"paymentId\":\"pay_1\",\"subscriptionId\":\""
+                + subscription + "\",\"signature\":\"" + signature + "\"}");
+    }
+
+    static String notice(String event, String subscription) {
+        return "{ \"event\" : \"" + event + "\",\"payload\":{\"subscription\":{\"entity\":{\"id\":\"" + subscription
+                + "\",  \"status\":\"whatever\"}}},\"note\":\"ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8\"}";
+    }
+
+    HttpResponse<String> webhook(String body, String secret, String eventId) {
+        return send(request("POST", "/internal/razorpay", body)
+                .header("X-Razorpay-Signature", FakeRazorpay.sign(body, secret)).header("x-razorpay-event-id", eventId));
+    }
+
+    HttpResponse<String> webhook(String event, String subscription) {
+        return webhook(notice(event, subscription), FakeRazorpay.WEBHOOK_SECRET, "evt_" + UUID.randomUUID());
+    }
+
+    /** A person who has paid for Pro. */
+    Person pro() {
+        Person me = person();
+        String subscription = checkout(me);
+        RAZORPAY.charge(subscription);
+        assertThat(confirm(me, subscription, FakeRazorpay.KEY_SECRET).statusCode()).isEqualTo(200);
+        return me;
+    }
+
+    String subscriptionOf(Person who) {
+        return jdbc.sql("select id from cloud.subscription where account_id = ? order by created_at desc limit 1")
+                .param(who.id()).query(String.class).single();
     }
 
     static <T> T json(HttpResponse<String> response, String path) {

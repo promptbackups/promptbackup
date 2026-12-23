@@ -65,8 +65,9 @@ class BearerAuthFilter extends OncePerRequestFilter {
             response.sendError(429, "Too many sign-in attempts; wait a minute.");
             return;
         }
-        // the scheduler's own sign-in is checked there
-        if (path.equals("/api/session") || path.equals("/internal/jobs") || (PUBLIC_PATHS.matcher(path).matches() && !path.contains(".."))) {
+        // the scheduler's own sign-in is checked there, and Razorpay's signature by the webhook
+        if (path.equals("/api/session") || path.equals("/internal/jobs") || path.equals(BillingController.WEBHOOK)
+                || (PUBLIC_PATHS.matcher(path).matches() && !path.contains(".."))) {
             chain.doFilter(request, response);
             return;
         }

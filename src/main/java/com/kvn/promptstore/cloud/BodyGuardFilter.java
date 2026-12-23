@@ -47,6 +47,11 @@ class BodyGuardFilter extends OncePerRequestFilter {
             return;
         }
         String path = request.getServletPath() + (request.getPathInfo() == null ? "" : request.getPathInfo());
+        // signed by its sender as sent: never rewritten. The webhook limits the size itself.
+        if (path.equals(BillingController.WEBHOOK)) {
+            chain.doFilter(request, response);
+            return;
+        }
         boolean signIn = path.equals("/api/session") || path.startsWith("/api/account")
                 || path.equals("/internal/jobs");
         int max = signIn ? SIGN_IN_MAX : BODY_MAX;

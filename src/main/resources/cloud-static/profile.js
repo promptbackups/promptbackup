@@ -17,8 +17,51 @@ async function attempt(action) {
 const count = (n) => n.toLocaleString("en-IN");
 const megabytes = (bytes) => count(Math.ceil(bytes / (1024 * 1024))) + " MB";
 
+const day = (when) => new Date(when).toLocaleDateString(undefined, { dateStyle: "long" });
+const rupees = (paise) => "Rs " + (paise / 100).toLocaleString("en-IN");
+let shown;
+
+function planSays(text, bad) {
+  const box = byId("plan-message");
+  box.textContent = text;
+  box.className = bad ? "bad" : "";
+}
+
 async function loadPlan() {
   const plan = await call("GET", "/api/account/billing");
+  showPlan(plan);
+  if (plan.billing) await showPayments();
+  return plan;
+}
+
+async function showPayments() {
+  // the plan above must show even when Razorpay can't be reached for the receipts
+  let payments;
+  try {
+    payments = await call("GET", "/api/account/billing/payments");
+  } catch {
+    byId("payments-part").hidden = false;
+    byId("payments").replaceChildren(Object.assign(document.createElement("li"),
+      { textContent: "Your payments can't be shown just now." }));
+    return;
+  }
+  byId("payments-part").hidden = payments.length === 0;
+  byId("payments").replaceChildren(...payments.map((payment) => {
+    const item = document.createElement("li");
+    const text = document.createElement("span");
+    text.textContent = (payment.paidAt ? day(payment.paidAt) + " · " : "") + rupees(payment.amountPaise);
+    item.append(text);
+    if (payment.receiptUrl) {
+      const receipt = Object.assign(document.createElement("a"),
+        { href: payment.receiptUrl, textContent: "Receipt", target: "_blank", rel: "noopener noreferrer" });
+      item.append(receipt);
+    }
+    return item;
+  }));
+}
+
+function showPlan(plan) {
+  shown = plan;
   byId("plan-name").textContent = plan.plan === "pro" ? "Pro" : "Free";
   const limited = plan.chatLimit !== null;
   byId("plan-chats").textContent = limited
@@ -36,7 +79,78 @@ async function loadPlan() {
     ? "You have reached the limit: new chats are not saved to the cloud. Nothing is deleted or locked."
     : "You are close to the limit. At " + count(plan.chatLimit) + ", new chats stop being saved to the cloud.";
   byId("plan-storage").textContent = "Storage: " + megabytes(plan.storageBytes) + " of " + megabytes(plan.storageLimit);
+  byId("plan-dates").textContent = plan.waiting ? "Waiting for Razorpay to confirm your payment."
+    : plan.renewsOn && !plan.paymentFailed ? "Next charge on " + day(plan.renewsOn) + "."
+      : plan.endsOn ? "Pro ends on " + day(plan.endsOn) + ". You will not be charged again." : "";
+  byId("upgrade").hidden = !plan.canSubscribe || !byId("upgrade-terms").hidden;
+  byId("upgrade").textContent = plan.endsOn ? "Subscribe again" : "Upgrade to Pro";
+  byId("upgrade-price").textContent = rupees(plan.pricePaise) + " a month, taxes included."
+    + (plan.endsOn ? " The first charge is on " + day(plan.endsOn) + ", when your paid time ends." : "");
+  byId("upgrade-includes").textContent = "Any number of prompts and "
+    + count(Math.round(plan.proStorageBytes / (1024 ** 3))) + " GB of storage.";
 }
+
+function showTerms(open) {
+  byId("upgrade-terms").hidden = !open;
+  byId("upgrade").setAttribute("aria-expanded", String(open));
+  byId("upgrade").hidden = open || !shown?.canSubscribe;
+}
+
+byId("upgrade").onclick = () => { showTerms(true); byId("pay").focus(); };
+byId("not-now").onclick = () => { showTerms(false); byId("upgrade").focus(); };
+
+/** Razorpay's script is loaded only when someone is about to pay. */
+function razorpay() {
+  if (window.Razorpay) return Promise.resolve();
+  return new Promise((done, failed) => {
+    const script = document.createElement("script");
+    script.src = "https://checkout.razorpay.com/v1/checkout.js";
+    script.onload = done;
+    script.onerror = () => failed(new Error("The payment page could not be loaded. Nothing was charged."));
+    document.head.append(script);
+  });
+}
+
+/** Razorpay may take a moment to report the payment: look a few times. */
+async function awaitPro() {
+  for (let i = 0; i < 6; i++) {
+    const plan = await loadPlan();
+    if (plan.plan === "pro") return planSays("You are on Pro. Thank you.");
+    await new Promise((wait) => setTimeout(wait, 3000));
+  }
+  planSays("Your payment isn't confirmed yet. This page updates once it is: reload it in a few minutes.");
+}
+
+byId("pay").onclick = () => attempt(async () => {
+  byId("pay").disabled = true;
+  try {
+    await razorpay();
+    const checkout = await call("POST", "/api/account/billing/checkout", {});
+    const page = new window.Razorpay({
+      key: checkout.keyId,
+      subscription_id: checkout.subscriptionId,
+      name: "PromptBackup",
+      description: "PromptBackup Pro, monthly",
+      prefill: { email: byId("who").textContent },
+      handler: (paid) => attempt(async () => {
+        showTerms(false);
+        planSays("Confirming your payment…");
+        const plan = await call("POST", "/api/account/billing/confirm", {
+          paymentId: paid.razorpay_payment_id,
+          subscriptionId: checkout.subscriptionId,
+          signature: paid.razorpay_signature,
+        });
+        showPlan(plan);
+        await awaitPro();
+      }),
+      modal: { ondismiss: () => planSays("Nothing was charged if you did not finish the payment. You can try again.") },
+    });
+    page.on("payment.failed", () => planSays("The payment did not go through. You can try again.", true));
+    page.open();
+  } finally {
+    byId("pay").disabled = false;
+  }
+});
 
 async function load() {
   const me = await call("GET", "/api/account");

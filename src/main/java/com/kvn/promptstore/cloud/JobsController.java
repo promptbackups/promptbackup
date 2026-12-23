@@ -1,5 +1,6 @@
 package com.kvn.promptstore.cloud;
 
+import com.kvn.promptstore.billing.Subscriptions;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -33,8 +34,11 @@ class JobsController {
 
     @Autowired
     JobsController(@Value("${promptstore.cloud.jobs-audience:}") String audience,
-            @Value("${promptstore.cloud.jobs-caller:}") String caller, TenantJobs jobs) {
-        this(decoder(audience), caller, jobs::run);
+            @Value("${promptstore.cloud.jobs-caller:}") String caller, TenantJobs jobs, Subscriptions subscriptions) {
+        this(decoder(audience), caller, () -> {
+            subscriptions.reconcile();
+            jobs.run();
+        });
     }
 
     JobsController(JwtDecoder google, String caller, Runnable jobs) {

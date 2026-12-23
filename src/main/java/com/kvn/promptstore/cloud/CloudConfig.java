@@ -5,6 +5,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
 import com.kvn.promptstore.billing.BillingSettings;
+import com.kvn.promptstore.billing.Razorpay;
 import com.kvn.promptstore.billing.Subscriptions;
 import com.kvn.promptstore.secret.AccountLimits;
 import com.kvn.promptstore.secret.SaveRules;
@@ -21,6 +22,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.Ordered;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.PlatformTransactionManager;
 
 /** Everything the {@code cloud} profile adds; the desktop edition has none of it. */
 @Configuration(proxyBeanMethods = false)
@@ -54,8 +56,8 @@ class CloudConfig {
     }
 
     @Bean
-    Subscriptions subscriptions(JdbcClient jdbc) {
-        return new Subscriptions(jdbc);
+    Subscriptions subscriptions(JdbcClient jdbc, BillingSettings billing, PlatformTransactionManager transactions) {
+        return new Subscriptions(jdbc, new Razorpay(billing), billing, transactions);
     }
 
     @Bean
