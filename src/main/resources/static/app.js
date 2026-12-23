@@ -2621,7 +2621,7 @@ function renderSidebar() {
             data: { view: 'highlights', ws: '' } }),
         // a look back at a year of chats, once there are some
         ...(totalPrompts > 0 ? [sideItem({ name: `Your ${recapYear()}`, count: null, icon: 'year',
-            title: 'Your year with AI: chats per month, tools, models and topics, counted on this PC', active: false,
+            title: `Your year with AI: chats per month, tools, models and topics, ${placeNotes(cloudEdition).year}`, active: false,
             data: { recap: '1' } })] : []),
         // only while something was found: a list to act on, not a place to browse
         ...(state.secrets?.count > 0 ? [sideItem({ name: 'Keys and passwords', count: state.secrets.count, icon: 'key',
@@ -8107,7 +8107,7 @@ function aiReadDayHtml(day, timeZone = undefined) {
         .join('')}</ol></section>`;
 }
 
-function aiReadsEmptyHtml(q, keepDays = 30) {
+function aiReadsEmptyHtml(q, keepDays = 30, cloud = cloudEdition) {
     if (q) {
         return `<div class="empty-state"><h3>No reads match “${escapeHtml(q)}”</h3>`
             + '<p>Every word must be in what the AI tool asked or in its name, in any case.</p></div>';
@@ -8115,7 +8115,7 @@ function aiReadsEmptyHtml(q, keepDays = 30) {
     return '<div class="empty-state"><h3>Nothing read yet</h3>'
         + '<p>When an AI tool connected to PromptBackup, such as Claude Code or GitHub Copilot, searches or reads your '
         + 'chats and notes, it shows here: when, which tool, what it asked and which chats and notes it was given.</p>'
-        + `<p>The list stays on this computer and keeps ${keepDays} days. To keep a workspace out of their reach, `
+        + `<p>${placeNotes(cloud).aiReads(keepDays)} To keep a workspace out of their reach, `
         + 'hide it from AI tools: Edit it in the sidebar.</p></div>';
 }
 
@@ -8139,7 +8139,7 @@ function renderAiReads() {
     const intro = document.createElement('div');
     intro.className = 'trash-intro ai-reads-intro';
     intro.innerHTML = '<p>What the AI tools connected to PromptBackup searched and read in your chats and notes, the '
-        + `newest first. The list stays on this computer and keeps ${keepDays} days.</p>`;
+        + `newest first. ${placeNotes(cloudEdition).aiReads(keepDays)}</p>`;
     intro.append(button('Clear the list', 'btn btn-outline btn-sm', clearAiReads,
         { title: 'Forget every read listed here: your chats and notes stay as they are' }));
     el.results.replaceChildren(intro);
@@ -10180,12 +10180,12 @@ function foldAllTitle(on) {
 }
 
 /** The page a conversation is read on: the line about it, Questions only, the outline and room for the questions. */
-function readerShellHtml(part, { questionsOnly = false } = {}) {
+function readerShellHtml(part, { questionsOnly = false, cloud = cloudEdition } = {}) {
     const what = part.kind === 'session' ? 'session' : 'conversation';
     const listenTitle = `Read this ${what} aloud from the question you are at: each question, then its answer. `
         + 'What is folded away is passed over (K)';
-    const splitTitle = `Start a chapter wherever this ${what} turns to a new topic, named after it: worked out on `
-        + 'this PC from its words';
+    const splitTitle = `Start a chapter wherever this ${what} turns to a new topic, named after it: ${
+        placeNotes(cloud).chapters}`;
     return `
         <div class="reader">
             <div class="read-top">
@@ -16812,6 +16812,26 @@ function placeIcons() {
 /** True in the hosted edition, which has accounts and none of the features about this PC's folders. */
 let cloudEdition = false;
 
+/**
+ * The words for where something is kept or worked out. The cloud edition does both on the server, so it never says
+ * that it is done on this PC (libraryNotes does the same for the prompt library).
+ */
+function placeNotes(cloud) {
+    return cloud ? {
+        aiReads: keepDays => `The list is kept in your cloud account for ${keepDays} days.`,
+        year: 'counted from your cloud account',
+        recap: 'Counted from your cloud account.',
+        credit: 'Counted by PromptBackup Cloud',
+        chapters: 'worked out from its words',
+    } : {
+        aiReads: keepDays => `The list stays on this computer and keeps ${keepDays} days.`,
+        year: 'counted on this PC',
+        recap: 'Counted on this PC: nothing was sent anywhere.',
+        credit: 'Counted on my PC by PromptBackup',
+        chapters: 'worked out on this PC from its words',
+    };
+}
+
 async function readEdition() {
     try {
         const res = await fetch('/actuator/info', { headers: { Accept: 'application/json' } });
@@ -17775,7 +17795,7 @@ function recapCounts(items) {
  * The year in a few lines to paste anywhere: numbers, AI tools, models and topics, never a question or a workspace
  * name (they can tell more than someone means to share).
  */
-function recapSummary(recap) {
+function recapSummary(recap, cloud = cloudEdition) {
     const lines = [`My ${recap.year} in AI chats`];
     const change = recapChange(recap.total, recap.previousYearTotal, recap.year);
     lines.push(`${plural(recap.total, 'chat')} on ${plural(recap.activeDays, 'day')}${change ? `, ${change}` : ''}`);
@@ -17813,7 +17833,7 @@ function recapSummary(recap) {
         const line = kept.join(' and ');
         lines.push(line.charAt(0).toUpperCase() + line.slice(1));
     }
-    lines.push('Counted on my PC by PromptBackup');
+    lines.push(placeNotes(cloud).credit);
     return lines.join('\n');
 }
 
@@ -17838,7 +17858,7 @@ async function openRecap({ year = recapYear(), workspaceId = null, focus = null 
     Object.assign(recapView, { year, workspaceId, data: recap });
     const note = document.createElement('span');
     note.className = 'recap-note muted small';
-    note.textContent = 'Counted on this PC: nothing was sent anywhere.';
+    note.textContent = placeNotes(cloudEdition).recap;
     const spacer = document.createElement('span');
     spacer.className = 'spacer';
     const copy = button('Copy summary', 'btn btn-outline', () => copyRecap(recap));
@@ -18123,7 +18143,7 @@ function yearCells(year, days, firstDay = 1, today = null) {
  * What the picture of the year says: its numbers, its AI tools and (unless left out) its topics; never a question,
  * a model or the name of a workspace.
  */
-function recapPicture(recap, { topics = true } = {}) {
+function recapPicture(recap, { topics = true, cloud = cloudEdition } = {}) {
     const facts = [];
     const run = recap.longestStreak;
     if (run?.days > 1) {
@@ -18156,7 +18176,7 @@ function recapPicture(recap, { topics = true } = {}) {
         tools: tools.map(tool => ({ name: tool.name, count: tool.count.toLocaleString('en-US'),
             share: barShare(tool.count, most) })),
         topics: topics ? recap.topics.slice(0, PICTURE.topics).map(topic => topic.name) : [],
-        credit: 'Counted on my PC by PromptBackup',
+        credit: placeNotes(cloud).credit,
     };
 }
 
@@ -18517,4 +18537,4 @@ export { actionName, addChatImport, isSplitDownload, partsBody, askedLine, backu
     checklistsStats, checklistTextHtml, pairChecklist,
     BESIDE_KEY, BESIDE_MAX, BESIDE_MIN, BESIDE_SHEET_QUERY, BESIDE_START, BESIDE_WIDTH_KEY, besideGoneText,
     besideHeadHtml, besideKept, besideKeyWidth, besideTakesEscape, besideTitle, besideWidth, keepBesideTitle, showSync,
-    syncAskText, syncText, libraryNotes };
+    syncAskText, syncText, libraryNotes, placeNotes };

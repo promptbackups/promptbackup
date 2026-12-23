@@ -9920,6 +9920,40 @@ test('Prompt library in the cloud: it never says that a file or a count stays on
     assert.equal(cloud.uses, 'Uses are counted in your cloud account: Copy and Use.');
 });
 
+test('AI reads, the year and chapters in the cloud: nothing is said to stay or be worked out on this PC', () => {
+    const local = /this (PC|computer)|my PC|nothing was sent/;
+    const part = { kind: 'conversation', questions: 6, source: 'chatgpt-import', startedAt: '2026-12-01T10:00:00Z',
+        lastAt: '2026-12-02T09:00:00Z', workspace: 'alpha' };
+    const said = cloud => [render.aiReadsEmptyHtml('', 30, cloud), render.recapSummary(RECAP, cloud),
+        render.recapPicture(RECAP, { cloud }).credit, render.readerShellHtml(part, { cloud }).replace(/\s+/g, ' '),
+        render.placeNotes(cloud).aiReads(30), render.placeNotes(cloud).year, render.placeNotes(cloud).recap];
+
+    for (const text of said(true)) assert.doesNotMatch(text, local);
+    const [empty, summary, credit, reader, kept, year, recap] = said(true);
+    assert.match(empty, /The list is kept in your cloud account for 30 days\./);
+    assert.ok(summary.endsWith('Counted by PromptBackup Cloud'), summary);
+    assert.equal(credit, 'Counted by PromptBackup Cloud');
+    assert.match(reader, /named after it: worked out from its words"/);
+    assert.equal(kept, 'The list is kept in your cloud account for 30 days.');
+    assert.equal(year, 'counted from your cloud account');
+    assert.equal(recap, 'Counted from your cloud account.');
+
+    // the desktop keeps its words
+    const desktop = said(false);
+    assert.match(desktop[0], /The list stays on this computer and keeps 30 days\./);
+    assert.ok(desktop[1].endsWith('Counted on my PC by PromptBackup'));
+    assert.equal(desktop[2], 'Counted on my PC by PromptBackup');
+    assert.match(desktop[3], /worked out on this PC from its words"/);
+    assert.equal(desktop[5], 'counted on this PC');
+    assert.equal(desktop[6], 'Counted on this PC: nothing was sent anywhere.');
+
+    // the places drawn straight into the page ask for the edition's words too
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /newest first\. \$\{placeNotes\(cloudEdition\)\.aiReads\(keepDays\)\}<\/p>/);
+    assert.match(app, /title: `Your year with AI: chats per month, tools, models and topics, \$\{placeNotes\(cloudEdition\)\.year\}`/);
+    assert.match(app, /note\.textContent = placeNotes\(cloudEdition\)\.recap;/);
+});
+
 await testAsync('Sync to cloud: when the button pressed goes away, the keyboard goes to the status line', async () => {
     const node = () => ({ hidden: false, textContent: '', innerHTML: '', focused: 0, listeners: {},
         addEventListener(type, fn) { this.listeners[type] = fn; }, focus() { this.focused++; },
