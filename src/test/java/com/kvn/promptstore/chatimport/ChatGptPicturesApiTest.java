@@ -263,10 +263,14 @@ class ChatGptPicturesApiTest extends ApiTestSupport {
                 {"c1", "Draw one", "Here it is."},
                 {"c1", "[image not imported]\nAnd this one?", "I can't see it."},
                 {"c2", "[image not imported]\nAgain?", "Yes."}};
+        // dated as that import dated them: when each turn was asked
+        List<ChatExchange> read = conversations2026().stream()
+                .flatMap(c -> ChatGptExportBeforePictures.exchanges(c).stream()).toList();
         for (String[] e : earlier) {
+            java.time.Instant at = read.stream().filter(x -> x.conversationId().equals(e[0]) && x.prompt().equals(e[1]))
+                    .findFirst().orElseThrow().at();
             prompts.backup(new com.kvn.promptstore.prompt.PromptInput("ChatGPT", null, e[1], e[2], "gpt-4o",
-                    "chatgpt-export", List.of("kites"), e[0], java.time.Instant.parse("2026-01-01T00:00:00Z"), null,
-                    null), "chatgpt-export");
+                    "chatgpt-export", List.of("kites"), e[0], at, null, null), "chatgpt-export");
         }
         long starred = (long) rows().getFirst().get("id");
         assertThat(mvc.put().uri("/api/prompts/" + starred + "/star").exchange()).hasStatusOk();

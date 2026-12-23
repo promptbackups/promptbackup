@@ -904,12 +904,32 @@ public class PromptService {
                 conversation));
     }
 
+    /** A chat as stored: what {@link #importedOf} gives. {@code edited}: changed since it was saved. */
+    public record StoredChat(long id, String prompt, String response, Instant createdAt, boolean edited) {
+    }
+
+    /**
+     * The chats of the workspace (by name) that imports from this source saved for this conversation, oldest first; none
+     * when the source or the conversation isn't said.
+     */
+    public List<StoredChat> importedOf(String workspace, String source, String conversationId) {
+        String storedSource = Text.meta(source, MAX_SOURCE);
+        String conversation = Text.meta(conversationId, MAX_CONVERSATION);
+        if (storedSource == null || conversation == null) {
+            return List.of();
+        }
+        return workspaces.findByName(workspace).map(ws -> repository.importedOf(ws.id(), storedSource, conversation))
+                .orElse(List.of());
+    }
+
     /**
      * Puts what an import found into a chat it saved before (the pictures where its marker lines were): the question
      * and answer become this text, and what is read from the text (code, keys and passwords, checklists) is read
      * again; tags, dates, the star and the rest stay as they are. Only while chat {@code id} is still {@code before}
-     * (same source, conversation and text): false, changing nothing, when it was edited, moved to the bin or isn't
-     * one, or when another chat of the workspace already holds this text.
+     * (same source, conversation and text) and was never edited, so {@code updated_at} is still {@code created_at}:
+     * saving it in the editor (its text or its tags) and blanking out a key set {@code updated_at}; Tag selected, the
+     * star and a move don't. False, changing nothing, when it was edited, moved to the bin or isn't one, or when
+     * another chat of the workspace already holds this text.
      */
     public boolean fillInImported(long id, Imported before, String prompt, String response) {
         Text.requireNoNul(prompt, "prompt");

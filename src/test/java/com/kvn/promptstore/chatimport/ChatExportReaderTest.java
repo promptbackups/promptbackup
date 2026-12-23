@@ -100,4 +100,64 @@ class ChatExportReaderTest {
         assertThatThrownBy(() -> read(Files.write(dir.resolve("b.json.gz"), new byte[] {0x1f, (byte) 0x8b, 8, 0})))
                 .hasMessageContaining("Restore from a file");
     }
+
+    @Test
+    void aDownloadCutShortIsStillToBeDownloadedAgainHoweverLargeItIs() throws IOException {
+        Path whole = zip(Map.of("conversations.json", "[" + GPT.formatted("a") + "]"));
+        byte[] bytes = Files.readAllBytes(whole);
+        Path cut = Files.write(dir.resolve("cut.zip"), java.util.Arrays.copyOf(bytes, bytes.length - 40));
+
+        assertThatThrownBy(() -> readAsLarge(cut)).isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("damaged or incomplete").hasMessageContaining("Download it again");
+    }
+
+    @Test
+    void aWholeDownloadOverFourGigabytesThatCannotBeReadSaysWhatToDoInsteadOfDownloadingItAgain() throws IOException {
+        Path whole = zip(Map.of("conversations.json", "[" + GPT.formatted("a") + "]"));
+        byte[] bytes = Files.readAllBytes(whole);
+        bytes[bytes.length - 22 - 4]++; // nothing is where the end record says
+        bytes[bytes.length - 22 + 12] = 0x7f;
+        bytes[bytes.length - 22 + 13] = 0x7f;
+        bytes[bytes.length - 22 + 14] = 0x7f;
+        Path broken = Files.write(dir.resolve("broken.zip"), bytes);
+
+        assertThatThrownBy(() -> readAsLarge(broken)).isInstanceOf(BadRequestException.class)
+                .hasMessage(ChatExportReader.LARGE_UNREADABLE);
+        assertThatThrownBy(() -> read(broken)).hasMessageContaining("Download it again");
+    }
+
+    @Test
+    void aCopyUnpackedTwiceFromAPortalDownloadIsDeletedAtOnce() throws IOException {
+        byte[] inner = Files.readAllBytes(zip(Map.of("conversations.json", "[" + GPT.formatted("a") + "]")));
+        Path portal = dir.resolve("portal.zip");
+        try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(portal))) {
+            for (String name : List.of("Conversations_a-chatgpt-0001.zip", "Conversations_b-chatgpt-0001.zip")) {
+                out.putNextEntry(new ZipEntry(name));
+                out.write(inner);
+                out.closeEntry();
+            }
+        }
+        long before = copies();
+        List<Long> whileReading = new ArrayList<>();
+
+        reader.read(portal, (service, conversation) -> whileReading.add(copies() - before));
+
+        assertThat(whileReading).containsExactly(1L);
+        assertThat(copies()).isEqualTo(before);
+    }
+
+    private static long copies() {
+        try (var files = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
+            return files.filter(f -> f.getFileName().toString().startsWith("promptbackup-chats-")).count();
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /** Reads it as a file over the size from which "large" counts. */
+    private void readAsLarge(Path file) {
+        ChatExportReader reader = new ChatExportReader(JsonMapper.builder().build());
+        reader.largeFrom = 0;
+        reader.read(file, (service, conversation) -> { });
+    }
 }

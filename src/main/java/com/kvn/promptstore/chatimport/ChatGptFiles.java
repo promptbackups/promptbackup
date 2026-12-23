@@ -10,12 +10,15 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.NavigableSet;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -61,8 +64,8 @@ final class ChatGptFiles {
     static final Limits LIMITS = new Limits(100_000, 2_000, 16_000_000);
 
     /** No download at hand (a conversations.json chosen on its own): nothing can be found. */
-    static final ChatGptFiles NONE = new ChatGptFiles(null, Collections.emptyNavigableMap(), Map.of(), Map.of(),
-            Map.of(), Map.of(), false, LIMITS);
+    static final ChatGptFiles NONE = new ChatGptFiles(Collections.emptyNavigableMap(), Map.of(), Map.of(),
+            Map.of(), Map.of(), false, LIMITS, Collections.emptyNavigableSet(), null);
 
     /**
      * How many pictures ChatGPT made in a chat were left out: past the most in a chat ({@link Limits#madePerChat}),
@@ -108,7 +111,7 @@ final class ChatGptFiles {
             + "[0-9a-f]{12}|file-[A-Za-z0-9]{20,}|file_[0-9a-f]{32})(?:\\.\\w+)?");
 
     /** A file and its place among copies of the same name: outside the export's own folder or not, and how deep. */
-    private record Placed(ZipEntry entry, boolean elsewhere, int depth) {
+    private record Placed(ZipArchive archive, ZipEntry entry, boolean elsewhere, int depth) {
     }
 
     /** The copy found: in the export's own folder first, then the shallowest, then the first by name. */
@@ -120,7 +123,12 @@ final class ChatGptFiles {
         return a == null || b != null && PREFERRED.compare(b, a) < 0 ? b : a;
     }
 
-    private final ZipFile zip;
+    /** The archive each file found is read from. */
+    private final Map<ZipEntry, ZipArchive> archives = new IdentityHashMap<>();
+    /** Names (without folders) the download's manifest lists that no chosen part holds. */
+    private final NavigableSet<String> notChosen;
+    /** What the parts chosen are called, when the download came in parts; null otherwise. */
+    private final Parts parts;
     /** Each name (without its folder) once, with the first file of that name: the only key a file costs. */
     private final NavigableMap<String, Placed> byName;
     private final Map<String, String> indexNames;
@@ -130,25 +138,34 @@ final class ChatGptFiles {
     private final boolean listUnreadable;
     private final Limits limits;
 
-    private ChatGptFiles(ZipFile zip, NavigableMap<String, Placed> byName, Map<String, String> indexNames,
+    /**
+     * A download that came in parts: the parts not chosen that are known by name, and what to say of the parts chosen
+     * that were skipped.
+     */
+    record Parts(List<String> absent, List<String> notes) {
+    }
+
+    private ChatGptFiles(NavigableMap<String, Placed> byName, Map<String, String> indexNames,
             Map<String, String> libraryNames, Map<String, List<Generated>> generated, Map<String, LeftOut> leftOut,
-            boolean listUnreadable, Limits limits) {
-        this.zip = zip;
+            boolean listUnreadable, Limits limits, NavigableSet<String> notChosen, Parts parts) {
         this.byName = byName;
+        this.notChosen = notChosen;
+        this.parts = parts;
         this.indexNames = indexNames;
         this.libraryNames = libraryNames;
         this.generated = generated;
         this.leftOut = leftOut;
         this.listUnreadable = listUnreadable;
         this.limits = limits;
+        byName.values().forEach(placed -> archives.put(placed.entry(), placed.archive()));
     }
 
     /** No .zip, only lists: for tests of where pictures go. */
     static ChatGptFiles of(Map<String, String> indexNames, Map<String, String> libraryNames, List<Generated> made) {
         Map<String, List<Generated>> byConversation = new HashMap<>();
         made.forEach(g -> byConversation.computeIfAbsent(g.conversationId(), c -> new ArrayList<>()).add(g));
-        return new ChatGptFiles(null, Collections.emptyNavigableMap(), Map.copyOf(indexNames), Map.copyOf(libraryNames),
-                byConversation, Map.of(), false, LIMITS);
+        return new ChatGptFiles(Collections.emptyNavigableMap(), Map.copyOf(indexNames), Map.copyOf(libraryNames),
+                byConversation, Map.of(), false, LIMITS, Collections.emptyNavigableSet(), null);
     }
 
     /** Reads the .zip's directory and its two lists (never its other files). */
@@ -165,59 +182,81 @@ final class ChatGptFiles {
      * names, and the walk holds no list of entries. The lists are read an entry at a time.
      */
     static ChatGptFiles of(ZipFile zip, JsonMapper json, Limits limits) {
-        if (zip.size() > limits.entries()) {
+        return of(List.of(ZipArchive.of(zip)), json, limits, null);
+    }
+
+    /**
+     * The same of every part of a download, the one holding its conversations first; {@code parts} null unless it
+     * came in parts. The limits count all the parts together.
+     */
+    static ChatGptFiles of(List<ZipArchive> zips, JsonMapper json, Limits limits, Parts parts) {
+        if (zips.stream().mapToLong(ZipArchive::size).sum() > limits.entries()) {
             throw new BadRequestException(String.format(Locale.ROOT, "This .zip holds more than %,d files, more than a "
                     + "ChatGPT or Claude download has, so it wasn't read.", limits.entries()));
-        }
-        // a first look: the export's own folder (where its conversations are, the shallowest such), and how long the
-        // names are together; nothing is kept but those
-        String root = "";
-        int rootDepth = Integer.MAX_VALUE;
-        long nameChars = 0;
-        for (Enumeration<? extends ZipEntry> all = zip.entries(); all.hasMoreElements();) {
-            ZipEntry entry = all.nextElement();
-            String name = entry.getName();
-            if (entry.isDirectory() || name.length() > MAX_NAME) {
-                continue;
-            }
-            nameChars += name.length();
-            if (name.regionMatches(true, name.length() - 5, ".json", 0, 5) && EXPORT_ROOT.matcher(name).matches()
-                    && depth(name) < rootDepth) {
-                rootDepth = depth(name);
-                root = folder(name);
-            }
-        }
-        if (nameChars > limits.nameChars()) {
-            throw new BadRequestException(String.format(Locale.ROOT, "The names of the files in this .zip come to more "
-                    + "than %,d characters, more than a ChatGPT or Claude download has, so it wasn't read.",
-                    limits.nameChars()));
         }
         // then each name once, with the copy found: compared as they come, so only those found are kept
         NavigableMap<String, Placed> byName = new TreeMap<>();
         Placed index = null;
         Placed library = null;
-        for (Enumeration<? extends ZipEntry> all = zip.entries(); all.hasMoreElements();) {
-            ZipEntry entry = all.nextElement();
-            String name = entry.getName();
-            if (entry.isDirectory() || name.length() > MAX_NAME) {
-                continue;
+        Placed manifest = null;
+        long nameChars = 0;
+        for (ZipArchive zip : zips) {
+            // a first look: the export's own folder (where its conversations are, the shallowest such), and how long
+            // the names are together; nothing is kept but those
+            String root = "";
+            int rootDepth = Integer.MAX_VALUE;
+            for (Enumeration<? extends ZipEntry> all = zip.entries(); all.hasMoreElements();) {
+                ZipEntry entry = all.nextElement();
+                String name = entry.getName();
+                if (entry.isDirectory() || name.length() > MAX_NAME) {
+                    continue;
+                }
+                nameChars += name.length();
+                if (name.regionMatches(true, name.length() - 5, ".json", 0, 5) && EXPORT_ROOT.matcher(name).matches()
+                        && depth(name) < rootDepth) {
+                    rootDepth = depth(name);
+                    root = folder(name);
+                }
             }
-            int slash = name.lastIndexOf('/');
-            boolean home = slash + 1 == root.length() && name.startsWith(root);
-            Placed placed = new Placed(entry, !home, depth(name));
-            String base = name.substring(slash + 1);
-            byName.merge(base, placed, ChatGptFiles::preferred);
-            if (base.equalsIgnoreCase("conversation_asset_file_names.json")) {
-                index = preferred(index, placed);
+            if (nameChars > limits.nameChars()) {
+                throw new BadRequestException(String.format(Locale.ROOT, "The names of the files in this .zip come to "
+                        + "more than %,d characters, more than a ChatGPT or Claude download has, so it wasn't read.",
+                        limits.nameChars()));
             }
-            if (base.equalsIgnoreCase("library_files.json") || base.equalsIgnoreCase("library-files.json")) {
-                library = preferred(library, placed);
+            for (Enumeration<? extends ZipEntry> all = zip.entries(); all.hasMoreElements();) {
+                ZipEntry entry = all.nextElement();
+                String name = entry.getName();
+                if (entry.isDirectory() || name.length() > MAX_NAME) {
+                    continue;
+                }
+                int slash = name.lastIndexOf('/');
+                boolean home = slash + 1 == root.length() && name.startsWith(root);
+                Placed placed = new Placed(zip, entry, !home, depth(name));
+                String base = name.substring(slash + 1);
+                byName.merge(base, placed, ChatGptFiles::preferred);
+                if (base.equalsIgnoreCase("conversation_asset_file_names.json")) {
+                    index = preferred(index, placed);
+                }
+                if (base.equalsIgnoreCase("library_files.json") || base.equalsIgnoreCase("library-files.json")) {
+                    library = preferred(library, placed);
+                }
+                if (base.equalsIgnoreCase("export_manifest.json")) {
+                    manifest = preferred(manifest, placed);
+                }
             }
+        }
+        NavigableSet<String> notChosen = new TreeSet<>();
+        if (parts != null && manifest != null) {
+            listed(manifest.archive(), manifest.entry(), json, base -> {
+                if (!byName.containsKey(base) && notChosen.size() < limits.entries()) {
+                    notChosen.add(base);
+                }
+            });
         }
         Map<String, String> indexNames = new HashMap<>();
         boolean unreadable = false;
         if (index != null) {
-            unreadable = !readNames(zip, index.entry(), json, (key, value) -> {
+            unreadable = !readNames(index.archive(), index.entry(), json, (key, value) -> {
                 if (key.endsWith(DAT) && key.length() <= MAX_NAME && value.length() <= MAX_LISTED
                         && indexNames.size() < limits.entries()) {
                     indexNames.put(key.substring(0, key.length() - DAT.length()), value);
@@ -226,9 +265,10 @@ final class ChatGptFiles {
         }
         Library lists = new Library(limits);
         if (library != null) {
-            unreadable |= !readList(zip, library.entry(), json, lists::add);
+            unreadable |= !readList(library.archive(), library.entry(), json, lists::add);
         }
-        return new ChatGptFiles(zip, byName, indexNames, lists.names, lists.made, lists.leftOut, unreadable, limits);
+        return new ChatGptFiles(byName, indexNames, lists.names, lists.made, lists.leftOut, unreadable, limits,
+                notChosen, parts);
     }
 
     /** The file with this id: {@code <id>.dat}, else a name that is the id or starts with it and - _ or . */
@@ -279,7 +319,58 @@ final class ChatGptFiles {
     }
 
     InputStream open(ZipEntry entry) throws IOException {
-        return zip.getInputStream(entry);
+        return archives.get(entry).open(entry);
+    }
+
+    /** Whether the download's manifest lists a file with this id that is in no part chosen. */
+    boolean notChosen(String id) {
+        if (id == null || id.isEmpty() || notChosen.isEmpty()) {
+            return false;
+        }
+        if (notChosen.contains(id + DAT) || notChosen.contains(id)) {
+            return true;
+        }
+        for (char separator : SEPARATORS) {
+            String from = id + separator;
+            String next = notChosen.ceiling(from);
+            if (next != null && next.startsWith(from)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Null unless the download came in parts. */
+    Parts parts() {
+        return parts;
+    }
+
+    /**
+     * The file names (without folders) {@code export_manifest.json} lists under {@code export_files}, each an object
+     * with a {@code path}; a manifest that lists them otherwise, or can't be read, gives none.
+     */
+    private static void listed(ZipArchive zip, ZipEntry entry, JsonMapper json, Consumer<String> each) {
+        try (InputStream in = new SurrogatePairsInput(zip.open(entry)); JsonParser parser = json.createParser(in)) {
+            if (parser.nextToken() != JsonToken.START_OBJECT) {
+                return;
+            }
+            while (parser.nextToken() == JsonToken.PROPERTY_NAME) {
+                String field = parser.currentName();
+                if (parser.nextToken() == JsonToken.START_ARRAY && "export_files".equals(field)) {
+                    elements(parser, file -> {
+                        String path = ChatGptExport.text(file.get("path"));
+                        if (path != null && path.length() <= MAX_NAME && !path.endsWith("/")) {
+                            each.accept(baseName(path));
+                        }
+                    });
+                    return;
+                }
+                parser.skipChildren();
+            }
+        } catch (IOException | JacksonException e) {
+            log.warn("Left out {} of the ChatGPT download, which can't be read: {}", forLog(entry.getName()),
+                    forLog(e.getMessage()));
+        }
     }
 
     /**
@@ -402,8 +493,8 @@ final class ChatGptFiles {
     }
 
     /** Reads {@code "<name>": "<value>"} pairs of a list that is one object, a pair at a time. */
-    private static boolean readNames(ZipFile zip, ZipEntry entry, JsonMapper json, BiConsumer<String, String> each) {
-        try (InputStream in = new SurrogatePairsInput(zip.getInputStream(entry));
+    private static boolean readNames(ZipArchive zip, ZipEntry entry, JsonMapper json, BiConsumer<String, String> each) {
+        try (InputStream in = new SurrogatePairsInput(zip.open(entry));
                 JsonParser parser = json.createParser(in)) {
             if (parser.nextToken() != JsonToken.START_OBJECT) {
                 log.warn("Left out {} of the ChatGPT download: not the list of names it should be",
@@ -430,8 +521,8 @@ final class ChatGptFiles {
      * Reads a list from the .zip: an array, or an object holding one under "files" or "library_files", whose elements
      * are handed over one at a time.
      */
-    private static boolean readList(ZipFile zip, ZipEntry entry, JsonMapper json, Consumer<JsonNode> each) {
-        try (InputStream in = new SurrogatePairsInput(zip.getInputStream(entry));
+    private static boolean readList(ZipArchive zip, ZipEntry entry, JsonMapper json, Consumer<JsonNode> each) {
+        try (InputStream in = new SurrogatePairsInput(zip.open(entry));
                 JsonParser parser = json.createParser(in)) {
             JsonToken token = parser.nextToken();
             if (token == JsonToken.START_OBJECT) {

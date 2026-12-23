@@ -12,6 +12,11 @@ public record ChatExchange(String conversationId, String title, String prompt, S
 
     static final String IMAGE = "[image not imported]";
 
+    /** The same exchange with this question and answer. */
+    ChatExchange withText(String prompt, String response) {
+        return new ChatExchange(conversationId, title, prompt, response, model, at);
+    }
+
     static String file(String name) {
         return name == null || name.isBlank() ? "[file not imported]" : "[file not imported: " + name + "]";
     }

@@ -65,15 +65,21 @@ Option 2.
 - Three versions of each exchange (`ChatGptExport.Version`): EARLIER, exactly what imports wrote before; FILLED_IN,
   EARLIER with each marker line of a kept picture replaced by it (and a blank line around it), plus the kept voice clips
   and library pictures; FULL, also a marker for every picture not kept and the file names. An import saves FULL, unless
-  the workspace holds FILLED_IN already (nothing to do) or EARLIER: then that chat's question and answer become
-  FILLED_IN through `PromptService.fillInImported`, which leaves tags, dates (`updated_at` too), the star and everything
-  else alone (highlights are found by their words, so they stay) and reads code, keys and checklists again. Only a chat
-  an import saved (`source = 'chatgpt-export'`) for the same conversation is looked at, and the update holds only while
-  it still is that (`where id, content_hash, source and conversation_id` match): a chat another tool saved with the same
-  words, one of another conversation, or one edited or deleted since it was found is left alone, and the exchange is
-  saved as any other. **This rewrites the text of chats imported before, only where their marker lines were (and the
-  line breaks around them), where a voice clip was and at the end of an answer for a picture ChatGPT made; file names
-  are not added to them.** A second import of the same download finds FULL or FILLED_IN and changes nothing. Turn
+  the workspace holds that already, or holds a chat an earlier import saved for the same turn: the same source and
+  conversation, the same time (the message's `create_time`, which the chat keeps as its date) and exactly the text of
+  this exchange with only some of its pictures and voice clips (`SplitChat`: FILLED_IN or FULL, a marker line for a
+  picture that isn't there, nothing for a voice clip; not a space or a line end different). That covers EARLIER, a
+  chat saved from some parts of a split download and one saved from a download that lacked a file. Its question and
+  answer get the ones now at hand through `PromptService.fillInImported`, keeping those it shows already, and tags,
+  dates (`updated_at` too), the star and everything else stay (highlights are found by their words, so they stay);
+  code, keys and checklists are read again. **This rewrites the text of chats imported before, only where their marker
+  lines were (and the line breaks around them), where a voice clip was and at the end of an answer for a picture
+  ChatGPT made; file names are not added to them.** An edited chat (`updated_at` differs from `created_at`: its text or
+  tags saved in the editor, or a key blanked out) is never rewritten, and the turn it still matches isn't added again,
+  so a voice line the user deleted doesn't come back. Tag selected, the star and a move don't change `updated_at`: such
+  a chat is still filled in and keeps them. A chat another tool saved, one of another conversation or time, or one whose
+  words differ is left alone, and the exchange is saved as any other. A second import of the same download changes
+  nothing. Turn
   boundaries follow EARLIER, so a message that holds only a file or a voice clip without words starts no exchange, as
   before.
 - Missing pictures stay `[image not imported]`, so "Show the chats with missing pictures" is the search a saved search
@@ -109,11 +115,13 @@ Option 2.
 ## Consequences
 
 - No migration. Pictures travel with backups and count in Space used as stored files already do.
-- A newer download that holds a picture an earlier one lacked doesn't fill in the chat the earlier import saved in
-  full (its text has a marker and file names that the newer one's doesn't): it saves the exchange again, so the chat
-  is there twice, once with `[image not imported]` and once with the picture. Not that rare: 8-12% of the pictures
-  the chats name are missing from a download, and a later download may hold some of them. Left as is for now (the
-  owner's decision, 2026-12-22); a follow-up story may fill such a chat in instead.
+- A newer download that holds a picture an earlier one lacked fills in the chat the earlier import saved, under the
+  conditions above. Until 1.27.0 it saved the exchange again, and on 2026-12-22 the owner decided to leave that for
+  then. The work on split downloads changes it, because a chat saved from some parts and one saved from a download that
+  lacked a picture look the same. **To be confirmed by the owner before this ships.**
+- A turn is recognised by its time, so one without a time, or one a later download dates differently (not seen; not
+  checked with two real downloads), is added again rather than changed. A chat whose tags were saved in the editor
+  keeps its marker lines.
 - Backups load every stored file in memory (`BackupRepository.attachments`); a picture library of several hundred MB
   can exceed the installed service's 512 MB heap. Not changed here (PBACKUP-14 works in `backup`); needs a story.
   Since done in PBACKUP-30, the same release: backups and restores stream

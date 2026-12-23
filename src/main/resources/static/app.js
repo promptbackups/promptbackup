@@ -806,6 +806,7 @@ const api = {
     deleteBackup: name => request('DELETE', `/api/backup/files/${encodeURIComponent(name)}`),
     importBackup: file => upload('/api/backup/import', file),
     importChats: (file, workspace) => upload(`/api/import/chats?${query({ workspace })}`, file),
+    importChatParts: (files, workspace) => upload(`/api/import/chats/parts?${query({ workspace })}`, partsBody(files)),
     backupCopies: () => request('GET', '/api/backup/copies'),
     chooseBackupCopies: (folder, keepNewest) => request('PUT', '/api/backup/copies', { folder, keepNewest }),
     stopBackupCopies: () => request('DELETE', '/api/backup/copies'),
@@ -13618,6 +13619,20 @@ function chatImportSummary(r) {
     return `Imported from ${r.service} into ${r.workspace}: ${counts.join(', ')}.`;
 }
 
+/**
+ * The .zip parts of one download as one upload: a line naming them and their sizes, then their bytes (ChatImport
+ * Controller reads it). The browser reads the files as it sends them.
+ */
+function partsBody(files) {
+    const header = `${JSON.stringify({ files: files.map(f => ({ name: f.name, size: f.size })) })}\n`;
+    return new Blob([header, ...files], { type: 'application/octet-stream' });
+}
+
+/** Several files, or one that is a part of a split download, go to the import of parts. */
+function isSplitDownload(files) {
+    return files.length > 1 || /-part-\d+( ?\(\d+\))?\.zip$/i.test(files[0]?.name ?? '');
+}
+
 /** The marker an import leaves where a picture was that the download didn't hold. */
 const MISSING_PICTURE = '[image not imported]';
 
@@ -13655,6 +13670,11 @@ function pictureSummary(p) {
         const kept = keptSummary(p.kept, p.keptNew, 'picture');
         lines.push(p.missing ? `${kept}; ${n(p.missing)} ${p.missing === 1 ? 'is' : 'are'} named in the chats but `
             + 'missing from this download.' : `${kept}.`);
+    }
+    if (p.notChosen) {
+        const parts = p.absentParts.length ? ` (${p.absentParts.join(', ')}, and any after it)` : '';
+        lines.push(`${plural(p.notChosen, 'picture')} ${p.notChosen === 1 ? 'is' : 'are'} in parts of this download `
+            + `that weren\u2019t chosen${parts}. Choose all its parts together to add them.`);
     }
     if (p.voiceClips) lines.push(`${keptSummary(p.voiceClips, p.voiceClipsNew, 'voice clip')}.`);
     if (p.filledIn) lines.push(`Pictures added to ${plural(p.filledIn, 'chat')} imported before.`);
@@ -14736,13 +14756,14 @@ async function openBackupDialog(typed = null, keyboard = null) {
         <div class="section-label">Import from ChatGPT or Claude</div>
         <div class="file-row">
             <input type="file" accept=".zip,.json,application/zip,application/json" class="form-field" data-chats-file
-                aria-label="ChatGPT or Claude history download">
+                multiple aria-label="ChatGPT or Claude history download" aria-describedby="chats-hint">
             <input type="text" class="form-field chats-workspace" list="workspace-names" data-chats-workspace
                 placeholder="Workspace (optional)" aria-label="Workspace for the imported chats">
             <button type="button" class="btn btn-outline" data-import-chats>Import</button>
         </div>
-        <p class="note-box">First download your history: in ChatGPT, Settings → Data controls → Export data; in Claude,
-            Settings → Privacy → Export data. Choose the .zip you receive, unchanged. Each of your messages and the
+        <p class="note-box" id="chats-hint">First download your history: in ChatGPT, Settings → Data controls → Export data; in Claude,
+            Settings → Privacy → Export data. Choose the .zip you receive, unchanged; if
+            ChatGPT sent it in parts, choose all of them at once, and the .zip from OpenAI's Privacy Portal can be chosen as it is. Each of your messages and the
             answer after it becomes a saved prompt with its original date, in the workspace ChatGPT or Claude unless
             you name another. The pictures and voice clips in a ChatGPT download are kept with their chats; other
             files are listed by name, without their contents. Chats imported before are skipped: they only get the
@@ -14894,14 +14915,17 @@ async function openBackupDialog(typed = null, keyboard = null) {
     const chatsButton = body.querySelector('[data-import-chats]');
     const chatsResult = body.querySelector('.chats-result');
     chatsButton.addEventListener('click', async () => {
-        const file = body.querySelector('[data-chats-file]').files[0];
+        const files = [...body.querySelector('[data-chats-file]').files];
+        const [file] = files;
         if (!file) return toast('Choose the .zip you downloaded from ChatGPT or Claude first', 'error');
         chatsButton.disabled = true;
         chatsButton.textContent = 'Importing…';
         chatsResult.hidden = false;
-        chatsResult.textContent = `Importing ${file.name}. A long history can take a few minutes.`;
+        chatsResult.textContent = `Importing ${files.length > 1 ? `${files.length} files` : file.name}. A long history can take a few minutes.`;
         try {
-            const r = await api.importChats(file, body.querySelector('[data-chats-workspace]').value.trim());
+            const workspace = body.querySelector('[data-chats-workspace]').value.trim();
+            const r = await (isSplitDownload(files) ? api.importChatParts(files, workspace)
+                : api.importChats(file, workspace));
             chatsResult.textContent = chatImportSummary(r);
             const pictures = pictureSummary(r.pictures);
             if (pictures) chatsResult.append(` ${pictures}`);
@@ -17903,7 +17927,7 @@ if (typeof document !== 'undefined') {
 }
 
 // Pure helpers for scripts/test-markdown.js (the browser ignores these exports).
-export { actionName, addChatImport, askedLine, backupTotal, buildPrintDocument, calendarDayLabel, chatImportSummary, claudeCodeFolder,
+export { actionName, addChatImport, isSplitDownload, partsBody, askedLine, backupTotal, buildPrintDocument, calendarDayLabel, chatImportSummary, claudeCodeFolder,
     CODE_ALIASES, codeBarHtml, codeFileName, codeFileText, codeLanguage, copiedCode,
     archivedNoteHtml, archiveToastText, restoreToastText, workspaceGroups,
     AI_HIDDEN_WHAT, aiHiddenMark, aiHiddenNoteHtml, aiHiddenToastText, aiShownToastText, workspaceSavedText,

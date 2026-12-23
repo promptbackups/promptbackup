@@ -98,6 +98,16 @@ class PromptRepository {
                 .params(workspaceId, hash, source, conversationId).query(Long.class).optional();
     }
 
+    List<PromptService.StoredChat> importedOf(long workspaceId, String source, String conversationId) {
+        return jdbc.sql("""
+                select id, prompt, response, created_at, updated_at <> created_at as edited from prompt_entry
+                where workspace_id = ? and source = ? and conversation_id = ? order by created_at, id""")
+                .params(workspaceId, source, conversationId)
+                .query((rs, n) -> new PromptService.StoredChat(rs.getLong("id"), rs.getString("prompt"),
+                        rs.getString("response"), instant(rs, "created_at"), rs.getBoolean("edited")))
+                .list();
+    }
+
     Optional<Long> workspaceOf(long id) {
         return jdbc.sql("select workspace_id from prompt_entry where id = ?").param(id).query(Long.class).optional();
     }
@@ -110,7 +120,8 @@ class PromptRepository {
             String response, String hash) {
         return jdbc.sql("""
                 update prompt_entry set prompt = ?, response = ?, content_hash = ?
-                where id = ? and content_hash = ? and source = ? and conversation_id = ?""")
+                where id = ? and content_hash = ? and source = ? and conversation_id = ?
+                  and updated_at = created_at""") // never one the user edited
                 .params(prompt, response, hash, id, oldHash, source, conversationId).update();
     }
 
