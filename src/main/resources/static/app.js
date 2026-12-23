@@ -1324,6 +1324,7 @@ const el = typeof document === 'undefined' ? {} : {
     continueBar: $('#continue-bar'),
     datalist: $('#workspace-names'),
     banner: $('#db-banner'),
+    pausedBanner: $('#paused-banner'),
     sideFooter: $('#side-footer'),
     finder: $('#finder'), finderQ: $('#finder-q'), finderList: $('#finder-list'), finderStatus: $('#finder-status'),
     finderBtn: $('#finder-btn'),
@@ -15270,7 +15271,7 @@ function applySidebar() {
     else delete root.dataset.sidebar;
     const open = narrow && sidebarUi.open;
     root.classList.toggle('side-open', open);
-    for (const part of [el.topbar, el.banner, el.main]) part.inert = open;
+    for (const part of [el.topbar, el.banner, el.pausedBanner, el.main]) part.inert = open;
     const { expanded, title } = sidebarButton({ narrow, ...sidebarUi });
     el.sideToggle.setAttribute('aria-expanded', String(expanded));
     el.sideToggle.title = title;
@@ -16678,6 +16679,22 @@ async function checkHealth() {
     healthTimer = setTimeout(checkHealth, 10000);
 }
 
+/**
+ * Says at the top of the page when PromptBackup paused its background work because it kept stopping soon after
+ * starting (the server's RestartLoop): why, and when the work starts again.
+ */
+async function showPausedWork() {
+    try {
+        const res = await fetch('/api/background', { headers: { Accept: 'application/json' } });
+        if (!res.ok) return;
+        const work = await res.json();
+        el.pausedBanner.textContent = work.paused ? work.message : '';
+        el.pausedBanner.hidden = !work.paused;
+    } catch {
+        // not reached: the connection banner says so
+    }
+}
+
 if (typeof document !== 'undefined') {
     // the toasts move into a popup as it opens, and back as it closes (before it can be taken off the page)
     const popupsOpening = { subtree: true, attributes: true, attributeFilter: ['open'] };
@@ -16693,6 +16710,7 @@ if (typeof document !== 'undefined') {
     bindFinder();
     refreshAll();
     loadTemplates();
+    showPausedWork();
     if (linked) reopenPlace(linked);
     else offerContinue(); // the place read last, offered over the list
     // back from the AI tool (a terminal, an editor): the suggestions it made meanwhile show at once, and what it read

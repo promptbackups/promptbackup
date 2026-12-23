@@ -1,6 +1,7 @@
 package com.kvn.promptstore.code;
 
 import com.kvn.promptstore.database.DatabaseStatus;
+import com.kvn.promptstore.support.RestartLoop;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -23,17 +24,19 @@ class CodeBackfill {
     private static final long BUDGET_NANOS = 3_000_000_000L;
 
     private final DatabaseStatus status;
+    private final RestartLoop loop;
     private final CodeService code;
 
-    CodeBackfill(DatabaseStatus status, CodeService code) {
+    CodeBackfill(DatabaseStatus status, CodeService code, RestartLoop loop) {
         this.status = status;
         this.code = code;
+        this.loop = loop;
     }
 
     @Scheduled(initialDelayString = "${promptstore.code.backfill-initial-delay-ms:10000}",
             fixedDelayString = "${promptstore.code.backfill-delay-ms:5000}")
     void run() {
-        if (!status.ready()) {
+        if (!status.ready() || loop.paused()) { // paused: see RestartLoop
             return;
         }
         long start = System.nanoTime();
