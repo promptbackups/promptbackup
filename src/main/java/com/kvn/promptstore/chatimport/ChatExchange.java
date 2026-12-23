@@ -12,8 +12,6 @@ public record ChatExchange(String conversationId, String title, String prompt, S
 
     static final String IMAGE = "[image not imported]";
 
-
-
     static String file(String name) {
         return name == null || name.isBlank() ? "[file not imported]" : "[file not imported: " + name + "]";
     }

@@ -114,15 +114,15 @@ class PromptRepository {
         return jdbc.sql("select workspace_id from prompt_entry where id = ?").param(id).query(Long.class).optional();
     }
 
-    /**
-     * Only the question and answer (an import putting pictures in), and only while the chat still is what that
-     * import's source saved for that conversation with that text: tags, dates and the rest stay. 0 when it isn't.
-     */
     /** What the importer keeps with a chat it saved from parts of a download; not an edit of the chat. */
     void setImportParts(long id, String json) {
         jdbc.sql("update prompt_entry set import_parts = cast(? as jsonb) where id = ?").params(json, id).update();
     }
 
+    /**
+     * Only the question and answer (an import putting pictures in), and only while the chat still is what that
+     * import's source saved for that conversation with that text: tags, dates and the rest stay. 0 when it isn't.
+     */
     int replaceImportedText(long id, String oldHash, String source, String conversationId, String prompt,
             String response, String hash) {
         return jdbc.sql("""
