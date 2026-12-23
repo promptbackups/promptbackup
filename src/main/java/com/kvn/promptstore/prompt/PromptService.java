@@ -904,6 +904,24 @@ public class PromptService {
                 conversation));
     }
 
+    /** A chat as stored: what {@link #importedOf} gives. */
+    public record StoredChat(long id, String prompt, String response) {
+    }
+
+    /**
+     * The chats of the workspace (by name) that imports from this source saved for this conversation, oldest first; none
+     * when the source or the conversation isn't said.
+     */
+    public List<StoredChat> importedOf(String workspace, String source, String conversationId) {
+        String storedSource = Text.meta(source, MAX_SOURCE);
+        String conversation = Text.meta(conversationId, MAX_CONVERSATION);
+        if (storedSource == null || conversation == null) {
+            return List.of();
+        }
+        return workspaces.findByName(workspace).map(ws -> repository.importedOf(ws.id(), storedSource, conversation))
+                .orElse(List.of());
+    }
+
     /**
      * Puts what an import found into a chat it saved before (the pictures where its marker lines were): the question
      * and answer become this text, and what is read from the text (code, keys and passwords, checklists) is read

@@ -67,7 +67,7 @@ final class ChatGptMedia {
     /** What would break the Markdown of an image or isn't text: line breaks, tabs, controls, private-use marks. */
     private static final Pattern NOT_ONE_LINE = Pattern.compile("[\\s\\p{Cntrl}\\p{Co}]+");
 
-    private enum Outcome { KEPT, MISSING, TOO_LARGE, UNREADABLE, TOO_PACKED, OVER_LIMIT }
+    private enum Outcome { KEPT, MISSING, NOT_CHOSEN, TOO_LARGE, UNREADABLE, TOO_PACKED, OVER_LIMIT }
 
     /** {@code fresh}: kept now, not found kept already. */
     private record Result(Outcome outcome, String url, boolean fresh) {
@@ -93,6 +93,8 @@ final class ChatGptMedia {
     int kept;
     int keptNew;
     int missing;
+    /** Pictures in a part of the download that wasn't chosen. */
+    int notChosen;
     int voiceClips;
     int voiceClipsNew;
     int tooLarge;
@@ -142,6 +144,7 @@ final class ChatGptMedia {
                     }
                 }
                 case MISSING -> missing += picture ? 1 : 0; // a voice clip often isn't in the download: no news
+                case NOT_CHOSEN -> notChosen += picture ? 1 : 0;
                 case TOO_LARGE -> tooLarge++;
                 case UNREADABLE -> unreadable++;
                 case TOO_PACKED -> tooPacked++;
@@ -153,7 +156,7 @@ final class ChatGptMedia {
     private Result keep(ChatGptExport.Media m, String chat, Consumer<String> note) {
         Optional<ZipEntry> found = files.find(m.id());
         if (found.isEmpty()) {
-            return new Result(Outcome.MISSING, null);
+            return new Result(files.notChosen(m.id()) ? Outcome.NOT_CHOSEN : Outcome.MISSING, null);
         }
         ZipEntry entry = found.get();
         String what = m.kind() == ChatGptExport.Kind.PICTURE ? "a picture" : "a voice clip";

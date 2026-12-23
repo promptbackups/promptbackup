@@ -2073,6 +2073,20 @@ test('A failed import is read out: its message goes into the live region of the 
     assert.match(app, /node\.setAttribute\('role', type === 'error' \? 'alert' : 'status'\)/);
 });
 
+test('ChatGPT parts: several files, or one named as a part, are sent as parts; the parts not chosen are named', async () => {
+    const { isSplitDownload, partsBody, pictureSummary } = render;
+    const part = name => ({ name, size: 3 });
+    assert.equal(isSplitDownload([part('export.zip')]), false);
+    assert.equal(isSplitDownload([part('a-part-0001.zip')]), true);
+    assert.equal(isSplitDownload([part('a-part-0002 (1).zip')]), true);
+    assert.equal(isSplitDownload([part('one.zip'), part('two.zip')]), true);
+    const body = partsBody([new File(['abc'], 'a-part-0001.zip'), new File(['de'], 'b.zip')]);
+    assert.equal(await body.text(), '{"files":[{"name":"a-part-0001.zip","size":3},{"name":"b.zip","size":2}]}\nabcde');
+    assert.equal(pictureSummary({ kept: 0, missing: 0, notChosen: 34, absentParts: ['x-part-0003.zip'] }),
+        '34 pictures are in parts of this download that weren\u2019t chosen (x-part-0003.zip, and any after it). '
+        + 'Choose all its parts together to add them.');
+});
+
 // ---------------------------------------------------------------- Import from VS Code (GitHub Copilot)
 
 test('VS Code: the folder to choose, written for this system', () => {

@@ -98,6 +98,15 @@ class PromptRepository {
                 .params(workspaceId, hash, source, conversationId).query(Long.class).optional();
     }
 
+    List<PromptService.StoredChat> importedOf(long workspaceId, String source, String conversationId) {
+        return jdbc.sql("""
+                select id, prompt, response from prompt_entry
+                where workspace_id = ? and source = ? and conversation_id = ? order by id""")
+                .params(workspaceId, source, conversationId)
+                .query((rs, n) -> new PromptService.StoredChat(rs.getLong(1), rs.getString(2), rs.getString(3)))
+                .list();
+    }
+
     Optional<Long> workspaceOf(long id) {
         return jdbc.sql("select workspace_id from prompt_entry where id = ?").param(id).query(Long.class).optional();
     }

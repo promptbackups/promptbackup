@@ -6,15 +6,17 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Enumeration;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
@@ -71,13 +73,51 @@ class ChatExportReader {
     }
 
     void read(Path file, Each each) {
+        read(List.of(new Part(file, null)), each);
+    }
+
+    /** One file chosen for an import; {@code name} what it is called on the user's computer, null when not said. */
+    record Part(Path file, String name) {
+
+        /** How messages name it. */
+        String shown() {
+            return name == null ? "A file chosen" : ChatGptFiles.forLog(name);
+        }
+    }
+
+    /**
+     * Reads one file, or the .zip parts of one download chosen together in any order: the conversations of the part
+     * that holds them, with the files of all the parts that belong to it. A part of another download is skipped, and
+     * said; the same part chosen twice is read once.
+     */
+    void read(List<Part> chosen, Each each) {
+        if (chosen.size() == 1 && firstByte(chosen.getFirst().file()) != 'P') {
+            readText(chosen.getFirst().file(), each);
+            return;
+        }
+        List<Opened> open = new ArrayList<>();
+        try {
+            for (Part part : chosen) {
+                open(part, chosen.size() > 1, open);
+            }
+            readParts(open, each);
+        } finally {
+            for (Opened opened : open) {
+                try {
+                    opened.zip().close();
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            }
+        }
+    }
+
+    private void readText(Path file, Each each) {
         int first = firstByte(file);
         if (first < 0) {
             throw new BadRequestException("The file is empty. " + WHICH_FILE);
         }
-        if (first == 'P') {
-            readZip(file, each);
-        } else if (first == 0x1f) {
+        if (first == 0x1f) {
             throw new BadRequestException(NOT_EXPORT + "It is a compressed .gz file. " + RESTORE_HINT);
         } else if (first == '[' || first == '{') {
             try (InputStream in = Files.newInputStream(file)) {
@@ -90,26 +130,101 @@ class ChatExportReader {
         }
     }
 
-    private void readZip(Path file, Each each) {
-        try (ZipFile zip = new ZipFile(file.toFile(), StandardCharsets.UTF_8)) {
-            List<? extends ZipEntry> entries = zip.stream()
-                    .filter(e -> !e.isDirectory() && CONVERSATIONS.matcher(e.getName()).matches())
-                    .sorted(Comparator.comparing(ZipEntry::getName))
-                    .toList();
-            if (entries.isEmpty()) {
-                throw new BadRequestException("This .zip has no conversations in it (no conversations.json). "
-                        + WHICH_FILE);
+    /** An opened part and its conversation files. */
+    private record Opened(Part part, ZipArchive zip, PartName name, List<ZipEntry> conversations) {
+    }
+
+    private void open(Part part, boolean several, List<Opened> open) {
+        if (several && firstByte(part.file()) != 'P') {
+            throw new BadRequestException("Choose one file, or all the .zip parts of one ChatGPT download: "
+                    + part.shown() + " is not a .zip. Nothing was imported.");
+        }
+        try {
+            for (Opened before : open) {
+                if (Files.mismatch(before.part().file(), part.file()) < 0) {
+                    return; // the same file twice
+                }
             }
-            ChatGptFiles files = ChatGptFiles.of(zip, json);
-            for (ZipEntry entry : entries) {
-                try (InputStream in = zip.getInputStream(entry)) {
-                    String name = entry.getName().substring(entry.getName().lastIndexOf('/') + 1);
-                    readJson(in, name + " in the .zip", files, each);
+            ZipArchive zip = ZipArchive.of(part.file());
+            List<ZipEntry> conversations = new ArrayList<>();
+            for (Enumeration<? extends ZipEntry> all = zip.entries(); all.hasMoreElements();) {
+                ZipEntry entry = all.nextElement();
+                if (!entry.isDirectory() && CONVERSATIONS.matcher(entry.getName()).matches()) {
+                    conversations.add(entry);
+                }
+            }
+            conversations.sort(Comparator.comparing(ZipEntry::getName));
+            open.add(new Opened(part, zip, PartName.of(part.name()), conversations));
+        } catch (IOException e) {
+            throw unreadable(part.file());
+        }
+    }
+
+    private void readParts(List<Opened> open, Each each) {
+        List<Opened> with = open.stream().filter(o -> !o.conversations().isEmpty())
+                .sorted(Comparator.comparingInt((Opened o) -> o.name() == null ? Integer.MAX_VALUE : o.name().number()))
+                .toList();
+        if (with.isEmpty()) {
+            PartName later = open.stream().map(Opened::name).filter(n -> n != null && n.number() > 1).findFirst()
+                    .orElse(null);
+            if (later != null) {
+                throw new BadRequestException("The conversations are in part 1 of this download, which wasn't chosen. "
+                        + "Choose " + ChatGptFiles.forLog(later.part(1)) + " as well. Nothing was imported.");
+            }
+            throw new BadRequestException("This .zip has no conversations in it (no conversations.json). " + WHICH_FILE);
+        }
+        Opened first = with.getFirst();
+        if (with.stream().anyMatch(o -> o != first && !(o.name() != null && o.name().sameDownload(first.name())))) {
+            throw new BadRequestException("The files chosen hold two different downloads. Import one download at a "
+                    + "time. Nothing was imported.");
+        }
+        List<ZipArchive> zips = new ArrayList<>(List.of(first.zip()));
+        List<String> notes = new ArrayList<>();
+        Set<Integer> numbers = new HashSet<>();
+        for (Opened opened : open) {
+            boolean belongs = first.name() != null && opened.name() != null ? opened.name().sameDownload(first.name())
+                    : opened == first;
+            if (!belongs) {
+                notes.add(opened.part().shown() + " is from another download, so it was skipped.");
+                continue;
+            }
+            if (opened.name() != null) {
+                numbers.add(opened.name().number());
+            }
+            if (opened != first) {
+                zips.add(opened.zip());
+            }
+        }
+        ChatGptFiles.Parts parts = first.name() == null && notes.isEmpty() ? null
+                : new ChatGptFiles.Parts(absent(first.name(), numbers), notes);
+        ChatGptFiles files = ChatGptFiles.of(zips, json, ChatGptFiles.LIMITS, parts);
+        try {
+            for (Opened opened : with) {
+                for (ZipEntry entry : opened.conversations()) {
+                    try (InputStream in = opened.zip().open(entry)) {
+                        String name = entry.getName().substring(entry.getName().lastIndexOf('/') + 1);
+                        readJson(in, name + " in the .zip", files, each);
+                    }
                 }
             }
         } catch (IOException | JacksonIOException e) {
-            throw unreadable(file);
+            throw unreadable(first.part().file());
         }
+    }
+
+    /** The parts not chosen that are known by name: those missing below the highest chosen, else the one after it. */
+    private static List<String> absent(PartName name, Set<Integer> chosen) {
+        if (name == null) {
+            return List.of();
+        }
+        int highest = chosen.stream().mapToInt(Integer::intValue).max().orElse(0);
+        List<String> absent = new ArrayList<>();
+        for (int n = 1; n < highest && absent.size() < 20; n++) {
+            if (!chosen.contains(n)) {
+                absent.add(name.part(n));
+            }
+        }
+        return absent.isEmpty() ? List.of(name.part(highest + 1)) : absent;
     }
 
     /** A large .zip that is whole (it has its end record) says so; one cut short is to be downloaded again. */

@@ -1,6 +1,8 @@
 package com.kvn.promptstore.chatimport;
 
+import com.kvn.promptstore.web.BadRequestException;
 import com.kvn.promptstore.web.InsufficientStorageException;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -8,6 +10,8 @@ import java.io.Serial;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -77,11 +81,79 @@ class ImportSpool {
                 throw new UncheckedIOException(e);
             }
             delete(file); // before the rest is read: the space is free again at once
-            throw full(file, Math.max(expected, written), expected >= 0, in);
+            throw full(folderOf(file), Math.max(expected, written), expected >= 0, in);
         } finally {
             if (!kept) {
                 delete(file);
             }
+        }
+    }
+
+    /**
+     * The files of one upload, which holds them one after another, {@code sizes} their lengths: each in a temporary file
+     * of its own, with room for all of them looked for first. None stays behind when one can't be made.
+     */
+    List<Path> copyAll(InputStream in, List<Long> sizes) {
+        long total = sizes.stream().mapToLong(Long::longValue).sum();
+        List<Path> files = new ArrayList<>();
+        boolean kept = false;
+        try {
+            Path folder = Path.of(System.getProperty("java.io.tmpdir"));
+            try {
+                need(folder, total);
+            } catch (NoRoom e) {
+                throw full(folder, total, true, in);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            for (long size : sizes) {
+                Path file = copy(new Slice(in, size), size);
+                files.add(file);
+                if (Files.size(file) != size) {
+                    throw new BadRequestException("The upload stopped before all the files arrived, so nothing was "
+                            + "imported. Try again.");
+                }
+            }
+            kept = true;
+            return files;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } finally {
+            if (!kept) {
+                files.forEach(this::delete);
+            }
+        }
+    }
+
+    /** The next {@code left} bytes of a stream; closing it or reaching its end leaves the rest unread. */
+    private static final class Slice extends FilterInputStream {
+        private long left;
+
+        Slice(InputStream in, long left) {
+            super(in);
+            this.left = left;
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (left <= 0) {
+                return -1;
+            }
+            int n = super.read(b, off, (int) Math.min(len, left));
+            left -= Math.max(n, 0);
+            return n;
+        }
+
+        /** What a full drive drains: the whole upload, not only this file. */
+        @Override
+        public long transferTo(OutputStream out) throws IOException {
+            return in.transferTo(out);
         }
     }
 
@@ -91,13 +163,16 @@ class ImportSpool {
         }
     }
 
-    private InsufficientStorageException full(Path file, long size, boolean known, InputStream in) {
+    private static Path folderOf(Path file) {
+        return file == null ? Path.of(System.getProperty("java.io.tmpdir")) : file.toAbsolutePath().getParent();
+    }
+
+    private InsufficientStorageException full(Path folder, long size, boolean known, InputStream in) {
         try {
             in.transferTo(OutputStream.nullOutputStream());
         } catch (IOException e) {
             log.debug("The rest of the file couldn't be read: {}", e.getMessage());
         }
-        Path folder = file == null ? Path.of(System.getProperty("java.io.tmpdir")) : file.toAbsolutePath().getParent();
         String now = "";
         try {
             now = ", and only " + ChatGptMedia.size(free.bytes(folder)) + " is free";
