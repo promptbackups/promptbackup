@@ -13,13 +13,15 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
  * The temporary copies Import from VS Code reads session files from, in a folder of this running instance's own inside
  * the temporary folder, held by a lock while it runs. One started later deletes what a stopped one left (its lock is
- * free) and never the copies another running one is reading. Only copies ({@code *.tmp}) and the lock are ever deleted,
+ * free) and never the copies another running one is reading. Only names made here are ever deleted (a folder: the prefix
+ * and digits; in it digits and {@code .tmp}, and the lock; an earlier version's copy: the prefix, digits, {@code .tmp}),
  * and no link with such a name is followed, a Windows junction neither: the temporary folder is shared.
  */
 final class TempCopies implements AutoCloseable {
@@ -29,6 +31,10 @@ final class TempCopies implements AutoCloseable {
     static final String LOCK = "in-use.lock";
     /** A leftover no lock speaks for (an earlier version's copy) waits this long: its owner may still be reading it. */
     static final Duration UNCLAIMED = Duration.ofHours(1);
+    /** The names {@link Files#createTempDirectory} and {@link Files#createTempFile} give: digits after the prefix. */
+    private static final Pattern FOLDER = Pattern.compile(PREFIX + "\\d+");
+    private static final Pattern COPY = Pattern.compile("\\d+\\.tmp");
+    private static final Pattern EARLIER_COPY = Pattern.compile(PREFIX + "\\d+\\.tmp");
 
     private static final Logger log = LoggerFactory.getLogger(TempCopies.class);
 
@@ -70,8 +76,10 @@ final class TempCopies implements AutoCloseable {
                     continue; // a junction is "other", and also says it is a directory
                 }
                 if (is.isDirectory()) {
-                    removeUnused(left, is);
-                } else if (copy(left) && old(is)) {
+                    if (named(left, FOLDER)) {
+                        removeUnused(left, is);
+                    }
+                } else if (named(left, EARLIER_COPY) && old(is)) {
                     delete(left);
                 }
             }
@@ -109,8 +117,8 @@ final class TempCopies implements AutoCloseable {
         }
     }
 
-    private static boolean copy(Path file) {
-        return String.valueOf(file.getFileName()).endsWith(".tmp");
+    private static boolean named(Path path, Pattern name) {
+        return name.matcher(String.valueOf(path.getFileName())).matches();
     }
 
     private static boolean old(BasicFileAttributes is) {
@@ -122,7 +130,8 @@ final class TempCopies implements AutoCloseable {
         try (DirectoryStream<Path> files = Files.newDirectoryStream(dir)) {
             for (Path file : files) {
                 BasicFileAttributes is = attributes(file);
-                if (is != null && is.isRegularFile() && (copy(file) || LOCK.equals(String.valueOf(file.getFileName())))) {
+                if (is != null && is.isRegularFile()
+                        && (named(file, COPY) || LOCK.equals(String.valueOf(file.getFileName())))) {
                     delete(file);
                 }
             }
