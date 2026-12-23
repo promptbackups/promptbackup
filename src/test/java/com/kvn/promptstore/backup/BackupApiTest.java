@@ -290,6 +290,55 @@ class BackupApiTest extends ApiTestSupport {
         assertThat(leftInTheBackupsFolder()).isEmpty();
     }
 
+    /** {@code bytes}, then {@code failure} after {@code from} of them. */
+    private static java.io.InputStream failingAfter(byte[] bytes, int from, IOException failure) {
+        return new java.io.FilterInputStream(new ByteArrayInputStream(bytes)) {
+            private int read;
+
+            @Override
+            public int read() throws IOException {
+                byte[] one = new byte[1];
+                return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                if (read >= from) {
+                    throw failure;
+                }
+                int n = super.read(b, off, Math.min(len, from - read));
+                read += Math.max(n, 0);
+                return n;
+            }
+        };
+    }
+
+    @Test
+    void aBackupThatCantBeReadIsNeverSaidToBeDamaged() throws Exception {
+        // code review nit 12: a file that can't be opened, or a drive that fails part way, isn't a damaged backup
+        postJson("/api/prompts", Map.of("workspace", "alpha", "prompt", "p", "response", "r"));
+        upload(picture(200_000, 6), "one");
+        byte[] gz = export();
+        byte[] plain = unzip(gz).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        IOException unreadable = new IOException("The device is not ready");
+        int[] opened = new int[1];
+        Map<String, BackupService.Source> failing = new java.util.LinkedHashMap<>();
+        failing.put("on opening it", () -> {
+            throw unreadable;
+        });
+        failing.put("part way through the gzip file", () -> failingAfter(gz, gz.length / 2, unreadable));
+        failing.put("part way through the JSON file", () -> failingAfter(plain, plain.length / 2, unreadable));
+        failing.put("part way through its pictures", () -> opened[0]++ == 0 ? new ByteArrayInputStream(gz)
+                : failingAfter(gz, gz.length / 2, unreadable));
+        BackupService service = getBean(BackupService.class);
+        for (var source : failing.entrySet()) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.restore(source.getValue(), Long.MAX_VALUE,
+                    getBean(BackupFiles.class).scratch())).as(source.getKey())
+                    .isInstanceOf(java.io.UncheckedIOException.class).hasRootCauseMessage("The device is not ready");
+        }
+        assertThat(opened[0]).as("the pictures are read on the second opening").isEqualTo(2);
+    }
+
     @Test
     void aPictureThatCantBeRestoredTakesBackThePicturesRestoredBeforeIt() throws Exception {
         // code review minor 8: the pictures are written one at a time as they are read, before the chats and notes,

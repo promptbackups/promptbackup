@@ -302,10 +302,7 @@ public class BackupService {
     }
 
     /** The export unpacked as it is read: gzip when it starts like gzip, else the bytes themselves. */
-    private record Opened(InputStream in, boolean gzip) {
-    }
-
-    private static Opened opened(InputStream raw) throws IOException {
+    private static InputStream unpacked(InputStream raw) throws IOException {
         BufferedInputStream in = new BufferedInputStream(raw, 1 << 16);
         in.mark(2);
         int first = in.read();
@@ -314,13 +311,11 @@ public class BackupService {
         if (first < 0) {
             throw new BadRequestException("The file is empty");
         }
-        boolean gzip = first == 0x1f && second == 0x8b;
-        return new Opened(gzip ? new GZIPInputStream(in, 1 << 16) : in, gzip);
+        return first == 0x1f && second == 0x8b ? new GZIPInputStream(in, 1 << 16) : in;
     }
 
     /** Reads everything but the pictures (see {@link #restore}). */
     private Outline outline(Source source, long maxUnpacked) {
-        boolean gzip = false;
         AtMost unpacked = null;
         long maxParts = maxUnpacked == Long.MAX_VALUE ? -1 : Math.max(1 << 16, maxUnpacked / BYTES_PER_PART);
         JsonFactory parsing = parsing(StreamReadConstraints.builder().maxTokenCount(maxParts).build());
@@ -336,9 +331,7 @@ public class BackupService {
         List<HighlightRow> highlightRows = null;
         boolean pictures = false;
         try (InputStream raw = source.open()) {
-            Opened opened = opened(raw);
-            gzip = opened.gzip();
-            unpacked = new AtMost(opened.in(), maxUnpacked);
+            unpacked = new AtMost(unpacked(raw), maxUnpacked);
             try (JsonParser p = parsing.createParser(ObjectReadContext.empty(), unpacked)) {
                 JsonToken first = p.nextToken();
                 if (first != JsonToken.START_OBJECT) {
@@ -389,8 +382,9 @@ public class BackupService {
             if (unpacked != null && unpacked.over()) {
                 throw tooLargeToUnpack(maxUnpacked);
             }
-            if (gzip && e.getCause() instanceof IOException) {
-                throw damaged();
+            IOException io = ioCause(e);
+            if (io != null) {
+                throw unreadable(io);
             }
             throw new BadRequestException("This file is not a PromptBackup export: " + firstLine(e.getOriginalMessage())
                     + ". Choose a .json.gz or .json file that PromptBackup exported.");
@@ -398,15 +392,16 @@ public class BackupService {
             if (unpacked != null && unpacked.over()) {
                 throw tooLargeToUnpack(maxUnpacked);
             }
-            if (gzip && e.getCause() instanceof IOException) {
-                throw damaged();
+            IOException io = ioCause(e);
+            if (io != null) {
+                throw unreadable(io);
             }
             throw notJson(e);
         } catch (IOException e) {
             if (unpacked != null && unpacked.over()) {
                 throw tooLargeToUnpack(maxUnpacked);
             }
-            throw damaged();
+            throw unreadable(e);
         }
         if (!BackupDocument.FORMAT.equals(format)) {
             throw notAnExport(format);
@@ -451,7 +446,7 @@ public class BackupService {
     private int[] restorePictures(Source source, TempFiles scratch) {
         int[] counts = new int[2];
         try (InputStream raw = source.open();
-                JsonParser p = picturesParsing.createParser(ObjectReadContext.empty(), opened(raw).in())) {
+                JsonParser p = picturesParsing.createParser(ObjectReadContext.empty(), unpacked(raw))) {
             p.nextToken();
             while (p.nextToken() == JsonToken.PROPERTY_NAME) {
                 String name = p.currentName();
@@ -478,13 +473,14 @@ public class BackupService {
             throw new BadRequestException("This file is not a PromptBackup export: an attachment in it is damaged ("
                     + firstLine(e.getOriginalMessage()) + ")");
         } catch (JacksonException e) {
-            if (e.getCause() instanceof IOException) {
-                throw damaged();
+            IOException io = ioCause(e);
+            if (io != null) {
+                throw unreadable(io);
             }
             throw new BadRequestException("This file is not a PromptBackup export: an attachment in it is damaged ("
                     + firstLine(e.getOriginalMessage()) + ")");
         } catch (IOException e) {
-            throw new UncheckedIOException(e);
+            throw unreadable(e);
         }
         return counts;
     }
@@ -590,6 +586,25 @@ public class BackupService {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** What reading the file failed on, when its bytes couldn't be read ({@code null}: they were, and they are wrong). */
+    private static IOException ioCause(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof IOException io) {
+                return io;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * A file whose bytes couldn't be read: damaged when its gzip data is (the file's fault, said as such), else the
+     * drive, the network or a file that can't be opened, which is no fault of the backup (said as an error, logged).
+     */
+    private static RuntimeException unreadable(IOException e) {
+        return e instanceof java.util.zip.ZipException || e instanceof java.io.EOFException ? damaged()
+                : new UncheckedIOException(e);
     }
 
     private static BadRequestException damaged() {
