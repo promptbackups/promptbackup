@@ -28,7 +28,8 @@ The authorization-code flow for native apps (RFC 8252) with PKCE (RFC 7636), bac
 4. The app shows the account and what would be uploaded. Sync starts on confirm; another account than last time is
    named first.
 
-The token is an ordinary API token named `Computer: <name>`, listed and revocable on the account page. The desktop
+The token is named `Computer: <name>`, listed and revocable on the account page, and scoped to sync: it reaches
+`/api/sync/**` and its own revocation, not `/mcp` or the rest of the API (`api_token.scope`). The desktop
 stores it where it stored a pasted one (`sync_setting`) and never shows it. Sign out revokes it. Before sending
 anything, sync asks the cloud whether the token still stands; if not, it forgets it and turns sync off.
 
@@ -38,5 +39,7 @@ The cloud address is `promptstore.sync.cloud-url` (default `https://app.promptba
 
 - A program on the same computer could start its own sign-in; the person would have to choose Allow on a page they did
   not open. Loopback native-app sign-in has this limit everywhere.
-- Sign out while the cloud is unreachable forgets the token here but leaves it on the account page to revoke.
+- Sign out while the cloud is unreachable forgets the token here and says to revoke the computer on the account page.
+- Confirm carries the account shown, and sync can't be switched on for an unconfirmed sign-in, so an out-of-date tab
+  can't upload to another account.
 - The paste-a-token fields are gone from the desktop. A token pasted earlier keeps working; AI tools still use tokens.
