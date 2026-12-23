@@ -1,6 +1,8 @@
 package com.kvn.promptstore.sync;
 
 import com.kvn.promptstore.billing.Subscriptions;
+import com.kvn.promptstore.cloud.Account;
+import com.kvn.promptstore.cloud.AccountSchemas;
 import com.kvn.promptstore.note.NoteInput;
 import com.kvn.promptstore.note.NoteService;
 import com.kvn.promptstore.prompt.PromptInput;
@@ -58,10 +60,11 @@ class SyncReceiver {
     }
 
     @PostMapping
-    SyncResult receive(@RequestBody List<SyncItem> items) {
+    SyncResult receive(@RequestBody List<SyncItem> items, @RequestAttribute("promptstore.account") Account account) {
         // each item whole or not at all: saved without its sync id it would be saved a second time on the next run
         return each(items.stream().limit(MAX_ITEMS).toList(), SyncItem::id,
                 item -> transactions.executeWithoutResult(tx -> {
+                    requireSchemaOf(account);
                     if ("note".equals(item.kind())) {
                         note(item);
                     } else {
@@ -71,11 +74,24 @@ class SyncReceiver {
     }
 
     @PostMapping("/bulk-delete")
-    SyncResult delete(@RequestBody List<UUID> ids) {
-        return each(ids.stream().limit(MAX_ITEMS).toList(), id -> id, id -> {
-            find("prompt_entry", id).ifPresent(prompts::delete);
-            find("note", id).ifPresent(notes::delete);
-        });
+    SyncResult delete(@RequestBody List<UUID> ids, @RequestAttribute("promptstore.account") Account account) {
+        return each(ids.stream().limit(MAX_ITEMS).toList(), id -> id,
+                id -> transactions.executeWithoutResult(tx -> {
+                    requireSchemaOf(account);
+                    find("prompt_entry", id).ifPresent(prompts::delete);
+                    find("note", id).ifPresent(notes::delete);
+                }));
+    }
+
+    /**
+     * The connection's search path is all that keeps accounts apart: a write checks, on the connection it writes with,
+     * that it is in this account's schema.
+     */
+    private void requireSchemaOf(Account account) {
+        String schema = jdbc.sql("select coalesce(current_schema(), '')").query(String.class).single();
+        if (!AccountSchemas.name(account.id()).equals(schema)) {
+            throw new IllegalStateException("Sync for account " + account.id() + " would write to schema " + schema);
+        }
     }
 
     /** What a desktop shows beside its sync status. */
@@ -83,7 +99,7 @@ class SyncReceiver {
     }
 
     @GetMapping("/plan")
-    PlanNotice plan(@RequestAttribute("promptstore.account") com.kvn.promptstore.cloud.Account account) {
+    PlanNotice plan(@RequestAttribute("promptstore.account") Account account) {
         return new PlanNotice(subscriptions.state(account.id()).paymentFailed(), rules.hasChatRoom(),
                 account.email());
     }

@@ -9,6 +9,7 @@ import com.kvn.promptstore.TestcontainersConfiguration;
 import com.kvn.promptstore.support.RestartLoop;
 import com.kvn.promptstore.cloud.AccountSchemas;
 import com.kvn.promptstore.cloud.AccountStore;
+import com.kvn.promptstore.cloud.Tenant;
 import com.kvn.promptstore.cloud.TokenService;
 import com.kvn.promptstore.web.BadRequestException;
 import com.sun.net.httpserver.HttpServer;
@@ -49,6 +50,10 @@ class SyncEndToEndTest {
     PostgreSQLContainer postgres;
     @Autowired
     JdbcClient cloudDb;
+    @Autowired
+    AccountSchemas schemas;
+    @Autowired
+    SyncReceiver receiver;
 
     private final HttpClient http = HttpClient.newHttpClient();
     private JdbcClient desk;
@@ -322,6 +327,31 @@ class SyncEndToEndTest {
         assertThat(cloud("GET", "/api/prompts?size=100", null))
                 .as("the edited chat is there twice, the one deleted here is still there")
                 .contains("\"totalElements\":3,", "\"first\"", "\"second\"", "iguana question");
+    }
+
+    /** The connection's search path is all that keeps accounts apart, so sync checks it before it writes. */
+    @Test
+    void nothingIsWrittenOrDeletedThroughAConnectionInAnotherAccountsSchema() {
+        var mine = accounts.signedIn("sub-sync", "sync@b.test");
+        var other = accounts.signedIn("sub-other", "other@b.test");
+        String theirs = AccountSchemas.name(other.id());
+        schemas.create(other.id());
+        var saved = item("their own emu");
+        assertThat(Tenant.call(theirs, () -> receiver.receive(List.of(saved), other)).done()).hasSize(1);
+
+        var wrote = Tenant.call(theirs, () -> receiver.receive(List.of(item("a misplaced emu")), mine));
+        var deleted = Tenant.call(theirs, () -> receiver.delete(List.of(saved.id()), mine));
+
+        assertThat(wrote.done()).isEmpty();
+        assertThat(wrote.failed()).hasSize(1);
+        assertThat(deleted.done()).isEmpty();
+        assertThat(cloudDb.sql("select prompt from " + theirs + ".prompt_entry").query(String.class).list())
+                .containsExactly("their own emu");
+    }
+
+    private static SyncItem item(String prompt) {
+        return new SyncItem("chat", UUID.randomUUID(), "p", null, null, prompt, "a", null, null, null, null, null,
+                List.of(), java.time.Instant.now());
     }
 
     @Test
