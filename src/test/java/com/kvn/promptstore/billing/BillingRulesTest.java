@@ -126,6 +126,15 @@ class BillingRulesTest extends CloudBillingSupport {
     }
 
     @Test
+    void receiptsNeverWaitForAnotherBillingRequest() {
+        Person me = subscriber();
+        jdbc.sql("update cloud.account set billing_busy_until = now() + interval '1 minute' where id = ?")
+                .param(me.id()).update();
+
+        assertThat(browser(me, "GET", "/api/account/billing/payments", null).statusCode()).isEqualTo(200);
+    }
+
+    @Test
     void billingRequestsAreLimitedMoreTightlyThanTheRest() {
         Person me = person();
 

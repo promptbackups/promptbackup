@@ -71,6 +71,10 @@ function showPlan(plan) {
   meter.hidden = !limited;
   if (limited) {
     meter.max = plan.chatLimit;
+    // the bar turns to its warning colour near the limit and to its full colour at it
+    meter.optimum = 0;
+    meter.low = plan.warnAt - 1;
+    meter.high = plan.chatLimit - 1;
     meter.value = Math.min(plan.chats, plan.chatLimit);
   }
   const warning = byId("plan-warning");
@@ -163,6 +167,11 @@ byId("pay").onclick = () => attempt(async () => {
     });
     page.on("payment.failed", () => planSays("The payment did not go through. You can try again.", true));
     page.open();
+  } catch (error) {
+    // refused, for one because the account is on Pro by now: show how things stand
+    showTerms(false);
+    await loadPlan();
+    throw error;
   } finally {
     byId("pay").disabled = false;
   }

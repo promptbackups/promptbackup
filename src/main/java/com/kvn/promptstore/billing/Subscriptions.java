@@ -263,11 +263,12 @@ public class Subscriptions {
         if (!settings.reachable()) {
             return List.of();
         }
-        return inTurn(account, () -> rows(account).stream().filter(r -> r.paidCount() > 0)
+        // only reads, so it takes no turn: a page still loading must not get in the way of an Upgrade or a Cancel
+        return rows(account).stream().filter(r -> r.paidCount() > 0)
                 .flatMap(r -> razorpay.payments(r.id()).stream())
                 .sorted(Comparator.comparing(Razorpay.Payment::paidAt,
                         Comparator.nullsLast(Comparator.reverseOrder())))
-                .toList());
+                .toList();
     }
 
     /**
