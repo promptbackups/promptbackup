@@ -147,8 +147,8 @@ can be changed on a Ports page. Updates keep the data and the ports; uninstallin
 `node integrations/install-backup-integrations.mjs` (after `mvn package`; it runs the app's
 `setup integrations` task) sets up Claude Code for every project (CLI, IntelliJ plugin,
 VS Code: user-level MCP server, `~/.claude/CLAUDE.md` instructions, pre-approved tools) and GitHub Copilot in VS Code
-and IntelliJ (MCP server + instructions): each answer is backed up with `backup_prompt`, plus "save this as a note"
-everywhere. Run from the installed app on Windows, it also adds a Claude Code SessionEnd hook
+(with it the Copilot CLI, which reads the same `~/.copilot/mcp-config.json`) and IntelliJ (MCP server +
+instructions): each answer is backed up with `backup_prompt`, plus "save this as a note" everywhere. Run from the installed app on Windows, it also adds a Claude Code SessionEnd hook
 (`scripts\keep-claude-code-sessions.ps1`, beside the person's own hooks) that hands each session to the app when it
 ends; `setup integrations --remove --only CLAUDE_SESSION_HOOK` takes that hook out alone. Details: [integrations/claude-code](../integrations/claude-code/README.md).
 

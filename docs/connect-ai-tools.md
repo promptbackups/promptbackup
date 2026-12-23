@@ -80,9 +80,10 @@ instruction in this page has been tried with a model.
 | Codex CLI 0.180.0 | Settings accepted and listed | connection, instruction |
 | Cline CLI 3.0.77 | Settings read and listed | connection, editor extension, instruction |
 | VS Code 1.151.1 | `code --add-mcp` writes the `mcp.json` shape shown | connection, Copilot's own settings, instruction |
+| Copilot CLI 1.0.129 | Settings read and listed (`copilot mcp list`, `COPILOT_HOME`) | connection, instruction |
 | `mcp-remote` and PromptBackup's bridge | All 18 tools listed through each | |
 | Claude Desktop | only its two bridges (row above) | the app itself |
-| Visual Studio, Cursor, Windsurf, Antigravity CLI, Roo Code, Continue, Zed, JetBrains, Kiro, Copilot CLI | nothing | everything |
+| Visual Studio, Cursor, Windsurf, Antigravity CLI, Roo Code, Continue, Zed, JetBrains, Kiro | nothing | everything |
 
 ## Claude Code
 
@@ -156,8 +157,11 @@ VS Code is moving from its own `mcp.json` to Copilot's files. Its
 [MCP reference](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) says new setups should use
 Copilot's files, and that the older "Local harness" goes away in February 2027.
 
-**Copilot's file** (all projects): `%USERPROFILE%\.copilot\mcp-config.json` (`~/.copilot/mcp-config.json`). The
-Copilot CLI uses the same file. The Windows setup does **not** write it yet.
+**Copilot's file** (all projects): `%USERPROFILE%\.copilot\mcp-config.json` (`~/.copilot/mcp-config.json`), or
+`mcp-config.json` in the folder `COPILOT_HOME` names. The Copilot CLI uses the same file. The Windows setup writes it
+when VS Code is installed, so the CLI is connected with it. It keeps your other servers and settings, and a
+`prompt-backup` that points at another computer. If it cannot read the file, it leaves it as it is and says what to
+add:
 
 ```json
 { "mcpServers": { "prompt-backup": { "type": "http", "url": "http://localhost:18080/mcp", "tools": ["*"] } } }
@@ -165,8 +169,8 @@ Copilot CLI uses the same file. The Windows setup does **not** write it yet.
 
 For one project, VS Code also reads `.mcp.json` in the project root (same `mcpServers` shape).
 
-**VS Code's own file** (what the Windows setup writes): run **MCP: Open User Configuration**. On Windows that is
-`%APPDATA%\Code\User\mcp.json`. For one project: `.vscode/mcp.json`.
+**VS Code's own file** (the Windows setup writes it too, for older VS Code): run **MCP: Open User Configuration**. On
+Windows that is `%APPDATA%\Code\User\mcp.json`. For one project: `.vscode/mcp.json`.
 
 ```json
 { "servers": { "prompt-backup": { "type": "http", "url": "http://localhost:18080/mcp" } } }
