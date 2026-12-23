@@ -74,6 +74,8 @@ public class CopilotImportService {
     public static final long MOST_BYTES = 16L * 1024 * 1024 * 1024;
     /** What a temporary copy leaves free on its drive. */
     static final long KEPT_FREE = 256L * 1024 * 1024;
+    /** How often the free space is looked at while a copy is written. */
+    private static final long CHECK_EVERY = 8L * 1024 * 1024;
     /** The workspace of the chats of windows without a folder, and of storage folders that don't name theirs. */
     public static final String NO_FOLDER = "GitHub Copilot (no folder)";
     /** The tag of a request VS Code or an extension sent, not the person. */
@@ -201,9 +203,30 @@ public class CopilotImportService {
 
     public CopilotImportResult importBatch(InputStream body) throws IOException {
         InputStream in = new BufferedInputStream(body, 64 * 1024);
+        try {
+            return importPart(in);
+        } catch (BadRequestException | InsufficientStorageException e) {
+            takeRest(in);
+            throw e;
+        }
+    }
+
+    /**
+     * Reads what is left of a refused upload. Left unread, the server closes the connection, the page never hears why
+     * and takes PromptBackup to be gone, and the parts after it don't go.
+     */
+    private static void takeRest(InputStream in) {
+        try {
+            in.transferTo(OutputStream.nullOutputStream());
+        } catch (IOException e) {
+            log.debug("The rest of a refused upload didn't arrive: {}", e.getMessage());
+        }
+    }
+
+    private CopilotImportResult importPart(InputStream in) throws IOException {
         Batch batch = manifest(in);
         Map<SessionFile, Path> stored = new IdentityHashMap<>();
-        room(in, batch);
+        room(batch);
         try {
             for (SessionFile file : batch.files()) {
                 if (file.skip() != null) {
@@ -300,26 +323,39 @@ public class CopilotImportService {
         return new Batch(batch.folders() == null ? Map.of() : batch.folders(), batch.files());
     }
 
-    /** Refuses a part its drive has no room to copy, once the upload is in (a page reads no answer before that). */
-    private void room(InputStream in, Batch batch) throws IOException {
+    /** Refuses a part its drive has no room to copy, before any of it is. */
+    private void room(Batch batch) {
         long needed = batch.files().stream().filter(f -> f.skip() == null && f.named()).mapToLong(SessionFile::size)
                 .sum();
         if (freeSpace.getAsLong() - KEPT_FREE < needed) {
-            in.transferTo(OutputStream.nullOutputStream());
-            throw new InsufficientStorageException("The drive of the temporary folder (" + temporaryFolder()
-                    + ") is full, so these chats can't be read. Free about " + (needed + KEPT_FREE) / (1024 * 1024)
-                    + " MB there, then import again.");
+            throw full(needed);
         }
     }
 
-    /** The next {@code size} bytes, in a temporary file. */
-    private static Path receive(InputStream in, long size) throws IOException {
+    private static InsufficientStorageException full(long needed) {
+        return new InsufficientStorageException("The drive of the temporary folder (" + temporaryFolder()
+                + ") is full, so these chats can't be read. Free about " + (needed + KEPT_FREE) / (1024 * 1024)
+                + " MB there, then import again.");
+    }
+
+    /** The next {@code size} bytes, in a temporary file; refused if its drive fills up meanwhile. */
+    private Path receive(InputStream in, long size) throws IOException {
         Path file = Files.createTempFile(TEMP_PREFIX, ".tmp");
         boolean done = false;
         try (OutputStream out = Files.newOutputStream(file)) {
-            copy(in, out, size);
+            for (long left = size; left > 0; left -= CHECK_EVERY) {
+                copy(in, out, Math.min(left, CHECK_EVERY));
+                if (freeSpace.getAsLong() < KEPT_FREE) {
+                    throw full(left);
+                }
+            }
             done = true;
             return file;
+        } catch (IOException e) {
+            if (freeSpace.getAsLong() < KEPT_FREE) {
+                throw full(size); // the write failed for want of room
+            }
+            throw e;
         } finally {
             if (!done) {
                 delete(file);

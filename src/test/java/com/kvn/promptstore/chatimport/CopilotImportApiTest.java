@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -1070,6 +1071,29 @@ class CopilotImportApiTest extends ApiTestSupport {
             assertThat(result).hasStatus(507);
             assertThat((String) read(result, "$.detail")).contains("is full");
             assertThat(temporaryFiles()).isSubsetOf(before);
+        } finally {
+            service.freeSpace = free;
+        }
+    }
+
+    @Test
+    void aDriveThatFillsWhileACopyIsWrittenIsSaidAndNoCopyIsLeft() throws IOException {
+        CopilotImportService service = getBean(CopilotImportService.class);
+        var free = service.freeSpace;
+        Set<Path> before = temporaryFiles();
+        String big = snapshot("s-1", null, request("r1", "first", text("x".repeat(9 * 1024 * 1024)), T0,
+                T0.plusSeconds(1), ""));
+        AtomicInteger asked = new AtomicInteger();
+        try {
+            // room when the part arrives, none once its copy is under way
+            service.freeSpace = () -> asked.getAndIncrement() == 0 ? Long.MAX_VALUE : 1024L;
+
+            MvcTestResult result = upload(part(Map.of(), List.of(Sent.of(null, "s-1.json", big, OLD))));
+
+            assertThat(result).hasStatus(507);
+            assertThat((String) read(result, "$.detail")).contains("is full");
+            assertThat(temporaryFiles()).isSubsetOf(before);
+            assertThat(jdbc.sql("select count(*) from prompt_entry").query(Long.class).single()).isZero();
         } finally {
             service.freeSpace = free;
         }
