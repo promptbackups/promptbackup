@@ -10,14 +10,24 @@ us: [Contact](/legal/contact).
 
 The app sends nothing to the cloud until you choose **Sign in**. After that:
 
-- **Signing in** opens the cloud in your browser. Your computer's name is shown there and, when you choose Allow, is
-  sent to us with a one-time code request. The app then trades the code for a token and learns your account's email
-  address, which it keeps on your computer. If you had pasted a token before, the app asks the cloud which account it
-  belonged to, so that it can name it.
-- **With Sync to cloud on** (it is off until you confirm) your chats and notes are sent: new ones, edits and deletions. Keys and
-  passwords are blanked on your computer first; chats hidden from AI tools are not sent. The app also asks the cloud
-  whether your account has room and whether a payment failed.
-- **Signing out** tells the cloud to revoke the token, even if sync is off. Removing the cloud copy also contacts it.
+- **Signing in** opens the cloud in your browser, where you sign in and see your computer's name. When you choose
+  Allow, the name is sent to us and your browser gets a one-time code. The app trades the code for a token of its own
+  and learns your account's email address. It keeps both on your computer. If you had pasted a token before and chats
+  were sent with it, the app asks the cloud which account it belonged to, so that it can name it. Signing in does not
+  upload your chats or notes.
+- **With Sync to cloud on** (it is off until you confirm the account) your chats and notes are sent: new ones, edits
+  and deletions. With each go its workspace, notebook, title, tags, AI model and tool, and date. Pictures and other
+  files are not sent. Keys and passwords we recognise in the text and titles are blanked on your computer first. Chats
+  and notes hidden from AI tools are not sent. A chat or note you delete or hide on your computer is also removed from
+  the cloud: a chat waits there in Recently deleted, a note is deleted at once. While sync is on, the app also asks the
+  cloud whether your account has room and whether a payment failed, about once an hour even when there is nothing to
+  send.
+- **Signing out** tells the cloud to revoke the token, even if sync is off. What was already sent stays in your cloud
+  account. If the cloud cannot be reached, the app forgets the token and asks you to revoke the computer on your
+  account page. Signing in again revokes the earlier sign-in too. A token you pasted yourself is not revoked by
+  signing out.
+- **Removing the cloud copy** deletes from the cloud what this computer sent (chats go to Recently deleted), then signs
+  out.
 
 ## What we store
 
@@ -33,7 +43,13 @@ The app sends nothing to the cloud until you choose **Sign in**. After that:
 | Payment notices from Razorpay: their identifier and time | To act on each only once | 30 days | Not linked to you |
 | Your sign-in record at Google Firebase: email, sign-in method, mobile number if verified | To sign you in; the same sign-in serves promptbackups.com | You ask us to remove it | **Not removed automatically.** Ask us and we remove it |
 | Server logs: time, internet address, browser or app, page and result; in error messages an account number or subscription number | To keep the service working and secure, and because Indian rules (CERT-In) require logs to be kept | 180 days [OWNER: today they are kept 30 days; change the setting before publishing] | Expire after 180 days |
-| Database backups: a copy of all of the above that is in our database | To recover from a failure | 7 days | Expire after 7 days |
+
+**We keep no backups of the cloud database.** If it is lost or damaged, what you saved in the cloud may be lost and we
+cannot bring it back. Keep your own copy.
+
+[OWNER: backups made on or before 23 December 2026 still exist, in Google's "asia" location, some of them made by hand,
+which do not expire. Delete them before publishing, or say here what they hold, how long they are kept and that deleting
+an account does not remove it from them.]
 
 [OWNER: must invoices or payment records be kept longer for tax or accounting, and for how long? Say it here.]
 
@@ -53,8 +69,8 @@ API keys, tokens and passwords we recognise are replaced before your text is sav
 rely on it for secrets.
 
 ## Who else handles it, and where
-- Google Cloud, Mumbai region (India): the server and database. [OWNER: database backups and logs use Google's default
-  locations, which may be outside India; confirm or change.]
+- Google Cloud, Mumbai region (India): the server and database. [OWNER: logs use Google's default location, which may be
+  outside India; confirm or change.]
 - Google Firebase: sign-in, text messages and the delivery of the pages. Google keeps sign-in records in the United
   States.
 - Razorpay: payments.
