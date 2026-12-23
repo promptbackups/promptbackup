@@ -14763,7 +14763,7 @@ async function openBackupDialog(typed = null, keyboard = null) {
         </div>
         <p class="note-box" id="chats-hint">First download your history: in ChatGPT, Settings → Data controls → Export data; in Claude,
             Settings → Privacy → Export data. Choose the .zip you receive, unchanged; if
-            ChatGPT sent it in parts, choose all of them at once. Each of your messages and the
+            ChatGPT sent it in parts, choose all of them at once, and the .zip from OpenAI's Privacy Portal can be chosen as it is. Each of your messages and the
             answer after it becomes a saved prompt with its original date, in the workspace ChatGPT or Claude unless
             you name another. The pictures and voice clips in a ChatGPT download are kept with their chats; other
             files are listed by name, without their contents. Chats imported before are skipped: they only get the

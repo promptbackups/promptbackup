@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
@@ -53,7 +54,18 @@ class ChatExportReader {
             + "or conversations-000.json, conversations-001.json and so on). Chats come in this way without pictures "
             + "and voice clips.";
 
+    /**
+     * The ChatGPT download inside what OpenAI's Privacy Portal sends, whole or in parts. Only these are ever opened:
+     * the account, payment, contact, sign-in, ads and uploaded-files entries beside them never are.
+     */
+    private static final Pattern PORTAL_CHATGPT = Pattern.compile("(?:.*/)?conversations_[^/]*-chatgpt-[^/]*\\.zip",
+            Pattern.CASE_INSENSITIVE);
+    private static final int MOST_INSIDE = 500;
+    private static final String CRAFTED = "This .zip isn't built the way a download from ChatGPT or OpenAI's Privacy "
+            + "Portal is, so it wasn't read. Nothing was imported.";
+
     private final JsonMapper json;
+    private final ImportSpool spool;
     /** From this size a .zip is large; tests lower it. */
     long largeFrom = 4L << 30;
 
@@ -63,8 +75,15 @@ class ChatExportReader {
         void accept(ChatService service, JsonNode conversation, ChatGptFiles files);
     }
 
+    /** Tests only. */
     ChatExportReader(JsonMapper json) {
+        this(json, new ImportSpool());
+    }
+
+    @Autowired
+    ChatExportReader(JsonMapper json, ImportSpool spool) {
         this.json = json;
+        this.spool = spool;
     }
 
     /** Tests only: {@link #read(Path, Each)} without the download's files. */
@@ -96,19 +115,89 @@ class ChatExportReader {
             return;
         }
         List<Opened> open = new ArrayList<>();
+        List<Path> unpacked = new ArrayList<>();
         try {
             for (Part part : chosen) {
-                open(part, chosen.size() > 1, open);
+                Opened opened = open(part, chosen.size() > 1, open);
+                if (opened != null && !unpackPortal(opened, open, unpacked)) {
+                    open.add(opened);
+                }
             }
             readParts(open, each);
         } finally {
             for (Opened opened : open) {
-                try {
-                    opened.zip().close();
-                } catch (IOException e) {
-                    throw new UncheckedIOException(e);
+                close(opened.zip());
+            }
+            unpacked.forEach(spool::delete);
+        }
+    }
+
+    /**
+     * For a Privacy Portal .zip (no conversations of its own, a ChatGPT download inside): that download's .zip files
+     * are unpacked into temporary copies and opened in its place; false for any other. Only one level is opened, and
+     * the entries' names never say where a copy goes.
+     */
+    private boolean unpackPortal(Opened outer, List<Opened> open, List<Path> unpacked) {
+        if (!outer.conversations().isEmpty()) {
+            return false;
+        }
+        boolean portal = true;
+        try {
+            List<ZipEntry> inside = inside(outer.zip());
+            portal = !inside.isEmpty();
+            for (ZipEntry entry : inside) {
+                String name = entry.getName();
+                long size = entry.getSize();
+                // a .zip hardly packs further: one that does is no download
+                if (name.startsWith("/") || name.contains("..") || name.contains("\\") || name.contains(":") || size < 0
+                        || size > ChatGptMedia.RATIO_FLOOR && size / ChatGptMedia.RATIO > entry.getCompressedSize()) {
+                    throw new BadRequestException(CRAFTED);
+                }
+                Path copy;
+                try (InputStream in = outer.zip().open(entry)) {
+                    copy = spool.copy(in, size);
+                }
+                unpacked.add(copy);
+                if (firstByte(copy) != 'P') {
+                    throw new BadRequestException(CRAFTED);
+                }
+                Opened opened = open(new Part(copy, name.substring(name.lastIndexOf('/') + 1)), true, open);
+                if (opened != null) {
+                    open.add(opened);
+                    if (opened.conversations().isEmpty() && !inside(opened.zip()).isEmpty()) {
+                        throw new BadRequestException(CRAFTED);
+                    }
                 }
             }
+        } catch (IOException | UncheckedIOException e) { // the copy of a damaged entry fails unchecked
+            throw unreadable(outer.part().file());
+        } finally {
+            if (portal) {
+                close(outer.zip());
+            }
+        }
+        return portal;
+    }
+
+    private static List<ZipEntry> inside(ZipArchive zip) {
+        List<ZipEntry> inside = new ArrayList<>();
+        for (Enumeration<? extends ZipEntry> all = zip.entries(); all.hasMoreElements();) {
+            ZipEntry entry = all.nextElement();
+            if (!entry.isDirectory() && PORTAL_CHATGPT.matcher(entry.getName()).matches()) {
+                if (inside.size() >= MOST_INSIDE) {
+                    throw new BadRequestException(CRAFTED);
+                }
+                inside.add(entry);
+            }
+        }
+        return inside;
+    }
+
+    private static void close(ZipArchive zip) {
+        try {
+            zip.close();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 
@@ -134,7 +223,8 @@ class ChatExportReader {
     private record Opened(Part part, ZipArchive zip, PartName name, List<ZipEntry> conversations) {
     }
 
-    private void open(Part part, boolean several, List<Opened> open) {
+    /** The opened file, not yet among {@code open}; null when it is the same as one that is. */
+    private Opened open(Part part, boolean several, List<Opened> open) {
         if (several && firstByte(part.file()) != 'P') {
             throw new BadRequestException("Choose one file, or all the .zip parts of one ChatGPT download: "
                     + part.shown() + " is not a .zip. Nothing was imported.");
@@ -142,7 +232,7 @@ class ChatExportReader {
         try {
             for (Opened before : open) {
                 if (Files.mismatch(before.part().file(), part.file()) < 0) {
-                    return; // the same file twice
+                    return null; // the same file twice
                 }
             }
             ZipArchive zip = ZipArchive.of(part.file());
@@ -154,7 +244,7 @@ class ChatExportReader {
                 }
             }
             conversations.sort(Comparator.comparing(ZipEntry::getName));
-            open.add(new Opened(part, zip, PartName.of(part.name()), conversations));
+            return new Opened(part, zip, PartName.of(part.name()), conversations);
         } catch (IOException e) {
             throw unreadable(part.file());
         }
