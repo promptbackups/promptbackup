@@ -2795,9 +2795,8 @@ function secretsHeadline({ total, answers, pending }, shown = Infinity) {
  */
 function secretConfirm(items, cloud) {
     const tail = 'This can’t be undone, and backup files saved before now still contain';
-    // Sync to cloud masks no copies of a value under 8 characters: the hint of one shows none of it
-    const copies = cloud ? '' : items.some(i => i.hint === '…') ? ' Any other copies stay on this PC.'
-        : ' Any other copies stay on this PC; Sync to cloud masks exact ones.';
+    const copies = cloud ? '' : ' Any other copies stay on this PC. Sync to cloud masks exact copies, but not of '
+        + 'ordinary words, names in code or values under 8 characters.';
     if (items.length === 1) {
         return `Blank out this ${secretNoun(items[0])}? It becomes ${items[0].replacement} in the chat. ${tail} it.`
             + copies;

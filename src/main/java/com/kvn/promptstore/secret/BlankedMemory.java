@@ -63,7 +63,7 @@ public class BlankedMemory {
             for (String form : whole) {
                 names.forEach(name -> cutOff(name, form, forms));
                 String small = form.toLowerCase(Locale.ROOT); // a tag is kept in small letters
-                if (tags.stream().anyMatch(tag -> tag.contains(small))) {
+                if (!Secrets.wordOrName(small) && tags.stream().anyMatch(tag -> tag.contains(small))) {
                     forms.add(small);
                 }
             }
@@ -73,14 +73,14 @@ public class BlankedMemory {
 
     /**
      * Adds the beginning of {@code value} that a name ends with, where it was cut in the middle of it; not one that
-     * reads like a word, which a name may end with by chance: every such word would be masked.
+     * reads like a word or a name in code, which a name may end with by chance: every such word would be masked.
      */
     private static void cutOff(String name, String value, Set<String> forms) {
         int end = name.endsWith("…") ? name.length() - 1 : name.length();
         for (int n = Math.min(value.length() - 1, end); n >= BlankedMask.SHORTEST; n--) {
             if (name.regionMatches(end - n, value, 0, n) && !Secrets.midWord(name, end - n)) {
                 String part = name.substring(end - n, end).strip();
-                if (part.length() >= BlankedMask.SHORTEST && Secrets.distinctive(part)) {
+                if (part.length() >= BlankedMask.SHORTEST && !Secrets.wordOrName(part)) {
                     forms.add(part);
                 }
                 return;

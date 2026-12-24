@@ -811,6 +811,23 @@ public final class Secrets {
         return value.length() >= 16 || digitOrSymbol(value);
     }
 
+    /** A word, or words joined up: {@code postgres}, {@code GOOGLE_CLIENT_SECRET}, {@code process.env.API_TOKEN}. */
+    private static final Pattern LETTER_WORDS = Pattern.compile("_*+\\p{L}++(?:[-_./]++\\p{L}++)*+_*+");
+
+    /** A member of something, as code writes it: {@code input1.value}, {@code response.data.v2}. */
+    private static final Pattern MEMBER =
+            Pattern.compile("[a-z_$][A-Za-z_]*+\\d*+(?:\\.[A-Za-z_$][A-Za-z_]*+\\d*+)++");
+
+    /**
+     * Whether a value reads like an ordinary word, words joined up or a name in code, whatever punctuation closes it.
+     * Such a text stands in many chats that hold no secret.
+     */
+    static boolean wordOrName(String value) {
+        String core = value.replaceFirst("[-./,;:]++$", "");
+        return LETTER_WORDS.matcher(core).matches() || MEMBER.matcher(core).matches()
+                || UNDERSCORED.matcher(core).matches();
+    }
+
     /**
      * As {@link #redact(String)}, and copies of the {@link #distinctive} values found elsewhere are blanked with it,
      * where they are not part of a longer word. Of more than {@value #COPIED_MAX} such values, only the first (from

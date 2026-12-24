@@ -54,15 +54,20 @@ public final class BlankedMask {
     /**
      * What is kept of a value blanked out, each at least {@value #SHORTEST} long: the value itself; the value without
      * the punctuation a line of code put after it; and each of those as a title holds it, without *, _ and backticks.
+     * Nothing that reads like a word or a name in code ({@link Secrets#wordOrName}): masked wherever it stands, it would
+     * be taken out of chats that merely say it, and nothing takes a value back.
      */
     static Set<String> forms(String value) {
         String whole = value.strip();
         Set<String> forms = new LinkedHashSet<>();
+        if (Secrets.wordOrName(whole)) {
+            return forms;
+        }
         for (String form : new String[] {whole, whole.replaceFirst("[.,;:]++$", "")}) {
             forms.add(form);
             forms.add(Secrets.unmarked(form).strip());
         }
-        forms.removeIf(form -> form.length() < SHORTEST || form.length() > LONGEST);
+        forms.removeIf(form -> form.length() < SHORTEST || form.length() > LONGEST || Secrets.wordOrName(form));
         return forms;
     }
 

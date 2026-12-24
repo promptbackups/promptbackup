@@ -67,7 +67,31 @@ class BlankedMaskTest {
         assertThat(BlankedMask.forms("Abc!23456;")).containsExactly("Abc!23456;", "Abc!23456");
         // as a title holds it, without *, _ and backticks
         assertThat(BlankedMask.forms("my_Pass*word`9")).containsExactly("my_Pass*word`9", "myPassword9");
-        assertThat(BlankedMask.forms("a_b_c_d_e")).containsExactly("a_b_c_d_e"); // without them, too short
+        assertThat(BlankedMask.forms("a_b_c_1_2")).containsExactly("a_b_c_1_2"); // without them, too short
+        assertThat(BlankedMask.forms("pa*ss*wo*rd")).containsExactly("pa*ss*wo*rd"); // without them, a word
+    }
+
+    /** Masking one of these would take it out of every chat that merely says it, and nothing takes a value back. */
+    @Test
+    void anOrdinaryWordOrANameInCodeIsNotKept() {
+        for (String word : List.of("postgres", "Postgres!".replace("!", ""), "getUserPasswordFromStore",
+                "correct-horse-battery", "new-password", "GOOGLE_CLIENT_SECRET", "__init_password__", "pässwörter",
+                "e.target.value", "process.env.API_TOKEN", "input1.value", "response.data.v2.access", "row.pw_hash2",
+                "api_key_v2", "DB_PASSWORD_2", "etc/app/secret")) {
+            assertThat(BlankedMask.forms(word)).as(word).isEmpty();
+            for (String after : List.of(";", ",", ".", ":")) {
+                assertThat(BlankedMask.forms(word + after)).as(word + after).isEmpty();
+            }
+        }
+    }
+
+    @Test
+    void whateverElseIsEightCharactersOrMoreIsKept() {
+        for (String value : List.of("Summer-2024", "Admin_123", "welcome1", "password123", "admin_123", VALUE,
+                "Passw0rd.secure", "Summer.2024", "Summer2024.Winter", "correct horse battery", "Welcome!",
+                "ghp" + "_Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zBc7d")) {
+            assertThat(BlankedMask.forms(value)).as(value).contains(value);
+        }
     }
 
     @Test

@@ -298,12 +298,16 @@ deleted it there); nothing else is sent again. Workspace and notebook names, and
 own tags, go as they are, except what you blanked out (below) and a tag that holds any other blanked key or password.
 
 **What you blanked out** under **Keys and passwords** is also masked in everything sync sends: wherever else it stands,
-in other chats and in notes, in names, titles and tags, also when it is an ordinary word. What is on this computer is
-not changed, and chats and notes already sent are sent again, masked, at the next sync. For this PromptBackup keeps of
-each value its SHA-256 and length, never the value, and backup files carry them (a short or easily guessed password
-could be worked out from them, so change a password that others may have seen). Only exact copies of 8 characters or
-more are masked: not one inside a longer word, in other capitals, encoded, or a new part of it. Values blanked out
-before 1.29.0 are not known.
+in other chats and in notes, in names, titles and tags. What is on this computer is not changed, and chats and notes
+already sent are sent again, masked, at the next sync.
+
+Not every value is masked this way, as masking a word would take it out of every chat that says it. Left as they are:
+copies of a value under 8 characters; of one that reads like a word or words joined up (letters only, such as
+`postgres`, `GOOGLE_CLIENT_SECRET` or a password of letters alone); and of a name in code, such as `input1.value` or
+`api_key_v2`. Of the others only exact copies are masked: not one inside a longer word, in other capitals, encoded, or
+a new part of it. For this PromptBackup keeps of each value it masks its SHA-256 and length, never the value, and
+backup files carry them (an easily guessed password could be worked out from them, so change a password that others may
+have seen). Values blanked out before 1.29.0 are not known.
 
 **What stays on this computer:** pictures, videos and sound (their links are part of the text), stars, highlights, the
 Prompt library, saved searches, and everything hidden from AI tools. Hiding a chat after it was sent moves its cloud

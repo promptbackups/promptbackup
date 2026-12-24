@@ -213,10 +213,27 @@ class SyncBlankedOutTest extends ApiTestSupport {
     void anOrdinaryWordANameHappensToEndWithIsNotTakenForTheBeginningOfAValue() {
         chat("a", null, "DB_PASSWORD=password-rotation-" + "2024", "noted");
         chat("b", "How do I reset my password…", "how is the password reset?", "Ask for a new password.");
+        chat("c", "About password-rotation…", "what is it?", "A password-rotation- job.");
 
         blankOutAll();
 
-        assertThat(field(run(), "response")).contains("Ask for a new password.");
+        assertThat(field(run(), "response")).contains("Ask for a new password.", "A password-rotation- job.");
+    }
+
+    @Test
+    void anOrdinaryWordOrANameInCodeThatWasBlankedOutStaysInTheOtherChats() {
+        chat("a", null, "DATABASE_URL=postgres://postgres:postgres@db:5432/app", "noted");
+        chat("b", null, "const password = input1.value;", "noted");
+        chat("c", "about postgres", "image: postgres:17-alpine", "Read input1.value once; postgres starts.");
+
+        blankOutAll();
+        List<JsonNode> sent = run();
+
+        assertThat(jdbc.sql("select count(*) from secret_blanked").query(Long.class).single()).isZero();
+        assertThat(field(sent, "prompt")).contains("image: postgres:17-alpine", "const password = [password removed];",
+                "DATABASE_URL=postgres://postgres:[password removed]@db:5432/app");
+        assertThat(field(sent, "response")).contains("Read input1.value once; postgres starts.");
+        assertThat(field(sent, "conversationTitle")).contains("about postgres");
     }
 
     @Test

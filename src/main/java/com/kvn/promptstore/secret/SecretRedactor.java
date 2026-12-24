@@ -22,7 +22,8 @@ import com.kvn.promptstore.web.NotFoundException;
  * this check follow), so one that can't be changed doesn't stop the others. A finding whose text no longer matches
  * (the chat changed since it was checked) is skipped and the chat checked again. The chat's highlights hold copies of
  * its text: the same values are blanked out of them. Nothing else is rewritten: other copies of a value stay, and on
- * the desktop Sync to cloud masks them in what it sends ({@link BlankedMemory}).
+ * the desktop Sync to cloud masks them in what it sends, where the value can be told from ordinary text
+ * ({@link BlankedMemory}).
  */
 @Service
 public class SecretRedactor {
