@@ -109,14 +109,16 @@ public final class Secrets {
     private static final String FLAG_VALUE = "((?<=\")[^\"\\r\\n]{5,199}+(?=\")|(?<=')[^'\\r\\n]{5,199}+(?=')"
             + "|(?<![\"'])[^\\s\"'`;&|<>]{4,199}[^\\s\"'`;&|<>.,:)\\]}])";
 
+    // Each rule below first looks for the letter its word starts with: most places in a text are then passed at once.
+
     /** {@code curl ... -u}, also over lines continued with {@code \}, {@code `} or {@code ^}. */
-    private static final String CURL_USER = "(?<![A-Za-z0-9_.-])(?i:curl)(?:\\.exe)?+(?![A-Za-z0-9_.-])"
+    private static final String CURL_USER = "(?=[cC])(?<![A-Za-z0-9_.-])(?i:curl)(?:\\.exe)?+(?![A-Za-z0-9_.-])"
             + "(?:[^\\r\\n]{0,300}+(?<=[\\\\`^])\\r?\\n){0,10}?[^\\r\\n|]{0,300}?[ \\t]"
             + "(?:-[A-Za-z]{0,6}?[uU]|--(?:proxy-)?user(?:=|(?=[ \\t])))[ \\t]*+";
 
     /** {@code net use} and what comes before the part asked for. */
     private static final String NET_USE =
-            "(?<![A-Za-z0-9_.-])(?i:net(?:\\.exe)?+[ \\t]++use)[ \\t][^\\r\\n|]{0,300}?(?<=[ \\t])";
+            "(?=[nN])(?<![A-Za-z0-9_.-])(?i:net(?:\\.exe)?+[ \\t]++use)[ \\t][^\\r\\n|]{0,300}?(?<=[ \\t])";
 
     /** The names in mid-line before {@code =}: those of {@link #KEY_NAME}, and "pw" on its own. */
     private static final String MID_NAME = "(password|passwd|pwd|(?<![A-Za-z])pw|secret|token|api_?key|apikey"
@@ -173,7 +175,8 @@ public final class Secrets {
                     Secrets::givenAfterAFlag),
             rule("password", CURL_USER + "[^\\s:\"'`;&|<>]{1,100}+:[\"']?+" + FLAG_VALUE, 1, Secrets::givenAfterAFlag),
             // mysql -ppassword: with no space, as a space would make it the database's name
-            rule("password", "(?<![A-Za-z0-9_.-])(?i:mysql|mariadb)(?:dump|admin|import|check|show|slap|-dump|-admin)?+"
+            rule("password", "(?=[mM])(?<![A-Za-z0-9_.-])(?i:mysql|mariadb)"
+                    + "(?:dump|admin|import|check|show|slap|-dump|-admin)?+"
                     + "(?:\\.exe)?+(?=[ \\t])[^\\r\\n|]{0,300}?[ \\t]-p[\"']?+" + FLAG_VALUE, 1,
                     Secrets::givenAfterAFlag),
             // net use \\server\share password /user:name, or with the password after the name
@@ -184,14 +187,13 @@ public final class Secrets {
             rule("password", NET_USE + "(?i:/user:)(?:\"[^\"\\r\\n]{1,100}+\"|[^\\s\"]{1,100}+)[ \\t]++[\"']?+"
                     + "(?![\\\\/])" + FLAG_VALUE, 1, Secrets::givenAfterAFlag),
             // password=... in mid-line; not the tokens that page through a list
-            rule("password|secret", "(?i)(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{0,60}?" + MID_NAME
+            rule("password|secret", "(?i)(?=[pstakc])" + MID_NAME
                     + "(?<!(?:page|next|skip|continuation|sync)[_-]?token)\\d*+[ \\t]*+=(?!=)[ \\t]*+[\"']?+(?!#)"
-                    + MID_LINE,
-                    2, Secrets::givenInMidLine),
+                    + MID_LINE, 2, Secrets::givenInMidLine),
             // password: ... in mid-line, also in Markdown's bold
-            rule("password|secret", "(?i)" + COLON_NAME + "\\d*+[*_]{0,3}+[ \\t]*+:(?![:=])[ \\t]*+[`\"'*_]{0,3}+"
-                    + "[ \\t]*+[`\"'*_]{0,3}+(?!#)" + MID_LINE, 2, Secrets::writtenAfterAColon),
-            rule("password", "(?i)(?<![A-Za-z])(?:password|passwd|passcode|pwd|pw)[*_`]{0,3}+[ \\t]++is\\b"
+            rule("password|secret", "(?i)(?=[pacs])" + COLON_NAME + "\\d*+[*_]{0,3}+[ \\t]*+:(?![:=])[ \\t]*+"
+                    + "[`\"'*_]{0,3}+[ \\t]*+[`\"'*_]{0,3}+(?!#)" + MID_LINE, 2, Secrets::writtenAfterAColon),
+            rule("password", "(?i)(?=p)(?<![A-Za-z])(?:password|passwd|passcode|pwd|pw)[*_`]{0,3}+[ \\t]++is\\b"
                     + "[ \\t]*+:?+[ \\t]*+[`\"'*_]{0,3}+" + SAID, 1, Secrets::saidInASentence));
 
     /** A name in code, such as {@code config.apiToken}: where a secret is, not the secret. */
