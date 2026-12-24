@@ -14,11 +14,13 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -200,6 +202,47 @@ class SyncQuietTest extends ApiTestSupport {
         assertThat(sync.status().removalUnfinished()).isFalse();
     }
 
+    /** A cloud that keeps saying it removed the same row is not asked for ever. */
+    @Test
+    @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    void aRemovalThatGetsNowhereStops() {
+        sync.configure(true, url, "pbk_x");
+        strangePath = "/api/sync/remove-made";
+        strangeAnswer = "{\"done\":[\"" + UUID.randomUUID() + "\"],\"failed\":[]}";
+
+        assertThatThrownBy(sync::removeCloudCopy).isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Not everything could be removed from the cloud.");
+
+        assertThat(sync.status().removalUnfinished()).isTrue();
+        assertThat(requests.stream().filter(r -> r.contains("/api/sync/remove-made"))).hasSizeLessThan(10);
+    }
+
+    /** A computer that never sent anything can remove the copy too, and is not asked to upload if that stops. */
+    @Test
+    void aRemovalThatStopsOnAComputerThatNeverSyncedIsUnfinishedThereToo() {
+        sync.signedIn(url, "pbk_x", "a@b.test");
+        namesStatus = 500;
+
+        assertThatThrownBy(sync::removeCloudCopy).isInstanceOf(BadRequestException.class);
+
+        assertThat(sync.status().removalUnfinished()).isTrue();
+    }
+
+    /** What went to one account is still known after another account's copy is removed. */
+    @Test
+    void removingAnotherAccountsCopyKeepsTheRecordsOfTheFirst() {
+        sync.signedIn(url, "pbk_x", "a@b.test");
+        sync.confirm("a@b.test");
+        sync.syncNow();
+        long sent = jdbc.sql("select count(*) from sync_sent").query(Long.class).single();
+        assertThat(sent).isPositive();
+        sync.signedIn(url, "pbk_y", "other@b.test");
+
+        sync.removeCloudCopy();
+
+        assertThat(jdbc.sql("select count(*) from sync_sent").query(Long.class).single()).isEqualTo(sent);
+    }
+
     @Test
     void turningOffKeepsAnUnfinishedRemovalAndTurningOnEndsIt() {
         sync.configure(true, url, "pbk_x");
@@ -226,6 +269,8 @@ class SyncQuietTest extends ApiTestSupport {
         sync.signedIn(url, "pbk_y", "a@b.test");
 
         assertThat(sync.status().removalUnfinished()).isFalse();
+        assertThat(jdbc.sql("select count(*) from sync_sent").query(Long.class).single())
+                .as("what was sent is gone, so nothing of it is remembered").isZero();
     }
 
     /** No "Sign in" button shows while a sign-in's token is kept, so the message says to sign out first. */
@@ -261,7 +306,7 @@ class SyncQuietTest extends ApiTestSupport {
     void soDoesOneAnsweredThatWayWhileTheChatsAreBeingRemoved() {
         sync.configure(true, url, "pbk_x");
         sync.syncNow();
-        strangePath = "/api/sync/bulk-delete";
+        strangePath = "/api/sync/remove-made";
 
         assertStopsForAnAnswerThatCannotBeRead();
     }

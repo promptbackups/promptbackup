@@ -56,6 +56,14 @@ public class TokenService {
                 .optional();
     }
 
+    /** Signs out the account's computers, all but the one whose token is {@code asking}. AI tools' tokens stay. */
+    public void revokeOtherComputers(long accountId, String asking) {
+        jdbc.sql("""
+                update cloud.api_token set revoked_at = now()
+                where account_id = ? and scope = 'sync' and revoked_at is null and token_hash <> ?""")
+                .params(accountId, Text.sha256(asking)).update();
+    }
+
     /** False when the account has no such live token. */
     public boolean revoke(long accountId, long tokenId) {
         return jdbc.sql("""

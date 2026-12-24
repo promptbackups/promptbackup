@@ -62,9 +62,20 @@ class SyncEndToEndTest {
     private JdbcClient desk;
     private SyncService sync;
     private String token;
+    /** Each test has a cloud account of its own. */
+    private String subject;
 
     @BeforeEach
     void desktop() throws Exception {
+        sync = newDesktop();
+        subject = "sub-" + UUID.randomUUID();
+        long account = accounts.signedIn(subject, "sync@b.test").id();
+        schemas.prepare(account);
+        token = tokens.issue(account, "desktop");
+    }
+
+    /** A desktop with a database of its own; {@code desk} is its database from now on. */
+    private SyncService newDesktop() throws Exception {
         String name = "desk_" + UUID.randomUUID().toString().replace("-", "");
         try (var c = java.sql.DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(),
                 postgres.getPassword()); var s = c.createStatement()) {
@@ -74,14 +85,29 @@ class SyncEndToEndTest {
                 postgres.getUsername(), postgres.getPassword());
         Flyway.configure().dataSource(ds).locations(Editions.desktop()).load().migrate();
         desk = JdbcClient.create(ds);
-        sync = new SyncService(desk, mock(RestartLoop.class));
-        token = tokens.issue(accounts.signedIn("sub-sync", "sync@b.test").id(), "desktop");
-        // each test starts with an empty cloud account
-        var all = cloud("GET", "/api/prompts?size=100", null);
-        var ids = java.util.regex.Pattern.compile("\"id\":(\\d+),\"workspaceId\"").matcher(all);
-        while (ids.find()) {
-            cloud("DELETE", "/api/prompts/" + ids.group(1), null);
+        return new SyncService(desk, mock(RestartLoop.class));
+    }
+
+    /** Signs this computer in as the browser does, and confirms the upload when asked to. */
+    private void signIn(SyncService computer, boolean confirm) {
+        var account = accounts.signedIn(subject, "sync@b.test");
+        computer.signedIn(url(), tokens.issueForSync(account.id(), "a computer"), "sync@b.test");
+        if (confirm) {
+            computer.confirm("sync@b.test");
         }
+    }
+
+    /** What was saved straight into the cloud, as it is stored: every column a later change would touch. */
+    private List<String> savedInTheCloud(String start) {
+        String schema = cloudSchema();
+        return cloudDb.sql("select 'chat ' || id || ' ' || prompt || ' ' || response || ' ' || updated_at from " + schema
+                + ".prompt_entry where prompt like :like union all select 'note ' || id || ' ' || content || ' ' "
+                + "|| updated_at from " + schema + ".note where content like :like order by 1")
+                .param("like", start + "%").query(String.class).list();
+    }
+
+    private long count(String from) {
+        return cloudDb.sql("select count(*) from " + cloudSchema() + "." + from).query(Long.class).single();
     }
 
     private String cloud(String method, String path, String body) throws Exception {
@@ -235,6 +261,138 @@ class SyncEndToEndTest {
         assertThat(sync.status().enabled()).isFalse();
     }
 
+    /**
+     * A restore, or a second computer, knows nothing of what the first one sent. Removal takes all of it, and nothing
+     * that was saved straight into the cloud: not even the same words.
+     */
+    @Test
+    void removingTheCloudCopyTakesWhatAnyComputerSentAndNothingSavedThere() throws Exception {
+        cloud("POST", "/api/prompts", "{\"workspace\":\"p\",\"prompt\":\"direct tenrec\",\"response\":\"a\"}");
+        cloud("POST", "/api/notes", "{\"workspace\":\"p\",\"content\":\"direct tenrec note\"}");
+        var direct = savedInTheCloud("direct");
+        assertThat(direct).hasSize(2);
+        chat("p", "direct tenrec", "a"); // saved in the cloud first: never sync's
+        note("direct tenrec note", "direct tenrec note"); // a note is a second one, and sync's
+        for (int i = 0; i < 130; i++) { // more than one batch of each side
+            chat("p", "tenrec " + i, "a");
+        }
+        signIn(sync, true);
+        sync.syncNow();
+        assertThat(sync.status().lastError()).isNull();
+        assertThat(count("prompt_entry where sync_made")).isEqualTo(130);
+        assertThat(count("note where sync_made")).isEqualTo(1);
+
+        SyncService second = newDesktop(); // nothing sent from here, and nothing confirmed
+        signIn(second, false);
+        second.removeCloudCopy();
+
+        assertThat(count("prompt_entry where sync_made")).isZero();
+        assertThat(count("note where sync_made")).isZero();
+        assertThat(count("prompt_entry")).isEqualTo(1);
+        assertThat(count("deleted_chat")).as("chats wait in Recently deleted").isEqualTo(130);
+        assertThat(savedInTheCloud("direct")).isEqualTo(direct);
+        assertThat(second.status().hasToken()).isFalse();
+    }
+
+    /** A computer with sync still on must not put back what was removed: it is signed out, and says so. */
+    @Test
+    void removingTheCloudCopySignsTheOtherComputersOut() throws Exception {
+        var account = accounts.signedIn(subject, "sync@b.test");
+        var someoneElse = accounts.signedIn("sub-" + UUID.randomUUID(), "sync@b.test");
+        String theirs = tokens.issueForSync(someoneElse.id(), "their computer");
+        chat("p", "pangolin from the first", "a");
+        signIn(sync, true);
+        sync.syncNow();
+        SyncService first = sync;
+        JdbcClient firstDesk = desk;
+
+        SyncService second = newDesktop();
+        signIn(second, false);
+        second.removeCloudCopy();
+        desk = firstDesk;
+        chat("p", "pangolin written later", "a");
+        first.syncNow();
+
+        assertThat(first.status().enabled()).isFalse();
+        assertThat(first.status().hasToken()).isFalse();
+        assertThat(first.status().lastError()).contains("signed out of your cloud account")
+                .doesNotContain("both copies stay");
+        assertThat(cloud("GET", "/api/prompts?size=100", null)).as("an AI tool's token still works")
+                .contains("\"totalElements\":0,");
+        assertThat(tokens.verify(theirs, true)).as("another account's computer").isPresent();
+        assertThat(account.id()).isNotEqualTo(someoneElse.id());
+    }
+
+    /** The cloud blanks keys on save, perhaps more than an older desktop did: what matches only then is not sync's. */
+    @Test
+    void aChatThatMatchesOneSavedThereOnlyOnceBlankedIsNotClaimed() throws Exception {
+        String key = "AKIA" + "IOSFODNN7REALKEY";
+        cloud("POST", "/api/prompts",
+                "{\"workspace\":\"p\",\"prompt\":\"direct aardvark " + key + "\",\"response\":\"a\"}");
+        var account = accounts.signedIn(subject, "sync@b.test");
+        var sent = item("direct aardvark " + key);
+        var direct = savedInTheCloud("direct");
+
+        assertThat(Tenant.call(cloudSchema(), () -> receiver.receive(List.of(sent), account)).done())
+                .containsExactly(sent.id());
+        Tenant.call(cloudSchema(), () -> receiver.delete(List.of(sent.id()), account));
+        Tenant.call(cloudSchema(), () -> receiver.removeMade(account, null));
+
+        assertThat(savedInTheCloud("direct")).isEqualTo(direct);
+    }
+
+    /** A chat of one's own, restored onto the copy sync made of the same words meanwhile, is still one's own. */
+    @Test
+    void aChatSavedThereAndRestoredOntoSyncsCopyIsNotRemoved() throws Exception {
+        cloud("POST", "/api/prompts", "{\"workspace\":\"p\",\"prompt\":\"direct dunnart\",\"response\":\"a\"}");
+        long direct = cloudDb.sql("select id from " + cloudSchema() + ".prompt_entry").query(Long.class).single();
+        cloud("DELETE", "/api/prompts/" + direct, null);
+        chat("p", "direct dunnart", "a");
+        on();
+        sync.syncNow();
+        assertThat(cloud("POST", "/api/trash/restore", "{\"ids\":[" + direct + "]}")).contains("\"merged\":true");
+
+        sync.removeCloudCopy();
+
+        assertThat(cloud("GET", "/api/prompts?size=100", null)).contains("direct dunnart");
+    }
+
+    /**
+     * Hidden, shown and edited again, then the old copies restored in the cloud: the one whose sync id a newer copy holds
+     * comes back with a new one, and one restore of several does not fail for all.
+     */
+    @Test
+    void anOldCopyRestoredInTheCloudComesBackBesideTheNewerOne() throws Exception {
+        long edited = chat("p", "quoll question", "old answer");
+        chat("p", "bandicoot question", "a");
+        on();
+        sync.syncNow();
+        desk.sql("update prompt_entry set ai_hidden_at = now()").update();
+        sync.syncNow();
+        desk.sql("update prompt_entry set ai_hidden_at = null").update();
+        sync.syncNow();
+        desk.sql("update prompt_entry set response = 'new answer' where id = ?").param(edited).update();
+        sync.syncNow();
+        List<Long> binned = cloudDb.sql("select id from " + cloudSchema() + ".deleted_chat order by id")
+                .query(Long.class).list();
+        assertThat(binned).hasSize(2);
+
+        var restored = cloud("POST", "/api/trash/restore", "{\"ids\":" + binned + "}");
+
+        assertThat(restored).contains("\"missing\":[]", "\"merged\":false", "\"merged\":true");
+        assertThat(cloud("GET", "/api/prompts?size=100", null))
+                .contains("\"totalElements\":3,", "old answer", "new answer");
+
+        // the newer one still follows this computer, and both are still sync's to remove
+        desk.sql("update prompt_entry set response = 'newest answer' where id = ?").param(edited).update();
+        sync.syncNow();
+        assertThat(sync.status().lastError()).isNull();
+        assertThat(cloud("GET", "/api/prompts?size=100", null))
+                .contains("\"totalElements\":3,", "old answer", "newest answer");
+        sync.removeCloudCopy();
+        assertThat(count("prompt_entry")).isZero();
+    }
+
     /** A note in the named workspace and notebook of the desktop. */
     private void noteIn(String workspace, String notebook, String title, String content) {
         desk.sql("insert into workspace(name) values (?) on conflict do nothing").param(workspace).update();
@@ -248,7 +406,7 @@ class SyncEndToEndTest {
     }
 
     private String cloudSchema() {
-        return AccountSchemas.name(accounts.signedIn("sub-sync", "sync@b.test").id());
+        return AccountSchemas.name(accounts.signedIn(subject, "sync@b.test").id());
     }
 
     /** The account's workspace and notebook names that start like this. */
@@ -511,7 +669,7 @@ class SyncEndToEndTest {
     /** The cloud names a chat's whole conversation when one is saved with a name: sync must not do that. */
     @Test
     void aCloudChatWithoutANameKeepsNoneWhenTheDesktopsConversationArrives() throws Exception {
-        String schema = AccountSchemas.name(accounts.signedIn("sub-sync", "sync@b.test").id());
+        String schema = cloudSchema();
         cloud("POST", "/api/prompts",
                 "{\"workspace\":\"p\",\"prompt\":\"saved in the cloud\",\"response\":\"a\",\"conversationId\":\"c9\"}");
         long id = chat("p", "saved on the desktop", "a");
@@ -529,7 +687,7 @@ class SyncEndToEndTest {
     /** The cloud fails between saving an item and marking it as synced: nothing of it may stay, or the next run doubles it. */
     @Test
     void anItemTheCloudFailsOnHalfWayLeavesNothingBehind() throws Exception {
-        String schema = AccountSchemas.name(accounts.signedIn("sub-sync", "sync@b.test").id());
+        String schema = cloudSchema();
         chat("p", "okapi question", "a");
         note("okapi note", "about okapis");
         on();
@@ -588,7 +746,7 @@ class SyncEndToEndTest {
     /** The connection's search path is all that keeps accounts apart, so sync checks it before it writes. */
     @Test
     void nothingIsWrittenOrDeletedThroughAConnectionInAnotherAccountsSchema() {
-        var mine = accounts.signedIn("sub-sync", "sync@b.test");
+        var mine = accounts.signedIn(subject, "sync@b.test");
         var other = accounts.signedIn("sub-other", "other@b.test");
         String theirs = AccountSchemas.name(other.id());
         schemas.create(other.id());
@@ -599,6 +757,9 @@ class SyncEndToEndTest {
         var deleted = Tenant.call(theirs, () -> receiver.delete(List.of(saved.id()), mine));
         assertThatThrownBy(() -> Tenant.call(theirs, () -> receiver.removeNames(mine)))
                 .isInstanceOf(IllegalStateException.class);
+        var removed = Tenant.call(theirs, () -> receiver.removeMade(mine, null));
+        assertThat(removed.done()).isEmpty();
+        assertThat(removed.failed()).hasSize(1);
 
         assertThat(wrote.done()).isEmpty();
         assertThat(wrote.failed()).hasSize(1);

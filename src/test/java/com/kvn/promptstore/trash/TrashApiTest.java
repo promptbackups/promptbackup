@@ -171,6 +171,16 @@ class TrashApiTest extends ApiTestSupport {
         assertThat(new HashSet<>(TrashRepository.CHAT_COLUMNS)).isEqualTo(new HashSet<>(columns));
     }
 
+    /** A chat already in Recently deleted when a column was added has nothing kept for it: it still comes back. */
+    @Test
+    void aChatDeletedBeforeSyncsColumnsWereKeptComesBack() {
+        long a = chat("alpha", "one", "1");
+        postJson("/api/prompts/bulk-delete", Map.of("ids", List.of(a)));
+        jdbc.sql("update deleted_chat set chat = chat - 'sync_id' - 'sync_made'").update();
+
+        assertThat(ids(restore(a), "$.restored[*].id")).containsExactly(a);
+    }
+
     @Test
     void deletingSeveralMovesThemAllAndOneRestoreBringsThemAllBack() {
         long a = chat("alpha", "one", "1");

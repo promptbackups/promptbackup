@@ -3,8 +3,10 @@ package com.kvn.promptstore.sync;
 import com.kvn.promptstore.billing.Subscriptions;
 import com.kvn.promptstore.cloud.Account;
 import com.kvn.promptstore.cloud.AccountSchemas;
+import com.kvn.promptstore.cloud.TokenService;
 import com.kvn.promptstore.note.NoteInput;
 import com.kvn.promptstore.note.NoteService;
+import com.kvn.promptstore.prompt.BackupResult;
 import com.kvn.promptstore.prompt.PromptInput;
 import com.kvn.promptstore.prompt.PromptService;
 import com.kvn.promptstore.secret.SaveRules;
@@ -18,18 +20,21 @@ import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
  * The cloud's side of sync, inside the account of the token. It only ever changes or deletes rows carrying a sync id
- * the desktop sends, so what was saved directly in the cloud is never touched.
+ * the desktop sends, or rows it marked as its own ({@code sync_made}), so what was saved directly in the cloud is never
+ * touched.
  */
 @RestController
 @RequestMapping("/api/sync")
@@ -47,9 +52,11 @@ class SyncReceiver {
     private final Subscriptions subscriptions;
     private final SaveRules rules;
     private final TransactionTemplate transactions;
+    private final TokenService tokens;
 
     SyncReceiver(JdbcClient jdbc, PromptService prompts, NoteService notes, WorkspaceService workspaces,
-            Subscriptions subscriptions, SaveRules rules, TransactionTemplate transactions) {
+            Subscriptions subscriptions, SaveRules rules, TransactionTemplate transactions, TokenService tokens) {
+        this.tokens = tokens;
         this.transactions = transactions;
         this.rules = rules;
         this.subscriptions = subscriptions;
@@ -82,6 +89,22 @@ class SyncReceiver {
                     find("prompt_entry", id).ifPresent(prompts::delete);
                     find("note", id).ifPresent(notes::delete);
                 }));
+    }
+
+    /**
+     * "Remove the cloud copy": the chats and notes sync made, whichever computer sent them, a batch at a time until
+     * {@code done} is empty. The account's other computers are signed out first, or one with sync still on would put
+     * back what is being removed.
+     */
+    @PostMapping("/remove-made")
+    SyncResult removeMade(@RequestAttribute("promptstore.account") Account account,
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
+        tokens.revokeOtherComputers(account.id(),
+                authorization == null ? "" : authorization.substring(authorization.indexOf(' ') + 1).strip());
+        return delete(jdbc.sql("""
+                select sync_id from prompt_entry where sync_made
+                union all select sync_id from note where sync_made
+                limit ?""").param(MAX_ITEMS).query(UUID.class).list(), account);
     }
 
     /**
@@ -191,10 +214,16 @@ class SyncReceiver {
             id = here.get();
             prompts.update(id, input);
         } else {
-            id = prompts.backup(input).id();
+            BackupResult saved = prompts.backup(input);
+            if (saved.duplicate()) {
+                return; // there already, though the text only matches once saved: not sync's to claim
+            }
+            id = saved.id();
+            jdbc.sql("update prompt_entry set sync_id = ?, sync_made = true where id = ?").params(item.id(), id)
+                    .update();
         }
-        jdbc.sql("update prompt_entry set sync_id = ?, conversation_title = ? where id = ?")
-                .params(item.id(), PromptService.cutConversationTitle(rules.clean(item.conversationTitle())), id)
+        jdbc.sql("update prompt_entry set conversation_title = ? where id = ?")
+                .params(PromptService.cutConversationTitle(rules.clean(item.conversationTitle())), id)
                 .update();
     }
 
@@ -208,7 +237,8 @@ class SyncReceiver {
             return;
         }
         long id = notes.create(input).id();
-        jdbc.sql("update note set sync_id = ?, created_at = coalesce(cast(? as timestamptz), created_at) where id = ?")
+        jdbc.sql("update note set sync_id = ?, sync_made = true, "
+                + "created_at = coalesce(cast(? as timestamptz), created_at) where id = ?")
                 .params(item.id(), item.createdAt() == null ? null : item.createdAt().atOffset(ZoneOffset.UTC), id)
                 .update();
     }

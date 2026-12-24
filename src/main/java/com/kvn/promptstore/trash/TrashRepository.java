@@ -35,7 +35,7 @@ class TrashRepository {
             "secret_version",
             "conversation_title", "chapter", "remind_on", "set_aside_at", "ai_hidden_at", "ai_pinned_at",
             "question_name", "pinned_at", "checklist_items", "checklist_open", "checklist_ticks", "checklist_version",
-            "pin_rank", "sync_id", "import_parts");
+            "pin_rank", "sync_id", "sync_made", "import_parts");
 
     /**
      * Deletes the chats and keeps them in the bin, with their highlights and the notes made from them, in one
@@ -60,10 +60,18 @@ class TrashRepository {
             select :id, :ws, :prompt, :response, %s
             from jsonb_populate_record(null::prompt_entry, cast(:chat as jsonb)) c
             on conflict do nothing""".formatted(String.join(", ", CHAT_COLUMNS),
-            // chats deleted before sync have none kept: they get a new one
-            CHAT_COLUMNS.stream()
-                    .map(c -> c.equals("sync_id") ? "coalesce(c.sync_id, gen_random_uuid())" : "c." + c)
-                    .collect(joining(", ")));
+            CHAT_COLUMNS.stream().map(TrashRepository::putBackValue).collect(joining(", ")));
+
+    /** A column as it goes back; chats deleted before sync have nothing kept for its two. */
+    private static String putBackValue(String column) {
+        return switch (column) {
+            // a newer copy that sync made may hold the chat's sync id by now: the one coming back gets a new one
+            case "sync_id" -> "case when c.sync_id is null or exists (select 1 from prompt_entry x "
+                    + "where x.sync_id = c.sync_id) then gen_random_uuid() else c.sync_id end";
+            case "sync_made" -> "coalesce(c.sync_made, false)";
+            default -> "c." + column;
+        };
+    }
 
     private static final String FROM = " from deleted_chat d left join workspace w on w.id = d.workspace_id where true";
 
@@ -75,7 +83,8 @@ class TrashRepository {
 
     /** A chat taken out of the bin to be put back. */
     record Deleted(long id, Long workspaceId, String workspace, String prompt, String response, String chat,
-            String contentHash, Instant starredAt, Long starRank, String highlights, List<Long> noteIds) {
+            String contentHash, Instant starredAt, Long starRank, String highlights, List<Long> noteIds,
+            boolean syncMade) {
     }
 
     int moveIn(List<Long> ids) {
@@ -88,7 +97,8 @@ class TrashRepository {
                 delete from deleted_chat where id = any(?::bigint[])
                 returning id, workspace_id, workspace, prompt, response, chat::text as chat,
                           chat->>'content_hash' as content_hash, (chat->>'starred_at')::timestamptz as starred_at,
-                          (chat->>'star_rank')::bigint as star_rank, highlights::text as highlights, note_ids""")
+                          (chat->>'star_rank')::bigint as star_rank, highlights::text as highlights, note_ids,
+                          coalesce((chat->>'sync_made')::boolean, false) as sync_made""")
                 .param(ids.toArray(Long[]::new)).query(TrashRepository::deleted).list();
     }
 
@@ -100,6 +110,11 @@ class TrashRepository {
     Optional<Long> sameChat(long workspaceId, String contentHash) {
         return jdbc.sql("select id from prompt_entry where workspace_id = ? and content_hash = ?")
                 .params(workspaceId, contentHash).query(Long.class).optional();
+    }
+
+    /** A chat saved by hand has joined this one: "Remove the cloud copy" no longer takes it. */
+    void keepAsSavedHere(long promptId) {
+        jdbc.sql("update prompt_entry set sync_made = false where id = ? and sync_made").param(promptId).update();
     }
 
     /**
@@ -226,6 +241,7 @@ class TrashRepository {
         List<Long> noteIds = notes == null ? List.of() : Arrays.asList((Long[]) notes.getArray());
         return new Deleted(rs.getLong("id"), rs.getObject("workspace_id", Long.class), rs.getString("workspace"),
                 rs.getString("prompt"), rs.getString("response"), rs.getString("chat"), rs.getString("content_hash"),
-                instant(rs, "starred_at"), rs.getObject("star_rank", Long.class), rs.getString("highlights"), noteIds);
+                instant(rs, "starred_at"), rs.getObject("star_rank", Long.class), rs.getString("highlights"), noteIds,
+                rs.getBoolean("sync_made"));
     }
 }

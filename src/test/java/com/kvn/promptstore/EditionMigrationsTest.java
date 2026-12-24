@@ -124,7 +124,7 @@ class EditionMigrationsTest extends ApiTestSupport {
         JdbcClient db = JdbcClient.create(ds);
         fill(db);
 
-        assertUpdateKeepsEveryRow(ds, db, "45", "46", "47", "48", "49", "50");
+        assertUpdateKeepsEveryRow(ds, db, "45", "46", "47", "48", "49", "50", "51");
     }
 
     @Test
@@ -137,7 +137,7 @@ class EditionMigrationsTest extends ApiTestSupport {
         fill(db);
         db.sql("update prompt_entry set import_parts = '{\"waiting\": [\"file-1\"]}' where response = 'a'").update();
 
-        assertUpdateKeepsEveryRow(ds, db, "45", "46", "47", "48", "49", "50");
+        assertUpdateKeepsEveryRow(ds, db, "45", "46", "47", "48", "49", "50", "51");
     }
 
     private static void assertUpdateKeepsEveryRow(DataSource ds, JdbcClient db, String... versionsFrom45) {

@@ -310,8 +310,11 @@ plan is full, new chats wait; edits and deletions still go.
 - **Turn off** pauses sync. An upload that is running stops before its next request.
 - **Sign out** also forgets this computer's token and revokes it. If the cloud can't be told, you are asked to revoke
   the computer on your account page.
-- **Remove the cloud copy** deletes what sync sent, then signs out. The chats wait 30 days in the cloud's Recently
-  deleted. If it can't finish (the cloud can't be reached, say), sync is turned off, so nothing is uploaded again, and
+- **Remove the cloud copy** deletes everything sync put in the cloud, from this computer and from your others, then
+  signs out. It asks first. The other computers are signed out of the cloud too, so that nothing goes back up; what is on
+  them stays, and each syncs again only after you sign in there and confirm. AI tools keep their tokens. Chats wait 30
+  days in the cloud's Recently deleted, and count toward a free plan until you empty it there; notes are deleted at once.
+  A chat sync sent is removed even if you changed it in the cloud. If it can't finish (the cloud can't be reached, say), sync is turned off, so nothing is uploaded again, and
   the line says why: choose **Remove the cloud copy** again. Until the removal has finished, the upload is not offered
   again; **Turn sync on again** is there if you would rather keep syncing, and asks first.
 - Revoking the computer on your account page stops sync when it next runs.
@@ -320,7 +323,7 @@ Signing in to another account asks before anything is uploaded to it, and the fi
 
 **After a restore into a new installation** sync does not know what it sent before. Chats already in the cloud are not
 added again, but notes are added twice, a chat you edit appears twice, and deleting a chat there leaves its old copy in
-the cloud.
+the cloud. **Remove the cloud copy** takes those too: sign in and choose it, before or after uploading.
 
 **Other computers:** signing in works where the app is opened as `localhost` or `127.0.0.1`. A PromptBackup that other
 computers open over the network (a LAN or Kubernetes install) can't be signed in from them.

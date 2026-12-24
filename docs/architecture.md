@@ -564,6 +564,7 @@ two tables. They rewrite the chats and notes once, so an update needs free disk 
 | `prompt_entry.sync_id`, `note.sync_id` | An id that means the same on this computer and in the cloud. |
 | `sync_setting` | One row, or none: off until the person signs in (or pastes a token) and turns it on. The cloud's address, this computer's token, whose it is, and how the last run went. |
 | `sync_sent` | A fingerprint of each chat and note as last sent, so new, edited and deleted ones are found by comparing. |
+| `prompt_entry.sync_made`, `note.sync_made` | `V51`, shared by both editions: true in the cloud for what sync created there, false for what was saved straight into it (and always on the computer). **Remove the cloud copy** deletes what is true, whichever computer sent it ([ADR 0013](adr/0013-removing-the-cloud-copy.md)). |
 
 Backups don't carry `sync_id`, `sync_setting` or `sync_sent`, so what is restored gets new ids. Syncing to the same
 account after a restore on a new computer, a chat the cloud already has is not added again, but a later edit of it adds a

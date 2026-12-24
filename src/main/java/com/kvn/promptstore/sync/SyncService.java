@@ -17,6 +17,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -25,7 +26,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -95,7 +95,7 @@ public class SyncService {
     }
 
     private record Setting(boolean enabled, String url, String token, OffsetDateTime lastSyncedAt, String lastError,
-            String email, String syncedEmail, boolean removalUnfinished) {
+            String email, String syncedEmail, boolean removalUnfinished, String removalEmail) {
     }
 
     private record Change(UUID id, String kind, String fingerprint, boolean sentBefore) {
@@ -107,11 +107,11 @@ public class SyncService {
 
     private Setting setting() {
         return jdbc.sql("select enabled, url, token, last_synced_at, last_error, account_email, synced_email, "
-                + "removal_unfinished from sync_setting")
+                + "removal_unfinished, removal_email from sync_setting")
                 .query((rs, n) -> new Setting(rs.getBoolean(1), rs.getString(2), rs.getString(3),
                         rs.getObject(4, OffsetDateTime.class), rs.getString(5), rs.getString(6), rs.getString(7),
-                        rs.getBoolean(8)))
-                .optional().orElse(new Setting(false, null, null, null, null, null, null, false));
+                        rs.getBoolean(8), rs.getString(9)))
+                .optional().orElse(new Setting(false, null, null, null, null, null, null, false, null));
     }
 
     public SyncStatus status() {
@@ -121,10 +121,9 @@ public class SyncService {
                 + "        where s.fingerprint is distinct from c.fingerprint) "
                 + "     + (select count(*) from sync_sent s where not exists "
                 + "        (select 1 from c where c.sync_id = s.sync_id))").query(Long.class).single();
-        // said only where "Remove the cloud copy" can be chosen: signed in as another account, there is nothing to
-        // remove
+        // signed in as another account, that account's upload is what is asked
         boolean removalUnfinished = s.removalUnfinished() && s.token() != null
-                && (s.email() == null || s.email().equalsIgnoreCase(s.syncedEmail()));
+                && (s.email() == null || s.removalEmail() == null || s.email().equalsIgnoreCase(s.removalEmail()));
         return new SyncStatus(s.enabled(), s.url(), s.token() != null, pending,
                 s.lastSyncedAt() == null ? null : s.lastSyncedAt().toInstant(), s.lastError(),
                 s.enabled() && paymentFailed ? s.url() + "/profile.html" : null, s.email(), s.syncedEmail(),
@@ -253,8 +252,9 @@ public class SyncService {
             failed("The cloud refused the token. Sign in to sync again.");
             return;
         }
-        forget("This computer was signed out of your cloud account. Nothing more is sent, and both copies stay. "
-                + "Sign in to sync again.");
+        // revoked on the account page, or by "Remove the cloud copy" on another computer
+        forget("This computer was signed out of your cloud account. Nothing more is sent, and what is on this PC "
+                + "stays. Sign in to sync again.");
     }
 
     private void forget(String why) {
@@ -384,7 +384,7 @@ public class SyncService {
             // asked before anything is sent: a computer revoked on the account page sends nothing more
             boolean news = !gone.isEmpty() || !changed.isEmpty();
             JsonNode plan = news ? askPlan(s) : null;
-            delete(s, gone, this::stopped);
+            delete(s, gone);
             boolean held = !asked && System.currentTimeMillis() < newChatsHeldUntil
                     && changed.stream().anyMatch(Change::newChat);
             // an upgrade, or room made in the cloud, is noticed at the next tick, not when the hold runs out
@@ -457,7 +457,10 @@ public class SyncService {
         return json.createObjectNode();
     }
 
-    /** Deletes from the cloud everything sync sent, then turns sync off and forgets the token. */
+    /**
+     * Deletes from the cloud everything sync put there, from this computer or any other, then turns sync off and forgets
+     * the token.
+     */
     public void removeCloudCopy() {
         afterStoppingUploads(this::removeSent);
     }
@@ -468,10 +471,18 @@ public class SyncService {
             return;
         }
         // off before anything is removed: however this ends, the next run must not upload it all again
-        jdbc.sql("update sync_setting set enabled = false, removal_unfinished = true").update();
+        jdbc.sql("update sync_setting set enabled = false, removal_unfinished = true, removal_email = account_email")
+                .update();
         try {
-            // to the end, whoever else waits: it is what takes chats out of the cloud
-            if (!delete(s, jdbc.sql("select sync_id from sync_sent").query(UUID.class).list(), () -> false)) {
+            // the cloud knows what sync made there, a batch at a time; to the end, whoever else waits
+            Set<UUID> gone = new HashSet<>();
+            SyncResult removed;
+            int repeats = 0; // batches with nothing new: a few can be an upload that was under way, not for ever
+            do {
+                removed = post(s, "/api/sync/remove-made", "[]");
+                repeats = gone.addAll(removed.done()) ? 0 : repeats + 1;
+            } while (!removed.done().isEmpty() && repeats < 3);
+            if (!removed.failed().isEmpty() || !removed.done().isEmpty()) {
                 throw stoppedHalfWay("Not everything could be removed from the cloud. " + TRY_AGAIN);
             }
             post(s, "/api/sync/remove-names", "[]"); // the workspace and notebook names sync made there
@@ -487,6 +498,10 @@ public class SyncService {
             Thread.currentThread().interrupt();
             return;
         }
+        // what was sent there is gone; what another account was sent is still there, and still known
+        if (s.email() == null || s.syncedEmail() == null || s.email().equalsIgnoreCase(s.syncedEmail())) {
+            jdbc.sql("delete from sync_sent").update();
+        }
         jdbc.sql("update sync_setting set removal_unfinished = false").update();
         signOut();
     }
@@ -501,18 +516,15 @@ public class SyncService {
         jdbc.sql("update sync_setting set last_error = ?").params(message).update();
     }
 
-    /** Deletes these from the cloud; false when it could not delete one of them. */
-    private boolean delete(Setting s, List<UUID> ids, BooleanSupplier stop) throws IOException, InterruptedException {
-        boolean all = true;
-        for (int from = 0; from < ids.size() && !stop.getAsBoolean(); from += BATCH_ITEMS) {
+    /** Deletes these from the cloud; one that could not be deleted is tried again next run. */
+    private void delete(Setting s, List<UUID> ids) throws IOException, InterruptedException {
+        for (int from = 0; from < ids.size() && !stopped(); from += BATCH_ITEMS) {
             List<UUID> batch = ids.subList(from, Math.min(ids.size(), from + BATCH_ITEMS));
             SyncResult result = post(s, "/api/sync/bulk-delete", json.writeValueAsString(batch));
-            all &= result.failed().isEmpty();
             for (UUID id : result.done()) {
                 jdbc.sql("delete from sync_sent where sync_id = ?").params(id).update();
             }
         }
-        return all;
     }
 
     /**

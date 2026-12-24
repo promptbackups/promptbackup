@@ -15113,8 +15113,10 @@ async function showSync(box, calls = api, signedInNow = false, sure = confirmDia
     const [signIn, on, now, off, out, remove] = ['signin', 'on', 'now', 'off', 'signout', 'remove']
         .map(n => box.querySelector(`[data-sync-${n}]`));
     const ask = box.querySelector('[data-sync-ask]');
+    let account = 'your cloud account';
 
     const show = state => {
+        account = state.email || 'your cloud account';
         status.textContent = syncText(state)
             + (state.enabled && state.email ? ` Signed in as ${state.email}.` : '');
         const payment = box.querySelector('[data-sync-payment]');
@@ -15148,8 +15150,8 @@ async function showSync(box, calls = api, signedInNow = false, sure = confirmDia
         };
         now.hidden = off.hidden = !state.enabled;
         out.hidden = !state.hasToken;
-        // only the account this computer's chats went to can have them removed
-        remove.hidden = !state.hasToken || (!!state.email && state.email !== state.syncedEmail);
+        // whatever any computer sent there can be removed from here, one that never synced too
+        remove.hidden = !state.hasToken;
     };
     // an upload can take minutes, and Turn off or Sign out answer before it: only what was pressed last is shown
     let latest = 0;
@@ -15183,9 +15185,10 @@ async function showSync(box, calls = api, signedInNow = false, sure = confirmDia
     off.addEventListener('click', () => run('Turning off\u2026', () => calls.syncSave({ enabled: false }), off));
     out.addEventListener('click', () => run('Signing out\u2026', calls.syncSignOut, out));
     remove.addEventListener('click', async () => {
-        if (!await sure('Remove from the cloud everything sync sent there, and sign this PC out? '
-            + 'Your chats on this PC stay. In the cloud they wait in Recently deleted for 30 days, and count toward '
-            + 'a free plan until you empty it there.', 'Remove')) return;
+        if (!await sure(`Remove from ${account} everything sync sent there, from this PC and from your other `
+            + 'computers? All of them are then signed out of the cloud, and what is on them stays. In the cloud, chats '
+            + 'wait in Recently deleted for 30 days and count toward a free plan until you empty it there. Notes are '
+            + 'deleted at once.', 'Remove')) return;
         await run('Removing\u2026', calls.syncRemoveCopy, remove);
     });
     await run('Checking\u2026', calls.syncStatus);

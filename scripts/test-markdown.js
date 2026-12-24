@@ -10135,6 +10135,28 @@ await testAsync('Sync to cloud: with no removal unfinished, turning on asks noth
     assert.deepEqual([asked, uploads], [0, 1]);
 });
 
+await testAsync('Sync to cloud: removing the copy says whose, from which computers, and what becomes of notes', async () => {
+    const asked = async state => {
+        const sync = syncBox();
+        const questions = [];
+        let removals = 0;
+        await render.showSync(sync.box, { syncStatus: async () => state,
+            syncRemoveCopy: async () => { removals++; return { enabled: false, hasToken: false }; } },
+        false, async (...question) => { questions.push(question); return true; });
+        assert.equal(sync.remove.hidden, false);
+        await sync.remove.press();
+        assert.equal(removals, 1);
+        return questions;
+    };
+    const rest = ' everything sync sent there, from this PC and from your other computers? All of them are then signed '
+        + 'out of the cloud, and what is on them stays. In the cloud, chats wait in Recently deleted for 30 days and '
+        + 'count toward a free plan until you empty it there. Notes are deleted at once.';
+
+    // a computer that never synced, after a restore say, can remove what the others sent
+    assert.deepEqual(await asked({ ...SIGNED_IN, syncedEmail: null }), [[`Remove from a@b.test${rest}`, 'Remove']]);
+    assert.deepEqual(await asked({ ...SIGNED_IN, email: null }), [[`Remove from your cloud account${rest}`, 'Remove']]);
+});
+
 await testAsync('Sync to cloud: when the button pressed goes away, the keyboard goes to the status line', async () => {
     const { box, status, now, off, signout: out } = syncBox();
     const account = { hasToken: true, email: 'a@b.test', syncedEmail: 'a@b.test', pending: 0, chats: 1, notes: 0 };

@@ -208,6 +208,9 @@ public class TrashService {
         // the same question and answer were saved again after the delete: keep that chat, add what this one had
         long same = repository.sameChat(ws.id(), chat.contentHash())
                 .orElseThrow(() -> new IllegalStateException("Chat #" + chat.id() + " could not be put back"));
+        if (!chat.syncMade()) {
+            repository.keepAsSavedHere(same);
+        }
         if (chat.starredAt() != null) {
             repository.star(same, chat.starredAt(), chat.starRank());
         }
