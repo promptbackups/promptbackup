@@ -294,7 +294,7 @@ export function createApi({ auth, db, release, signUrl, cloudAccount, now = () =
 
     /**
      * What PromptBackup Cloud says about the caller. It uses the same sign-in, so without an answer nothing is deleted
-     * (docs/adr/0011-website-account-deletion.md).
+     * (docs/adr/0012-website-account-deletion.md).
      */
     async function inCloud(headers) {
         try {

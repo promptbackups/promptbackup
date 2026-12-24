@@ -1,4 +1,4 @@
-# 11. Deleting a website account when the cloud uses the same sign-in
+# 12. Deleting a website account when the cloud uses the same sign-in
 
 - Status: accepted (PBACKUP-45)
 - Date: 2026-12-24

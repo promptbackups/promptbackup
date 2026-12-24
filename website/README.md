@@ -104,7 +104,7 @@ it (`firestore.rules` denies everything); only the `api` function reads it.
 
 The sign-in is shared with PromptBackup Cloud (https://app.promptbackups.com). Before the account page deletes one, the
 function asks the cloud whether it has an account for that person (`functions/cloud.js`,
-`docs/adr/0011-website-account-deletion.md`). With a cloud account, only the website's data is deleted and the sign-in
+`docs/adr/0012-website-account-deletion.md`). With a cloud account, only the website's data is deleted and the sign-in
 stays. When the cloud can't say, nothing is deleted. So release the cloud app before a website that asks it.
 
 A local run doesn't ask the live cloud; set `CLOUD_ACCOUNT_URL` to point it at a stand-in.
