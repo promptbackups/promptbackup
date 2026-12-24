@@ -32,8 +32,9 @@ sends nothing until you choose **Sign in**. After that:
 - **Signing out** tells the cloud to revoke the token, even if sync is off. What was already sent stays in your cloud
   account. If the cloud cannot be reached, the app forgets the token and asks you to revoke the computer on your
   account page. Signing in again revokes the earlier sign-in too.
-- **Removing the cloud copy** deletes from the cloud what this computer sent (chats go to Recently deleted), then signs
-  out.
+- **Removing the cloud copy** deletes from the cloud everything sync sent there, from this computer and from your
+  others, including what you changed in the cloud since (chats go to Recently deleted, notes are deleted at once), then
+  signs all your computers out of the cloud. What you saved straight to the cloud stays.
 
 ## Your AI tools and the browser extension
 
