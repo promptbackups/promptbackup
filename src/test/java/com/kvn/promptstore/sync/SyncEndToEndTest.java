@@ -344,28 +344,38 @@ class SyncEndToEndTest {
         assertThat(cloudNames("eland")).containsExactly("eland");
     }
 
+    /** Half removed, and sync off: the next run must not upload again what was taken away. */
     @Test
     void removingTheCloudCopySaysSoWhenSomethingCouldNotBeRemoved() throws Exception {
         String schema = cloudSchema();
         chat("p", "addax question", "a");
+        chat("p", "stuck question", "a");
         on();
         sync.syncNow();
         cloudDb.sql("create or replace function public.pb_test_fail() returns trigger language plpgsql "
                 + "as $$ begin raise exception 'test failure'; end $$").update();
         cloudDb.sql("create trigger pb_test_fail before delete on " + schema + ".prompt_entry "
-                + "for each row execute function public.pb_test_fail()").update();
+                + "for each row when (old.prompt = 'stuck question') execute function public.pb_test_fail()").update();
         try {
             assertThatThrownBy(sync::removeCloudCopy).isInstanceOf(BadRequestException.class)
-                    .hasMessageContaining("Nothing was turned off");
-            assertThat(sync.status().enabled()).isTrue();
+                    .hasMessageContaining("Sync is now off");
+            assertThat(sync.status().enabled()).isFalse();
+            assertThat(sync.status().hasToken()).as("kept, to try again").isTrue();
+            assertThat(sync.status().lastError()).contains("Sync is now off");
+
+            sync.onTheClock();
+            sync.syncNow();
+
+            assertThat(cloud("GET", "/api/prompts?size=100", null)).contains("stuck question")
+                    .doesNotContain("addax question");
         } finally {
             cloudDb.sql("drop trigger pb_test_fail on " + schema + ".prompt_entry").update();
         }
 
         sync.removeCloudCopy();
 
-        assertThat(cloud("GET", "/api/prompts?size=100", null)).doesNotContain("addax question");
-        assertThat(sync.status().enabled()).isFalse();
+        assertThat(cloud("GET", "/api/prompts?size=100", null)).doesNotContain("stuck question", "addax question");
+        assertThat(sync.status().hasToken()).isFalse();
     }
 
     @Test

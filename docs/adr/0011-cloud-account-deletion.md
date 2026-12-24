@@ -1,4 +1,4 @@
-# 8. Deleting a cloud account while it is in use
+# 11. Deleting a cloud account while it is in use
 
 - Status: accepted (PBACKUP-33)
 - Date: 2026-12-24

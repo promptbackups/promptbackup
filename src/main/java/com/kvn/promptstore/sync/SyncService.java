@@ -55,6 +55,9 @@ public class SyncService {
      * a hide must still reach it; it may not, so it still counts as new where room in the cloud matters.
      */
     private static final String UNCONFIRMED = "?";
+    /** What follows the reason a removal stopped half way. */
+    private static final String TRY_AGAIN = "Sync is now off, so nothing is uploaded again. Choose Remove the cloud "
+            + "copy to try again.";
     /** How the word begins about a sign-out the cloud never heard of. */
     private static final String UNTOLD = "Signed out on this PC, but the cloud could not be told.";
 
@@ -396,7 +399,7 @@ public class SyncService {
             refused(s);
             return;
         } catch (Refused e) {
-            failed(e.getMessage());
+            failed(e.getMessage() + e.whileSyncing);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return;
@@ -456,24 +459,33 @@ public class SyncService {
         if (s.token() == null) {
             return;
         }
+        // off before anything is removed: however this ends, the next run must not upload it all again
+        jdbc.sql("update sync_setting set enabled = false").update();
         try {
             // to the end, whoever else waits: it is what takes chats out of the cloud
             if (!delete(s, jdbc.sql("select sync_id from sync_sent").query(UUID.class).list(), () -> false)) {
-                throw new BadRequestException("Not everything could be removed from the cloud. Nothing was turned "
-                        + "off; try again.");
+                throw stoppedHalfWay("Not everything could be removed from the cloud. " + TRY_AGAIN);
             }
             post(s, "/api/sync/remove-names", "[]"); // the workspace and notebook names sync made there
         } catch (IOException e) {
-            throw new BadRequestException("The cloud could not be reached. Nothing was turned off; try again.");
+            throw stoppedHalfWay("The cloud could not be reached. " + TRY_AGAIN);
         } catch (SignedOut e) {
-            throw new BadRequestException("The cloud no longer accepts this computer. Sign in again.");
+            // "Sign out" first: there is no "Sign in" button while the token is kept
+            throw stoppedHalfWay("The cloud no longer accepts this computer. Sync is now off. Choose Sign out, sign "
+                    + "in again, then choose Remove the cloud copy.");
         } catch (Refused e) {
-            throw new BadRequestException(e.getMessage());
+            throw stoppedHalfWay(e.getMessage() + " " + TRY_AGAIN);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return;
         }
         signOut();
+    }
+
+    /** Why a removal stopped half way: said now, and under "Sync to cloud" until sync is turned on again. */
+    private BadRequestException stoppedHalfWay(String why) {
+        failed(why);
+        return new BadRequestException(why);
     }
 
     private void failed(String message) {
@@ -703,9 +715,16 @@ public class SyncService {
     /** The cloud said no: the message is for the user. */
     private static final class Refused extends RuntimeException {
         private static final long serialVersionUID = 1L;
+        /** What to add while syncing, where the next run carries on by itself. */
+        private final String whileSyncing;
 
         Refused(String message) {
+            this(message, "");
+        }
+
+        Refused(String message, String whileSyncing) {
             super(message);
+            this.whileSyncing = whileSyncing;
         }
     }
 
@@ -722,7 +741,7 @@ public class SyncService {
             throw new SignedOut();
         }
         if (status == 429) {
-            throw new Refused("The cloud asked to slow down. The rest goes next time.");
+            throw new Refused("The cloud asked to slow down.", " The rest goes next time.");
         }
         String detail = null;
         try {

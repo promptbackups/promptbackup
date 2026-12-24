@@ -20,6 +20,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 
 /**
@@ -37,6 +39,9 @@ class SyncQuietTest extends ApiTestSupport {
     private volatile String givenToken = "pbk_x";
     /** What the cloud answers to the question that opens a run: 401 when it no longer takes the token. */
     private volatile int planStatus = 200;
+    /** How the cloud answers the last step of "Remove the cloud copy"; 0: the connection drops without an answer. */
+    private volatile int namesStatus = 200;
+    private volatile int receivingStatus = 200;
 
     @Autowired
     SyncService sync;
@@ -58,8 +63,13 @@ class SyncQuietTest extends ApiTestSupport {
                     : path.equals("/api/desktop/token")
                             ? "{\"token\":\"" + givenToken + "\",\"email\":\"a@b.test\"}"
                             : "{\"done\":[],\"failed\":[]}").getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(path.equals("/api/sync/plan") ? planStatus : 200, answer.length);
-            exchange.getResponseBody().write(answer);
+            int status = path.equals("/api/sync/plan") ? planStatus
+                    : path.equals("/api/sync/remove-names") ? namesStatus
+                    : path.equals("/api/sync") ? receivingStatus : 200;
+            if (status != 0) {
+                exchange.sendResponseHeaders(status, answer.length);
+                exchange.getResponseBody().write(answer);
+            }
             exchange.close();
         });
         cloud.start();
@@ -139,6 +149,52 @@ class SyncQuietTest extends ApiTestSupport {
         everythingTheAppDoesOnItsOwn();
 
         assertThat(requests).hasSize(before);
+    }
+
+    /** A removal that stops at its last step leaves sync off: the next run must not upload again what it removed. */
+    @ParameterizedTest
+    @ValueSource(ints = {0, 401, 404, 429, 500})
+    void aRemovalThatFailsLeavesSyncOffSoThatNothingGoesUpAgain(int answer) {
+        sync.configure(true, url, "pbk_x");
+        sync.syncNow();
+        namesStatus = answer;
+
+        assertThatThrownBy(sync::removeCloudCopy).isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Sync is now off").hasMessageNotContaining("next time");
+
+        assertThat(sync.status().enabled()).isFalse();
+        assertThat(sync.status().hasToken()).as("kept, to try again").isTrue();
+        int before = requests.size();
+        everythingTheAppDoesOnItsOwn();
+        assertThat(requests).hasSize(before);
+    }
+
+    /** No "Sign in" button shows while a sign-in's token is kept, so the message says to sign out first. */
+    @Test
+    void aRemovalTheCloudNoLongerAcceptsSaysHowToGoOn() {
+        sync.signedIn(url, "pbk_x", "a@b.test");
+        sync.confirm("a@b.test");
+        sync.syncNow();
+        namesStatus = 401;
+
+        assertThatThrownBy(sync::removeCloudCopy).hasMessageContaining("Choose Sign out, sign in again");
+
+        sync.signOut();
+        sync.signedIn(url, "pbk_y", "a@b.test");
+        namesStatus = 200;
+        sync.removeCloudCopy();
+        assertThat(sync.status().hasToken()).isFalse();
+    }
+
+    /** While it is syncing, "slow down" still says the rest follows by itself. */
+    @Test
+    void anUploadAskedToSlowDownSaysTheRestGoesNextTime() {
+        sync.configure(true, url, "pbk_x");
+        receivingStatus = 429;
+
+        sync.syncNow();
+
+        assertThat(sync.status().lastError()).isEqualTo("The cloud asked to slow down. The rest goes next time.");
     }
 
     /** Sync reads every chat, so it is paused with the other such jobs after a restart loop (RestartLoop). */
