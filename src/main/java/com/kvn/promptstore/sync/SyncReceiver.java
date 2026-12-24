@@ -70,6 +70,7 @@ class SyncReceiver {
                     } else {
                         chat(item);
                     }
+                    markMade();
                 }));
     }
 
@@ -81,6 +82,47 @@ class SyncReceiver {
                     find("prompt_entry", id).ifPresent(prompts::delete);
                     find("note", id).ifPresent(notes::delete);
                 }));
+    }
+
+    /**
+     * The last part of "Remove the cloud copy": the workspaces and notebooks sync made go too, once nothing is in
+     * them. One that was renamed here, or given anything of its own, is the person's and stays.
+     */
+    @PostMapping("/remove-names")
+    SyncResult removeNames(@RequestAttribute("promptstore.account") Account account) {
+        transactions.executeWithoutResult(tx -> {
+            requireSchemaOf(account);
+            removeEmpty("notebook", """
+                    t.note_order is null
+                    and not exists (select 1 from note n where n.notebook_id = t.id)
+                    and not exists (select 1 from saved_search s where s.notebook_id = t.id)""");
+            removeEmpty("workspace", """
+                    t.description is null and t.path is null and t.color is null and t.archived_at is null
+                    and t.ai_hidden_at is null
+                    and not exists (select 1 from prompt_entry p where p.workspace_id = t.id)
+                    and not exists (select 1 from note n where n.workspace_id = t.id)
+                    and not exists (select 1 from notebook b where b.workspace_id = t.id)
+                    and not exists (select 1 from saved_search s where s.workspace_id = t.id)""");
+        });
+        return new SyncResult(List.of(), List.of());
+    }
+
+    /**
+     * Locked first, so that a save under way into one of them is waited for, and the delete, a statement of its own,
+     * sees what it put there: deleting a workspace takes everything in it with it.
+     */
+    private void removeEmpty(String table, String empty) {
+        List<Long> made = jdbc.sql("select id from " + table + " where sync_created_as = name for update")
+                .query(Long.class).list();
+        if (!made.isEmpty()) {
+            jdbc.sql("delete from " + table + " t where t.id in (:made) and " + empty).param("made", made).update();
+        }
+    }
+
+    /** Notes which workspaces and notebooks were made for this item: {@code now()} is when its transaction began. */
+    private void markMade() {
+        jdbc.sql("update workspace set sync_created_as = name where created_at = now()").update();
+        jdbc.sql("update notebook set sync_created_as = name where created_at = now()").update();
     }
 
     /**

@@ -458,7 +458,11 @@ public class SyncService {
         }
         try {
             // to the end, whoever else waits: it is what takes chats out of the cloud
-            delete(s, jdbc.sql("select sync_id from sync_sent").query(UUID.class).list(), () -> false);
+            if (!delete(s, jdbc.sql("select sync_id from sync_sent").query(UUID.class).list(), () -> false)) {
+                throw new BadRequestException("Not everything could be removed from the cloud. Nothing was turned "
+                        + "off; try again.");
+            }
+            post(s, "/api/sync/remove-names", "[]"); // the workspace and notebook names sync made there
         } catch (IOException e) {
             throw new BadRequestException("The cloud could not be reached. Nothing was turned off; try again.");
         } catch (SignedOut e) {
@@ -476,13 +480,18 @@ public class SyncService {
         jdbc.sql("update sync_setting set last_error = ?").params(message).update();
     }
 
-    private void delete(Setting s, List<UUID> ids, BooleanSupplier stop) throws IOException, InterruptedException {
+    /** Deletes these from the cloud; false when it could not delete one of them. */
+    private boolean delete(Setting s, List<UUID> ids, BooleanSupplier stop) throws IOException, InterruptedException {
+        boolean all = true;
         for (int from = 0; from < ids.size() && !stop.getAsBoolean(); from += BATCH_ITEMS) {
             List<UUID> batch = ids.subList(from, Math.min(ids.size(), from + BATCH_ITEMS));
-            for (UUID id : post(s, "/api/sync/bulk-delete", json.writeValueAsString(batch)).done()) {
+            SyncResult result = post(s, "/api/sync/bulk-delete", json.writeValueAsString(batch));
+            all &= result.failed().isEmpty();
+            for (UUID id : result.done()) {
                 jdbc.sql("delete from sync_sent where sync_id = ?").params(id).update();
             }
         }
+        return all;
     }
 
     /**

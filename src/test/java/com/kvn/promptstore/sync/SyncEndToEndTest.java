@@ -21,6 +21,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
@@ -230,6 +232,139 @@ class SyncEndToEndTest {
         sync.syncNow();
         sync.removeCloudCopy();
         assertThat(cloud("GET", "/api/prompts?q=dingo", null)).doesNotContain("dingo question");
+        assertThat(sync.status().enabled()).isFalse();
+    }
+
+    /** A note in the named workspace and notebook of the desktop. */
+    private void noteIn(String workspace, String notebook, String title, String content) {
+        desk.sql("insert into workspace(name) values (?) on conflict do nothing").param(workspace).update();
+        desk.sql("""
+                insert into notebook(workspace_id, name) select id, ? from workspace where name = ?
+                on conflict do nothing""").params(notebook, workspace).update();
+        desk.sql("""
+                insert into note(workspace_id, notebook_id, title, content)
+                select b.workspace_id, b.id, ?, ? from notebook b join workspace w on w.id = b.workspace_id
+                where w.name = ? and b.name = ?""").params(title, content, workspace, notebook).update();
+    }
+
+    private String cloudSchema() {
+        return AccountSchemas.name(accounts.signedIn("sub-sync", "sync@b.test").id());
+    }
+
+    /** The account's workspace and notebook names that start like this. */
+    private List<String> cloudNames(String start) {
+        String schema = cloudSchema();
+        return cloudDb.sql("select name from " + schema + ".workspace where name like :like union all "
+                + "select name from " + schema + ".notebook where name like :like")
+                .param("like", start + "%").query(String.class).list();
+    }
+
+    /** Not even the old name of a workspace renamed here stays behind. */
+    @Test
+    void removingTheCloudCopyTakesTheNamesSyncMade() throws Exception {
+        chat("ibex-before", "ibex question", "a");
+        noteIn("ibex-notes", "ibex-book", "ibex note", "about ibexes");
+        on();
+        sync.syncNow();
+        desk.sql("update workspace set name = 'ibex-after' where name = 'ibex-before'").update();
+        sync.syncNow();
+        assertThat(cloudNames("ibex")).containsExactlyInAnyOrder("ibex-before", "ibex-after", "ibex-notes",
+                "ibex-book");
+
+        sync.removeCloudCopy();
+
+        assertThat(cloudNames("ibex")).isEmpty();
+    }
+
+    @Test
+    void removingTheCloudCopyLeavesWhatWasMadeOrChangedInTheCloud() throws Exception {
+        String schema = cloudSchema();
+        cloud("POST", "/api/workspaces", "{\"name\":\"oryx-own\"}");
+        cloud("POST", "/api/workspaces", "{\"name\":\"oryx-shared\"}");
+        chat("oryx-shared", "oryx one", "a");
+        noteIn("oryx-shared", "oryx-book", "oryx note", "about oryxes");
+        for (String name : List.of("oryx-kept", "oryx-renamed", "oryx-described", "oryx-coloured", "oryx-hidden",
+                "oryx-archived", "oryx-searched")) {
+            chat(name, name + " question", "a");
+        }
+        noteIn("oryx-ordered", "oryx-sorted", "oryx other note", "about more oryxes");
+        on();
+        sync.syncNow();
+        cloud("POST", "/api/prompts", "{\"workspace\":\"oryx-kept\",\"prompt\":\"saved there\",\"response\":\"a\"}");
+        for (String change : List.of("name = 'oryx-mine' where name = 'oryx-renamed'",
+                "description = 'my words' where name = 'oryx-described'",
+                "color = 'blue' where name = 'oryx-coloured'", "ai_hidden_at = now() where name = 'oryx-hidden'",
+                "archived_at = now() where name = 'oryx-archived'")) {
+            cloudDb.sql("update " + schema + ".workspace set " + change).update();
+        }
+        cloudDb.sql("update " + schema + ".notebook set note_order = 'title' where name = 'oryx-sorted'").update();
+        cloudDb.sql("insert into " + schema + ".saved_search(name, workspace_id) select 'oryx search', id from "
+                + schema + ".workspace where name = 'oryx-searched'").update();
+
+        sync.removeCloudCopy();
+
+        // the notebook sync made in the person's own workspace goes; the workspace stays
+        assertThat(cloudNames("oryx")).containsExactlyInAnyOrder("oryx-own", "oryx-shared", "oryx-kept", "oryx-mine",
+                "oryx-described", "oryx-coloured", "oryx-hidden", "oryx-archived", "oryx-searched", "oryx-ordered",
+                "oryx-sorted");
+        assertThat(cloud("GET", "/api/prompts?size=100", null)).contains("saved there").doesNotContain("oryx one");
+    }
+
+    /** A chat the cloud is saving into an emptied workspace at that moment is not deleted along with it. */
+    @Test
+    void aSaveUnderWayKeepsTheWorkspaceItGoesInto() throws Exception {
+        String schema = cloudSchema();
+        chat("eland", "eland question", "a");
+        on();
+        sync.syncNow();
+        desk.sql("delete from prompt_entry").update();
+        sync.syncNow();
+        try (var saving = java.sql.DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(),
+                postgres.getPassword()); var statement = saving.createStatement()) {
+            saving.setAutoCommit(false);
+            statement.execute("insert into " + schema + ".prompt_entry(workspace_id, prompt, response, content_hash) "
+                    + "select id, 'saved meanwhile', 'a', 'eland' from " + schema + ".workspace where name = 'eland'");
+            var removing = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return cloud("POST", "/api/sync/remove-names", "[]");
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            long until = System.currentTimeMillis() + 10_000;
+            while (cloudDb.sql("select count(*) from pg_stat_activity where wait_event_type = 'Lock'")
+                    .query(Long.class).single() == 0 && System.currentTimeMillis() < until) {
+                Thread.sleep(10);
+            }
+            saving.commit();
+            assertThat(removing.get(20, TimeUnit.SECONDS)).contains("done");
+        }
+
+        assertThat(cloud("GET", "/api/prompts?size=100", null)).contains("saved meanwhile");
+        assertThat(cloudNames("eland")).containsExactly("eland");
+    }
+
+    @Test
+    void removingTheCloudCopySaysSoWhenSomethingCouldNotBeRemoved() throws Exception {
+        String schema = cloudSchema();
+        chat("p", "addax question", "a");
+        on();
+        sync.syncNow();
+        cloudDb.sql("create or replace function public.pb_test_fail() returns trigger language plpgsql "
+                + "as $$ begin raise exception 'test failure'; end $$").update();
+        cloudDb.sql("create trigger pb_test_fail before delete on " + schema + ".prompt_entry "
+                + "for each row execute function public.pb_test_fail()").update();
+        try {
+            assertThatThrownBy(sync::removeCloudCopy).isInstanceOf(BadRequestException.class)
+                    .hasMessageContaining("Nothing was turned off");
+            assertThat(sync.status().enabled()).isTrue();
+        } finally {
+            cloudDb.sql("drop trigger pb_test_fail on " + schema + ".prompt_entry").update();
+        }
+
+        sync.removeCloudCopy();
+
+        assertThat(cloud("GET", "/api/prompts?size=100", null)).doesNotContain("addax question");
         assertThat(sync.status().enabled()).isFalse();
     }
 
@@ -452,6 +587,8 @@ class SyncEndToEndTest {
 
         var wrote = Tenant.call(theirs, () -> receiver.receive(List.of(item("a misplaced emu")), mine));
         var deleted = Tenant.call(theirs, () -> receiver.delete(List.of(saved.id()), mine));
+        assertThatThrownBy(() -> Tenant.call(theirs, () -> receiver.removeNames(mine)))
+                .isInstanceOf(IllegalStateException.class);
 
         assertThat(wrote.done()).isEmpty();
         assertThat(wrote.failed()).hasSize(1);
