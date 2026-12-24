@@ -7,8 +7,12 @@ import { getStorage } from 'firebase-admin/storage';
 import { logger } from 'firebase-functions';
 import { onRequest } from 'firebase-functions/https';
 import { createApi, HttpError } from './api.js';
+import { cloudAccountCheck } from './cloud.js';
 
 const LINK_MINUTES = 5;
+// a local run never asks the live cloud (its people exist only in the emulator), unless told where to ask
+const CLOUD_ACCOUNT_URL = process.env.CLOUD_ACCOUNT_URL
+    || (process.env.FUNCTIONS_EMULATOR === 'true' ? '' : 'https://app.promptbackups.com/api/cloud-account');
 
 initializeApp();
 // written by website/build.mjs from the setup it built the pages for
@@ -47,10 +51,14 @@ const handle = createApi({
     db: getFirestore(),
     release,
     signUrl,
+    cloudAccount: CLOUD_ACCOUNT_URL
+        ? cloudAccountCheck({ url: CLOUD_ACCOUNT_URL })
+        : async () => ({ account: false, paying: false }),
     log: (message, details) => logger.error(message, details),
 });
 
-export const api = onRequest({ region: 'us-central1', maxInstances: 5, timeoutSeconds: 30 }, async (req, res) => {
+// 60 seconds: deleting an account may wait for the cloud app to wake
+export const api = onRequest({ region: 'us-central1', maxInstances: 5, timeoutSeconds: 60 }, async (req, res) => {
     const out = await handle({ method: req.method, path: req.path, headers: req.headers, body: req.body, query: req.query });
     res.set('Cache-Control', 'no-store').status(out.status);
     if (out.body === null) res.end();

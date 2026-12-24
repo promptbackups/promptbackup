@@ -63,9 +63,27 @@ $('signout').addEventListener('click', async () => {
     location.assign('/');
 });
 
-$('delete').addEventListener('click', () => {
-    show('confirm-delete');
-    $('delete-no').focus();
+// PromptBackup Cloud uses the same sign-in: ask first what deleting would mean, and say it before they confirm
+let keepSignIn = false;
+$('delete').addEventListener('click', async () => {
+    $('delete').disabled = true;
+    show('confirm-delete', false); // never an earlier answer while a new one is on its way
+    say('Checking your account…', 'info', 'delete-check');
+    try {
+        const { cloud, paying } = await api('GET', '/account/deletion');
+        keepSignIn = cloud;
+        show('delete-plain', !cloud);
+        show('delete-cloud', cloud);
+        show('delete-paying', paying);
+        $('delete-yes').textContent = cloud ? 'Delete my website account' : 'Delete my account';
+        say('', 'info', 'delete-check');
+        show('confirm-delete');
+        $('delete-no').focus();
+    } catch (e) {
+        say(e.message, 'error', 'delete-check');
+    } finally {
+        $('delete').disabled = false;
+    }
 });
 $('delete-no').addEventListener('click', () => {
     show('confirm-delete', false);
@@ -74,11 +92,13 @@ $('delete-no').addEventListener('click', () => {
 $('delete-yes').addEventListener('click', async () => {
     $('delete-yes').disabled = true;
     try {
-        await api('DELETE', '/account');
+        const { signInKept } = await api('DELETE', keepSignIn ? '/account?keepSignIn=true' : '/account');
         await signOut(auth).catch(() => {});
         show('details', false);
-        $('title').textContent = 'Your account is deleted';
+        $('title').textContent = signInKept ? 'Your website account is deleted' : 'Your account is deleted';
         say('');
+        show('deleted-all', !signInKept);
+        show('deleted-kept', signInKept);
         show('deleted');
     } catch (e) {
         say(e.message, 'error', 'delete-status');

@@ -30,9 +30,21 @@
         <button class="button quiet" type="button" id="signout">Sign out</button>
         <button class="text-button danger-text" type="button" id="delete">Delete my account</button>
     </div>
+    <p class="status" id="delete-check" role="status" aria-live="polite"></p>
     <div class="confirm" id="confirm-delete" hidden>
-        <p><strong>Delete your account?</strong> This removes your account and email address from
+        <p id="delete-plain"><strong>Delete your account?</strong> This removes your account and email address from
             promptbackups.com. PromptBackup on your PC keeps working, and your saved chats aren't affected.</p>
+        <div id="delete-cloud" hidden>
+            <p><strong>Delete your website account?</strong> You also have a
+                <a href="https://app.promptbackups.com/profile.html">PromptBackup Cloud account</a>, which uses the
+                same sign-in.</p>
+            <p>This removes what promptbackups.com keeps about you: your downloads are no longer linked to you, and
+                your rating, votes and waiting ideas are deleted. Your sign-in, with your email address, is kept so
+                that you can still get into your cloud account. Your chats there aren't touched.</p>
+            <p id="delete-paying" hidden><strong>This doesn't cancel your Pro subscription.</strong> To stop paying,
+                cancel it on your cloud account page.</p>
+            <p class="hint">To remove your sign-in too, delete your cloud account first, then this one.</p>
+        </div>
         <div class="actions">
             <button class="button danger" type="button" id="delete-yes">Delete my account</button>
             <button class="button quiet" type="button" id="delete-no">Keep my account</button>
@@ -42,7 +54,11 @@
 </div>
 
 <div id="deleted" hidden>
-    <p class="intro">We've removed your account and your email address. Thanks for using PromptBackup.</p>
+    <p class="intro" id="deleted-all">We've removed your account and your email address. Thanks for using
+        PromptBackup.</p>
+    <p class="intro" id="deleted-kept" hidden>We've removed your website account. Your sign-in, with your email
+        address, is kept for your <a href="https://app.promptbackups.com/profile.html">PromptBackup Cloud account</a>.
+        Thanks for using PromptBackup.</p>
     <a class="back" href="/">Back to PromptBackup</a>
 </div>
 <noscript><p class="status error">Your account page needs JavaScript. Turn it on for this site, then reload the
