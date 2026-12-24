@@ -129,6 +129,16 @@ class SyncBlankingTest extends ApiTestSupport {
     }
 
     @Test
+    void aMysqlPasswordCutByTheTitlesLengthIsNotSentInPart() {
+        note(Map.of("content", "please look at why this fails on the staging box since the upgrade of the server last "
+                + "week: mysql -h db -p" + PASSWORD + " shop"));
+        assertThat(jdbc.sql("select title from note").query(String.class).single())
+                .as("the title here ends in part of the value").contains("-pZq7").doesNotContain(PASSWORD);
+
+        assertThat(sent()).doesNotContain("Zq7");
+    }
+
+    @Test
     void aTitleStoredWithAKeyIsBlankedThoughTheTextNoLongerHoldsIt() {
         for (String key : KEYS) {
             storedNote("use " + key.replace("_", "") + " here", "rotated since");
@@ -185,6 +195,26 @@ class SyncBlankingTest extends ApiTestSupport {
         note(Map.of("content", "password = '" + PASSWORD + "'\nthat is, " + PASSWORD));
 
         assertThat(sent()).doesNotContain(PASSWORD);
+    }
+
+    @Test
+    void aPasswordGivenInPassingIsSentNeitherInTheTextNorInTheNameTakenFromIt() {
+        String password = "Zq7kT9mP2xLw4";
+        List<String> forms = List.of("the db password=%s fails", "host=db user=app password=%s dbname=app",
+                "I set password = %s", "the password is %s", "send api_key=%s in the query",
+                "curl -u admin:%s https://db.internal", "mysql -p%s", "login: admin / password: %s", "the pw: %s",
+                "net use \\\\files\\share %s /user:corp\\alice");
+        for (int i = 0; i < forms.size(); i++) {
+            String question = forms.get(i).formatted(password);
+            postJson("/api/prompts", Map.of("workspace", "blanking", "prompt", question, "response", "a",
+                    "conversationId", "f" + i, "conversationTitle", question));
+        }
+
+        assertThat(sent()).doesNotContain("Zq7");
+        assertThat(items()).hasSize(forms.size()).allSatisfy(item -> {
+            assertThat(item.path("prompt").asString()).contains("[", "removed]");
+            assertThat(item.path("conversationTitle").asString()).contains("[", "removed]");
+        });
     }
 
     @Test
