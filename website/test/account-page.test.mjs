@@ -204,6 +204,24 @@ describe('deleting an account on /account', () => {
         assert.equal(page.element('updates').disabled, true);
     });
 
+    test('once the record is gone but the sign-in was kept, "Email me" stays off', async () => {
+        const page = await openPage({
+            'GET /account/deletion': NO_CLOUD,
+            'DELETE /account': Object.assign(new Error('The sign-in was kept.'), { status: 503, code: 'sign-in-kept' }),
+        });
+        await page.element('delete').click();
+        await page.element('delete-yes').click();
+
+        // ticking it would write the deleted record straight back
+        assert.equal(page.element('updates').disabled, true);
+        // the rest works, so that they can choose Delete again
+        assert.deepEqual(enabled(page), OTHERS.filter(id => id !== 'updates'));
+
+        await page.element('delete-no').click();
+        await page.element('delete').click();
+        assert.equal(page.element('updates').disabled, true, 'also with the question opened again');
+    });
+
     test('when the answer has changed since they were asked, they are asked again', async () => {
         const answers = [NO_CLOUD, { cloud: true, paying: false }];
         const page = await openPage({

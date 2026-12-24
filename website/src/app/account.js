@@ -114,6 +114,8 @@ $('delete-yes').addEventListener('click', async () => {
         show('deleted');
     } catch (e) {
         WHILE_DELETING.forEach((id, i) => { $(id).disabled = wasDisabled[i]; });
+        // only the sign-in is left: ticking "Email me" would write the deleted record back
+        if (e.code === 'sign-in-kept') $('updates').disabled = true;
         if (e.status === 409) { // what they were asked is no longer so
             await askToDelete('Your account changed since we asked, so nothing was deleted. Read this again, then choose.');
         } else {
