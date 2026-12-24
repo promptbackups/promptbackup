@@ -17,8 +17,15 @@ import java.net.http.HttpResponse;
 import java.time.Instant;
 import java.util.Date;
 import java.util.Map;
+import java.util.UUID;
 import java.util.regex.Pattern;
+import javax.sql.DataSource;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -31,7 +38,7 @@ import org.springframework.test.context.ActiveProfiles;
 
 /** Signing in with a Firebase ID token (signed here with a test key), then managing the account. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"promptstore.cloud.invited=in@b.test,phone@b.test,gone@b.test",
+        properties = {"promptstore.cloud.invited=in@b.test,phone@b.test,gone@b.test,old@b.test",
                 "promptstore.cloud.firebase-project=demo"})
 @ActiveProfiles("cloud")
 @Import({TestcontainersConfiguration.class, SignInTest.Keys.class})
@@ -60,6 +67,15 @@ class SignInTest {
 
     @LocalServerPort
     int port;
+
+    @Autowired
+    AccountStore accounts;
+    @Autowired
+    SessionService sessions;
+    @Autowired
+    DataSource dataSource;
+    @Autowired
+    JdbcClient jdbc;
 
     private final HttpClient http = HttpClient.newHttpClient();
 
@@ -171,6 +187,24 @@ class SignInTest {
         assertThat(send("DELETE", "/api/account", null, "Cookie", cookie).statusCode()).isEqualTo(204);
         assertThat(send("GET", "/api/workspaces", null, "Cookie", cookie).statusCode()).isEqualTo(401);
         assertThat(send("GET", "/api/workspaces", null, "Cookie", cookie("gone")).body()).isEqualTo("[]");
+    }
+
+    /** A sign-in outlives an upgrade: the account page may be the first thing asked of an account afterwards. */
+    @ParameterizedTest
+    @ValueSource(strings = {"/api/account/export", "/api/account/billing"})
+    void theAccountPageBringsAnAccountFromBeforeAnUpgradeUpToDate(String path) throws Exception {
+        long id = accounts.signedIn("uid-old-" + UUID.randomUUID(), "old@b.test").id();
+        String schema = AccountSchemas.name(id);
+        Tenant.run(schema, () -> Flyway.configure().dataSource(dataSource).schemas(schema)
+                .locations("classpath:db/migration", "classpath:released/cloud-88f557d").target("46").load().migrate());
+
+        var answer = send("GET", path, null, "Cookie", SessionService.COOKIE + "=" + sessions.start(id));
+
+        assertThat(answer.statusCode()).isEqualTo(200);
+        assertThat(jdbc.sql("""
+                select count(*) from information_schema.columns
+                where table_schema = ? and table_name = 'prompt_entry' and column_name = 'sync_made'""")
+                .param(schema).query(Long.class).single()).isEqualTo(1);
     }
 
     @Test

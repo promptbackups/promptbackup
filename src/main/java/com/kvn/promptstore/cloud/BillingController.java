@@ -36,8 +36,10 @@ class BillingController {
     private final BillingSettings billing;
     private final Subscriptions subscriptions;
     private final SaveRules rules;
+    private final AccountSchemas schemas;
 
-    BillingController(BillingSettings billing, Subscriptions subscriptions, SaveRules rules) {
+    BillingController(BillingSettings billing, Subscriptions subscriptions, SaveRules rules, AccountSchemas schemas) {
+        this.schemas = schemas;
         this.billing = billing;
         this.subscriptions = subscriptions;
         this.rules = rules;
@@ -45,6 +47,7 @@ class BillingController {
 
     @GetMapping("/api/account/billing")
     Map<String, Object> view(@RequestAttribute(BearerAuthFilter.ACCOUNT) Account me) {
+        schemas.prepare(me.id()); // it counts the account's chats: the first request after an upgrade may be this one
         return Tenant.call(AccountSchemas.name(me.id()), () -> {
             AccountLimits.Limits limits = rules.limits();
             Subscriptions.State state = subscriptions.state(me.id());

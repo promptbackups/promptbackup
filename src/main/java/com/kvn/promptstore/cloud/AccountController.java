@@ -204,6 +204,7 @@ class AccountController {
         }
         // written on this thread, which is bound to the account
         try {
+            schemas.prepare(me.id()); // the first request after an upgrade may be this one
             response.setContentType("application/gzip");
             response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
                     "attachment; filename=\"promptbackup-export.json.gz\"");

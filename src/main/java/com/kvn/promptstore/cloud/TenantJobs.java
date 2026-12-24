@@ -9,6 +9,7 @@ import com.kvn.promptstore.prompt.PromptService;
 import com.kvn.promptstore.secret.SecretService;
 import com.kvn.promptstore.trash.TrashService;
 import java.util.List;
+import java.util.function.LongConsumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
@@ -32,9 +33,12 @@ class TenantJobs {
     private final TrashService trash;
     private final AiReadService reads;
     private final AttachmentService attachments;
+    private final AccountSchemas schemas;
 
     TenantJobs(JdbcClient jdbc, PromptService prompts, NoteService notes, CodeService code, SecretService secrets,
-            ChecklistService checklists, TrashService trash, AiReadService reads, AttachmentService attachments) {
+            ChecklistService checklists, TrashService trash, AiReadService reads, AttachmentService attachments,
+            AccountSchemas schemas) {
+        this.schemas = schemas;
         this.jdbc = jdbc;
         this.prompts = prompts;
         this.notes = notes;
@@ -47,7 +51,8 @@ class TenantJobs {
     }
 
     void run() {
-        forEach(jdbc.sql("select id from cloud.account order by id").query(Long.class).list(), () -> {
+        // prepared first: after an upgrade an account may not have asked for anything yet
+        forEach(jdbc.sql("select id from cloud.account order by id").query(Long.class).list(), schemas::prepare, () -> {
             trash.purge();
             reads.prune();
             attachments.deleteUnreferenced();
@@ -59,9 +64,10 @@ class TenantJobs {
         });
     }
 
-    static void forEach(List<Long> accounts, Runnable work) {
+    static void forEach(List<Long> accounts, LongConsumer first, Runnable work) {
         for (long id : accounts) {
             try {
+                first.accept(id);
                 Tenant.run(AccountSchemas.name(id), work);
             } catch (RuntimeException e) {
                 log.warn("Background jobs failed for account {}", id, e);
