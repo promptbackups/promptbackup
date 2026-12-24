@@ -214,7 +214,7 @@ class SyncReceiver {
             id = here.get();
             prompts.update(id, input);
         } else {
-            BackupResult saved = prompts.backup(input);
+            BackupResult saved = prompts.backupFromSync(input);
             if (saved.duplicate()) {
                 return; // there already, though the text only matches once saved: not sync's to claim
             }

@@ -194,6 +194,15 @@ public class TrashService {
         return chat.workspaceId() + "/" + chat.workspace();
     }
 
+    /**
+     * A chat sync created in the cloud that was then saved there by hand too, or that a restored one of the person's
+     * joins, is theirs: "Remove the cloud copy" leaves it, and with a sync id of its own now, so does whatever the
+     * computer that sent it edits or deletes later.
+     */
+    public void keepAsSavedHere(long promptId) {
+        repository.keepAsSavedHere(promptId);
+    }
+
     /** Puts one chat back; {@code readNow}: read its code blocks and keys now, not in the background. */
     private RestoreResult.Restored putBack(TrashRepository.Deleted chat, Workspace ws, boolean readNow) {
         locks.chat(ws.id(), chat.contentHash()); // held already (restore): the locks a save of this chat takes

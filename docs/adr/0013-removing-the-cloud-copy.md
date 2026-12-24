@@ -28,8 +28,10 @@ A computer signed out this way turns sync off at its next run and says it was si
 - The cloud must be deployed before the desktop that calls `POST /api/sync/remove-made` is released.
 - Chats wait 30 days in Recently deleted and can be restored; notes are deleted at once, as everywhere else.
 - A chat sync created and someone then changed in the cloud is still removed.
-- The same words saved straight into the cloud after sync had sent them are one chat (saves are deduplicated), the one
-  sync made, so removal takes it.
+- A chat sync made that is then saved straight into the cloud as well (the same words, or one of the person's restored
+  from Recently deleted onto it) is theirs from then on: the mark is cleared and it gets a new sync id, so neither
+  removal nor a later edit or delete on the computer touches it. The next edit there goes up as a copy of its own.
+- Only a computer's token or a signed-in browser may ask (`remove-made`, `remove-names`). An AI tool's token is refused.
 - A computer's token can now remove every synced chat and note of the account and sign the other computers out, not
   only delete what it knew the ids of.
 - An upload another computer has under way when the removal runs (one request of at most 100) can still land after it.

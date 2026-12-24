@@ -43,15 +43,24 @@ public class TokenService {
 
     /** As {@link #verify(String)}; a computer's token counts only when {@code forSync}. */
     public Optional<Account> verify(String token, boolean forSync) {
+        return live(token, true, forSync);
+    }
+
+    /** As {@link #verify(String)}, for what only a signed-in computer may ask: an AI tool's token doesn't count. */
+    public Optional<Account> verifyComputer(String token) {
+        return live(token, false, true);
+    }
+
+    private Optional<Account> live(String token, boolean aiTools, boolean computers) {
         if (token == null || !token.startsWith(PREFIX)) {
             return Optional.empty();
         }
         return jdbc.sql("""
                 update cloud.api_token t set last_used_at = now() from cloud.account a
                 where t.account_id = a.id and t.token_hash = ? and t.revoked_at is null
-                    and (t.scope = 'full' or ?)
+                    and (t.scope = 'full' and ? or t.scope = 'sync' and ?)
                 returning a.id, a.subject, a.email""")
-                .params(Text.sha256(token), forSync)
+                .params(Text.sha256(token), aiTools, computers)
                 .query((rs, n) -> new Account(rs.getLong("id"), rs.getString("subject"), rs.getString("email")))
                 .optional();
     }

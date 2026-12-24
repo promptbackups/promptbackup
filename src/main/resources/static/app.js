@@ -15126,15 +15126,18 @@ async function showSync(box, calls = api, signedInNow = false, sure = confirmDia
         ask.hidden = !ask.textContent;
         signIn.hidden = state.hasToken && !!state.email; // a pasted token can be replaced by a sign-in
         on.hidden = state.enabled || !state.hasToken;
+        // "again" only where this computer's chats went to this account before
+        const sent = state.email ? state.syncedEmail?.toLowerCase() === state.email.toLowerCase() : state.lastSyncedAt;
+        const again = sent ? ' again' : '';
         // over a removal that did not finish it is a choice of its own: it does not stand out, and asks first
         on.className = state.removalUnfinished ? 'text-btn' : 'btn btn-outline';
-        on.textContent = state.removalUnfinished ? 'Turn sync on again\u2026'
+        on.textContent = state.removalUnfinished ? `Turn sync on${again}\u2026`
             : state.email ? 'Upload and turn on sync' : 'Turn on sync';
         on.onclick = async () => {
             if (state.removalUnfinished) {
-                if (!await sure('The cloud copy is not fully removed. Turning sync on again uploads '
+                if (!await sure(`The cloud copy is not fully removed. Turning sync on${again} uploads `
                     + `${plural(state.chats, 'chat')} and ${plural(state.notes, 'note')} to `
-                    + `${state.email || 'your cloud account'} again, and keeps them up to date.`,
+                    + `${state.email || 'your cloud account'}${again}, and keeps them up to date.`,
                 'Turn on and upload', 'btn btn-primary', true)) return;
                 ask.hidden = true;
             }
@@ -15186,9 +15189,11 @@ async function showSync(box, calls = api, signedInNow = false, sure = confirmDia
     out.addEventListener('click', () => run('Signing out\u2026', calls.syncSignOut, out));
     remove.addEventListener('click', async () => {
         if (!await sure(`Remove from ${account} everything sync sent there, from this PC and from your other `
-            + 'computers? All of them are then signed out of the cloud, and what is on them stays. In the cloud, chats '
-            + 'wait in Recently deleted for 30 days and count toward a free plan until you empty it there. Notes are '
-            + 'deleted at once.', 'Remove')) return;
+            + 'computers? That includes chats and notes you changed in the cloud since. All your computers are then '
+            + 'signed out of the cloud, and what is on them stays. Chats wait in the cloud\u2019s Recently deleted for '
+            + '30 days and count toward a free plan until you empty it there. Notes are deleted for good. If you lost a '
+            + 'computer, the cloud may hold the only copy of its chats and notes: choose Download everything on your '
+            + 'cloud account page first.', 'Remove')) return;
         await run('Removing\u2026', calls.syncRemoveCopy, remove);
     });
     await run('Checking\u2026', calls.syncStatus);

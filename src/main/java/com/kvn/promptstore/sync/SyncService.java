@@ -84,6 +84,9 @@ public class SyncService {
     private volatile boolean paymentFailed;
     private volatile long paymentAsked;
 
+    /** The secret detector's version, which decides what of a chat is blanked; a test raises it. */
+    short detector = Secrets.VERSION;
+
     private final JdbcClient jdbc;
     private final RestartLoop loop;
     private final JsonMapper json = JsonMapper.builder().build();
@@ -98,7 +101,11 @@ public class SyncService {
             String email, String syncedEmail, boolean removalUnfinished, String removalEmail) {
     }
 
-    private record Change(UUID id, String kind, String fingerprint, boolean sentBefore) {
+    /**
+     * A chat or note to look at. {@code sentHash}: of what was last sent, when only the secret detector has changed
+     * since; null when it goes whatever it looks like now.
+     */
+    private record Change(UUID id, String kind, String fingerprint, boolean sentBefore, String sentHash) {
 
         boolean newChat() {
             return !sentBefore && kind.equals("chat");
@@ -118,9 +125,10 @@ public class SyncService {
         Setting s = setting();
         long pending = s.token() == null ? 0 : jdbc.sql("with c as (" + CURRENT + ") "
                 + "select (select count(*) from c left join sync_sent s using (sync_id) "
-                + "        where s.fingerprint is distinct from c.fingerprint) "
+                + "        where s.fingerprint is distinct from c.fingerprint or s.detector is distinct from :detector) "
                 + "     + (select count(*) from sync_sent s where not exists "
-                + "        (select 1 from c where c.sync_id = s.sync_id))").query(Long.class).single();
+                + "        (select 1 from c where c.sync_id = s.sync_id))")
+                .param("detector", detector).query(Long.class).single();
         // signed in as another account, that account's upload is what is asked
         boolean removalUnfinished = s.removalUnfinished() && s.token() != null
                 && (s.email() == null || s.removalEmail() == null || s.email().equalsIgnoreCase(s.removalEmail()));
@@ -373,13 +381,15 @@ public class SyncService {
             List<UUID> gone = jdbc.sql("with c as (" + CURRENT + ") select s.sync_id from sync_sent s "
                     + "where not exists (select 1 from c where c.sync_id = s.sync_id)").query(UUID.class).list();
             List<Change> changed = jdbc.sql("with c as (" + CURRENT + ") "
-                    + "select c.sync_id, c.kind, c.fingerprint, coalesce(s.fingerprint, :new) <> :new as sent from c "
-                    + "left join sync_sent s using (sync_id) where s.fingerprint is distinct from c.fingerprint "
+                    + "select c.sync_id, c.kind, c.fingerprint, coalesce(s.fingerprint, :new) <> :new as sent, "
+                    + "case when s.fingerprint = c.fingerprint then s.sent_hash end from c "
+                    + "left join sync_sent s using (sync_id) "
+                    + "where s.fingerprint is distinct from c.fingerprint or s.detector is distinct from :detector "
                     // what needs no room in the cloud goes first
                     + "order by (coalesce(s.fingerprint, :new) = :new and c.kind = 'chat')")
-                    .param("new", UNCONFIRMED)
+                    .param("new", UNCONFIRMED).param("detector", detector)
                     .query((rs, n) -> new Change(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
-                            rs.getBoolean(4)))
+                            rs.getBoolean(4), rs.getString(5)))
                     .list();
             // asked before anything is sent: a computer revoked on the account page sends nothing more
             boolean news = !gone.isEmpty() || !changed.isEmpty();
@@ -550,6 +560,11 @@ public class SyncService {
                 continue; // deleted since the list was made: the next run sees it
             }
             String text = json.writeValueAsString(item);
+            if (Text.sha256(text).equals(change.sentHash())) {
+                // this detector blanks it no differently: sending it would only bring back what was deleted there
+                jdbc.sql("update sync_sent set detector = ? where sync_id = ?").params(detector, change.id()).update();
+                continue;
+            }
             int size = text.getBytes(StandardCharsets.UTF_8).length;
             if (size > BATCH_BYTES) {
                 sent.problem(tooLargeMessage(change, item.workspace()));
@@ -590,16 +605,18 @@ public class SyncService {
         if (batch.isEmpty() || stopped()) {
             return;
         }
-        // noted before posting: the answer may be lost after the cloud saved them
+        // noted before posting: the answer may be lost after the cloud saved them, and what it holds is then not known
         for (Change c : inBatch) {
-            jdbc.sql("insert into sync_sent (sync_id, kind, fingerprint) values (?, ?, ?) on conflict do nothing")
+            jdbc.sql("insert into sync_sent (sync_id, kind, fingerprint) values (?, ?, ?) "
+                    + "on conflict (sync_id) do update set sent_hash = null")
                     .params(c.id(), c.kind(), UNCONFIRMED).update();
         }
         SyncResult result = post(s, "/api/sync", "[" + String.join(",", batch) + "]");
-        for (Change c : inBatch) {
+        for (int i = 0; i < inBatch.size(); i++) {
+            Change c = inBatch.get(i);
             if (result.done().contains(c.id())) {
-                jdbc.sql("update sync_sent set fingerprint = ? where sync_id = ?")
-                        .params(c.fingerprint(), c.id()).update();
+                jdbc.sql("update sync_sent set fingerprint = ?, detector = ?, sent_hash = ? where sync_id = ?")
+                        .params(c.fingerprint(), detector, Text.sha256(batch.get(i)), c.id()).update();
             }
         }
         batch.clear();

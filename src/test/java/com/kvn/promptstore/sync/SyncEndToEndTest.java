@@ -61,7 +61,12 @@ class SyncEndToEndTest {
     private final HttpClient http = HttpClient.newHttpClient();
     private JdbcClient desk;
     private SyncService sync;
+    /** An AI tool's token: the tests read and write the cloud with it. */
     private String token;
+    /** This computer's own. */
+    private String computer;
+    @Autowired
+    com.kvn.promptstore.cloud.SessionService sessions;
     /** Each test has a cloud account of its own. */
     private String subject;
 
@@ -71,7 +76,8 @@ class SyncEndToEndTest {
         subject = "sub-" + UUID.randomUUID();
         long account = accounts.signedIn(subject, "sync@b.test").id();
         schemas.prepare(account);
-        token = tokens.issue(account, "desktop");
+        token = tokens.issue(account, "an AI tool");
+        computer = tokens.issueForSync(account, "desktop");
     }
 
     /** A desktop with a database of its own; {@code desk} is its database from now on. */
@@ -111,8 +117,12 @@ class SyncEndToEndTest {
     }
 
     private String cloud(String method, String path, String body) throws Exception {
+        return cloud(token, method, path, body);
+    }
+
+    private String cloud(String bearer, String method, String path, String body) throws Exception {
         var request = HttpRequest.newBuilder(URI.create(url() + path))
-                .header("Authorization", "Bearer " + token).header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + bearer).header("Content-Type", "application/json")
                 .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
                         : HttpRequest.BodyPublishers.ofString(body));
         return http.send(request.build(), HttpResponse.BodyHandlers.ofString()).body();
@@ -151,7 +161,7 @@ class SyncEndToEndTest {
     }
 
     private void on() {
-        sync.configure(true, url(), token);
+        sync.configure(true, url(), computer);
     }
 
     @Test
@@ -357,6 +367,127 @@ class SyncEndToEndTest {
         assertThat(cloud("GET", "/api/prompts?size=100", null)).contains("direct dunnart");
     }
 
+    /** Once it is the person's own again, this computer's edit and delete go into its copy, not into that one. */
+    @Test
+    void aChatSavedThereAndRestoredOntoSyncsCopyNoLongerFollowsThisComputer() throws Exception {
+        cloud("POST", "/api/prompts",
+                "{\"workspace\":\"p\",\"prompt\":\"direct numbat\",\"response\":\"by hand\"}");
+        long direct = cloudDb.sql("select id from " + cloudSchema() + ".prompt_entry").query(Long.class).single();
+        cloud("DELETE", "/api/prompts/" + direct, null);
+        long here = chat("p", "direct numbat", "by hand");
+        on();
+        sync.syncNow();
+        assertThat(cloud("POST", "/api/trash/restore", "{\"ids\":[" + direct + "]}")).contains("\"merged\":true");
+        var kept = savedInTheCloud("direct");
+
+        desk.sql("update prompt_entry set response = 'edited on the PC' where id = ?").param(here).update();
+        sync.syncNow();
+        assertThat(savedInTheCloud("direct")).as("the edit is a copy of its own").hasSize(2).containsAll(kept);
+        desk.sql("delete from prompt_entry").update();
+        sync.syncNow();
+
+        assertThat(sync.status().lastError()).isNull();
+        assertThat(savedInTheCloud("direct")).isEqualTo(kept);
+    }
+
+    /** Saving the same words in the cloud afterwards makes them the person's own there too. */
+    @Test
+    void theSameWordsSavedThereAfterSyncSentThemAreKept() throws Exception {
+        chat("p", "direct bilby", "a");
+        chat("p", "direct bandicoot", "a");
+        on();
+        sync.syncNow();
+        for (String words : List.of("direct bilby", "direct bandicoot")) {
+            assertThat(cloud("POST", "/api/prompts",
+                    "{\"workspace\":\"p\",\"prompt\":\"" + words + "\",\"response\":\"a\"}"))
+                    .contains("\"duplicate\":true");
+        }
+        var kept = savedInTheCloud("direct");
+
+        desk.sql("delete from prompt_entry where prompt = 'direct bilby'").update();
+        sync.syncNow();
+        assertThat(savedInTheCloud("direct")).isEqualTo(kept);
+        sync.removeCloudCopy();
+
+        assertThat(savedInTheCloud("direct")).hasSize(2).isEqualTo(kept);
+    }
+
+    /** Two chats an older desktop sends unblanked can be one once the cloud blanks them: that one is still sync's. */
+    @Test
+    void syncFindingItsOwnCopyAgainLeavesItSyncs() {
+        var account = accounts.signedIn(subject, "sync@b.test");
+        var first = item("quokka key " + "AKIA" + "IOSFODNN7REALKEY");
+        var second = item("quokka key " + "AKIA" + "IOSFODNN7OTHERKY");
+
+        Tenant.call(cloudSchema(), () -> receiver.receive(List.of(first, second), account));
+
+        assertThat(count("prompt_entry")).isEqualTo(1);
+        assertThat(count("prompt_entry where sync_made")).isEqualTo(1);
+    }
+
+    /**
+     * A better detector blanks what an older one let through: what it blanks differently goes again. Nothing else does,
+     * so what was deleted in the cloud does not come back.
+     */
+    @Test
+    void aNewDetectorSendsAgainOnlyWhatItBlanksDifferently() throws Exception {
+        String key = "AKIA" + "IOSFODNN7REALKEY";
+        long keyed = chat("p", "numbat key " + key, "a");
+        chat("p", "possum question", "a");
+        note("possum note", "about possums");
+        on();
+        sync.syncNow();
+        // as an older detector would have left it: sent with the key still in it
+        cloudDb.sql("update " + cloudSchema() + ".prompt_entry set prompt = ? where prompt like 'numbat%'")
+                .param("numbat key " + key).update();
+        desk.sql("update sync_sent set sent_hash = 'as the older one sent it' "
+                + "where sync_id = (select sync_id from prompt_entry where id = ?)").param(keyed).update();
+        long possum = cloudDb.sql("select id from " + cloudSchema() + ".prompt_entry where prompt like 'possum%'")
+                .query(Long.class).single();
+        cloud("DELETE", "/api/prompts/" + possum, null);
+        cloudDb.sql("delete from " + cloudSchema() + ".note").update();
+        sync.syncNow();
+        assertThat(cloud("GET", "/api/prompts?size=100", null)).as("nothing has changed yet").contains(key);
+
+        sync.detector++;
+        assertThat(sync.status().pending()).isPositive();
+        sync.syncNow();
+
+        assertThat(sync.status().lastError()).isNull();
+        assertThat(sync.status().pending()).isZero();
+        assertThat(cloud("GET", "/api/prompts?size=100", null)).contains("numbat key").doesNotContain(key)
+                .contains("\"totalElements\":1,");
+        assertThat(count("note")).isZero();
+    }
+
+    /** Removing signs computers out and empties a lot at once: not something an AI tool's token may ask for. */
+    @Test
+    void anAiToolsTokenCannotRemoveTheCloudCopy() throws Exception {
+        chat("p", "possum question", "a");
+        on();
+        sync.syncNow();
+        var account = accounts.signedIn(subject, "sync@b.test");
+        String other = tokens.issueForSync(account.id(), "another computer");
+
+        for (String path : List.of("/api/sync/remove-made", "/api/sync/remove-names")) {
+            assertThat(post(path, "Authorization", "Bearer " + token)).as(path).isEqualTo(401);
+        }
+        assertThat(count("prompt_entry")).isEqualTo(1);
+        assertThat(tokens.verify(other, true)).isPresent();
+
+        // the person, signed in to the cloud in a browser, may
+        assertThat(post("/api/sync/remove-made", "Cookie", "__session=" + sessions.start(account.id())))
+                .isEqualTo(200);
+        assertThat(count("prompt_entry")).isZero();
+    }
+
+    private int post(String path, String header, String value) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(url() + path))
+                .header(header, value).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("[]"));
+        return http.send(request.build(), HttpResponse.BodyHandlers.ofString()).statusCode();
+    }
+
     /**
      * Hidden, shown and edited again, then the old copies restored in the cloud: the one whose sync id a newer copy holds
      * comes back with a new one, and one restore of several does not fail for all.
@@ -484,7 +615,7 @@ class SyncEndToEndTest {
                     + "select id, 'saved meanwhile', 'a', 'eland' from " + schema + ".workspace where name = 'eland'");
             var removing = CompletableFuture.supplyAsync(() -> {
                 try {
-                    return cloud("POST", "/api/sync/remove-names", "[]");
+                    return cloud(computer, "POST", "/api/sync/remove-names", "[]");
                 } catch (Exception e) {
                     throw new IllegalStateException(e);
                 }
@@ -571,7 +702,7 @@ class SyncEndToEndTest {
             exchange.close(); // without an answer when it is the one to lose
         });
         between.start();
-        sync.configure(true, "http://127.0.0.1:" + between.getAddress().getPort(), token);
+        sync.configure(true, "http://127.0.0.1:" + between.getAddress().getPort(), computer);
         return between;
     }
 

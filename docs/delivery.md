@@ -21,7 +21,18 @@ All of it is in the Google Cloud project `promptbackups`.
 
 - **Upload a setup before deploying the website.** The site hands out the file its build saw. If that file is not in
   the bucket, the download answers 503.
-- **Deploy the cloud before releasing a desktop feature that talks to it**, such as Sync to cloud.
+- **Deploy the cloud before releasing a desktop feature that talks to it**, such as Sync to cloud. 1.29.0's **Remove
+  the cloud copy** needs `POST /api/sync/remove-made`.
+- **Deploy the cloud before the website.** Before the website deletes an account it asks the cloud
+  `GET /api/cloud-account` ([ADR 0012](adr/0012-website-account-deletion.md)).
+- **While that website is live, don't roll the cloud back past the first build that answers it** (the first with
+  PBACKUP-45): the website would refuse every account deletion. Roll the website back first.
+- **After a cloud deploy**, this answers 401 (asked without a token):
+
+  ```powershell
+  curl.exe -s -o NUL -w "%{http_code}" https://app.promptbackups.com/api/cloud-account
+  ```
+
 - **A website deploy publishes every page and legal text of its commit.** Don't deploy a commit that describes
   something that is not live yet.
 - **Push a Docker image before raising `DOCKER_VERSION`** in `website/build.mjs`: the site's Kubernetes file names it.
@@ -222,6 +233,8 @@ Then health must be `UP`. The list prints who deployed: don't paste it anywhere.
 
 - Read the release record's rollback note first: what comes back, and what else to do.
 - A revision keeps the settings it was deployed with, the invited list included.
+- A build without `POST /api/sync/remove-made` (before 1.29.0) makes **Remove the cloud copy** fail on updated PCs, and
+  does not mark what sync sends while it serves: a later removal leaves those chats and notes there.
 - Database changes stay. There are no new database backups ([cloud/README.md](../cloud/README.md#no-database-backups)),
   so don't plan on restoring.
 - Going back past the image tagged `88f557d`, the first one deployed with desktop sign-in: an older build ignores what

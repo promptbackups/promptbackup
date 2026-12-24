@@ -10111,7 +10111,7 @@ await testAsync('Sync to cloud: the same with a pasted token, which has no accou
     const sync = syncBox();
     const sent = [];
     let question;
-    const state = { ...UNFINISHED, email: null, syncedEmail: null };
+    const state = { ...UNFINISHED, email: null, syncedEmail: null, lastSyncedAt: '2026-12-01T00:00:00Z' };
     await render.showSync(sync.box, { syncStatus: async () => state,
         syncSave: async body => { sent.push(body); return state; },
         syncNow: async () => { sent.push('now'); return { ...state, enabled: true, removalUnfinished: false }; } },
@@ -10120,6 +10120,20 @@ await testAsync('Sync to cloud: the same with a pasted token, which has no accou
     await sync.on.press();
     assert.match(question, /0 notes to your cloud account again/);
     assert.deepEqual(sent, [{ enabled: true }, 'now']);
+});
+
+await testAsync('Sync to cloud: a computer that sent nothing to this account is not told to turn sync on again', async () => {
+    const never = [{ ...UNFINISHED, syncedEmail: null }, { ...UNFINISHED, syncedEmail: 'other@b.test' }];
+    for (const state of never) {
+        const sync = syncBox();
+        let question;
+        await render.showSync(sync.box, { syncStatus: async () => state }, false,
+            async message => { question = message; return false; });
+        assert.equal(sync.on.textContent, 'Turn sync on\u2026');
+        await sync.on.press();
+        assert.equal(question, 'The cloud copy is not fully removed. Turning sync on uploads 1 chat and 0 notes to '
+            + 'a@b.test, and keeps them up to date.');
+    }
 });
 
 await testAsync('Sync to cloud: with no removal unfinished, turning on asks nothing more', async () => {
@@ -10148,9 +10162,11 @@ await testAsync('Sync to cloud: removing the copy says whose, from which compute
         assert.equal(removals, 1);
         return questions;
     };
-    const rest = ' everything sync sent there, from this PC and from your other computers? All of them are then signed '
-        + 'out of the cloud, and what is on them stays. In the cloud, chats wait in Recently deleted for 30 days and '
-        + 'count toward a free plan until you empty it there. Notes are deleted at once.';
+    const rest = ' everything sync sent there, from this PC and from your other computers? That includes chats and '
+        + 'notes you changed in the cloud since. All your computers are then signed out of the cloud, and what is on '
+        + 'them stays. Chats wait in the cloud\u2019s Recently deleted for 30 days and count toward a free plan until you '
+        + 'empty it there. Notes are deleted for good. If you lost a computer, the cloud may hold the only copy of its '
+        + 'chats and notes: choose Download everything on your cloud account page first.';
 
     // a computer that never synced, after a restore say, can remove what the others sent
     assert.deepEqual(await asked({ ...SIGNED_IN, syncedEmail: null }), [[`Remove from a@b.test${rest}`, 'Remove']]);

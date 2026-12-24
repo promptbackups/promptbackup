@@ -292,7 +292,9 @@ chat deleted here goes to the cloud's Recently deleted; a note deleted here is d
 AI tool and date. The keys and passwords PromptBackup recognises are blanked in the question, the answer, the titles and
 the note's text; the check can miss some. A password that reads like a word (under 16 characters, with no digit and
 none of `! @ # $ % ^ & * + = ? ~`) is blanked where it is recognised, not wherever else that word stands. Where
-something was blanked, the tags PromptBackup added from the text are left out. Workspace and notebook names, and your
+something was blanked, the tags PromptBackup added from the text are left out. After an update that improves the check,
+what it now blanks differently is sent again at the next sync, replacing the cloud copy (or bringing it back, if you
+deleted it there); nothing else is sent again. Workspace and notebook names, and your
 own tags, go as they are, except a tag that holds any other blanked key or password.
 
 **What stays on this computer:** pictures, videos and sound (their links are part of the text), stars, highlights, the
@@ -300,7 +302,8 @@ Prompt library, saved searches, and everything hidden from AI tools. Hiding a ch
 copy to the cloud's Recently deleted; hiding a workspace deletes the cloud copies of its notes too.
 
 **One way only:** changes made in the cloud don't come back, and sync never changes or deletes what was saved straight
-into the cloud.
+into the cloud. That goes for a chat sync sent that you then save there yourself, or restore one of yours onto: it is
+yours from then on, and a later change here goes up as a copy of its own.
 
 **What does not go:** a chat or note too large to send (about 3 MB); the line names its workspace. When a free cloud
 plan is full, new chats wait; edits and deletions still go.
@@ -316,7 +319,8 @@ plan is full, new chats wait; edits and deletions still go.
   days in the cloud's Recently deleted, and count toward a free plan until you empty it there; notes are deleted at once.
   A chat sync sent is removed even if you changed it in the cloud. If it can't finish (the cloud can't be reached, say), sync is turned off, so nothing is uploaded again, and
   the line says why: choose **Remove the cloud copy** again. Until the removal has finished, the upload is not offered
-  again; **Turn sync on again** is there if you would rather keep syncing, and asks first.
+  again; **Turn sync on again** (**Turn sync on** on a computer that sent nothing to this account) is there if you would
+  rather keep syncing, and asks first.
 - Revoking the computer on your account page stops sync when it next runs.
 
 Signing in to another account asks before anything is uploaded to it, and the first account keeps its copy.

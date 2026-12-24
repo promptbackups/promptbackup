@@ -123,7 +123,8 @@ PromptBackup Cloud takes what sync sends, with the computer's own token, which r
 full), `POST /api/sync/bulk-delete` (the first 100 ids) and `GET /api/sync/plan` → `{paymentFailed, room, email}`.
 `POST /api/sync/remove-made` (body `[]`) deletes up to 100 of the chats and notes sync created, sent by any computer,
 and first signs out the account's other computers → `{done, failed}`; the desktop repeats it until `done` is empty,
-then calls `POST /api/sync/remove-names` for the workspaces and notebooks sync made that are now empty. The
+then calls `POST /api/sync/remove-names` for the workspaces and notebooks sync made that are now empty. These two
+take only a computer's token or a signed-in browser: 401 for an AI tool's token. The
 token comes from `POST /api/desktop/token` `{code, verifier}` → `{token, email}`; `DELETE /api/desktop/token` revokes
 it.
 

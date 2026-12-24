@@ -149,6 +149,20 @@ public class PromptService {
      */
     @Transactional
     public BackupResult backup(PromptInput in, String defaultSource) {
+        BackupResult result = save(in, defaultSource);
+        if (result.duplicate()) {
+            trash.keepAsSavedHere(result.id()); // saved here by hand too, whoever made it first
+        }
+        return result;
+    }
+
+    /** Sync's own save: finding the chat there already leaves it whose it was. */
+    @Transactional
+    public BackupResult backupFromSync(PromptInput in) {
+        return save(in, DEFAULT_SOURCE);
+    }
+
+    private BackupResult save(PromptInput in, String defaultSource) {
         validate(in, "");
         rules.requireRoom();
         in = cleaned(in); // before the hash, so the same chat again is still the same chat

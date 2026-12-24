@@ -76,6 +76,8 @@ class SignInTest {
     DataSource dataSource;
     @Autowired
     JdbcClient jdbc;
+    @Autowired
+    TenantJobs jobs;
 
     private final HttpClient http = HttpClient.newHttpClient();
 
@@ -193,18 +195,46 @@ class SignInTest {
     @ParameterizedTest
     @ValueSource(strings = {"/api/account/export", "/api/account/billing"})
     void theAccountPageBringsAnAccountFromBeforeAnUpgradeUpToDate(String path) throws Exception {
-        long id = accounts.signedIn("uid-old-" + UUID.randomUUID(), "old@b.test").id();
-        String schema = AccountSchemas.name(id);
-        Tenant.run(schema, () -> Flyway.configure().dataSource(dataSource).schemas(schema)
-                .locations("classpath:db/migration", "classpath:released/cloud-88f557d").target("46").load().migrate());
+        long id = accountFromBeforeAnUpgrade();
 
         var answer = send("GET", path, null, "Cookie", SessionService.COOKIE + "=" + sessions.start(id));
 
         assertThat(answer.statusCode()).isEqualTo(200);
-        assertThat(jdbc.sql("""
+        assertThat(upToDate(id)).isTrue();
+    }
+
+    /** So may the background jobs, for someone who has not been back since. */
+    @Test
+    void theBackgroundJobsBringAnAccountFromBeforeAnUpgradeUpToDate() {
+        long id = accountFromBeforeAnUpgrade();
+
+        jobs.run();
+
+        assertThat(upToDate(id)).isTrue();
+    }
+
+    private long accountFromBeforeAnUpgrade() {
+        long id = accounts.signedIn("uid-old-" + UUID.randomUUID(), "old@b.test").id();
+        String schema = AccountSchemas.name(id);
+        Tenant.run(schema, () -> Flyway.configure().dataSource(dataSource).schemas(schema)
+                .locations("classpath:db/migration", "classpath:released/cloud-88f557d").target("46").load().migrate());
+        return id;
+    }
+
+    private boolean upToDate(long id) {
+        return jdbc.sql("""
                 select count(*) from information_schema.columns
                 where table_schema = ? and table_name = 'prompt_entry' and column_name = 'sync_made'""")
-                .param(schema).query(Long.class).single()).isEqualTo(1);
+                .param(AccountSchemas.name(id)).query(Long.class).single() == 1;
+    }
+
+    /** A method a page, or the website's question, does not take is refused: not an error of ours. */
+    @Test
+    void anUnknownMethodWithoutAnAccountIsRefused() throws Exception {
+        for (String method : new String[] {"POST", "PUT", "PATCH", "DELETE"}) {
+            assertThat(send(method, "/api/cloud-account", "{}").statusCode()).as(method).isEqualTo(405);
+        }
+        assertThat(send("POST", "/signin.html", "a=b").statusCode()).isEqualTo(405);
     }
 
     @Test

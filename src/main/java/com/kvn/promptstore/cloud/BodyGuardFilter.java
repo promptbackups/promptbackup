@@ -52,18 +52,23 @@ class BodyGuardFilter extends OncePerRequestFilter {
             chain.doFilter(request, response);
             return;
         }
-        boolean signIn = path.equals("/api/session") || path.startsWith("/api/account")
-                || path.equals("/internal/jobs") || path.equals(DesktopSignInController.TOKEN);
-        int max = signIn ? SIGN_IN_MAX : BODY_MAX;
+        // with no account bound (signing in, the account page, a page, the website's question) nothing of anyone's
+        // is written: a small body, no room to check and nothing to rewrite
+        boolean unbound = Tenant.current().isEmpty();
+        int max = unbound ? SIGN_IN_MAX : BODY_MAX;
         byte[] body = request.getContentLengthLong() > max ? null : request.getInputStream().readNBytes(max + 1);
         if (body == null || body.length > max) {
             refuse(response, "That is too large: at most " + max / 1024 + " KB.");
             return;
         }
+        if (unbound) {
+            chain.doFilter(replaced(request, body), response); // sign-in tokens are left as they are, too
+            return;
+        }
         // /mcp saves through the services, which check for room themselves; reading through it must go on working
         // nor may the ways to make room be shut
         boolean frees = path.endsWith("/bulk-delete") || path.endsWith("/dismiss") || path.equals("/api/trash/restore");
-        if (!signIn && !frees && !path.equals("/mcp")) {
+        if (!frees && !path.equals("/mcp")) {
             try {
                 rules.requireRoom(body.length);
             } catch (BadRequestException e) {
@@ -71,9 +76,7 @@ class BodyGuardFilter extends OncePerRequestFilter {
                 return;
             }
         }
-        // sign-in tokens are not text someone wrote: left as they are
-        chain.doFilter(replaced(request, signIn || path.startsWith("/api/attachments") ? body : cleaned(body)),
-                response);
+        chain.doFilter(replaced(request, path.startsWith("/api/attachments") ? body : cleaned(body)), response);
     }
 
     private byte[] cleaned(byte[] body) {

@@ -112,9 +112,10 @@ class TrashRepository {
                 .params(workspaceId, contentHash).query(Long.class).optional();
     }
 
-    /** A chat saved by hand has joined this one: "Remove the cloud copy" no longer takes it. */
+    /** See {@link TrashService#keepAsSavedHere}. */
     void keepAsSavedHere(long promptId) {
-        jdbc.sql("update prompt_entry set sync_made = false where id = ? and sync_made").param(promptId).update();
+        jdbc.sql("update prompt_entry set sync_made = false, sync_id = gen_random_uuid() where id = ? and sync_made")
+                .param(promptId).update();
     }
 
     /**
