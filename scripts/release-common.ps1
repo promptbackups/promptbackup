@@ -7,6 +7,9 @@ $DockerPlatforms = 'linux/amd64', 'linux/arm64'
 # what goes into each build: a build made from another commit still counts when these are the same
 $SetupInputs = 'src', 'pom.xml', 'installer', 'chrome-extension', 'LICENSE'
 $ImageInputs = 'src', 'pom.xml', 'docker', 'LICENSE', 'installer/THIRD-PARTY-NOTICES.txt'
+# the cloud app's code, and with it how it is deployed (its settings)
+$CloudInputs = 'src', 'pom.xml', 'cloud/Dockerfile'
+$CloudDeployInputs = $CloudInputs + 'cloud/deploy.ps1', 'cloud/billing-settings.ps1'
 
 $script:FailedPreconditions = 0
 $script:Rollbacks = New-Object System.Collections.Generic.List[string]
@@ -112,9 +115,10 @@ function Assert-Tool([string[]]$Names) {
 
 function Write-Caution([string]$Text) { Write-Host "  WARNING: $Text" -ForegroundColor Yellow }
 
-function Add-Rollback([string]$Text) {
-    $script:Rollbacks.Add($Text)
-    Write-Host "  Roll back with: $Text"
+# A block to paste into PowerShell: every line is one command or a "#" note, no inline notes and no ";" chains.
+function Add-Rollback([string[]]$Lines) {
+    $script:Rollbacks.Add($Lines -join "`n")
+    foreach ($line in $Lines) { Write-Host "  $line" }
 }
 
 # ------------------------------------------------------------------------------------------------ the tree
@@ -177,6 +181,19 @@ function Get-NewestSetupName {
     return ''
 }
 
+# What release-build.ps1 built a setup from: the commit and the file's SHA-256, kept next to it (installer\dist).
+function Write-SetupRecord([string]$Setup, [string]$Commit) {
+    [IO.File]::WriteAllText("$Setup.record", "$Commit $((Get-FileHash -LiteralPath $Setup -Algorithm SHA256).Hash)`n")
+}
+
+# @{ Commit; Sha256 }, or $null when there is no record
+function Read-SetupRecord([string]$Setup) {
+    if (-not (Test-Path -LiteralPath "$Setup.record")) { return $null }
+    $parts = @("$(Get-Content -LiteralPath "$Setup.record" -Raw)".Trim() -split '\s+')
+    if ($parts.Count -ne 2) { return $null }
+    return @{ Commit = $parts[0]; Sha256 = $parts[1] }
+}
+
 function Get-FileDigests([string]$Path) {
     $stream = [IO.File]::OpenRead($Path)
     try {
@@ -199,9 +216,12 @@ function ConvertFrom-CloudService([string]$Json) {
     try { $service = $Json | ConvertFrom-Json } catch { throw 'could not read the running service (unexpected answer)' }
     $settings = @{}
     $invited = $null
-    foreach ($v in $service.spec.template.spec.containers[0].env) {
-        $settings[$v.name] = "$($v.value)|$($v.valueFrom | ConvertTo-Json -Compress -Depth 6)"
-        if ($v.name -eq 'PROMPTSTORE_INVITED') { $invited = $v.value }
+    $containers = $service.spec.template.spec.containers # absent when only the traffic was asked for
+    if ($containers) {
+        foreach ($v in $containers[0].env) {
+            $settings[$v.name] = "$($v.value)|$($v.valueFrom | ConvertTo-Json -Compress -Depth 6)"
+            if ($v.name -eq 'PROMPTSTORE_INVITED') { $invited = $v.value }
+        }
     }
     $serving = @($service.status.traffic | Where-Object { $_.percent -gt 0 } | Sort-Object percent -Descending)
     return @{

@@ -97,8 +97,8 @@ try {
     } else {
         Invoke-Script 'installer\build.ps1'
         if (-not $DryRun) {
-            # release-deploy.ps1 refuses a setup made from other code
-            [IO.File]::WriteAllText("$setup.commit", $release.Commit)
+            Assert-ReleaseTree $release # the build takes minutes: the record must name what was built
+            Write-SetupRecord $setup $release.Commit # release-deploy.ps1 refuses another file or other code
         }
     }
     if (Test-Path -LiteralPath $setup) { Write-SetupDigests $setup }
@@ -112,6 +112,15 @@ try {
         Invoke-Tool 'docker' @('build', '--pull', '--platform', ($DockerPlatforms -join ','), '-f', 'docker/Dockerfile',
             '--build-arg', "VERSION=$version", '--label', "org.opencontainers.image.revision=$($release.Commit)",
             '-t', "${DockerImage}:$version", '-t', "${DockerImage}:latest", '.') $Source
+        if (-not $DryRun) {
+            try {
+                Assert-ReleaseTree $release
+            } catch {
+                # the label names a commit that this image may not hold: it must not stay under the release's tags
+                Invoke-Tool 'docker' @('image', 'rm', "${DockerImage}:$version", "${DockerImage}:latest")
+                throw
+            }
+        }
     }
 
     Write-Host '== Website'

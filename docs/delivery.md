@@ -31,16 +31,26 @@ powershell -ExecutionPolicy Bypass -File scripts\release-build.ps1
 powershell -ExecutionPolicy Bypass -File scripts\release-deploy.ps1 -Step Cloud,Docker,Installer,Website,Main -DryRun
 ```
 
+- Before publishing, push the commit and wait for GitHub's Checks to pass ([Before any release](#before-any-release)).
+  `-Step Main` only warns when it knows of no successful run.
 - `release-build.ps1` can leave parts out: `-SkipTests`, `-SkipSetup` (keep the setup that was tested), `-SkipDocker`,
   `-SkipWebsite`.
-- With a new Docker image: `-Step Docker` first, then set `DOCKER_VERSION` in `website/build.mjs` and commit, and only
-  then `-Step Website`. The scripts commit nothing.
-- `-Step Cloud` keeps the invited list the service has, without printing it. To change the list, use
-  `cloud\deploy.ps1` ([below](#cloud-app)).
-- Each step prints its rollback command. The notes on rolling back below still apply.
+- With a new Docker image: `-Step Docker` first, then set `DOCKER_VERSION` in `website/build.mjs`, commit and push,
+  wait for the Checks, and only then `-Step Website`. The scripts commit nothing.
+- The setup and the image are published only when they can be traced to the release's code: `release-build.ps1`
+  records the setup's commit and SHA-256 next to it, and labels the image with the commit. For one without, or one that
+  differs, pass the hash that was tested: `-TestedSetupSha256 <SHA-256>` or `-TestedImageDigest sha256:<digest>`.
+- `-Step Cloud` keeps the invited list the service has, without printing it (to change the list, use
+  `cloud\deploy.ps1`, [below](#cloud-app)). It does not deploy code that already serves. It stops when it can't tell
+  what is live; `-AllowUnknownLive` overrides that once you have found out.
+- `-Step Website` publishes only over a cloud that serves this release's code (`src`, `pom.xml`, `cloud/Dockerfile`) to
+  everybody.
+- Each step prints its rollback commands. Run them one line at a time and replace the words in capitals
+  (`PREVIOUS_...`) from the release record. The notes on rolling back below still apply.
+- The scripts keep `gcloud` from writing log files, which would hold the invited addresses.
 - Not in the scripts: trying the Docker image (also over the previous version) before it is pushed, the signed-in
   checks, the browser download, and the release record.
-- Their own checks, which build and publish nothing:
+- Their own checks, with stand-ins for every release tool, so that nothing is built or published:
   `powershell -ExecutionPolicy Bypass -File scripts\test\release-scripts.tests.ps1`
 
 ## Order

@@ -18,6 +18,17 @@
 .PARAMETER DryRun
     Print every command; run nothing that changes anything. It asks nothing outside this PC either.
 
+.PARAMETER AllowUnknownLive
+    Cloud only: deploy although it can't be told what the cloud runs now. Find that out first.
+
+.PARAMETER TestedSetupSha256
+    Accept the setup with this SHA-256, the one that was tested, when release-build.ps1's record of it is missing or
+    says otherwise.
+
+.PARAMETER TestedImageDigest
+    Accept the local image with this digest (sha256:...), the one that was tested, when its commit label is missing or
+    says otherwise.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\release-deploy.ps1 -Step Cloud -DryRun
 
@@ -28,7 +39,10 @@
 param(
     [string[]]$Step = @(),
     [string]$Source = '',
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$AllowUnknownLive,
+    [string]$TestedSetupSha256 = '',
+    [string]$TestedImageDigest = ''
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'release-common.ps1')
@@ -70,8 +84,10 @@ function Assert-Answer([string]$Url, [string]$Status, [string[]]$Contains = @(),
 }
 
 # ------------------------------------------------------------------------------------------------ Cloud
-function Get-CloudService {
-    $json = Get-ToolOutput 'gcloud' (@('run', 'services', 'describe', $CloudService) + $CloudFlags + '--format=json')
+function Get-CloudService([switch]$TrafficOnly) {
+    # the whole service holds the settings, the invited addresses among them: asked for only where they are needed
+    $format = if ($TrafficOnly) { '--format=json(status.traffic)' } else { '--format=json' }
+    $json = Get-ToolOutput 'gcloud' (@('run', 'services', 'describe', $CloudService) + $CloudFlags + $format)
     if ($null -eq $json) { return $null }
     return ConvertFrom-CloudService $json
 }
@@ -91,6 +107,23 @@ function Get-CloudCommit([string]$Revision) {
     return ''
 }
 
+
+# What the cloud runs: @{ Commit; Unknown }. Unknown says why that can't be told, '' when it can.
+function Get-LiveCloud($Service) {
+    $revision = 'SERVING_REVISION'
+    if (-not $DryRun) {
+        $revision = $Service.Revision
+        if (-not $revision) { return @{ Commit = ''; Unknown = 'no revision serves traffic' } }
+    }
+    $commit = Get-CloudCommit $revision
+    $why = ''
+    if (-not $DryRun) {
+        if ($Service.Percent -ne 100) { $why = "$revision serves $($Service.Percent)% of the traffic, not all of it" }
+        elseif (-not $commit) { $why = "which commit $revision runs can't be told" }
+    }
+    return @{ Commit = $commit; Unknown = $why }
+}
+
 function Publish-Cloud($Release) {
     $deploy = Join-Path $Source 'cloud\deploy.ps1'
     Assert-Precondition (Test-Path -LiteralPath $deploy) "no $deploy"
@@ -98,32 +131,42 @@ function Publish-Cloud($Release) {
     [void](Get-ToolOutput 'docker' @('info', '--format', '{{.ServerVersion}}')) # the deploy's build runs the tests
 
     $before = Get-CloudService
-    $revision = '<the revision serving now>'
     if (-not $DryRun) {
         if (-not $before.Invited) { throw 'the running service has no invited list: nothing deployed' }
         if (-not $before.Revision) { throw 'no revision serves traffic: nothing deployed' }
-        $revision = $before.Revision
     }
-    $live = Get-CloudCommit $revision
+    $live = Get-LiveCloud $before
     $account = Get-HttpAnswer "$CloudUrl/api/cloud-account"
+    $alreadyLive = $false
     if (-not $DryRun) {
-        if (-not $live) {
-            Write-Caution "can't tell which commit $revision runs: check that this release holds it (docs\delivery.md)"
-        } elseif ($live -ne $Release.Commit -and (Get-Git @('merge-base', '--is-ancestor', $live, 'HEAD')).Code) {
-            throw "the live cloud runs commit $live, which this release does not hold: nothing deployed"
+        # the same code, not the same commit: a later commit to the website must not deploy the cloud again
+        $alreadyLive = -not $live.Unknown -and (Test-SameInputs $live.Commit $CloudDeployInputs)
+        if (-not $alreadyLive) {
+            if ($live.Unknown) {
+                if (-not $AllowUnknownLive) {
+                    throw "$($live.Unknown): nothing deployed. Find out what is live (docs\delivery.md); if this release holds it, run again with -AllowUnknownLive"
+                }
+                Write-Caution "$($live.Unknown); deploying all the same (-AllowUnknownLive)"
+            }
+            if ($live.Commit -and (Get-Git @('merge-base', '--is-ancestor', $live.Commit, 'HEAD')).Code) {
+                throw "the live cloud runs commit $($live.Commit), which this release does not hold: nothing deployed"
+            }
         }
     }
-    $alreadyLive = -not $DryRun -and $live -eq $Release.Commit
+
+    $back = 'PREVIOUS_REVISION'
+    $lines = @('# Rollback (Cloud): traffic back to the revision before. Database changes stay; there are no new backups.')
     # once this release serves, the revision to go back to is no longer the serving one
-    $back = if ($alreadyLive) { '<the revision before this release: see the release record>' } else { $revision }
-    Add-Rollback "gcloud run services update-traffic $CloudService --to-revisions=$back=100 $($CloudFlags -join ' ')"
-    Write-Host '  Database migrations run when the new revision starts and stay after a rollback. There are no new backups.'
+    if ($DryRun -or $alreadyLive) { $lines += '# PREVIOUS_REVISION: the revision before this release, see the release record' }
+    else { $back = $before.Revision }
     if ($account -and $account.Status -eq '404') {
-        Write-Caution 'the revision before has no /api/cloud-account: once the new website is live, roll the website back first'
+        $lines += '# That revision has no /api/cloud-account: if the new website is live, roll the website back first.'
     }
+    $lines += "gcloud run services update-traffic $CloudService --to-revisions=$back=100 $($CloudFlags -join ' ')"
+    Add-Rollback $lines
 
     if ($alreadyLive) {
-        Write-Host "  $revision already runs this commit: not deployed again, only checked."
+        Write-Host "  $($before.Revision) already runs this release's cloud code: not deployed again, only checked."
     } else {
         Invoke-Tool 'mvn' @('-q', 'clean') $Source # cloud\deploy.ps1 packages what is in target\
         Write-CommandLine "& $deploy -Invited <the service's invited list, kept and never printed>"
@@ -134,15 +177,13 @@ function Publish-Cloud($Release) {
     }
 
     $after = Get-CloudService
-    $newRevision = '<the new revision>'
-    if (-not $DryRun) { $newRevision = $after.Revision }
-    $serving = Get-CloudCommit $newRevision
+    $serving = Get-LiveCloud $after
     if (-not $DryRun) {
         $differ = @(Get-DifferingSettings $before.Settings $after.Settings)
         $names = if ($differ.Count) { $differ -join ', ' } else { 'none' }
         Write-Host "  settings that differ from before (names only): $names"
         if ($after.Invited -cne $before.Invited) { throw 'the invited list changed: put it back with cloud\deploy.ps1' }
-        if ($serving -ne $Release.Commit -or $after.Percent -ne 100) {
+        if ($serving.Unknown -or -not (Test-SameInputs $serving.Commit $CloudDeployInputs)) {
             throw ("$($after.Revision) serves $($after.Percent)% of the traffic and is not this release. After a " +
                 "rollback traffic stays pinned: gcloud run services update-traffic $CloudService --to-latest " +
                 ($CloudFlags -join ' '))
@@ -175,10 +216,12 @@ function Assert-LocalImage([string]$Tag, [string]$Version) {
         if ($result.Code) { throw "no local $platform image ${Tag}: build it with release-build.ps1" }
         $labels = $result.Text | ConvertFrom-Json
         if ($labels.'org.opencontainers.image.version' -ne $Version) { throw "$Tag ($platform) is not version $Version" }
+        if ($TestedImageDigest) { continue } # the caller compared the digest
         $built = $labels.'org.opencontainers.image.revision'
         if (-not $built) {
-            Write-Caution "$Tag ($platform) does not say which commit it was built from (not built by release-build.ps1)"
-        } elseif (-not (Test-SameInputs $built $ImageInputs)) {
+            throw "$Tag ($platform) does not say which commit it was built from. If it is the tested image, pass -TestedImageDigest with its digest"
+        }
+        if (-not (Test-SameInputs $built $ImageInputs)) {
             throw "$Tag was built from commit $built, whose app differs from this release: build it again"
         }
     }
@@ -196,6 +239,9 @@ function Publish-DockerImage($Release) {
         if ($local.Code) { throw "no local image ${tag}: build it with release-build.ps1" }
         $id = $local.Text.Trim()
         if ($localLatest.Text.Trim() -ne $id) { throw "$latest is not the same image as ${tag}: build them together" }
+        if ($TestedImageDigest -and $id -ne $TestedImageDigest) {
+            throw "$tag is not the tested image: its digest is $id, -TestedImageDigest gives $TestedImageDigest"
+        }
     }
     Assert-LocalImage $tag $version
     Write-Host '  This script does not start the image: try it, and an update from the previous version, before pushing.'
@@ -205,22 +251,31 @@ function Publish-DockerImage($Release) {
     if ($hubTag -and $hubTag.Digest -ne $id) {
         throw "$tag on Docker Hub is another image ($($hubTag.Digest)): a pushed version never changes; raise the version"
     }
+    # whether latest may move, asked before anything is pushed
+    $moveLatest = $DryRun -or -not $hubLatest -or $hubLatest.Digest -ne $id
+    if ($DryRun -or ($hubLatest -and $hubLatest.Digest -ne $id)) {
+        $current = Get-ToolResult 'docker' @('buildx', 'imagetools', 'inspect', $latest, '--format', '{{json .Image}}')
+        if (-not $DryRun) {
+            if ($current.Code) { throw "could not ask Docker Hub what latest holds, nothing pushed: $($current.Errors)" }
+            $held = Get-HubImageVersion $current.Text
+            if (-not $held) { throw "can't tell which version latest holds on Docker Hub: nothing pushed" }
+            if ([version]$held -gt [version]$version) {
+                Write-Caution "latest on Docker Hub holds the newer $held and stays"
+                $moveLatest = $false
+            }
+        }
+    }
+    $rollback = '# Rollback (Docker): point latest back. The version tag stays; delete it on hub.docker.com if nobody should pull it.'
     if ($DryRun) {
-        Add-Rollback "docker buildx imagetools create -t $latest ${DockerImage}@<digest of latest before the push>"
-    } elseif ($hubLatest -and $hubLatest.Digest -ne $id) {
-        Add-Rollback "docker buildx imagetools create -t $latest ${DockerImage}@$($hubLatest.Digest)"
+        Add-Rollback $rollback, '# PREVIOUS_DIGEST: the digest latest had before the push',
+            "docker buildx imagetools create -t $latest ${DockerImage}@PREVIOUS_DIGEST"
+    } elseif ($hubLatest -and $hubLatest.Digest -ne $id -and $moveLatest) {
+        Add-Rollback $rollback, "docker buildx imagetools create -t $latest ${DockerImage}@$($hubLatest.Digest)"
     }
 
     if ($hubTag) { Write-Host "  $tag is already on Docker Hub" } else { Invoke-Tool 'docker' @('push', $tag) }
-    $newer = $false
-    if (-not $hubLatest -or $hubLatest.Digest -ne $id) {
-        $current = Get-ToolResult 'docker' @('buildx', 'imagetools', 'inspect', $latest, '--format', '{{json .Image}}')
-        if ($current -and -not $current.Code) {
-            $held = Get-HubImageVersion $current.Text
-            $newer = $held -and ([version]$held -gt [version]$version)
-        }
-        if ($newer) { Write-Caution "latest on Docker Hub holds the newer $held and stays" } else { Invoke-Tool 'docker' @('push', $latest) }
-    }
+    if ($moveLatest) { Invoke-Tool 'docker' @('push', $latest) }
+    $newer = $hubLatest -and $hubLatest.Digest -ne $id -and -not $moveLatest
 
     $references = @($tag)
     if (-not $newer) { $references += $latest }
@@ -237,7 +292,8 @@ function Publish-DockerImage($Release) {
     $offered = Get-DockerVersion
     if ($offered -ne $version) {
         Write-Caution ("website\build.mjs still offers image $offered. Once $version is pushed, set DOCKER_VERSION = " +
-            "'$version' there, commit it, and only then run -Step Website. This script commits nothing.")
+            "'$version' there, commit and push it, wait for GitHub's Checks, and only then run -Step Website. This " +
+            "script commits nothing.")
     }
 }
 
@@ -250,14 +306,20 @@ function Get-BuiltSetup($Release) {
     if (-not (Test-Path -LiteralPath $file)) { return $setup }
     $digests = Get-FileDigests $file
     foreach ($key in 'Size', 'Sha256', 'Md5Base64') { $setup[$key] = $digests[$key] }
-    Write-Host "  $($setup.Name): $($setup.Size) bytes, SHA-256 $($setup.Sha256), MD5 $($setup.Md5Base64)"
-    $record = "$file.commit"
-    if (Test-Path -LiteralPath $record) {
-        $built = (Get-Content -LiteralPath $record -Raw).Trim()
-        Assert-Precondition (Test-SameInputs $built $SetupInputs) `
-            "$($setup.Name) was built from commit $built, which differs from this release: build it again"
-    } else {
-        Write-Caution "no record of the commit $($setup.Name) was built from: check its SHA-256 is the tested one"
+    $name = $setup.Name
+    Write-Host "  ${name}: $($setup.Size) bytes, SHA-256 $($setup.Sha256), MD5 $($setup.Md5Base64)"
+    if ($TestedSetupSha256) {
+        Assert-Precondition ($setup.Sha256 -eq $TestedSetupSha256) `
+            "$name is not the tested file: its SHA-256 is $($setup.Sha256), -TestedSetupSha256 gives $TestedSetupSha256"
+        return $setup
+    }
+    $record = Read-SetupRecord $file
+    Assert-Precondition ($null -ne $record) `
+        "no record of what $name was built from. If it is the tested file, pass -TestedSetupSha256 with the SHA-256 that was tested"
+    if ($record) {
+        Assert-Precondition ($record.Sha256 -eq $setup.Sha256) "$name is not the file release-build.ps1 recorded"
+        Assert-Precondition (Test-SameInputs $record.Commit $SetupInputs) `
+            "$name was built from commit $($record.Commit), which differs from this release: build it again"
     }
     return $setup
 }
@@ -285,7 +347,8 @@ function Publish-Setup($Release) {
         Write-Host "  $name is already in the bucket, the same file"
         return
     }
-    Add-Rollback "gcloud storage rm $Bucket/$name   (only while no website release offers this file)"
+    Add-Rollback '# Rollback (Installer): remove the upload, only while no website release offers this file',
+        "gcloud storage rm $Bucket/$name"
     Invoke-Tool 'gcloud' @('storage', 'cp', '--no-clobber', $setup.File, "$Bucket/releases/")
     $there = Get-BucketObject $name
     if ($DryRun) { return }
@@ -296,23 +359,27 @@ function Publish-Setup($Release) {
 
 # ------------------------------------------------------------------------------------------------ Website
 function Add-WebsiteRollback($Release, $LivePage) {
-    $version = '<the version live before>'
-    if ($LivePage -and $LivePage.Body -match 'PromptBackup (\d+\.\d+\.\d+) for Windows') { $version = $Matches[1] }
-    $commit = '<the commit live before: see the release record>'
-    # origin/main holds the live release until -Step Main moves it
-    $pom = Get-Git @('show', 'origin/main:pom.xml')
-    if ($version -ne $Release.Version -and $pom.Code -eq 0 -and
-            $pom.Text -match '<artifactId>prompt-store</artifactId>\s*<version>([^<]+)</version>' -and $Matches[1] -eq $version) {
-        $commit = (Get-Git @('rev-parse', 'origin/main')).Text
+    # Only what can be proved is filled in: the version the live page offers, when it is not this release's. The commit
+    # the site was deployed from is written nowhere on it.
+    $version = 'PREVIOUS_VERSION'
+    if ($LivePage -and $LivePage.Body -match 'PromptBackup (\d+\.\d+\.\d+) for Windows' -and $Matches[1] -ne $Release.Version) {
+        $version = $Matches[1]
     }
-    $folder = '.claude\worktrees\rollback'
-    Add-Rollback (@(
-        "git worktree add $folder $commit",
+    # a new folder every time: the commands can then never deploy an older rollback's tree
+    $folder = ".claude\worktrees\rollback-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+    $lines = @('# Rollback (Website): deploy the release that was live before again.',
+        '# PREVIOUS_COMMIT: its commit, see the release record')
+    if ($version -eq 'PREVIOUS_VERSION') { $lines += '# PREVIOUS_VERSION: its version, see the release record' }
+    Add-Rollback ($lines + @(
+        "git worktree add $folder PREVIOUS_COMMIT",
         "New-Item -ItemType Directory -Force $folder\installer\dist",
         "gcloud storage cp $Bucket/releases/PromptBackup-Setup-$version.exe $folder\installer\dist\",
-        "Get-FileHash $folder\installer\dist\PromptBackup-Setup-$version.exe   (must be the release record's SHA-256)",
-        "cd $folder\website; npm ci; npm ci --prefix functions; npm run deploy"
-    ) -join "`n      ")
+        '# the next line must show the SHA-256 the release record has',
+        "Get-FileHash $folder\installer\dist\PromptBackup-Setup-$version.exe",
+        "npm.cmd --prefix $folder\website ci",
+        "npm.cmd --prefix $folder\website\functions ci",
+        "npm.cmd --prefix $folder\website run deploy"
+    ))
 }
 
 function Publish-Website($Release) {
@@ -331,7 +398,15 @@ function Publish-Website($Release) {
     if (-not $DryRun -and (-not $there -or -not (Test-SameFile $there $setup))) {
         throw "the bucket does not hold this $($setup.Name): the download would fail. Run -Step Installer first"
     }
-    # the cloud before the website: the website asks it before it deletes an account
+    # the cloud before the website (the site asks it before it deletes an account): this release's cloud code must be
+    # what serves everybody, which an answer from /api/cloud-account alone does not show
+    $live = Get-LiveCloud (Get-CloudService -TrafficOnly)
+    if (-not $DryRun) {
+        if ($live.Unknown) { throw "$($live.Unknown): nothing published. Deploy the cloud first (-Step Cloud)" }
+        if (-not (Test-SameInputs $live.Commit $CloudInputs)) {
+            throw "the cloud runs commit $($live.Commit), whose app differs from this release: nothing published. Deploy the cloud first (-Step Cloud)"
+        }
+    }
     Assert-Answer "$CloudUrl/api/cloud-account" '401' -Tries 1 -Hint 'Deploy the cloud first (-Step Cloud)'
     $image = Get-HubImage "${DockerImage}:$offered"
     if (-not $DryRun -and -not $image) {
@@ -367,9 +442,10 @@ function Publish-Main($Release) {
                 Write-Caution "no successful GitHub Checks run is known for $($Release.Commit)"
             }
         }
-        Add-Rollback ("do not rewrite main; put the old files back in a new commit: git -C $Source restore " +
-            "--source=$($main.Text) --staged --worktree . ; git -C $Source commit -m ""Undo $($Release.Version)"" ; " +
-            "git -C $Source push origin HEAD:main")
+        Add-Rollback '# Rollback (Main): main keeps its history, so put the old files back in a new commit and push that.',
+            "git -C `"$Source`" restore --source=$($main.Text) --staged --worktree .",
+            "git -C `"$Source`" commit -m `"Undo $($Release.Version)`"",
+            "git -C `"$Source`" push origin HEAD:main"
         Invoke-Tool 'git' @('-C', $Source, 'push', 'origin', 'HEAD:main')
     }
     $remote = Get-ToolOutput 'git' @('-C', $Source, 'ls-remote', 'origin', 'refs/heads/main')
@@ -390,12 +466,18 @@ if (-not $wanted.Count -or $unknown.Count) {
 }
 $steps = @($order | Where-Object { $wanted -contains $_ })
 
-# no tool stops to ask: it fails instead
-$quiet = @{ CLOUDSDK_CORE_DISABLE_PROMPTS = '1'; GIT_TERMINAL_PROMPT = '0'; GCM_INTERACTIVE = 'never' }
+# For every tool this run starts, cloud\deploy.ps1's included: none stops to ask (it fails instead), and gcloud keeps
+# no log file, where it would write the service's settings and with them the invited addresses.
+$toolSettings = @{
+    CLOUDSDK_CORE_DISABLE_PROMPTS = '1'
+    CLOUDSDK_CORE_DISABLE_FILE_LOGGING = '1'
+    GIT_TERMINAL_PROMPT = '0'
+    GCM_INTERACTIVE = 'never'
+}
 $saved = @{}
-foreach ($name in $quiet.Keys) {
+foreach ($name in $toolSettings.Keys) {
     $saved[$name] = [Environment]::GetEnvironmentVariable($name)
-    [Environment]::SetEnvironmentVariable($name, $quiet[$name])
+    [Environment]::SetEnvironmentVariable($name, $toolSettings[$name])
 }
 $exitCode = 0
 $current = 'preparing'
@@ -425,13 +507,18 @@ try {
     $rest = @($steps | Select-Object -Skip ([array]::IndexOf($steps, $current) + 1))
     if ($current -ne 'preparing' -and $rest.Count) { Write-Host "Not run: $($rest -join ', ')" }
 } finally {
-    foreach ($name in $quiet.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+    foreach ($name in $toolSettings.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
 }
 
 if ($script:Rollbacks.Count) {
     Write-Host ''
-    Write-Host '== Rollback commands, from the repository root'
-    foreach ($rollback in $script:Rollbacks) { Write-Host "  - $rollback" }
+    Write-Host '# == Rollback commands, from the repository root: one line at a time, stop at the first that fails =='
+    foreach ($rollback in $script:Rollbacks) {
+        Write-Host ''
+        Write-Host $rollback
+    }
+    Write-Host ''
+    Write-Host '# == end of the rollback commands =='
 }
 if ($DryRun) {
     Write-Host "DRY RUN finished: nothing was changed. Preconditions not met: $script:FailedPreconditions"
