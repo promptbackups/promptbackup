@@ -133,7 +133,13 @@ public final class Secrets {
     private static final String FLAG_VALUE = "((?<=\")[^\"\\r\\n]{5,199}+(?=\")|(?<=')[^'\\r\\n]{5,199}+(?=')"
             + "|(?<![\"'])[^\\s\"'`;&|<>]{4,199}[^\\s\"'`;&|<>.,:)\\]}])";
 
-    // Each rule below first looks for the letter its word starts with: most places in a text are then passed at once.
+    // Each rule below first looks for the letters its word starts with: most places in a text are then passed at once.
+
+    /**
+     * The first two letters of every name in {@link #KEY_NAME}, {@link #MID_NAME} and {@link #COLON_NAME} are among
+     * these: pa, pw, pr, se, to, ap, ac, au, cl. Two classes are quicker to check than those pairs one by one.
+     */
+    private static final String NAME_START = "(?=[pstac][aweropcul])";
 
     /** The commands that are given a password, by name. */
     private static final Pattern CURL =
@@ -192,10 +198,11 @@ public final class Secrets {
                     + "\\d*[ \\t]*[=:][ \\t]*([\"']?)([^\\s\"'`#][^\\s\"'`]{7,199}+)\\2[ \\t]*(?:#.*)?$", 3,
                     Secrets::givenOnItsOwnLine),
             // "key": "value" or key = 'value' anywhere (JSON, code)
-            rule("password|secret", "(?i)" + KEY_NAME + "\\d*[\"']?[ \\t]*(?:=|:|=>|:=)[ \\t]*([\"'])([^\"'\\s]{8,200}+)\\2",
-                    3),
+            rule("password|secret", "(?i)" + NAME_START + KEY_NAME
+                    + "\\d*[\"']?[ \\t]*(?:=|:|=>|:=)[ \\t]*([\"'])([^\"'\\s]{8,200}+)\\2", 3),
             // the same inside a string that is itself quoted: password=\"...\" or \"client_secret\": \"...\"
-            rule("password|secret", "(?i)" + KEY_NAME + "\\d*(?:\\\\{0,3}+[\"'])?[ \\t]*(?::=|=>|=|:)[ \\t]*"
+            rule("password|secret", "(?i)" + NAME_START + KEY_NAME
+                    + "\\d*(?:\\\\{0,3}+[\"'])?[ \\t]*(?::=|=>|=|:)[ \\t]*"
                     + "(\\\\{1,3}+[\"'])([^\"'\\s]{8,200}?)\\2", 3),
             // NAME=value with an environment variable's name, anywhere: before a command, after docker -e, in a list
             rule("password|secret", "(?<![A-Za-z0-9_.$-])[A-Z0-9_]{0,100}?" + KEY_NAME.toUpperCase(Locale.ROOT)
@@ -217,17 +224,17 @@ public final class Secrets {
             rule("password", "(?<=[ \\t])(?i:/user:)(?:\"[^\"\\r\\n]{1,100}+\"|[^\\s\"]{1,100}+)[ \\t]++[\"']?+"
                     + "(?![\\\\/])" + FLAG_VALUE, 1, Secrets::givenAfterAFlag).within(NET_USE).ending(5),
             // password=... in mid-line; not the tokens that page through a list
-            rule("password|secret", "(?i)(?=[pstakc])" + MID_NAME
+            rule("password|secret", "(?i)" + NAME_START + MID_NAME
                     + "(?<!(?:page|next|skip|continuation|sync)[_-]?token)\\d*+[ \\t]*+=(?!=)[ \\t]*+[\"']?+(?!#)"
                     + MID_LINE, 2, Secrets::givenInMidLine).ending(8),
             // password: ... in mid-line, also in Markdown's bold
-            rule("password|secret", "(?i)(?=[pacs])" + COLON_NAME + "\\d*+[*_]{0,3}+[ \\t]*+:(?![:=])[ \\t]*+"
+            rule("password|secret", "(?i)" + NAME_START + COLON_NAME + "\\d*+[*_]{0,3}+[ \\t]*+:(?![:=])[ \\t]*+"
                     + "[`\"'*_]{0,3}+[ \\t]*+[`\"'*_]{0,3}+(?!#)" + MID_LINE, 2, Secrets::writtenAfterAColon)
                     .ending(8),
             rule("password", "(?i)\\bmy[ \\t]++(?:[a-z0-9_-]{1,20}+[ \\t]++){0,2}?(?:password|passwd|passcode)[ \\t]++is\\b"
                     + "[ \\t]*+:?+[ \\t]*+[`\"'*_]{0,3}+" + SAID, 1, Secrets::saidInASentence).endingOrWhole(8),
             // "the password is ...", without "my"
-            rule("password", "(?i)(?=p)(?<![A-Za-z])(?:password|passwd|passcode|pwd|pw)[*_`]{0,3}+[ \\t]++is\\b"
+            rule("password", "(?i)(?=p[aw])(?<![A-Za-z])(?:password|passwd|passcode|pwd|pw)[*_`]{0,3}+[ \\t]++is\\b"
                     + "[ \\t]*+:?+[ \\t]*+[`\"'*_]{0,3}+" + SAID, 1, Secrets::givenInASentence).ending(8));
 
     /** A name in code, such as {@code config.apiToken}: where a secret is, not the secret. */
@@ -364,7 +371,8 @@ public final class Secrets {
                     if (rule.atLeast() > 0 && !inQuotes(text, start, end)) {
                         int from = valueStart(text, start, end);
                         int to = valueEnd(text, from, end);
-                        if (to - from >= rule.atLeast() && counts(rule, kind, text.substring(from, to))) {
+                        if (to - from >= rule.atLeast() && free(taken, from, to)
+                                && counts(rule, kind, text.substring(from, to))) {
                             add(found, taken, new Finding(kind, from, to));
                             asMatched = false;
                         } else {
@@ -374,7 +382,7 @@ public final class Secrets {
                             m.region(Math.max(to, matched + 1), part[1]);
                         }
                     }
-                    if (asMatched && counts(rule, kind, text.substring(start, end))) {
+                    if (asMatched && free(taken, start, end) && counts(rule, kind, text.substring(start, end))) {
                         add(found, taken, new Finding(kind, start, end));
                     }
                 }
@@ -388,13 +396,18 @@ public final class Secrets {
         return rule.also().test(value) && looksReal(kind, value);
     }
 
-    /** Takes the finding, unless an earlier one holds some of its characters. */
+    /**
+     * Whether no earlier finding holds any of these characters. Asked before the checks on a value: most matches of the
+     * later rules stand where an earlier rule already found something.
+     */
+    private static boolean free(TreeMap<Integer, Integer> taken, int start, int end) {
+        var before = taken.lowerEntry(end);
+        return before == null || before.getValue() <= start;
+    }
+
     private static void add(List<Finding> found, TreeMap<Integer, Integer> taken, Finding f) {
-        var before = taken.lowerEntry(f.end());
-        if (before == null || before.getValue() <= f.start()) {
-            found.add(f);
-            taken.put(f.start(), f.end());
-        }
+        found.add(f);
+        taken.put(f.start(), f.end());
     }
 
     /** Each command that {@code name} starts, from after the name to its end. No character is in two of them. */
