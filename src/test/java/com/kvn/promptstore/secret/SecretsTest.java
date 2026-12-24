@@ -134,8 +134,57 @@ class SecretsTest {
                 Arguments.of("password", "so my password is hunter2024.", "hunter2024"));
     }
 
+    /** Passwords given mid-sentence, after a command's flag or in a connection string: kind, a text, the value. */
+    static Stream<Arguments> midTextAndFlags() {
+        String v = "Zx9k" + made(8);
+        String marked = "Zx9k&" + made(4) + " " + made(5);
+        return Stream.of(
+                // as the tester wrote them
+                Arguments.of("password", "the db password=" + v + " fails", v),
+                Arguments.of("password", "host=db user=app password=" + v + " dbname=app", v),
+                Arguments.of("password", "I set password = " + v, v),
+                Arguments.of("password", "the password is " + v, v),
+                Arguments.of("secret", "the call sends api_key=" + v + " in the query", v),
+                Arguments.of("password", "curl -u admin:" + v + " https://db.internal:9200", v),
+                Arguments.of("password", "mysql -p" + v, v),
+                Arguments.of("password", "login: admin / password: " + v, v),
+                // related forms
+                Arguments.of("password", "the pw: " + v + " (old one)", v),
+                Arguments.of("password", "connect with pw=" + v + ", then retry", v),
+                Arguments.of("password", "set db_pw = " + v, v),
+                Arguments.of("password", "the pwd is " + v + ".", v),
+                Arguments.of("password", "The root password is: **" + v + "**", v),
+                Arguments.of("password", "DB_PASSWORD is " + v + ", change it", v),
+                Arguments.of("password", "is password=" + v + "?", v),
+                Arguments.of("password", "- password: " + v, v),
+                Arguments.of("password", "**Password:** " + v, v),
+                Arguments.of("password", "Password : `" + v + "`", v),
+                Arguments.of("password", "user=admin, password: " + v + ", host=db", v),
+                Arguments.of("secret", "here is the API key: " + v + " for staging", v),
+                Arguments.of("secret", "with client_secret: " + v + " in the form", v),
+                Arguments.of("secret", "then token=" + v + " expires", v),
+                Arguments.of("password", "spring.datasource.password=" + v + " is set", v),
+                // "monkey" holds "key", but is no key's name
+                Arguments.of("password", "the db password=monkey123 fails", "monkey123"),
+                // command lines
+                Arguments.of("password", "curl -su admin:" + v + " localhost", v),
+                Arguments.of("password", "curl --user admin:" + v + " localhost", v),
+                Arguments.of("password", "curl --user=admin:" + v + " localhost", v),
+                Arguments.of("password", "curl -uadmin:" + v + " localhost", v),
+                Arguments.of("password", "curl -u \"admin@corp.test:" + marked + "\" localhost", marked),
+                Arguments.of("password", "curl -u 'admin:" + marked + "' localhost", marked),
+                Arguments.of("password", "curl -u admin:\"" + marked + "\" localhost", marked),
+                Arguments.of("password", "curl -X POST https://api.internal \\\n  -H 'Accept: a/b' \\\n  -u admin:" + v, v),
+                Arguments.of("password", "mysql -h db -u root -p" + v + " appdb", v),
+                Arguments.of("password", "mysqldump -uroot -p'" + marked + "' shop > dump.sql", marked),
+                Arguments.of("password", "docker exec -it db mariadb -uroot -p\"" + v + "\"", v),
+                Arguments.of("password", "net use Z: \\\\files\\share " + v + " /user:corp\\alice", v),
+                Arguments.of("password", "net use \\\\files\\share \"" + marked + "\" /user:alice", marked),
+                Arguments.of("password", "net use Z: \\\\files\\share /user:corp\\alice " + v + " /persistent:yes", v));
+    }
+
     @ParameterizedTest(name = "{0}: {1}")
-    @MethodSource({"secrets", "commandLinesAndSentences"})
+    @MethodSource({"secrets", "commandLinesAndSentences", "midTextAndFlags"})
     void findsTheValueExactlyWhereItIs(String kind, String text, String value) {
         List<Secrets.Finding> found = Secrets.find(text);
         assertThat(found).hasSize(1);
@@ -145,7 +194,7 @@ class SecretsTest {
     }
 
     @ParameterizedTest(name = "{0}: {1}")
-    @MethodSource({"secrets", "commandLinesAndSentences"})
+    @MethodSource({"secrets", "commandLinesAndSentences", "midTextAndFlags"})
     void itsOwnRemovedNoteIsNeverFoundAgain(String kind, String text, String value) {
         String blanked = text.replace(value, Secrets.replacement(kind));
         assertThat(Secrets.find(blanked)).isEmpty();
@@ -240,6 +289,133 @@ class SecretsTest {
             "  token: session?.user?.token2,"})
     void leavesPlaceholdersExamplesAndOrdinaryTextAlone(String text) {
         assertThat(Secrets.find(text)).isEmpty();
+    }
+
+    /** Sentences and code that name a password without giving one, in the forms the mid-text rules read. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            // "the password is ..."
+            "the password is wrong",
+            "the password is required",
+            "the password is incorrect, please try again",
+            "the password is case-sensitive",
+            "the password is SHA-256 hashed",
+            "the password is base64encoded",
+            "the password is bcrypt-hashed",
+            "the password is 8-16 characters long",
+            "the password is at least 12 characters",
+            "the password is stored in 1Password",
+            "the password is 1Password",
+            "the password is <password>",
+            "the password is $DB_PASSWORD",
+            "the password is ${{ secrets.X }}",
+            "the password is config.dbPassword2",
+            "the password is SHA256(salt+input)",
+            "the password is process.env.DB_PASSWORD",
+            "the pw is ${DB_PW}",
+            "my password is Argon2id",
+            // "password: ..."
+            "password: required",
+            "Password: at least 8 characters, 1 number",
+            "  password: ${{ secrets.X }}",
+            "with:\n  username: ci\n  password: ${{ secrets.REGISTRY_TOKEN2 }}",
+            "password: <password>",
+            "password: {{ db_password_2 }}",
+            "password: /run/secrets/db_password_2",
+            "- password: #set-in-the-vault-2",
+            "interface Login { password: string; }",
+            "password: z.string().min(8),",
+            "password: req.body.password2,",
+            "return { username, password: hashedPassword1 };",
+            "connect({host, password: newPassword123, port: 5432});",
+            "{user:user1,password:newPassword123,retries:3}",
+            "Password: cfg.Password2,",
+            "Password: os.Getenv(\"DB_PASSWORD\"),",
+            "password: passwordField.text!",
+            "val password: CharArray? = null",
+            "password: VARCHAR2(255) NOT NULL",
+            "password: varchar255",
+            "password: sha256hash of the input",
+            "apiKey: apiKey2,",
+            "input.password:nth-child(2)",
+            "Access denied for user 'root' (using password: YES)",
+            "SyntaxError: Unexpected token: identifier2",
+            "Password: ••••••••••",
+            "password: [hidden]",
+            "password: 1Password",
+            // "password=..." and "password = ..."
+            "password=$DB_PASSWORD",
+            "connect with password=$DB_PASSWORD and retry",
+            "set password = ${DB_PASSWORD} first",
+            "set password = <password>",
+            "I set password = the one from the vault",
+            "db.connect(user=user, password=password2)",
+            "f(password=password2,user=user1)",
+            "form.save(password1=password2)",
+            "self.password = kwargs.get('password')",
+            "password = request.form['password']",
+            "password = sys.argv[1]",
+            "secret = secrets.token_hex(32)",
+            "api_key = settings.API_KEY_V2",
+            "client = Client(api_key=config.apiKey2)",
+            "password=%s dbname=app",
+            "password={password} dbname=app",
+            "if password == password2:",
+            "if (password != confirmPassword2) {",
+            "the next call adds &pageToken=CiAKGjBpNDd2Nmp2 to it",
+            "and next_page_token=CiAKGjBpNDd2Nmp2 comes back",
+            "GET /orders?$skiptoken=CiAKGjBpNDd2Nmp2",
+            // curl
+            "curl -u $USER:$PASS https://db.internal",
+            "curl -u \"$USER:$PASS\" https://db.internal",
+            "curl -u <user>:<password> https://db.internal",
+            "curl -u user:password https://db.internal",
+            "curl -u admin https://db.internal",
+            "curl -u admin:${ADMIN_PASSWORD} https://db.internal",
+            "curl -u \"elastic:$ELASTIC_PASSWORD\" localhost:9200",
+            "curl -u admin:%ADMIN_PASS% https://db.internal",
+            "curl --user-agent Mozilla/5.0 http://db.internal:8080/a1",
+            "curl -s https://get.internal/x | sudo -u app:staff2 sh",
+            "docker run -u 1000:1000 alpine",
+            "docker run --user node:node22 alpine",
+            // mysql
+            "mysql -p dbname",
+            "mysql -u root -p",
+            "mysql -u root -p shop_2024",
+            "mysql -P3306 -h db",
+            "mysql -p\"$MYSQL_PWD\" shop",
+            "mysql -p$DB_PASS shop",
+            "mysql -p<password> shop",
+            "mysql -pPASSWORD shop",
+            "mysql -pyourpassword1 shop",
+            "mysqldump --protocol=tcp --port=3306 shop",
+            "docker run --name mysql -p3306:3306 -d mysql:8",
+            "docker run --name mysql -p127.0.0.1:3306:3306/tcp -d mysql:8",
+            "docker exec db mkdir -p/var/lib/app2",
+            // net use
+            "net use \\\\files\\share /user:corp\\alice",
+            "net use Z: \\\\files\\share2 /persistent:yes /user:alice1",
+            "net use \\\\files\\share * /user:alice",
+            "net use \\\\files\\share %PASS% /user:alice",
+            "net use \\\\files\\share <password> /user:<name>",
+            "net use \"\\\\files\\My Reports2024\" /user:alice",
+            "net use Z: \\\\files\\share /user:alice /persistent:no",
+            "net use Z: \\\\files\\share /user:alice \\\\other\\share2",
+            "net use Z: /delete"})
+    void leavesSentencesAndCodeThatNameAPasswordAlone(String text) {
+        assertThat(Secrets.find(text)).isEmpty();
+    }
+
+    /** The title taken from such a text holds the value too, also one the title's cut left only part of. */
+    @Test
+    void aTitleHoldingOneOfTheseFormsIsBlanked() {
+        midTextAndFlags().forEach(a -> {
+            String text = (String) a.get()[1];
+            String value = (String) a.get()[2];
+            Map<String, String> found = Secrets.found(text);
+            assertThat(Secrets.redactTitle(Text.deriveTitle(text, ""), found, true)).as(text)
+                    .doesNotContain(value.substring(0, 6));
+        });
     }
 
     /** A password that is an ordinary word is blanked where it is recognised, not wherever that word stands. */
@@ -449,5 +625,16 @@ class SecretsTest {
         long millis = (System.nanoTime() - start) / 1_000_000;
         assertThat(hostile.length()).isGreaterThan(1_500_000);
         assertThat(millis).as("checking %,d characters", hostile.length()).isLessThan(3_000);
+    }
+
+    /** The same for the starts of the mid-text and command-line rules, over and over on one line. */
+    @ParameterizedTest
+    @ValueSource(strings = {"curl ", "curl -u ", "curl -u a:", "curl -u \"a:", "curl \\\n", "mysql ", "mysql -p ",
+            "mysql -p'", "net use ", "net use a ", "net use /user:a ", "password: ", "password:", "password=",
+            "password is ", "the password = a.", "pw: a-", "api key: ", "a.b-c_d.", "password:aaaaaaaa,"})
+    void theStartsOfARuleOverAndOverAreCheckedQuickly(String start) {
+        String hostile = start.repeat(300_000 / start.length())
+                + (start + "a".repeat(250) + " ").repeat(1_000);
+        assertTimeoutPreemptively(Duration.ofSeconds(2), () -> Secrets.find(hostile));
     }
 }

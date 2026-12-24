@@ -18,10 +18,12 @@ import com.kvn.promptstore.support.Text;
 /**
  * Finds keys, tokens and passwords pasted into a chat, on this PC: the well-known shapes of API keys (OpenAI,
  * Anthropic, AWS, GitHub, Google, Slack, Stripe...), private key blocks, login tokens, passwords in connection strings,
- * {@code PASSWORD=...} / {@code "api_key": "..."} lines, command lines ({@code PGPASSWORD=...}, {@code --password=...})
- * and "my password is ..." when what follows is not a word. It leaves alone what is plainly a placeholder or a
- * documentation example ({@code your-api-key}, {@code ${DB_PASSWORD}}, {@code AKIA...EXAMPLE}) and its own
- * {@code [... removed]} notes, so a value it blanked out is never found again.
+ * {@code PASSWORD=...} / {@code "api_key": "..."} lines, {@code password=...} and {@code password: ...} in mid-line,
+ * command lines ({@code PGPASSWORD=...}, {@code --password=...}, {@code curl -u}, {@code mysql -p}, {@code net use})
+ * and "the password is ..." when what follows is not a word. It leaves alone what is plainly a placeholder, a
+ * documentation example ({@code your-api-key}, {@code ${DB_PASSWORD}}, {@code AKIA...EXAMPLE}) or a piece of code
+ * ({@code password=user.password}), and its own {@code [... removed]} notes, so a value it blanked out is never found
+ * again.
  *
  * <p>Positions count UTF-16 code units, as Java and JavaScript do. Every pattern is bounded and possessive, so a text
  * of any size is read in one pass. Change {@link #VERSION} whenever what it finds changes: the background job then
@@ -30,7 +32,7 @@ import com.kvn.promptstore.support.Text;
 public final class Secrets {
 
     /** The detector's version: exchanges checked by an older one are checked again in the background. */
-    public static final short VERSION = 3;
+    public static final short VERSION = 4;
 
     /** How much text the list shows on each side of a value (code units). */
     static final int AROUND = 50;
@@ -94,6 +96,36 @@ public final class Secrets {
     /** A value nobody quoted, on a command line or in a sentence, without the punctuation that follows it there. */
     private static final String BARE = "([^\\s\"'`;&|<>]{7,199}[^\\s\"'`;&|<>.,:)\\]}])";
 
+    /** The same in mid-line, where a comma also ends it: the next argument or field follows. */
+    private static final String MID_LINE = "([^\\s\"'`;,&|<>]{7,199}[^\\s\"'`;,&|<>.:?)\\]}*_])";
+
+    /** What follows "the password is". */
+    private static final String SAID = "([^\\s\"'`<>]{7,199}[^\\s\"'`<>.,;:?)\\]}*_])";
+
+    /**
+     * What a command takes as a password, after {@code -p}, {@code user:} and the like: quoted or not. It may be
+     * shorter than elsewhere, as its place already says what it is.
+     */
+    private static final String FLAG_VALUE = "((?<=\")[^\"\\r\\n]{5,199}+(?=\")|(?<=')[^'\\r\\n]{5,199}+(?=')"
+            + "|(?<![\"'])[^\\s\"'`;&|<>]{4,199}[^\\s\"'`;&|<>.,:)\\]}])";
+
+    /** {@code curl ... -u}, also over lines continued with {@code \}, {@code `} or {@code ^}. */
+    private static final String CURL_USER = "(?<![A-Za-z0-9_.-])(?i:curl)(?:\\.exe)?+(?![A-Za-z0-9_.-])"
+            + "(?:[^\\r\\n]{0,300}+(?<=[\\\\`^])\\r?\\n){0,10}?[^\\r\\n|]{0,300}?[ \\t]"
+            + "(?:-[A-Za-z]{0,6}?[uU]|--(?:proxy-)?user(?:=|(?=[ \\t])))[ \\t]*+";
+
+    /** {@code net use} and what comes before the part asked for. */
+    private static final String NET_USE =
+            "(?<![A-Za-z0-9_.-])(?i:net(?:\\.exe)?+[ \\t]++use)[ \\t][^\\r\\n|]{0,300}?(?<=[ \\t])";
+
+    /** The names in mid-line before {@code =}: those of {@link #KEY_NAME}, and "pw" on its own. */
+    private static final String MID_NAME = "(password|passwd|pwd|(?<![A-Za-z])pw|secret|token|api_?key|apikey"
+            + "|access_?key|private_?key|auth_?key|client_?secret|secret_?key)";
+
+    /** The names before {@code :} in mid-line: fewer, as "token:" and "secret:" often stand in ordinary text. */
+    private static final String COLON_NAME = "(password|passwd|passcode|pwd|(?<![A-Za-z])pw|api[_ -]?key"
+            + "|client[_-]?secret|secret[_-]?key)";
+
     /** In order: a value two rules find counts once, as the earlier (more specific) kind. */
     private static final List<Rule> RULES = List.of(
             rule("aws-access-key", "\\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}+(?![0-9A-Za-z])", 0),
@@ -123,7 +155,8 @@ public final class Secrets {
             rule("connection-password", "(?i)[?&;](?:password|pwd|pass)=([^&\\s;'\"<>]{4,200}+)", 1),
             // KEY=value on a line of its own (.env, shell, YAML): the key's name ends with a secret's name
             rule("password|secret", "(?im)^[ \\t]*(?:export[ \\t]+|set[ \\t]+|\\$env:)?[A-Za-z0-9_.-]*?" + KEY_NAME
-                    + "\\d*[ \\t]*[=:][ \\t]*([\"']?)([^\\s\"'`#][^\\s\"'`]{7,199}+)\\2[ \\t]*(?:#.*)?$", 3),
+                    + "\\d*[ \\t]*[=:][ \\t]*([\"']?)([^\\s\"'`#][^\\s\"'`]{7,199}+)\\2[ \\t]*(?:#.*)?$", 3,
+                    Secrets::givenOnItsOwnLine),
             // "key": "value" or key = 'value' anywhere (JSON, code)
             rule("password|secret", "(?i)" + KEY_NAME + "\\d*[\"']?[ \\t]*(?:=|:|=>|:=)[ \\t]*([\"'])([^\"'\\s]{8,200}+)\\2",
                     3),
@@ -135,13 +168,59 @@ public final class Secrets {
                     + "\\d*+=" + BARE, 2, Secrets::givenOnACommandLine),
             rule("password|secret", "(?i)(?<![a-z0-9-])--(?:[a-z0-9]{1,30}+-){0,5}?" + OPTION_NAME + "=[\"']?+" + BARE,
                     2, Secrets::givenOnACommandLine),
-            rule("password", "(?i)\\bmy[ \\t]++(?:[a-z0-9_-]{1,20}+[ \\t]++){0,2}?(?:password|passwd|passcode)[ \\t]++is\\b"
-                    + "[ \\t]*+:?+[ \\t]*+[`\"'*_]{0,3}+([^\\s\"'`<>]{7,199}[^\\s\"'`<>.,;:?)\\]}*_])", 1,
-                    Secrets::saidInASentence));
+            // curl -u "name:password", curl -u name:password
+            rule("password", CURL_USER + "([\"'])[^:\"'\\r\\n]{1,100}+:([^\"'\\r\\n]{5,199}+)\\1", 2,
+                    Secrets::givenAfterAFlag),
+            rule("password", CURL_USER + "[^\\s:\"'`;&|<>]{1,100}+:[\"']?+" + FLAG_VALUE, 1, Secrets::givenAfterAFlag),
+            // mysql -ppassword: with no space, as a space would make it the database's name
+            rule("password", "(?<![A-Za-z0-9_.-])(?i:mysql|mariadb)(?:dump|admin|import|check|show|slap|-dump|-admin)?+"
+                    + "(?:\\.exe)?+(?=[ \\t])[^\\r\\n|]{0,300}?[ \\t]-p[\"']?+" + FLAG_VALUE, 1,
+                    Secrets::givenAfterAFlag),
+            // net use \\server\share password /user:name, or with the password after the name
+            rule("password", NET_USE + "(?![\\\\/])([^\\s\"'`;&|<>]{4,199}[^\\s\"'`;&|<>.,:)\\]}])[ \\t]++(?i:/user:)",
+                    1, Secrets::givenAfterAFlag),
+            rule("password", NET_USE + "([\"'])(?![\\\\/])([^\"'\\r\\n]{5,199}+)\\1[ \\t]++(?i:/user:)", 2,
+                    Secrets::givenAfterAFlag),
+            rule("password", NET_USE + "(?i:/user:)(?:\"[^\"\\r\\n]{1,100}+\"|[^\\s\"]{1,100}+)[ \\t]++[\"']?+"
+                    + "(?![\\\\/])" + FLAG_VALUE, 1, Secrets::givenAfterAFlag),
+            // password=... in mid-line; not the tokens that page through a list
+            rule("password|secret", "(?i)(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{0,60}?" + MID_NAME
+                    + "(?<!(?:page|next|skip|continuation|sync)[_-]?token)\\d*+[ \\t]*+=(?!=)[ \\t]*+[\"']?+(?!#)"
+                    + MID_LINE,
+                    2, Secrets::givenInMidLine),
+            // password: ... in mid-line, also in Markdown's bold
+            rule("password|secret", "(?i)" + COLON_NAME + "\\d*+[*_]{0,3}+[ \\t]*+:(?![:=])[ \\t]*+[`\"'*_]{0,3}+"
+                    + "[ \\t]*+[`\"'*_]{0,3}+(?!#)" + MID_LINE, 2, Secrets::writtenAfterAColon),
+            rule("password", "(?i)(?<![A-Za-z])(?:password|passwd|passcode|pwd|pw)[*_`]{0,3}+[ \\t]++is\\b"
+                    + "[ \\t]*+:?+[ \\t]*+[`\"'*_]{0,3}+" + SAID, 1, Secrets::saidInASentence));
 
     /** A name in code, such as {@code config.apiToken}: where a secret is, not the secret. */
     private static final Pattern CODE_REFERENCE =
             Pattern.compile("[A-Za-z_][A-Za-z0-9_]*+(?:\\.[A-Za-z_][A-Za-z0-9_]*+)++");
+
+    /** A call or an index written out, such as {@code z.string().min(8)} or {@code argv[1]}. */
+    private static final Pattern CODE_CALL = Pattern.compile(
+            "[A-Za-z_][A-Za-z0-9_-]*+(?:\\.[A-Za-z_][A-Za-z0-9_-]*+)*+[(\\[].*[)\\]]");
+
+    /** The start of an index, cut off at the quote of {@code form['password']}. */
+    private static final Pattern CODE_INDEX = Pattern.compile("[A-Za-z_][A-Za-z0-9_.]*+\\[.*");
+
+    /**
+     * A variable's name, such as {@code newPassword2}, {@code hashed_password}, {@code DB_PASSWORD_2} or
+     * {@code password2}.
+     */
+    private static final Pattern VARIABLE = Pattern.compile("(?:[a-z]++(?:[A-Z][a-z]*+)++"
+            + "|_*+[a-z]++(?:_[A-Za-z]*+)++|[A-Z]++(?:_[A-Z]*+)++"
+            + "|[a-z]*?(?:password|passwd|pwd|secret|token|apikey|accesskey|privatekey|input)[a-z]*+)\\d{0,3}+");
+
+    /** An algorithm or a column type, and what is named after it: {@code base64encoded}, {@code VARCHAR255}. */
+    private static final Pattern ALGORITHM = Pattern.compile("(?i)(?:sha-?\\d++|md5|aes-?\\d++|base(?:64|32|58)"
+            + "|utf-?\\d++|n?varchar\\d*+|pbkdf2|argon2(?:id|i|d)?|bcrypt)(?:[a-z_-]*+|\\(.*+)");
+
+    private static final Pattern KEY_WORD = Pattern.compile("(?i)pass|pwd|secret|token|key");
+
+    /** A port handed on by {@code docker run -p}, such as {@code 127.0.0.1:3306:3306/tcp}. */
+    private static final Pattern PORTS = Pattern.compile("[0-9.:-]++(?:/(?:tcp|udp))?+");
 
     private static final Pattern EMAIL = Pattern.compile("[^@\\s]+@[^@\\s]+\\.[A-Za-z]{2,}");
 
@@ -163,8 +242,8 @@ public final class Secrets {
     /** The well-known example token of jwt.io, in many tutorials. */
     private static final String JWT_IO_EXAMPLE = "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIi";
 
-    private static final Set<String> PLACEHOLDER_PASSWORDS =
-            Set.of("password", "pass", "passwd", "pwd", "pw", "secret", "changeme", "mypassword", "yourpassword");
+    private static final Set<String> PLACEHOLDER_PASSWORDS = Set.of("password", "pass", "passwd", "pwd", "pw", "secret",
+            "changeme", "mypassword", "yourpassword", "1password"); // 1Password: where one is kept
 
     private Secrets() {
     }
@@ -277,11 +356,51 @@ public final class Secrets {
         return value.indexOf('(') < 0 && !CODE_REFERENCE.matcher(value).matches() && digitOrSymbol(value);
     }
 
-    /** What follows "my password is": not a word, an address or joined-up words, which say something about it. */
+    /** The value without the {@code !} or {@code ?} after it: "incorrect!" is still a word. */
+    private static String withoutMarks(String value) {
+        return value.replaceFirst("[!?]++$", "");
+    }
+
+    /** What follows "the password is": not a word, an address or joined-up words, which say something about it. */
     private static boolean saidInASentence(String value) {
-        String core = value.replaceFirst("!++$", ""); // "incorrect!" is still a word
-        return !EMAIL.matcher(core).matches() && (core.chars().anyMatch(Secrets::symbol)
-                || core.chars().anyMatch(Character::isDigit) && !JOINED_WORDS.matcher(core).matches());
+        String core = withoutMarks(value);
+        return !EMAIL.matcher(core).matches() && !ALGORITHM.matcher(core).matches()
+                && (core.chars().anyMatch(Secrets::symbol)
+                        || core.chars().anyMatch(Character::isDigit) && !JOINED_WORDS.matcher(core).matches());
+    }
+
+    /** A piece of code in mid-line rather than a value: a call, an index, a variable. */
+    private static boolean codeInMidLine(String value) {
+        String core = withoutMarks(value);
+        return value.indexOf('(') >= 0 || CODE_REFERENCE.matcher(core).matches() || CODE_INDEX.matcher(core).matches()
+                || VARIABLE.matcher(core).matches() || ALGORITHM.matcher(core).matches();
+    }
+
+    /** A value after {@code password=} in mid-line: as on a command line, and not code. */
+    private static boolean givenInMidLine(String value) {
+        return givenOnACommandLine(value) && !codeInMidLine(value);
+    }
+
+    /** A value after {@code password:} in mid-line: as said in a sentence, and not code. */
+    private static boolean writtenAfterAColon(String value) {
+        return saidInASentence(value) && !codeInMidLine(value);
+    }
+
+    /** A password a command is given: with a digit or a symbol, and not a port number's mapping. */
+    private static boolean givenAfterAFlag(String value) {
+        return digitOrSymbol(value) && !PORTS.matcher(value).matches();
+    }
+
+    /**
+     * The value of a {@code NAME=} line: taken as written, unless it is plainly code (a call, {@code cfg.password},
+     * or a variable followed by a comma or semicolon).
+     */
+    private static boolean givenOnItsOwnLine(String value) {
+        String core = value.replaceFirst("[,;!?]++$", "");
+        boolean listed = value.endsWith(",") || value.endsWith(";");
+        return !ALGORITHM.matcher(core).matches() && !CODE_CALL.matcher(core).matches()
+                && !(CODE_REFERENCE.matcher(core).matches() && KEY_WORD.matcher(core).find())
+                && !(listed && VARIABLE.matcher(core).matches());
     }
 
     /** What the check calls this kind of secret, in plain words. */
@@ -544,7 +663,7 @@ public final class Secrets {
 
     /** Whether a key's name, such as {@code DB_PWD} or {@code client_secret}, names a password or another secret. */
     private static String typed(String name) {
-        return name.toLowerCase(Locale.ROOT).matches(".*(pass|pwd).*") ? "password" : "secret";
+        return name.toLowerCase(Locale.ROOT).matches(".*(pass|pw).*") ? "password" : "secret";
     }
 
     /**

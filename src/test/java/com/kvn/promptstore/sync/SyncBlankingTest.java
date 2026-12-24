@@ -188,6 +188,26 @@ class SyncBlankingTest extends ApiTestSupport {
     }
 
     @Test
+    void aPasswordGivenInPassingIsSentNeitherInTheTextNorInTheNameTakenFromIt() {
+        String password = "Zq7kT9mP2xLw4";
+        List<String> forms = List.of("the db password=%s fails", "host=db user=app password=%s dbname=app",
+                "I set password = %s", "the password is %s", "send api_key=%s in the query",
+                "curl -u admin:%s https://db.internal", "mysql -p%s", "login: admin / password: %s", "the pw: %s",
+                "net use \\\\files\\share %s /user:corp\\alice");
+        for (int i = 0; i < forms.size(); i++) {
+            String question = forms.get(i).formatted(password);
+            postJson("/api/prompts", Map.of("workspace", "blanking", "prompt", question, "response", "a",
+                    "conversationId", "f" + i, "conversationTitle", question));
+        }
+
+        assertThat(sent()).doesNotContain("Zq7");
+        assertThat(items()).hasSize(forms.size()).allSatisfy(item -> {
+            assertThat(item.path("prompt").asString()).contains("[", "removed]");
+            assertThat(item.path("conversationTitle").asString()).contains("[", "removed]");
+        });
+    }
+
+    @Test
     void tagsTakenFromTheTextAreNotSentWhenSomethingWasBlanked() {
         String password = "Zebra7quartz";
         postJson("/api/prompts", Map.of("workspace", "blanking", "tags", List.of("chosen"), "response", "a",
