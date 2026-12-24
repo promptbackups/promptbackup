@@ -2789,21 +2789,15 @@ function secretsHeadline({ total, answers, pending }, shown = Infinity) {
     return parts.length ? parts.join(' ') : 'Nothing found. PromptBackup checks every chat it saves.';
 }
 
-/**
- * The question before blanking out: what the text becomes, which other copies go with it (see SecretRedactor), and that
- * it can't be undone (backups keep the old text).
- */
+/** The question before blanking out: what the text becomes, and that it can't be undone (backups keep the old text). */
 function secretConfirm(items) {
-    const unless = 'go too, unless it is short or looks like an ordinary word.';
     const tail = 'This can’t be undone, and backup files saved before now still contain';
     if (items.length === 1) {
-        return `Blank out this ${secretNoun(items[0])}? It becomes ${items[0].replacement} in the chat. Other copies `
-            + `of it in the same conversation and in its name ${unless} ${tail} it.`;
+        return `Blank out this ${secretNoun(items[0])}? It becomes ${items[0].replacement} in the chat. ${tail} it.`;
     }
     const chats = new Set(items.map(i => i.promptId)).size;
     return `Blank out all ${items.length.toLocaleString('en-US')} in ${plural(chats, 'chat')}? Each becomes a note `
-        + `like ${items[0].replacement}. Other copies of each in the same conversations and in their names ${unless} `
-        + `${tail} them.`;
+        + `like ${items[0].replacement}. ${tail} them.`;
 }
 
 /** What blanking out did, for the message afterwards. */

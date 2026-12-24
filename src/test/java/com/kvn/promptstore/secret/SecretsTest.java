@@ -567,41 +567,6 @@ class SecretsTest {
         });
     }
 
-    /** Blanking out changes the saved text for good: a copy elsewhere goes only if it can't be ordinary text. */
-    @ParameterizedTest
-    @CsvSource(delimiter = '|', textBlock = """
-            password            | Kj7#pQ2vXm9a
-            password            | welcome1
-            password            | Summer2024
-            secret              | Summer2024!
-            connection-password | correct-horse-battery-staple
-            password            | Tr0ub4dor&3
-            jwt                 | abcdefgh.ijklmnop1.qrstuvwx
-            sendgrid-key        | SG1abcdef.ghijklmnop.qrstuvwxyz
-            """)
-    void blankingOutTakesTheOtherCopiesOfADistinctiveValue(String kind, String value) {
-        assertThat(Secrets.copiedWhenBlankedOut(kind, value)).isTrue();
-    }
-
-    @ParameterizedTest
-    @CsvSource(delimiter = '|', textBlock = """
-            password            | a1#x9
-            password            | Ab#4xY!
-            password            | swordfish
-            password            | welcome!
-            password            | password!!
-            connection-password | abcdefghijklmnop
-            password            | getUserPasswordFromStore
-            connection-password | 1234567890123456
-            password            | base64-encoded
-            password            | Python3.12
-            password            | input1.value;
-            secret              | userService.apiHost2
-            """)
-    void blankingOutLeavesTheOtherCopiesOfAShortOrWordLikeValue(String kind, String value) {
-        assertThat(Secrets.copiedWhenBlankedOut(kind, value)).isFalse();
-    }
-
     /** A password that is an ordinary word is blanked where it is recognised, not wherever that word stands. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """

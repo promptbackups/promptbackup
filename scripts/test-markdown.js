@@ -914,18 +914,13 @@ test('keys and passwords: blanking out asks first, saying what the text becomes 
     const { secretConfirm } = render;
     const openai = { kind: 'openai-key', label: 'OpenAI API key', replacement: '[OpenAI API key removed]', promptId: 7 };
     const password = { kind: 'password', label: 'Password', replacement: '[password removed]', promptId: 9 };
-    // what else is changed is said before it is: the copies in the rest of the conversation and in its name
-    const copies = ' in the same conversation and in its name';
     assert.equal(secretConfirm([openai]), 'Blank out this OpenAI API key? It becomes [OpenAI API key removed] in the '
-        + `chat. Other copies of it${copies} go too, unless it is short or looks like an ordinary word. `
-        + 'This can’t be undone, and backup files saved before now still contain it.');
+        + 'chat. This can’t be undone, and backup files saved before now still contain it.');
     assert.equal(secretConfirm([password]), 'Blank out this password? It becomes [password removed] in the chat. '
-        + `Other copies of it${copies} go too, unless it is short or looks like an ordinary word. `
         + 'This can’t be undone, and backup files saved before now still contain it.');
     assert.equal(secretConfirm([openai, password, { ...password, promptId: 7 }]), 'Blank out all 3 in 2 chats? Each '
-        + 'becomes a note like [OpenAI API key removed]. Other copies of each in the same conversations and in their '
-        + 'names go too, unless it is short or looks like an ordinary word. This can’t be undone, and backup files '
-        + 'saved before now still contain them.');
+        + 'becomes a note like [OpenAI API key removed]. This can’t be undone, and backup files saved before now '
+        + 'still contain them.');
 });
 
 test('keys and passwords: what blanking out did, in a sentence', () => {

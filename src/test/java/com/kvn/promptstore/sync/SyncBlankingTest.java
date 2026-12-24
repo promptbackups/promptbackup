@@ -102,30 +102,6 @@ class SyncBlankingTest extends ApiTestSupport {
         jdbc.sql("update note set title = ? where title = 'to be replaced'").params(title).update();
     }
 
-    /**
-     * Only the question says it is a password. Once blanked out there, nothing in the chat says so any more, so no copy
-     * may be left for the next run to send: not in the answer, not in a later turn, not in the conversation's name.
-     */
-    @Test
-    void afterBlankingOutNoCopyOfThePasswordIsSent() {
-        String password = "Kj7#" + "pQ2vXm9a";
-        turn("Login fails for " + password, "the db password=" + password + " fails to connect",
-                "Try again. " + password + " looks too short.");
-        turn("Login fails for " + password, "still failing", "Is " + password + " the right one?");
-        assertThat(sent()).doesNotContain(password).contains("[password removed]");
-
-        List<Integer> found = ApiTestSupport.list(get("/api/secrets"), "$.items[*].id");
-        assertThat(found).hasSize(1);
-        assertThat(postJson("/api/secrets/redact", Map.of("ids", found))).hasStatusOk();
-
-        assertThat(sent()).doesNotContain(password).contains("Is [password removed] the right one?");
-    }
-
-    private void turn(String name, String prompt, String response) {
-        assertThat(postJson("/api/prompts", Map.of("workspace", "blanking", "conversationId", "c1",
-                "conversationTitle", name, "prompt", prompt, "response", response))).hasStatus(201);
-    }
-
     @Test
     void aKeyInTheFirstLineOfANoteIsBlankedInTheTitleTakenFromIt() {
         for (String key : KEYS) {

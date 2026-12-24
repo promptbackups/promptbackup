@@ -142,28 +142,6 @@ class SecretRepository {
         return find(List.of(id)).stream().findFirst();
     }
 
-    /** A chat of a conversation: its name, and whether its question or answer holds one of the values looked for. */
-    record Turn(long id, String name, boolean holds) {
-    }
-
-    List<Turn> conversation(long workspaceId, String conversationId, Collection<String> values) {
-        return jdbc.sql("""
-                select p.id, p.conversation_title,
-                       exists(select 1 from unnest(?::text[]) v
-                              where strpos(p.prompt, v) > 0 or strpos(p.response, v) > 0) as holds
-                from prompt_entry p
-                where p.workspace_id = ? and p.conversation_id = ? order by p.id""")
-                .params(values.toArray(String[]::new), workspaceId, conversationId)
-                .query((rs, n) -> new Turn(rs.getLong("id"), rs.getString("conversation_title"),
-                        rs.getBoolean("holds")))
-                .list();
-    }
-
-    /** Puts this name on this one chat; not an edit of it. */
-    void rename(long promptId, String name) {
-        jdbc.sql("update prompt_entry set conversation_title = ? where id = ?").params(name, promptId).update();
-    }
-
     void ignore(String fingerprint, String kind) {
         jdbc.sql("insert into secret_ignored(fingerprint, kind) values (?, ?) on conflict do nothing")
                 .params(fingerprint, kind).update();
