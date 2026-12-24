@@ -15099,8 +15099,11 @@ function syncAskText(state) {
         + `${plural(state.notes, 'note')} to this account, and keep them up to date?`;
 }
 
-/** Fills and wires the Sync to cloud part of Backup & restore. `calls` (tests): the calls to the server. */
-async function showSync(box, calls = api) {
+/**
+ * Fills and wires the Sync to cloud part of Backup & restore. `calls` (tests): the calls to the server. `signedInNow`:
+ * the browser is just back from signing in.
+ */
+async function showSync(box, calls = api, signedInNow = false) {
     const status = box.querySelector('.sync-status');
     const [signIn, on, now, off, out, remove] = ['signin', 'on', 'now', 'off', 'signout', 'remove']
         .map(n => box.querySelector(`[data-sync-${n}]`));
@@ -15117,24 +15120,39 @@ async function showSync(box, calls = api) {
         signIn.hidden = state.hasToken && !!state.email; // a pasted token can be replaced by a sign-in
         on.hidden = state.enabled || !state.hasToken;
         on.textContent = state.email ? 'Upload and turn on sync' : 'Turn on sync';
-        on.onclick = () => run('Syncing\u2026', state.email ? () => calls.syncConfirm(state.email) : async () => {
-            await calls.syncSave({ enabled: true });
-            return calls.syncNow();
-        }, on);
+        on.onclick = () => {
+            const uploading = run('Syncing\u2026', state.email ? () => calls.syncConfirm(state.email) : async () => {
+                await calls.syncSave({ enabled: true });
+                return calls.syncNow();
+            });
+            // the first upload can be long: it can be turned off while it runs, and can't be started twice
+            on.hidden = true;
+            off.hidden = false;
+            status.focus();
+            return uploading;
+        };
         now.hidden = off.hidden = !state.enabled;
         out.hidden = !state.hasToken;
         // only the account this computer's chats went to can have them removed
         remove.hidden = !state.hasToken || (!!state.email && state.email !== state.syncedEmail);
     };
+    // an upload can take minutes, and Turn off or Sign out answer before it: only what was pressed last is shown
+    let latest = 0;
     const run = async (working, call, pressed) => {
+        const mine = ++latest;
         status.textContent = working;
+        let state;
+        let refused = null;
         try {
-            show(await call());
+            state = await call();
         } catch (e) {
             // the page may be out of date (another tab signed in): show what is so now, then why it was refused
-            await calls.syncStatus().then(show, () => {});
-            status.textContent = e.message;
+            refused = e.message;
+            state = await calls.syncStatus().catch(() => null);
         }
+        if (mine !== latest) return;
+        if (state) show(state);
+        if (refused !== null) status.textContent = refused;
         // a button that went away takes the focus with it: to the line, which says what happened
         if (pressed?.hidden) status.focus();
     };
@@ -15156,6 +15174,8 @@ async function showSync(box, calls = api) {
         await run('Removing\u2026', calls.syncRemoveCopy, remove);
     });
     await run('Checking\u2026', calls.syncStatus);
+    // the question is what comes next after a sign-in, so the keyboard goes there
+    if (signedInNow && !ask.hidden) ask.focus();
 }
 
 /** Back from signing in to the cloud: open Backup & restore on it, and take the note out of the address. */
@@ -15166,14 +15186,16 @@ function afterSignIn() {
     params.delete('signin');
     history.replaceState(history.state, '', location.pathname + (params.size ? `?${params}` : ''));
     if (result !== 'done') toast('The sign-in was not finished. Choose Sign in to try again.', 'error');
-    openBackupDialog().then(() => document.getElementById('sync-label')?.scrollIntoView());
+    openBackupDialog(null, null, result === 'done')
+        .then(() => document.getElementById('sync-label')?.scrollIntoView());
 }
 
 /**
  * Backup & restore. `typed`: what was typed in "Also keep a copy in…" and not saved yet; `keyboard`: where the keyboard
  * was when Back up now drew the dialog again ({ caret } in the folder box, else on Back up now), so it stays there.
+ * `signedInNow`: the browser is just back from signing in to the cloud.
  */
-async function openBackupDialog(typed = null, keyboard = null) {
+async function openBackupDialog(typed = null, keyboard = null, signedInNow = false) {
     let info;
     try {
         info = await api.backupFiles();
@@ -15223,7 +15245,7 @@ async function openBackupDialog(typed = null, keyboard = null) {
         <div class="sync copies" role="group" aria-labelledby="sync-label">
             <p class="sync-status" role="status" tabindex="-1">Checking\u2026</p>
             <p class="backup-failed" role="alert" data-sync-payment hidden></p>
-            <p data-sync-ask hidden></p>
+            <p data-sync-ask tabindex="-1" hidden></p>
             <div class="file-row">
                 <button type="button" class="btn btn-outline" data-sync-signin hidden>Sign in</button>
                 <button type="button" class="btn btn-outline" data-sync-on hidden>Turn on sync</button>
@@ -15344,7 +15366,7 @@ async function openBackupDialog(typed = null, keyboard = null) {
         failed.textContent = backupFailedText(info.failure);
         failed.hidden = false;
     }
-    showSync(body.querySelector('.sync'));
+    showSync(body.querySelector('.sync'), api, signedInNow);
     const space = body.querySelector('.space-used');
     space.addEventListener('click', event => {
         const open = event.target.closest('[data-act="space-open"]');

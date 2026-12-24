@@ -9987,17 +9987,91 @@ test('AI reads, the year and chapters in the cloud: nothing is said to stay or b
     assert.match(app, /note\.textContent = placeNotes\(cloudEdition\)\.recap;/);
 });
 
-await testAsync('Sync to cloud: when the button pressed goes away, the keyboard goes to the status line', async () => {
+/** The "Sync to cloud" part of Backup & restore as stand-ins: its box, and the parts by name. */
+const syncBox = () => {
     const node = () => ({ hidden: false, textContent: '', innerHTML: '', focused: 0, listeners: {},
         addEventListener(type, fn) { this.listeners[type] = fn; }, focus() { this.focused++; },
         press() { return (this.onclick ?? this.listeners.click)(); } });
-    const parts = Object.fromEntries(['.sync-status', '[data-sync-ask]', '[data-sync-payment]',
-        ...['signin', 'on', 'now', 'off', 'signout', 'remove'].map(n => `[data-sync-${n}]`)].map(s => [s, node()]));
-    const [status, now, off, out] = ['.sync-status', '[data-sync-now]', '[data-sync-off]', '[data-sync-signout]']
-        .map(s => parts[s]);
+    const names = { status: '.sync-status', ask: '[data-sync-ask]', payment: '[data-sync-payment]',
+        ...Object.fromEntries(['signin', 'on', 'now', 'off', 'signout', 'remove'].map(n => [n, `[data-sync-${n}]`])) };
+    const parts = Object.fromEntries(Object.values(names).map(s => [s, node()]));
+    return { box: { querySelector: s => parts[s] },
+        ...Object.fromEntries(Object.entries(names).map(([name, s]) => [name, parts[s]])) };
+};
+
+/** A call that answers when the test says so. */
+const later = () => {
+    let answer;
+    let refuse;
+    const promise = new Promise((resolve, reject) => { answer = resolve; refuse = reject; });
+    return { call: () => promise, answer, refuse };
+};
+
+const SIGNED_IN = { hasToken: true, email: 'a@b.test', syncedEmail: 'a@b.test', pending: 2, chats: 1, notes: 0,
+    enabled: false };
+
+await testAsync('Sync to cloud: an older answer that arrives late does not undo a newer one', async () => {
+    const sync = syncBox();
+    const upload = later();
+    await render.showSync(sync.box, { syncStatus: async () => SIGNED_IN, syncConfirm: upload.call,
+        syncSignOut: async () => ({ enabled: false, hasToken: false }) });
+    const uploading = sync.on.press();
+    await sync.signout.press();
+    upload.answer({ ...SIGNED_IN, enabled: true }); // written before the sign-out reached the server
+    await uploading;
+    assert.equal(sync.status.textContent, 'Sync is off. Nothing leaves this PC.');
+    assert.equal(sync.signout.hidden, true);
+    assert.equal(sync.now.hidden, true);
+});
+
+await testAsync('Sync to cloud: nor does a late refusal say so over what was done since', async () => {
+    const sync = syncBox();
+    const upload = later();
+    await render.showSync(sync.box, { syncStatus: async () => SIGNED_IN, syncConfirm: upload.call,
+        syncSignOut: async () => ({ enabled: false, hasToken: false }) });
+    const uploading = sync.on.press();
+    await sync.signout.press();
+    upload.refuse(new Error('Sign in first.'));
+    await uploading;
+    assert.equal(sync.status.textContent, 'Sync is off. Nothing leaves this PC.');
+});
+
+await testAsync('Sync to cloud: the first upload can be turned off while it runs', async () => {
+    const sync = syncBox();
+    const upload = later();
+    await render.showSync(sync.box, { syncStatus: async () => SIGNED_IN, syncConfirm: upload.call,
+        syncSave: async () => SIGNED_IN });
+    const uploading = sync.on.press();
+    assert.equal(sync.off.hidden, false);
+    assert.equal(sync.on.hidden, true, 'not a second time');
+    assert.equal(sync.status.focused, 1, 'the button went away: the line has the keyboard');
+    await sync.off.press();
+    upload.answer({ ...SIGNED_IN, enabled: true });
+    await uploading;
+    assert.match(sync.status.textContent, /^Sync is off\./);
+    assert.equal(sync.on.hidden, false);
+});
+
+await testAsync('Sync to cloud: back from signing in, the keyboard is on the upload question', async () => {
+    const opened = async (state, signedInNow) => {
+        const sync = syncBox();
+        await render.showSync(sync.box, { syncStatus: async () => state }, signedInNow);
+        return sync.ask.focused;
+    };
+    assert.equal(await opened(SIGNED_IN, true), 1);
+    assert.equal(await opened(SIGNED_IN, false), 0, 'opening the dialog moves nothing');
+    assert.equal(await opened({ ...SIGNED_IN, enabled: true }, true), 0, 'nothing is asked');
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(app, /openBackupDialog\(null, null, result === 'done'\)/);
+    assert.match(app, /showSync\(body\.querySelector\('\.sync'\), api, signedInNow\)/);
+    assert.match(app, /<p data-sync-ask tabindex="-1" hidden><\/p>/);
+});
+
+await testAsync('Sync to cloud: when the button pressed goes away, the keyboard goes to the status line', async () => {
+    const { box, status, now, off, signout: out } = syncBox();
     const account = { hasToken: true, email: 'a@b.test', syncedEmail: 'a@b.test', pending: 0, chats: 1, notes: 0 };
     const on = { ...account, enabled: true };
-    await render.showSync({ querySelector: s => parts[s] }, { syncStatus: async () => on, syncNow: async () => on,
+    await render.showSync(box, { syncStatus: async () => on, syncNow: async () => on,
         syncSave: async () => ({ ...account, enabled: false }),
         syncSignOut: async () => ({ enabled: false, hasToken: false }) });
     assert.equal(status.focused, 0, 'opening the dialog moves nothing');
