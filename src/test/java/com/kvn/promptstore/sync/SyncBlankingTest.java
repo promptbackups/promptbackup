@@ -129,6 +129,16 @@ class SyncBlankingTest extends ApiTestSupport {
     }
 
     @Test
+    void aMysqlPasswordCutByTheTitlesLengthIsNotSentInPart() {
+        note(Map.of("content", "please look at why this fails on the staging box since the upgrade of the server last "
+                + "week: mysql -h db -p" + PASSWORD + " shop"));
+        assertThat(jdbc.sql("select title from note").query(String.class).single())
+                .as("the title here ends in part of the value").contains("-pZq7").doesNotContain(PASSWORD);
+
+        assertThat(sent()).doesNotContain("Zq7");
+    }
+
+    @Test
     void aTitleStoredWithAKeyIsBlankedThoughTheTextNoLongerHoldsIt() {
         for (String key : KEYS) {
             storedNote("use " + key.replace("_", "") + " here", "rotated since");

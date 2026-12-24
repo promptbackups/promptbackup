@@ -1,8 +1,10 @@
 package com.kvn.promptstore.secret;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -73,8 +75,30 @@ public final class Secrets {
             Map.entry("password", "Password"),
             Map.entry("secret", "Secret value"));
 
-    /** A pattern, which of its groups is the value (0 = all of it), and what else that value must be to count. */
-    private record Rule(String kind, Pattern pattern, int group, Predicate<String> also) {
+    /**
+     * A pattern, which of its groups is the value (0 = all of it), and what else that value must be to count.
+     *
+     * @param command   when not null, the pattern is looked for only within the commands this starts
+     * @param atLeast   above 0, a value not in quotes ends where it plainly does ({@link #valueEnd}), and is this long
+     *                  at least
+     * @param elseWhole whether the value as matched may count where the shortened one does not
+     */
+    private record Rule(String kind, Pattern pattern, int group, Predicate<String> also, Pattern command, int atLeast,
+            boolean elseWhole) {
+
+        Rule within(Pattern name) {
+            return new Rule(kind, pattern, group, also, name, atLeast, elseWhole);
+        }
+
+        /** The value ends where what follows it with no space begins. */
+        Rule ending(int shortest) {
+            return new Rule(kind, pattern, group, also, command, shortest, false);
+        }
+
+        /** The same for a rule that was here before: what it matched still counts where the shorter value does not. */
+        Rule endingOrWhole(int shortest) {
+            return new Rule(kind, pattern, group, also, command, shortest, true);
+        }
     }
 
     private static Rule rule(String kind, String regex, int group) {
@@ -82,7 +106,7 @@ public final class Secrets {
     }
 
     private static Rule rule(String kind, String regex, int group, Predicate<String> also) {
-        return new Rule(kind, Pattern.compile(regex), group, also);
+        return new Rule(kind, Pattern.compile(regex), group, also, null, 0, false);
     }
 
     /** The names a line like {@code DB_PASSWORD=...} or {@code "client_secret": "..."} ends its key with. */
@@ -111,14 +135,21 @@ public final class Secrets {
 
     // Each rule below first looks for the letter its word starts with: most places in a text are then passed at once.
 
-    /** {@code curl ... -u}, also over lines continued with {@code \}, {@code `} or {@code ^}. */
-    private static final String CURL_USER = "(?=[cC])(?<![A-Za-z0-9_.-])(?i:curl)(?:\\.exe)?+(?![A-Za-z0-9_.-])"
-            + "(?:[^\\r\\n]{0,300}+(?<=[\\\\`^])\\r?\\n){0,10}?[^\\r\\n|]{0,300}?[ \\t]"
-            + "(?:-[A-Za-z]{0,6}?[uU]|--(?:proxy-)?user(?:=|(?=[ \\t])))[ \\t]*+";
+    /** The commands that are given a password, by name. */
+    private static final Pattern CURL =
+            Pattern.compile("(?=[cC])(?<![A-Za-z0-9_.-])(?i:curl)(?:\\.exe)?+(?![A-Za-z0-9_.-])");
+    private static final Pattern MYSQL = Pattern.compile("(?=[mM])(?<![A-Za-z0-9_.-])(?i:mysql|mariadb)"
+            + "(?:dump|admin|import|check|show|slap|-dump|-admin)?+(?:\\.exe)?+(?=[ \\t])");
+    private static final Pattern NET_USE =
+            Pattern.compile("(?=[nN])(?<![A-Za-z0-9_.-])(?i:net(?:\\.exe)?+[ \\t]++use)(?=[ \\t])");
 
-    /** {@code net use} and what comes before the part asked for. */
-    private static final String NET_USE =
-            "(?=[nN])(?<![A-Za-z0-9_.-])(?i:net(?:\\.exe)?+[ \\t]++use)[ \\t][^\\r\\n|]{0,300}?(?<=[ \\t])";
+    /** curl's {@code -u}, before {@code name:password}. */
+    private static final String CURL_USER =
+            "[ \\t](?:-[A-Za-z]{0,6}?[uU]|--(?:proxy-)?user(?:=|(?=[ \\t])))[ \\t]*+";
+
+    /** mysql's {@code -p}, with the password written against it; not a long option written with one dash. */
+    private static final String MYSQL_FLAG = "[ \\t]-p(?!(?:assword|ort|rotocol|id-file|ipe|ager|lugin-dir"
+            + "|rint-defaults|rompt)(?![A-Za-z0-9]))[\"']?+";
 
     /** The names in mid-line before {@code =}: those of {@link #KEY_NAME}, and "pw" on its own. */
     private static final String MID_NAME = "(password|passwd|pwd|(?<![A-Za-z])pw|secret|token|api_?key|apikey"
@@ -154,11 +185,11 @@ public final class Secrets {
             rule("api-key", "\\bsk-[A-Za-z0-9]{32,200}+(?![A-Za-z0-9_-])", 0),
             rule("connection-password", "(?i)\\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\\+srv)?|rediss?|amqps?|mssql"
                     + "|sqlserver|s?ftp|smtps?|https?|ldaps?)://[^\\s:/@'\"<>]{1,100}+:([^\\s@/'\"<>]{1,200}+)@", 1),
-            rule("connection-password", "(?i)[?&;](?:password|pwd|pass)=([^&\\s;'\"<>]{4,200}+)", 1),
+            rule("connection-password", "(?i)[?&;](?:password|pwd|pass)=([^&\\s;'\"<>]{4,200}+)", 1).endingOrWhole(4),
             // KEY=value on a line of its own (.env, shell, YAML): the key's name ends with a secret's name
             rule("password|secret", "(?im)^[ \\t]*(?:export[ \\t]+|set[ \\t]+|\\$env:)?[A-Za-z0-9_.-]*?" + KEY_NAME
                     + "\\d*[ \\t]*[=:][ \\t]*([\"']?)([^\\s\"'`#][^\\s\"'`]{7,199}+)\\2[ \\t]*(?:#.*)?$", 3,
-                    Secrets::givenOnItsOwnLine),
+                    Secrets::givenOnItsOwnLine).endingOrWhole(8),
             // "key": "value" or key = 'value' anywhere (JSON, code)
             rule("password|secret", "(?i)" + KEY_NAME + "\\d*[\"']?[ \\t]*(?:=|:|=>|:=)[ \\t]*([\"'])([^\"'\\s]{8,200}+)\\2",
                     3),
@@ -167,59 +198,105 @@ public final class Secrets {
                     + "(\\\\{1,3}+[\"'])([^\"'\\s]{8,200}?)\\2", 3),
             // NAME=value with an environment variable's name, anywhere: before a command, after docker -e, in a list
             rule("password|secret", "(?<![A-Za-z0-9_.$-])[A-Z0-9_]{0,100}?" + KEY_NAME.toUpperCase(Locale.ROOT)
-                    + "\\d*+=" + BARE, 2, Secrets::givenOnACommandLine),
+                    + "\\d*+=" + BARE, 2, Secrets::givenOnACommandLine).endingOrWhole(8),
             rule("password|secret", "(?i)(?<![a-z0-9-])--(?:[a-z0-9]{1,30}+-){0,5}?" + OPTION_NAME + "=[\"']?+" + BARE,
-                    2, Secrets::givenOnACommandLine),
+                    2, Secrets::givenOnACommandLine).endingOrWhole(8),
             // curl -u "name:password", curl -u name:password
             rule("password", CURL_USER + "([\"'])[^:\"'\\r\\n]{1,100}+:([^\"'\\r\\n]{5,199}+)\\1", 2,
-                    Secrets::givenAfterAFlag),
-            rule("password", CURL_USER + "[^\\s:\"'`;&|<>]{1,100}+:[\"']?+" + FLAG_VALUE, 1, Secrets::givenAfterAFlag),
+                    Secrets::givenAfterAFlag).within(CURL),
+            rule("password", CURL_USER + "[^\\s:\"'`;&|<>]{1,100}+:[\"']?+" + FLAG_VALUE, 1, Secrets::givenAfterAFlag)
+                    .within(CURL).ending(5),
             // mysql -ppassword: with no space, as a space would make it the database's name
-            rule("password", "(?=[mM])(?<![A-Za-z0-9_.-])(?i:mysql|mariadb)"
-                    + "(?:dump|admin|import|check|show|slap|-dump|-admin)?+"
-                    + "(?:\\.exe)?+(?=[ \\t])[^\\r\\n|]{0,300}?[ \\t]-p[\"']?+" + FLAG_VALUE, 1,
-                    Secrets::givenAfterAFlag),
+            rule("password", MYSQL_FLAG + FLAG_VALUE, 1, Secrets::givenAfterAFlag).within(MYSQL).ending(5),
             // net use \\server\share password /user:name, or with the password after the name
-            rule("password", NET_USE + "(?![\\\\/])([^\\s\"'`;&|<>]{4,199}[^\\s\"'`;&|<>.,:)\\]}])[ \\t]++(?i:/user:)",
-                    1, Secrets::givenAfterAFlag),
-            rule("password", NET_USE + "([\"'])(?![\\\\/])([^\"'\\r\\n]{5,199}+)\\1[ \\t]++(?i:/user:)", 2,
-                    Secrets::givenAfterAFlag),
-            rule("password", NET_USE + "(?i:/user:)(?:\"[^\"\\r\\n]{1,100}+\"|[^\\s\"]{1,100}+)[ \\t]++[\"']?+"
-                    + "(?![\\\\/])" + FLAG_VALUE, 1, Secrets::givenAfterAFlag),
+            rule("password", "(?<=[ \\t])(?![\\\\/])([^\\s\"'`;&|<>]{4,199}[^\\s\"'`;&|<>.,:)\\]}])[ \\t]++(?i:/user:)",
+                    1, Secrets::givenAfterAFlag).within(NET_USE).ending(5),
+            rule("password", "(?<=[ \\t])([\"'])(?![\\\\/])([^\"'\\r\\n]{5,199}+)\\1[ \\t]++(?i:/user:)", 2,
+                    Secrets::givenAfterAFlag).within(NET_USE),
+            rule("password", "(?<=[ \\t])(?i:/user:)(?:\"[^\"\\r\\n]{1,100}+\"|[^\\s\"]{1,100}+)[ \\t]++[\"']?+"
+                    + "(?![\\\\/])" + FLAG_VALUE, 1, Secrets::givenAfterAFlag).within(NET_USE).ending(5),
             // password=... in mid-line; not the tokens that page through a list
             rule("password|secret", "(?i)(?=[pstakc])" + MID_NAME
                     + "(?<!(?:page|next|skip|continuation|sync)[_-]?token)\\d*+[ \\t]*+=(?!=)[ \\t]*+[\"']?+(?!#)"
-                    + MID_LINE, 2, Secrets::givenInMidLine),
+                    + MID_LINE, 2, Secrets::givenInMidLine).ending(8),
             // password: ... in mid-line, also in Markdown's bold
             rule("password|secret", "(?i)(?=[pacs])" + COLON_NAME + "\\d*+[*_]{0,3}+[ \\t]*+:(?![:=])[ \\t]*+"
-                    + "[`\"'*_]{0,3}+[ \\t]*+[`\"'*_]{0,3}+(?!#)" + MID_LINE, 2, Secrets::writtenAfterAColon),
+                    + "[`\"'*_]{0,3}+[ \\t]*+[`\"'*_]{0,3}+(?!#)" + MID_LINE, 2, Secrets::writtenAfterAColon)
+                    .ending(8),
+            rule("password", "(?i)\\bmy[ \\t]++(?:[a-z0-9_-]{1,20}+[ \\t]++){0,2}?(?:password|passwd|passcode)[ \\t]++is\\b"
+                    + "[ \\t]*+:?+[ \\t]*+[`\"'*_]{0,3}+" + SAID, 1, Secrets::saidInASentence).endingOrWhole(8),
+            // "the password is ...", without "my"
             rule("password", "(?i)(?=p)(?<![A-Za-z])(?:password|passwd|passcode|pwd|pw)[*_`]{0,3}+[ \\t]++is\\b"
-                    + "[ \\t]*+:?+[ \\t]*+[`\"'*_]{0,3}+" + SAID, 1, Secrets::saidInASentence));
+                    + "[ \\t]*+:?+[ \\t]*+[`\"'*_]{0,3}+" + SAID, 1, Secrets::givenInASentence).ending(8));
 
     /** A name in code, such as {@code config.apiToken}: where a secret is, not the secret. */
     private static final Pattern CODE_REFERENCE =
             Pattern.compile("[A-Za-z_][A-Za-z0-9_]*+(?:\\.[A-Za-z_][A-Za-z0-9_]*+)++");
 
-    /** A call or an index written out, such as {@code z.string().min(8)} or {@code argv[1]}. */
-    private static final Pattern CODE_CALL = Pattern.compile(
-            "[A-Za-z_][A-Za-z0-9_-]*+(?:\\.[A-Za-z_][A-Za-z0-9_-]*+)*+[(\\[].*[)\\]]");
+    /**
+     * A call that can be nothing else: of a method ({@code z.string().min(8)}), with nothing or another call in its
+     * brackets, of a function named after what it does; or an index of what a program is given, or one that counts.
+     * {@code Summer(2024)} is none of these.
+     */
+    private static final Pattern CODE_CALL = Pattern.compile("[A-Za-z_]\\w*+(?:\\.[A-Za-z_]\\w*+)++[(\\[].*[)\\]]"
+            + "|[A-Za-z_]\\w*+\\(\\).*"
+            + "|[A-Za-z_]\\w*+\\([A-Za-z_]\\w*+\\(.*\\)\\)"
+            + "|(?:get|read|load|generate|create|fetch|make|hash|encrypt|decrypt|require|resolve|lookup)"
+            + "(?:[A-Z_]\\w*+)?+\\(.*\\)"
+            + "|(?:argv|args|env|environ)\\[.*\\]"
+            + "|[A-Za-z_]\\w*+\\[[A-Za-z_]\\w*+[+-]\\d++\\]");
 
-    /** The start of an index, cut off at the quote of {@code form['password']}. */
-    private static final Pattern CODE_INDEX = Pattern.compile("[A-Za-z_][A-Za-z0-9_.]*+\\[.*");
+    /** An index, also one cut off at the quote of {@code form['password']}. */
+    private static final Pattern CODE_INDEX = Pattern.compile(
+            "[A-Za-z_][A-Za-z0-9_.]*+\\[(?:[A-Za-z_]\\w*+|\\d++)?+(?:[+-]\\d++)?+\\]?+");
+
+    /** What code starts a reference with. */
+    private static final Set<String> CODE_ROOTS = Set.of("config", "cfg", "conf", "env", "process", "self", "this",
+            "req", "request", "settings", "props", "var", "args", "opts", "options", "params", "ctx", "os", "System",
+            "DataTypes");
 
     /**
-     * A variable's name, such as {@code newPassword2}, {@code hashed_password}, {@code DB_PASSWORD_2} or
-     * {@code password2}.
+     * A part of a reference that names a password or secret: the word alone, or joined to others by a capital or a
+     * {@code _}. Not "monkey7" or "secret99", and not "key" alone.
      */
-    private static final Pattern VARIABLE = Pattern.compile("(?:[a-z]++(?:[A-Z][a-z]*+)++"
-            + "|_*+[a-z]++(?:_[A-Za-z]*+)++|[A-Z]++(?:_[A-Z]*+)++"
-            + "|[a-z]*?(?:password|passwd|pwd|secret|token|apikey|accesskey|privatekey|input)[a-z]*+)\\d{0,3}+");
+    private static final Pattern KEY_FIELD = Pattern.compile("(?i:password|passwd|pwd|secret|token|api_?key)"
+            + "|[A-Za-z]+?(?:Password|Passwd|Pwd|Secret|Token|Key)(?:[A-Z][a-z]*+)*+\\d{0,3}+"
+            + "|(?:password|passwd|pwd|secret|token|apiKey|api)(?:[A-Z][a-z]*+)++\\d{0,3}+"
+            + "|(?:[A-Za-z0-9]++_)+(?i:password|passwd|pwd|secret|token|key)(?:_[A-Za-z0-9]++)*+"
+            + "|(?i:password|passwd|pwd|secret|token|key)(?:_[A-Za-z0-9]++)++");
 
-    /** An algorithm or a column type, and what is named after it: {@code base64encoded}, {@code VARCHAR255}. */
+    /** The name of a variable that holds a password: {@code newPassword}, {@code hashed_password}, {@code apiKey2}. */
+    private static final Pattern LISTED_NAME = Pattern.compile("(?:(?:new|old|hashed|encrypted|confirm|confirmed"
+            + "|current|previous|raw|plain|input|user|temp|generated|stored|form|db)_?+"
+            + "(?:[Pp]assword|[Pp]asswd|[Pp]wd|[Ss]ecret|[Tt]oken|[Aa]pi_?+[Kk]ey|[Kk]ey)"
+            + "|(?:api|access|secret|private|auth|client|refresh|session)_?+(?:[Kk]ey|[Tt]oken|[Ss]ecret)"
+            + "|password|passwd|pwd)(?:_?+[Hh]ash|Schema|Field|Input|Validator|Value|Type)?+_?+\\d{0,3}+"
+            // testPassword1, rootPwd2; with more digits, as in adminPass123, it is as likely a password
+            + "|(?:user|admin|test|root|db|app|client|login)(?:Password|Passwd|Pass|Pwd|Secret|Token|Key)\\d?+");
+
+    /** A name as code writes it with {@code _}: {@code input_value_2}, {@code DB_PASSWORD_2}. */
+    private static final Pattern UNDERSCORED = Pattern.compile(
+            "(?:_*+[a-z]++(?:_[a-z]++)++|[A-Z]++(?:_[A-Z]++)++)(?:_?+\\d{1,3}+)?+");
+
+    /** An algorithm or a column type, and what is said of it: {@code base64encoded}, {@code VARCHAR255}. */
     private static final Pattern ALGORITHM = Pattern.compile("(?i)(?:sha-?\\d++|md5|aes-?\\d++|base(?:64|32|58)"
-            + "|utf-?\\d++|n?varchar\\d*+|pbkdf2|argon2(?:id|i|d)?|bcrypt)(?:[a-z_-]*+|\\(.*+)");
+            + "|utf-?\\d++|n?varchar\\d*+|pbkdf2|argon2(?:id|i|d)?+|bcrypt)"
+            + "(?:(?:encoded|decoded|hashed|hashes|hash|encrypted|decrypted|digest|based|compatible)?+"
+            + "(?:[-_][a-z]++)*+|\\(.*+)");
 
-    private static final Pattern KEY_WORD = Pattern.compile("(?i)pass|pwd|secret|token|key");
+    /**
+     * What stands where a password would and is none, in mid-line: a YAML tag ({@code !include_file}), a query's
+     * parameter ({@code :password1}, {@code ?1}), a path ({@code secrets/db2/key}).
+     */
+    private static final Pattern NOT_A_SECRET = Pattern.compile("![A-Za-z]++(?:[_-][A-Za-z]++)*+"
+            + "|(?::[A-Za-z_]\\w*+|\\?\\d++)(?:::\\w++)?+"
+            + "|(?:\\.{1,2}+/)?+(?:[a-z0-9_.-]++/)++[a-z0-9_.-]*+");
+
+    private static final String KEPT = "(?:hashed|salted|peppered|encrypted|hash|salt|pepper|sha-?+\\d++|md5|bcrypt"
+            + "|scrypt|argon2(?:id|i|d)?+|pbkdf2)";
+
+    /** How a password is kept, such as {@code hashed+salted} or {@code sha256+salt}: not one itself. */
+    private static final Pattern HOW_IT_IS_KEPT = Pattern.compile(KEPT + "(?:\\+" + KEPT + ")++");
 
     /** A port handed on by {@code docker run -p}, such as {@code 127.0.0.1:3306:3306/tcp}. */
     private static final Pattern PORTS = Pattern.compile("[0-9.:-]++(?:/(?:tcp|udp))?+");
@@ -244,8 +321,8 @@ public final class Secrets {
     /** The well-known example token of jwt.io, in many tutorials. */
     private static final String JWT_IO_EXAMPLE = "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIi";
 
-    private static final Set<String> PLACEHOLDER_PASSWORDS = Set.of("password", "pass", "passwd", "pwd", "pw", "secret",
-            "changeme", "mypassword", "yourpassword", "1password"); // 1Password: where one is kept
+    private static final Set<String> PLACEHOLDER_PASSWORDS =
+            Set.of("password", "pass", "passwd", "pwd", "pw", "secret", "changeme", "mypassword", "yourpassword");
 
     private Secrets() {
     }
@@ -265,23 +342,172 @@ public final class Secrets {
         List<Finding> found = new ArrayList<>(privateKeys(text));
         TreeMap<Integer, Integer> taken = new TreeMap<>(); // start to end of each finding, none overlapping
         found.forEach(f -> taken.put(f.start(), f.end()));
+        List<int[]> everywhere = List.of(new int[] {0, text.length()});
+        Map<Pattern, List<int[]>> commands = new HashMap<>(); // looked up once for all the rules of a command
         for (Rule rule : RULES) {
-            Matcher m = rule.pattern().matcher(text);
-            while (m.find()) {
-                int start = m.start(rule.group());
-                int end = m.end(rule.group());
-                String value = text.substring(start, end);
-                String kind = rule.kind().equals("password|secret") ? typed(m.group(1)) : rule.kind();
-                var before = taken.lowerEntry(end);
-                boolean free = before == null || before.getValue() <= start;
-                if (free && rule.also().test(value) && looksReal(kind, value)) {
-                    found.add(new Finding(kind, start, end));
-                    taken.put(start, end);
+            List<int[]> parts = rule.command() == null ? everywhere
+                    : commands.computeIfAbsent(rule.command(), name -> commands(name, text));
+            if (parts.isEmpty()) {
+                continue;
+            }
+            // ^ stays the start of a line, and what stands before a part can be looked back at
+            Matcher m = rule.pattern().matcher(text).useTransparentBounds(true).useAnchoringBounds(false);
+            for (int[] part : parts) {
+                m.region(part[0], part[1]);
+                while (m.find()) {
+                    int matched = m.start();
+                    int start = m.start(rule.group());
+                    int end = m.end(rule.group());
+                    String kind = rule.kind().equals("password|secret") ? typed(m.group(1)) : rule.kind();
+                    boolean asMatched = true;
+                    if (rule.atLeast() > 0 && !inQuotes(text, start, end)) {
+                        int from = valueStart(text, start, end);
+                        int to = valueEnd(text, from, end);
+                        if (to - from >= rule.atLeast() && counts(rule, kind, text.substring(from, to))) {
+                            add(found, taken, new Finding(kind, from, to));
+                            asMatched = false;
+                        } else {
+                            asMatched = rule.elseWhole();
+                        }
+                        if (to < end) { // the match went on past the value: the next one may stand in the rest
+                            m.region(Math.max(to, matched + 1), part[1]);
+                        }
+                    }
+                    if (asMatched && counts(rule, kind, text.substring(start, end))) {
+                        add(found, taken, new Finding(kind, start, end));
+                    }
                 }
             }
         }
         found.sort(Comparator.comparingInt(Finding::start));
         return Collections.unmodifiableList(found);
+    }
+
+    private static boolean counts(Rule rule, String kind, String value) {
+        return rule.also().test(value) && looksReal(kind, value);
+    }
+
+    /** Takes the finding, unless an earlier one holds some of its characters. */
+    private static void add(List<Finding> found, TreeMap<Integer, Integer> taken, Finding f) {
+        var before = taken.lowerEntry(f.end());
+        if (before == null || before.getValue() <= f.start()) {
+            found.add(f);
+            taken.put(f.start(), f.end());
+        }
+    }
+
+    /** Each command that {@code name} starts, from after the name to its end. No character is in two of them. */
+    private static List<int[]> commands(Pattern name, String text) {
+        List<int[]> commands = new ArrayList<>();
+        Matcher m = name.matcher(text);
+        for (int from = 0; m.find(from);) {
+            from = commandEnd(text, m.end());
+            commands.add(new int[] {m.end(), from});
+        }
+        return commands;
+    }
+
+    /**
+     * Where the command that goes on from {@code at} ends: with its line, unless that is continued, or at a {@code |},
+     * {@code ;} or {@code &&} outside quotes.
+     */
+    private static int commandEnd(String text, int at) {
+        char quote = 0;
+        for (int i = at; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\n') {
+                if (!continued(text, i)) {
+                    return i;
+                }
+            } else if (quote != 0) {
+                quote = c == quote ? 0 : quote;
+            } else if (c == '"' || c == '\'' && !Character.isLetter(text.charAt(i - 1))) { // not the one of "isn't"
+                quote = c;
+            } else if (c == '|' || c == ';' || text.startsWith("&&", i)) {
+                return i;
+            }
+        }
+        return text.length();
+    }
+
+    /** Whether the line ending at {@code newline} goes on: a space and {@code \}, {@code `} or {@code ^} close it. */
+    private static boolean continued(String text, int newline) {
+        int last = newline - 1;
+        if (last > 0 && text.charAt(last) == '\r') {
+            last--;
+        }
+        return last > 0 && "\\`^".indexOf(text.charAt(last)) >= 0 && " \t".indexOf(text.charAt(last - 1)) >= 0;
+    }
+
+    /** Whether the value stands between quotes: it is then as long as they say. */
+    private static boolean inQuotes(String text, int start, int end) {
+        return start > 0 && end < text.length() && text.charAt(start - 1) == text.charAt(end)
+                && "\"'".indexOf(text.charAt(end)) >= 0;
+    }
+
+    /** Past a curly quote or the like that opens before the value. */
+    private static int valueStart(String text, int start, int end) {
+        while (start < end && breaks(text.charAt(start)) && !unspaced(text.charAt(start))) {
+            start++;
+        }
+        return start;
+    }
+
+    /**
+     * Where a value that is not in quotes really ends. With no space in between, it can be followed by what a string
+     * writes out ({@code \n}, {@code \"}), by a space or punctuation mark that is not ASCII, or by text of a script
+     * written without spaces. Where none of these follows, at {@code end}.
+     */
+    private static int valueEnd(String text, int from, int end) {
+        int to = from;
+        while (to < end && !breaks(text.codePointAt(to)) && !writtenOut(text, to)) {
+            to += Character.charCount(text.codePointAt(to));
+        }
+        if (to >= end) {
+            while (end < text.length() && closesBracket(text, from, end)) { // the ] of aB3[xY9] is its own
+                end++;
+            }
+            return end;
+        }
+        while (to > from && ".,:;?\\".indexOf(text.charAt(to - 1)) >= 0) {
+            to--;
+        }
+        return to;
+    }
+
+    private static boolean writtenOut(String text, int at) {
+        return text.charAt(at) == '\\' && at + 1 < text.length() && "nrt\"".indexOf(text.charAt(at + 1)) >= 0;
+    }
+
+    /** A space, a dash, a curly quote, CJK punctuation or script: not part of a password typed next to it. */
+    private static boolean breaks(int c) {
+        return c >= 128 && (Character.isSpaceChar(c) || c == 0x200B || c == 0xFEFF
+                || c >= 0x2010 && c <= 0x2015 || c == 0x2212 // dashes
+                || c >= 0x2018 && c <= 0x201F || c == 0xAB || c == 0xBB // curly quotes
+                || c >= 0x3000 && c <= 0x303F || c >= 0xFF00 && c <= 0xFF65 // CJK and full-width punctuation
+                || unspaced(c));
+    }
+
+    private static boolean unspaced(int c) {
+        return switch (Character.UnicodeScript.of(c)) {
+            case HAN, HIRAGANA, KATAKANA, HANGUL, BOPOMOFO -> true;
+            default -> false;
+        };
+    }
+
+    /** Whether the character at {@code at} closes a bracket that the text from {@code from} leaves open. */
+    private static boolean closesBracket(String text, int from, int at) {
+        int kind = ")]}".indexOf(text.charAt(at));
+        if (kind < 0) {
+            return false;
+        }
+        char open = "([{".charAt(kind);
+        char close = text.charAt(at);
+        int depth = 0;
+        for (int i = from; i < at; i++) {
+            depth += text.charAt(i) == open ? 1 : text.charAt(i) == close ? -1 : 0;
+        }
+        return depth > 0;
     }
 
     /** {@code -----BEGIN ... PRIVATE KEY-----} blocks with a real body, read in one pass over the text. */
@@ -363,29 +589,50 @@ public final class Secrets {
         return value.replaceFirst("[!?]++$", "");
     }
 
-    /** What follows "the password is": not a word, an address or joined-up words, which say something about it. */
+    /** What follows "my password is": not a word, an address or joined-up words, which say something about it. */
     private static boolean saidInASentence(String value) {
         String core = withoutMarks(value);
-        return !EMAIL.matcher(core).matches() && !ALGORITHM.matcher(core).matches()
+        return !EMAIL.matcher(core).matches() && !ALGORITHM.matcher(value).matches()
+                && !core.equalsIgnoreCase("1password") // where one is kept
                 && (core.chars().anyMatch(Secrets::symbol)
                         || core.chars().anyMatch(Character::isDigit) && !JOINED_WORDS.matcher(core).matches());
     }
 
-    /** A piece of code in mid-line rather than a value: a call, an index, a variable. */
-    private static boolean codeInMidLine(String value) {
-        String core = withoutMarks(value);
-        return value.indexOf('(') >= 0 || CODE_REFERENCE.matcher(core).matches() || CODE_INDEX.matcher(core).matches()
-                || VARIABLE.matcher(core).matches() || ALGORITHM.matcher(core).matches();
+    /** What follows "the password is": as said in a sentence, and not something that stands for one. */
+    private static boolean givenInASentence(String value) {
+        return saidInASentence(value) && !standsForOne(value);
     }
 
-    /** A value after {@code password=} in mid-line: as on a command line, and not code. */
+    private static boolean standsForOne(String value) {
+        String core = withoutMarks(value);
+        return NOT_A_SECRET.matcher(core).matches() || HOW_IT_IS_KEPT.matcher(core).matches();
+    }
+
+    /** A reference such as {@code cfg.password} or {@code passwordField.text}: it names where a value is. */
+    private static boolean codeReference(String value) {
+        if (!CODE_REFERENCE.matcher(value).matches()) {
+            return false;
+        }
+        String[] parts = value.split("\\.");
+        return CODE_ROOTS.contains(parts[0])
+                || Arrays.stream(parts).anyMatch(part -> KEY_FIELD.matcher(part).matches());
+    }
+
+    /** A piece of code in mid-line rather than a value: a call, an index, a variable, a reference. */
+    private static boolean codeInMidLine(String value) {
+        String core = withoutMarks(value);
+        return value.indexOf('(') >= 0 || CODE_INDEX.matcher(core).matches() || LISTED_NAME.matcher(core).matches()
+                || UNDERSCORED.matcher(core).matches() || codeReference(core);
+    }
+
+    /** A value after {@code password=} in mid-line: with a digit or a symbol, and not code or a stand-in. */
     private static boolean givenInMidLine(String value) {
-        return givenOnACommandLine(value) && !codeInMidLine(value);
+        return digitOrSymbol(value) && !codeInMidLine(value) && !standsForOne(value);
     }
 
     /** A value after {@code password:} in mid-line: as said in a sentence, and not code. */
     private static boolean writtenAfterAColon(String value) {
-        return saidInASentence(value) && !codeInMidLine(value);
+        return givenInASentence(value) && !codeInMidLine(value);
     }
 
     /** A password a command is given: with a digit or a symbol, and not a port number's mapping. */
@@ -394,15 +641,14 @@ public final class Secrets {
     }
 
     /**
-     * The value of a {@code NAME=} line: taken as written, unless it is plainly code (a call, {@code cfg.password},
-     * or a variable followed by a comma or semicolon).
+     * The value of a {@code NAME=} line is taken as written, unless it can be nothing but code: a call, a reference
+     * such as {@code cfg.password}, or a variable such as {@code newPassword} followed by a comma or semicolon.
      */
     private static boolean givenOnItsOwnLine(String value) {
-        String core = value.replaceFirst("[,;!?]++$", "");
-        boolean listed = value.endsWith(",") || value.endsWith(";");
-        return !ALGORITHM.matcher(core).matches() && !CODE_CALL.matcher(core).matches()
-                && !(CODE_REFERENCE.matcher(core).matches() && KEY_WORD.matcher(core).find())
-                && !(listed && VARIABLE.matcher(core).matches());
+        String core = value.replaceFirst("[,;]++$", "");
+        boolean listed = core.length() < value.length();
+        return !(listed && LISTED_NAME.matcher(core).matches()) && !CODE_CALL.matcher(core).matches()
+                && !codeReference(withoutMarks(core)) && !HOW_IT_IS_KEPT.matcher(withoutMarks(core)).matches();
     }
 
     /** What the check calls this kind of secret, in plain words. */
@@ -517,7 +763,10 @@ public final class Secrets {
             rule("password|secret", "(?i)" + KEY_NAME + "\\d*[\"']?[ \\t]*(?::=|=>|=|:)[ \\t]*[\"']?"
                     + "([^\\s\"'`#\\[…][^\\s\"'`\\[…]{2,199}+)(?=…?$)", 2),
             rule("connection-password", "(?i)://[^\\s:/@'\"<>]{1,100}+:(?!\\d*+…?$)([^\\s@/'\"<>\\[…]{3,200}+)(?=…?$)",
-                    1));
+                    1),
+            // mysql -p, cut in the middle of the password
+            rule("password", "(?=[mM])(?i:mysql|mariadb)[^\\r\\n]{0,300}?" + MYSQL_FLAG
+                    + "(?=[^\\s…0-9]*+[0-9])(?=[^\\s…A-Za-z]*+[A-Za-z])([^\\s\"'`\\[…]{3,200}+)(?=…?$)", 1));
 
     /** The least of a value left by a cut that is blanked; the app's own hint shows as much of a short value. */
     private static final int SHOWN_PREFIX = 3;
@@ -597,7 +846,13 @@ public final class Secrets {
     private static boolean midWord(String text, int at) {
         return at > 0 && at < text.length() && asciiLetterOrDigit(text.charAt(at - 1))
                 && asciiLetterOrDigit(text.charAt(at))
-                && !(at > 1 && text.charAt(at - 2) == '\\' && "nrt".indexOf(text.charAt(at - 1)) >= 0);
+                && !(at > 1 && text.charAt(at - 2) == '\\' && "nrt".indexOf(text.charAt(at - 1)) >= 0)
+                && !afterMysqlsFlag(text, at);
+    }
+
+    /** Whether {@code at} follows a {@code -p}, against which mysql's password is written. */
+    private static boolean afterMysqlsFlag(String text, int at) {
+        return text.startsWith("-p", at - 2) && (at == 2 || " \t".indexOf(text.charAt(at - 3)) >= 0);
     }
 
     private static boolean asciiLetterOrDigit(char c) {
