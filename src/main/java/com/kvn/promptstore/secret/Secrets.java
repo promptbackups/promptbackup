@@ -186,10 +186,11 @@ public final class Secrets {
             rule("connection-password", "(?i)\\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\\+srv)?|rediss?|amqps?|mssql"
                     + "|sqlserver|s?ftp|smtps?|https?|ldaps?)://[^\\s:/@'\"<>]{1,100}+:([^\\s@/'\"<>]{1,200}+)@", 1),
             rule("connection-password", "(?i)[?&;](?:password|pwd|pass)=([^&\\s;'\"<>]{4,200}+)", 1).endingOrWhole(4),
-            // KEY=value on a line of its own (.env, shell, YAML): the key's name ends with a secret's name
+            // KEY=value on a line of its own (.env, shell, YAML): the key's name ends with a secret's name.
+            // The line holds nothing but the value, so it is taken whole: no shortening as in mid-line.
             rule("password|secret", "(?im)^[ \\t]*(?:export[ \\t]+|set[ \\t]+|\\$env:)?[A-Za-z0-9_.-]*?" + KEY_NAME
                     + "\\d*[ \\t]*[=:][ \\t]*([\"']?)([^\\s\"'`#][^\\s\"'`]{7,199}+)\\2[ \\t]*(?:#.*)?$", 3,
-                    Secrets::givenOnItsOwnLine).endingOrWhole(8),
+                    Secrets::givenOnItsOwnLine),
             // "key": "value" or key = 'value' anywhere (JSON, code)
             rule("password|secret", "(?i)" + KEY_NAME + "\\d*[\"']?[ \\t]*(?:=|:|=>|:=)[ \\t]*([\"'])([^\"'\\s]{8,200}+)\\2",
                     3),

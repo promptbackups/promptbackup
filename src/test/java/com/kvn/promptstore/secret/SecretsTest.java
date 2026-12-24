@@ -477,8 +477,27 @@ class SecretsTest {
     }
 
     /**
-     * Values with something right behind them and no space: what a JSON string writes out, spaces and punctuation that
-     * are not ASCII, text that is written without spaces. A text, the value in it.
+     * A {@code NAME=} or {@code NAME:} line of its own holds nothing but the value: it is taken whole, whatever its
+     * characters, as before. A text, the value in it.
+     */
+    static Stream<Arguments> onALineOfItsOwn() {
+        String v = "Zx9kAbc123";
+        return Stream.of(
+                Arguments.of("DB_PASSWORD=Abc12345—xyz99", "Abc12345—xyz99"),
+                Arguments.of("DB_PASSWORD=Abc12345–xyz99 # prod", "Abc12345–xyz99"),
+                Arguments.of("export API_KEY=Abc12345密码xyz", "Abc12345密码xyz"),
+                Arguments.of("password: " + v + "然后连接数据库", v + "然后连接数据库"),
+                Arguments.of("password=" + v + "\u3000次に", v + "\u3000次に"),
+                Arguments.of("password: " + v + "\u00a0and\u00a0more", v + "\u00a0and\u00a0more"),
+                Arguments.of("  password: “" + v + "”", "“" + v + "”"),
+                Arguments.of("DB_PASSWORD=Abc12345‘xyz99", "Abc12345‘xyz99"),
+                Arguments.of("DB_HOST=db\r\nDB_PASSWORD=Abc12345—xyz99\r\nDB_PORT=5432", "Abc12345—xyz99"),
+                Arguments.of("password=" + v + "，password=Qm4tPw2xLr8", v + "，password=Qm4tPw2xLr8"));
+    }
+
+    /**
+     * Elsewhere a value can have something right behind it and no space: what a JSON string writes out, spaces and
+     * punctuation that are not ASCII, text that is written without spaces. A text, the value in it.
      */
     static Stream<Arguments> followedWithoutASpace() {
         String v = "Zx9kAbc123";
@@ -489,14 +508,15 @@ class SecretsTest {
                 Arguments.of("{\"cmd\":\"mysql -p" + v + "\\nls\"}", v),
                 Arguments.of("{\"env\":\"DB_PASSWORD=" + v + "\\nDB_HOST=db\"}", v),
                 Arguments.of("我的password=" + v + "，然后连接数据库", v),
-                Arguments.of("password: " + v + "然后连接数据库", v),
+                Arguments.of("so password: " + v + "然后连接数据库", v),
                 Arguments.of("the password is " + v + "—change it soon", v),
                 Arguments.of("the password is " + v + "–change it soon", v),
-                Arguments.of("password: " + v + "\u00a0and\u00a0more", v),
-                Arguments.of("password=" + v + "\u3000次に", v),
+                Arguments.of("so password: " + v + "\u00a0and\u00a0more", v),
+                Arguments.of("use password=" + v + "\u3000次に", v),
                 Arguments.of("password: “" + v + "” then", v),
                 Arguments.of("the password is ‘" + v + "’, then", v),
-                Arguments.of("password: 「" + v + "」です", v),
+                Arguments.of("note password: 「" + v + "」です", v),
+                Arguments.of("run DB_PASSWORD=Abc12345—xyz99 psql", "Abc12345"),
                 Arguments.of("my password is " + v + "—ok", v),
                 Arguments.of("tool --password=" + v + "。次", v),
                 Arguments.of("run DB_PASSWORD=aB3[xY9#qP] psql", "aB3[xY9#qP]"),
@@ -504,7 +524,7 @@ class SecretsTest {
     }
 
     @ParameterizedTest
-    @MethodSource({"foundBefore", "followedWithoutASpace"})
+    @MethodSource({"foundBefore", "onALineOfItsOwn", "followedWithoutASpace"})
     void findsExactlyTheValue(String text, String value) {
         assertThat(Secrets.find(text)).extracting(f -> text.substring(f.start(), f.end())).containsExactly(value);
     }
@@ -512,7 +532,7 @@ class SecretsTest {
     /** With no space between them, the search for the next one starts where the value ended. */
     @ParameterizedTest
     @ValueSource(strings = {
-            "password=Zx9kAbc123，password=Qm4tPw2xLr8",
+            "use password=Zx9kAbc123，password=Qm4tPw2xLr8",
             "{\"env\":\"DB_PASSWORD=Zx9kAbc123\\nAPI_TOKEN=Qm4tPw2xLr8\"}",
             "{\"text\":\"password: Zx9kAbc123\\npassword: Qm4tPw2xLr8\"}"})
     void findsTheNextValueTooThoughNoSpaceSeparatesThem(String text) {
