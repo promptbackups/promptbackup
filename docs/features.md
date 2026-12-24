@@ -17,7 +17,9 @@ Back to the [README](../README.md).
   words in an open chat and choose **Ask about this**, or press `A`, to ask about just that part: it comes quoted after
   the conversation up to it, with your question, and Back or Copy takes you back to it),
   **Keys and passwords** (API keys, tokens, private keys and passwords pasted into your chats, found on this PC and
-  blanked out on request: the value becomes a note like `[OpenAI API key removed]`; or marked "not a secret", with Undo),
+  blanked out on request: the value becomes a note like `[OpenAI API key removed]`, also where it is repeated elsewhere
+  in the conversation and in its name, unless it is short or looks like an ordinary word; or marked "not a secret", with
+  Undo),
   **Highlights** (select words in an open chat and choose Highlight, or press `H`; add a note to say why; **Highlights**
   in the sidebar lists them all, newest first, searchable, each one click from its chat; **Save as note** over the list
   gathers every highlight it finds into one note, chat by chat in the order they were asked, each passage word for word

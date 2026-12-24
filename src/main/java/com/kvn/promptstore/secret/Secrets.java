@@ -790,14 +790,70 @@ public final class Secrets {
      * text holds none.
      */
     public static Map<String, String> found(String... texts) {
-        Map<String, String> found = new TreeMap<>(Comparator.comparingInt(String::length).reversed()
-                .thenComparing(Comparator.naturalOrder())); // longest first: one value may stand inside another
+        Map<String, String> found = longestFirst();
         for (String text : texts) {
             if (text != null) {
                 scan(text).forEach(f -> found.putIfAbsent(text.substring(f.start(), f.end()), replacement(f.kind())));
             }
         }
         return found;
+    }
+
+    /** Values in the order to replace them in: longest first, as one may stand inside another. */
+    static Map<String, String> longestFirst() {
+        return new TreeMap<>(Comparator.comparingInt(String::length).reversed()
+                .thenComparing(Comparator.naturalOrder()));
+    }
+
+    /** The shortest value whose other copies are blanked out with it: the detector's own least for a password. */
+    private static final int COPIED_FROM = 8;
+
+    private static final Pattern MARKS_AFTER = Pattern.compile("[.,;:!?]++$");
+
+    /**
+     * Whether blanking out a value also blanks out its other copies. That changes the saved text and can't be undone,
+     * so only where the value can't be ordinary text: at least {@value #COPIED_FROM} characters and
+     * {@link #distinctive}, and for a password, any marks after it aside, not a word or a number, not words joined up
+     * in under 16 characters ({@code base64-encoded}) and not a name in code ({@code input.value}).
+     */
+    public static boolean copiedWhenBlankedOut(String kind, String value) {
+        if (value.length() < COPIED_FROM || !distinctive(value)) {
+            return false;
+        }
+        if (!kind.equals("password") && !kind.equals("secret") && !kind.equals("connection-password")) {
+            return true; // a key or token of a known shape is random
+        }
+        String core = MARKS_AFTER.matcher(value).replaceFirst("");
+        return !core.chars().allMatch(Character::isLetter) && !core.chars().allMatch(Character::isDigit)
+                && !(core.length() < 16 && JOINED_WORDS.matcher(core).matches())
+                && !CODE_REFERENCE.matcher(core).matches();
+    }
+
+    /**
+     * The text with each of these values replaced by its note, where it is not part of a longer word; every other
+     * character stays. The values are ones {@link #copiedWhenBlankedOut} takes.
+     */
+    static String withoutCopies(String text, Map<String, String> values) {
+        Map<String, String> ordered = longestFirst();
+        ordered.putAll(values);
+        return copies(text, ordered, Long.MAX_VALUE, UnaryOperator.identity());
+    }
+
+    /** The least of a value left by a cut that is blanked out of a saved name: less could be an ordinary word. */
+    private static final int NAMED_PREFIX = 5;
+
+    /**
+     * A conversation's name as {@link #withoutCopies}, also where it holds a value as a title taken from a text does
+     * (without *, _ and backticks), or only its start because the name was cut to fit.
+     */
+    static String nameWithoutCopies(String name, Map<String, String> values, boolean cut) {
+        Map<String, String> ordered = longestFirst();
+        ordered.putAll(values);
+        String clean = copies(withoutCopies(name, ordered), ordered, Long.MAX_VALUE, value -> {
+            String bare = unmarked(value);
+            return bare.length() < COPIED_FROM ? "" : bare;
+        });
+        return cut ? cutValue(clean, ordered, NAMED_PREFIX) : clean;
     }
 
     /** The most values looked for all over a text, as each takes one more pass over it. */
@@ -889,17 +945,17 @@ public final class Secrets {
         clean = copies(clean, found, Long.MAX_VALUE, UnaryOperator.identity());
         clean = copies(clean, found, Long.MAX_VALUE, Secrets::unmarked);
         clean = blank(clean, UNMARKED);
-        return cut ? blank(cutValue(clean, found), CUT_OFF) : clean;
+        return cut ? blank(cutValue(clean, found, SHOWN_PREFIX), CUT_OFF) : clean;
     }
 
     private static String unmarked(String value) {
         return value.replace("*", "").replace("_", "").replace("`", "");
     }
 
-    /** The beginning of a value found, where the title was cut in the middle of it. */
-    private static String cutValue(String title, Map<String, String> found) {
+    /** The beginning of a value found, at least {@code shortest} long, where the title was cut in the middle of it. */
+    private static String cutValue(String title, Map<String, String> found, int shortest) {
         int end = title.endsWith("…") ? title.length() - 1 : title.length();
-        int longest = SHOWN_PREFIX - 1;
+        int longest = shortest - 1;
         String note = null;
         for (var value : found.entrySet()) {
             if (!distinctive(value.getKey())) {

@@ -8,6 +8,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import com.kvn.promptstore.ApiTestSupport;
 
@@ -197,6 +199,136 @@ class SecretApiTest extends ApiTestSupport {
                 .isEqualTo(QUESTION.replace(PASSWORD, "[password removed]"));
         assertThat((String) read(get("/api/prompts/{id}", second), "$.prompt"))
                 .isEqualTo("My token is [GitHub token removed] and it fails");
+    }
+
+    /** A password as an answer repeats it, or a name holds it: nothing there says that it is one. */
+    private static final String COPIED = "Kj7#" + made(8);
+    private static final String NOTE = "[password removed]";
+
+    private long turn(String workspace, String conversation, String name, String prompt, String response) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("workspace", workspace);
+        body.put("prompt", prompt);
+        body.put("response", response);
+        body.put("conversationId", conversation);
+        body.put("conversationTitle", name);
+        MvcTestResult saved = postJson("/api/prompts", body);
+        assertThat(saved).hasStatus(201);
+        return readLong(saved, "$.id");
+    }
+
+    private String prompt(long promptId) {
+        return read(get("/api/prompts/{id}", promptId), "$.prompt");
+    }
+
+    private String name(long promptId) {
+        return read(get("/api/prompts/{id}", promptId), "$.conversationTitle");
+    }
+
+    private MvcTestResult blankOutAll() {
+        MvcTestResult done = postJson("/api/secrets/redact", Map.of("ids", ids()));
+        assertThat(done).hasStatusOk();
+        return done;
+    }
+
+    @Test
+    void blankingOutAPasswordAlsoBlanksItsCopiesInTheAnswerAndTheName() {
+        String question = "the db password=" + COPIED + " fails to connect";
+        String answer = "Try again. " + COPIED + " looks too short.\r\n  x" + COPIED + " is a longer word.  ";
+        long id = turn("alpha", "c1", "Login fails for " + COPIED, question, answer);
+        assertThat(ids()).hasSize(1); // only the question says it is a password
+
+        MvcTestResult done = blankOutAll();
+
+        assertThat(readLong(done, "$.removed")).isEqualTo(1);
+        assertThat(readLong(done, "$.answers")).isEqualTo(1);
+        assertThat(readLong(done, "$.skipped")).isZero();
+        assertThat(prompt(id)).isEqualTo("the db password=" + NOTE + " fails to connect");
+        assertThat(response(id))
+                .isEqualTo("Try again. " + NOTE + " looks too short.\r\n  x" + COPIED + " is a longer word.  ");
+        assertThat(name(id)).isEqualTo("Login fails for " + NOTE);
+        assertThat(count()).isZero();
+    }
+
+    @Test
+    void itsCopiesInTheRestOfTheConversationGoTooAndNoOthers() {
+        String said = "Is " + COPIED + " the right one?";
+        long first = turn("alpha", "c1", "DB login", "the db password=" + COPIED + " fails", "Let me look.");
+        long later = turn("alpha", "c1", "DB login", "still failing", said);
+        long other = turn("alpha", "c2", "DB login", "hello", "I saw " + COPIED + " somewhere.");
+        long elsewhere = turn("beta", "c1", "About " + COPIED, "hello", "I saw " + COPIED + " too.");
+        highlight(later, said, 0, said.length(), "asked about " + COPIED);
+
+        MvcTestResult done = blankOutAll();
+
+        assertThat(readLong(done, "$.removed")).isEqualTo(1);
+        assertThat(response(later)).isEqualTo("Is " + NOTE + " the right one?");
+        assertThat(prompt(first)).isEqualTo("the db password=" + NOTE + " fails");
+        assertThat(response(other)).isEqualTo("I saw " + COPIED + " somewhere.");
+        assertThat(response(elsewhere)).isEqualTo("I saw " + COPIED + " too.");
+        assertThat(name(elsewhere)).isEqualTo("About " + COPIED);
+        assertThat(body(get("/api/prompts/{id}/highlights", later))).doesNotContain(COPIED).contains(NOTE);
+    }
+
+    /** Replacing these wherever they stand could damage ordinary text, so they go only where they were found. */
+    @ParameterizedTest
+    @ValueSource(strings = {"a1#x9", "swordfish", "welcome!", "abcdefghijklmnop", "base64-encoded",
+            "input1.value;"})
+    void aShortOrWordLikeValueIsNotBlankedElsewhere(String password) {
+        String answer = "it is " + password + " here";
+        long id = turn("alpha", "c1", "about " + password, "amqp://app:" + password + "@db", answer);
+
+        assertThat(readLong(blankOutAll(), "$.removed")).isEqualTo(1);
+
+        assertThat(prompt(id)).isEqualTo("amqp://app:" + NOTE + "@db");
+        assertThat(response(id)).isEqualTo(answer);
+        assertThat(name(id)).isEqualTo("about " + password);
+    }
+
+    @Test
+    void severalAtOnceTheLongestFirstAsOneValueMayStandInsideAnother() {
+        String app = "Zq7x" + made(6);
+        String admin = app + "-tail9";
+        long first = turn("alpha", "c1", "Passwords", "DB_PASSWORD=" + app, "ok");
+        long second = turn("alpha", "c1", "Passwords", "ADMIN_PASSWORD=" + admin, "done");
+        long third = turn("alpha", "c1", "Passwords", "which?", "use " + admin + " for admin, " + app + " for the app");
+
+        MvcTestResult done = blankOutAll();
+
+        assertThat(readLong(done, "$.removed")).isEqualTo(2);
+        assertThat(readLong(done, "$.answers")).isEqualTo(2);
+        assertThat(prompt(first)).isEqualTo("DB_PASSWORD=" + NOTE);
+        assertThat(prompt(second)).isEqualTo("ADMIN_PASSWORD=" + NOTE);
+        assertThat(response(third)).isEqualTo("use " + NOTE + " for admin, " + NOTE + " for the app");
+    }
+
+    @Test
+    void aNameThatHoldsTheValueWithoutItsMarksOrCutShortIsBlankedToo() {
+        String marked = "Kj7_pQ2v_" + made(6);
+        long first = turn("alpha", "c1", "why " + marked.replace("_", "") + " fails", "DB_PASSWORD=" + marked, "ok");
+        long cut = turn("alpha", "c2", "the db refuses " + COPIED.substring(0, 7) + "…",
+                "the db password=" + COPIED, "ok");
+        long whole = turn("alpha", "c3", "about " + COPIED.substring(0, 7), "my password=" + COPIED, "ok");
+
+        blankOutAll();
+
+        assertThat(name(first)).isEqualTo("why " + NOTE + " fails");
+        assertThat(name(cut)).isEqualTo("the db refuses " + NOTE + "…");
+        assertThat(name(whole)).isEqualTo("about " + COPIED.substring(0, 7)); // not cut: not a part of it
+    }
+
+    /** Saying so is all that can be done: the same chat, blanked out, is already saved. */
+    @Test
+    void aCopyThatCannotBeBlankedOutIsCountedAsSkipped() {
+        turn("alpha", "c1", "Retry", "the db password=" + COPIED, "ok");
+        turn("alpha", "c1", "Retry", "again", "with " + NOTE);
+        long copy = turn("alpha", "c1", "Retry", "again", "with " + COPIED);
+
+        MvcTestResult done = blankOutAll();
+
+        assertThat(readLong(done, "$.removed")).isEqualTo(1);
+        assertThat(readLong(done, "$.skipped")).isEqualTo(1);
+        assertThat(response(copy)).isEqualTo("with " + COPIED);
     }
 
     @Test
