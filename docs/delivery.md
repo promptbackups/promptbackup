@@ -33,8 +33,8 @@ powershell -ExecutionPolicy Bypass -File scripts\release-deploy.ps1 -Step Cloud,
 
 - `release-build.ps1` can leave parts out: `-SkipTests`, `-SkipSetup` (keep the setup that was tested), `-SkipDocker`,
   `-SkipWebsite`.
-- Run `-Step Docker` first of the two that name the image, then set `DOCKER_VERSION` in `website/build.mjs`, commit,
-  and only then `-Step Website`. The scripts commit nothing.
+- With a new Docker image: `-Step Docker` first, then set `DOCKER_VERSION` in `website/build.mjs` and commit, and only
+  then `-Step Website`. The scripts commit nothing.
 - `-Step Cloud` keeps the invited list the service has, without printing it. To change the list, use
   `cloud\deploy.ps1` ([below](#cloud-app)).
 - Each step prints its rollback command. The notes on rolling back below still apply.

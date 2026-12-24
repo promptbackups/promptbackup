@@ -236,7 +236,7 @@ function Publish-DockerImage($Release) {
 
     $offered = Get-DockerVersion
     if ($offered -ne $version) {
-        Write-Caution ("website\build.mjs still offers image $offered. Now that $version is pushed, set DOCKER_VERSION = " +
+        Write-Caution ("website\build.mjs still offers image $offered. Once $version is pushed, set DOCKER_VERSION = " +
             "'$version' there, commit it, and only then run -Step Website. This script commits nothing.")
     }
 }
