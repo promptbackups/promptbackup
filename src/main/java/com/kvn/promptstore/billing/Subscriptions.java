@@ -76,10 +76,20 @@ public class Subscriptions {
         boolean running() {
             return !cancelAtEnd && RUNNING.contains(status);
         }
+
+        /** Agreed to, not over and not set to end; a checkout nobody finished ("created") never charges. */
+        boolean mayCharge() {
+            return !cancelAtEnd && !over() && !status.equals("created");
+        }
     }
 
     public boolean isPro(long account) {
         return jdbc.sql(PRO).param(account).query(Boolean.class).single();
+    }
+
+    /** Whether a subscription of this account may still charge. Answered from what is stored: no keys needed. */
+    public boolean mayStillCharge(long account) {
+        return rows(account).stream().anyMatch(Row::mayCharge);
     }
 
     public State state(long account) {
@@ -97,8 +107,7 @@ public class Subscriptions {
         return new State(pro, renewsOn, endsOn, failed != null, failed == null ? null : failed.shortUrl(),
                 !pro && renewing != null,
                 settings.on() && rows.stream().noneMatch(Row::running),
-                settings.reachable() && rows.stream().anyMatch(r -> !r.cancelAtEnd() && !r.over()
-                        && !r.status().equals("created")));
+                settings.reachable() && rows.stream().anyMatch(Row::mayCharge));
     }
 
     /** Upgrade: a subscription for checkout to open. An unused one from a checkout that was closed is offered again. */

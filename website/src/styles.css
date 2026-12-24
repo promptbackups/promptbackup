@@ -481,6 +481,7 @@ button.vote:hover { border-color: var(--teal); }
 .notice p { margin: 0; }
 .confirm { margin-top: 20px; padding: 16px 18px; border: 1px solid #6b2a25; border-radius: 10px; background: #241311; }
 .confirm p { margin: 0; }
+.confirm p + p { margin-top: 10px; }
 
 .account-facts { margin-top: 24px; }
 .account-facts div { display: flex; justify-content: space-between; gap: 16px; padding: 12px 0; }

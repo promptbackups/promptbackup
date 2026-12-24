@@ -4,7 +4,10 @@
 //   GET    /api/me         who is signed in and their role (for the page header)
 //   GET    /api/account    the account page's details
 //   PUT    /api/account    { "wantsUpdates": true|false }: emails about new versions, on or off
-//   DELETE /api/account    delete the account (downloads stay counted, without the person)
+//   GET    /api/account/deletion   what deleting would mean: { cloud, paying } (the account page asks first)
+//   DELETE /api/account    delete the account (downloads stay counted, without the person). PromptBackup Cloud uses the
+//                          same sign-in: with a cloud account it takes ?keepSignIn=true and the sign-in is kept; 409
+//                          when keepSignIn and what the cloud says don't match
 //   POST   /api/hit        count a page view (no sign-in; page, day and referring site only)
 //   POST   /api/contact    { email, topic, message }: a message for the site admin (no sign-in needed)
 //   GET    /api/feedback   the signed-in person's rating of PromptBackup, if any
@@ -85,10 +88,12 @@ export class HttpError extends Error {
  * @param deps.db       firebase-admin Firestore
  * @param deps.release  { file, version, size, sha256 } of the current setup
  * @param deps.signUrl  (release) => Promise<string>: a short-lived download link
+ * @param deps.cloudAccount  (idToken) => Promise<{account, paying}> from PromptBackup Cloud (cloud.js); throws when it
+ *                           can't say
  * @param deps.now      () => Date
  * @param deps.log      (message, details) => void, for unexpected errors
  */
-export function createApi({ auth, db, release, signUrl, now = () => new Date(), log = console.error }) {
+export function createApi({ auth, db, release, signUrl, cloudAccount, now = () => new Date(), log = console.error }) {
     const users = db.collection('users');
     const downloads = db.collection('downloads');
     const daily = db.collection('stats_daily');
@@ -119,8 +124,10 @@ export function createApi({ auth, db, release, signUrl, now = () => new Date(), 
         return listed ? ROLES.ADMIN : ROLES.USER;
     }
 
+    const bearerToken = headers => /^Bearer\s+(\S+)$/i.exec(headers.authorization ?? '')?.[1];
+
     async function caller(headers) {
-        const token = /^Bearer\s+(\S+)$/i.exec(headers.authorization ?? '')?.[1];
+        const token = bearerToken(headers);
         if (!token) throw new HttpError(401, 'Sign in first.', 'signed-out');
         try {
             return await auth.verifyIdToken(token, true); // true: also refuse deleted or signed-out-everywhere users
@@ -286,14 +293,57 @@ export function createApi({ auth, db, release, signUrl, now = () => new Date(), 
         ]);
     }
 
-    async function deleteAccount(user) {
+    /**
+     * What PromptBackup Cloud says about the caller. It uses the same sign-in, so without an answer the sign-in is not
+     * deleted (docs/adr/0012-website-account-deletion.md). `otherwise` says what that left deleted.
+     */
+    async function inCloud(headers, otherwise = 'nothing was deleted. Try again in a minute, or contact us.',
+        code = 'cloud-unknown') {
+        try {
+            return await cloudAccount(bearerToken(headers));
+        } catch (e) {
+            log('api: could not ask PromptBackup Cloud', { message: e?.message });
+            throw new HttpError(503,
+                `We couldn't check whether a PromptBackup Cloud account uses your sign-in, so ${otherwise}`, code);
+        }
+    }
+
+    /** Asked by the account page, so that the person is told what will happen before they confirm. */
+    async function deletion(_, __, headers) {
+        const { account, paying } = await inCloud(headers);
+        return { cloud: account !== false, paying: paying === true };
+    }
+
+    /**
+     * Deletes what this site keeps about them, and the sign-in too unless a cloud account uses it: without it they could
+     * never open that account again, or cancel what they pay for. ?keepSignIn=true says the page told them it stays;
+     * when the cloud says otherwise, either way round, nothing is deleted and the page asks again. Only a plain "no
+     * account" lets the sign-in go.
+     */
+    async function deleteAccount(user, _, headers, query) {
+        const keepSignIn = query?.keepSignIn === 'true';
+        const inUse = (await inCloud(headers)).account !== false;
+        if (inUse && !keepSignIn) {
+            throw new HttpError(409, 'You also have a PromptBackup Cloud account, which uses this sign-in, so nothing '
+                + 'was deleted. Reload this page and choose Delete my account again to see what that removes.',
+            'cloud-account');
+        }
+        if (!inUse && keepSignIn) {
+            throw new HttpError(409, 'We found no PromptBackup Cloud account using your sign-in, so nothing was deleted. '
+                + 'Reload this page and choose Delete my account again to see what that removes.', 'no-cloud-account');
+        }
         const theirs = await downloads.where('uid', '==', user.uid).get();
         await inBatches(theirs.docs.map(doc => batch => batch.update(doc.ref, { uid: null })));
         await forgetIdeas(user.uid);
         await feedback.doc(user.uid).delete();
         await users.doc(user.uid).delete();
+        if (keepSignIn) return { deleted: true, signInKept: true };
+        // asked once more, so that hardly any time lies between the answer and the sign-in going
+        const since = await inCloud(headers, 'it was kept. The rest of your website account is deleted: choose Delete '
+            + 'my account again in a minute to remove the sign-in, or contact us.', 'sign-in-kept');
+        if (since.account !== false) return { deleted: true, signInKept: true };
         await auth.deleteUser(user.uid);
-        return { deleted: true };
+        return { deleted: true, signInKept: false };
     }
 
     /** Whether a POST came from one of our pages: browsers send Origin with every POST, and pages can't change it. */
@@ -686,6 +736,7 @@ export function createApi({ auth, db, release, signUrl, now = () => new Date(), 
         'GET /me': { role: ROLES.USER, run: async user => ({ email: user.email ?? null, role: await roleOf(user) }) },
         'GET /account': { role: ROLES.USER, run: account },
         'PUT /account': { role: ROLES.USER, run: setUpdates },
+        'GET /account/deletion': { role: ROLES.USER, run: deletion },
         'DELETE /account': { role: ROLES.USER, run: deleteAccount },
         'GET /feedback': { role: ROLES.USER, run: getFeedback },
         'PUT /feedback': { role: ROLES.USER, run: putFeedback },

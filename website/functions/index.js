@@ -7,6 +7,7 @@ import { getStorage } from 'firebase-admin/storage';
 import { logger } from 'firebase-functions';
 import { onRequest } from 'firebase-functions/https';
 import { createApi, HttpError } from './api.js';
+import { cloudAccountFor } from './cloud.js';
 
 const LINK_MINUTES = 5;
 
@@ -47,10 +48,12 @@ const handle = createApi({
     db: getFirestore(),
     release,
     signUrl,
+    cloudAccount: cloudAccountFor(process.env),
     log: (message, details) => logger.error(message, details),
 });
 
-export const api = onRequest({ region: 'us-central1', maxInstances: 5, timeoutSeconds: 30 }, async (req, res) => {
+// 60 seconds: deleting an account may wait for the cloud app to wake
+export const api = onRequest({ region: 'us-central1', maxInstances: 5, timeoutSeconds: 60 }, async (req, res) => {
     const out = await handle({ method: req.method, path: req.path, headers: req.headers, body: req.body, query: req.query });
     res.set('Cache-Control', 'no-store').status(out.status);
     if (out.body === null) res.end();

@@ -1,5 +1,6 @@
 package com.kvn.promptstore.cloud;
 
+import java.util.Optional;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -26,5 +27,10 @@ public class AccountStore {
                 .params(subject, email)
                 .query((rs, n) -> new Account(rs.getLong("id"), rs.getString("subject"), rs.getString("email")))
                 .single();
+    }
+
+    /** The person's account if they have one; asking makes none. */
+    Optional<Long> idOf(String subject) {
+        return jdbc.sql("select id from cloud.account where subject = ?").param(subject).query(Long.class).optional();
     }
 }

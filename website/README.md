@@ -100,6 +100,25 @@ node website/scripts/roles.mjs remove-admin <email>
 (or edit the document in the Firebase console). Changes apply at once, with no deploy. Browsers can't read or write
 it (`firestore.rules` denies everything); only the `api` function reads it.
 
+## Deleting an account
+
+The sign-in is shared with PromptBackup Cloud (https://app.promptbackups.com). Before the account page deletes one, the
+function asks the cloud whether it has an account for that person (`functions/cloud.js`,
+`docs/adr/0012-website-account-deletion.md`). With a cloud account, only the website's data is deleted and the sign-in
+stays. When the cloud can't say, nothing is deleted. So release the cloud app before a website that asks it.
+
+A local run with the Auth emulator never asks the live cloud: nobody there has a cloud account. To try the other case,
+put the address of a stand-in in `website/functions/.env.local` (git-ignored, read only by the emulators):
+
+```
+CLOUD_ACCOUNT_URL=http://127.0.0.1:8765/api/cloud-account
+```
+
+Without the Auth emulator the setting is ignored and the function asks the live cloud.
+
+**Don't delete a user in the Firebase console** without checking first that they have no cloud account: they could never
+open it again, or cancel a subscription.
+
 ## The ideas board
 
 https://promptbackups.com/ideas: anyone can read it; signed-in, confirmed accounts suggest features (5 a day) and vote,

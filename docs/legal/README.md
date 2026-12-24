@@ -31,4 +31,6 @@ The code currently keeps every one of these. If the code changes, change the doc
   Privacy Control / Do Not Track. Anything more must be described in the privacy policy first.
 - **Website accounts keep only what the privacy policy lists:** email address, sign-in method, sign-up and sign-in
   times, downloads (date, version, file) and the update-email choice (`website/functions/api.js`). Deleting an account
-  removes the person at once. A new field, or a new use such as marketing emails, needs the policy changed first.
+  removes the person at once, except that with a PromptBackup Cloud account the sign-in and email address are kept,
+  because that account signs in with them ([ADR 0012](../adr/0012-website-account-deletion.md)). A new field, or a new
+  use such as marketing emails, needs the policy changed first.

@@ -63,25 +63,64 @@ $('signout').addEventListener('click', async () => {
     location.assign('/');
 });
 
-$('delete').addEventListener('click', () => {
-    show('confirm-delete');
-    $('delete-no').focus();
-});
+// PromptBackup Cloud uses the same sign-in: ask first what deleting would mean, and say it before they confirm
+let keepSignIn = false;
+
+/** Shows the question that fits what deleting would mean now. `why` says why they are being asked again. */
+async function askToDelete(why = '') {
+    $('delete').disabled = true;
+    show('confirm-delete', false); // never an earlier answer while a new one is on its way
+    say('Checking your account…', 'info', 'delete-check');
+    try {
+        const { cloud, paying } = await api('GET', '/account/deletion');
+        keepSignIn = cloud;
+        show('delete-plain', !cloud);
+        show('delete-cloud', cloud);
+        show('delete-paying', paying);
+        $('delete-yes').textContent = cloud ? 'Delete my website account' : 'Delete my account';
+        say('', 'info', 'delete-check');
+        show('confirm-delete');
+        say(why, why ? 'error' : 'info', 'delete-status'); // after showing it, so that screen readers hear it
+        $('delete').disabled = false;
+        $('delete-no').focus();
+    } catch (e) {
+        say(e.message, 'error', 'delete-check');
+        $('delete').disabled = false; // first: a disabled button takes no focus
+        $('delete').focus();
+    }
+}
+
+$('delete').addEventListener('click', () => askToDelete());
 $('delete-no').addEventListener('click', () => {
     show('confirm-delete', false);
     $('delete').focus();
 });
+
+// while the account goes, nothing else may start: ticking "Email me" would even write it straight back
+const WHILE_DELETING = ['delete-yes', 'delete-no', 'delete', 'signout', 'resend', 'updates'];
+
 $('delete-yes').addEventListener('click', async () => {
-    $('delete-yes').disabled = true;
+    const wasDisabled = WHILE_DELETING.map(id => $(id).disabled);
+    for (const id of WHILE_DELETING) $(id).disabled = true;
+    say('Deleting…', 'info', 'delete-status');
     try {
-        await api('DELETE', '/account');
+        const { signInKept } = await api('DELETE', keepSignIn ? '/account?keepSignIn=true' : '/account');
         await signOut(auth).catch(() => {});
         show('details', false);
-        $('title').textContent = 'Your account is deleted';
+        $('title').textContent = signInKept ? 'Your website account is deleted' : 'Your account is deleted';
         say('');
+        show('deleted-all', !signInKept);
+        show('deleted-kept', signInKept);
         show('deleted');
     } catch (e) {
-        say(e.message, 'error', 'delete-status');
-        $('delete-yes').disabled = false;
+        WHILE_DELETING.forEach((id, i) => { $(id).disabled = wasDisabled[i]; });
+        // only the sign-in is left: ticking "Email me" would write the deleted record back
+        if (e.code === 'sign-in-kept') $('updates').disabled = true;
+        if (e.status === 409) { // what they were asked is no longer so
+            await askToDelete('Your account changed since we asked, so nothing was deleted. Read this again, then choose.');
+        } else {
+            say(e.message, 'error', 'delete-status');
+            $('delete-yes').focus();
+        }
     }
 });

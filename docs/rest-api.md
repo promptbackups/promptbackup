@@ -124,6 +124,11 @@ full), `POST /api/sync/bulk-delete` (the first 100 ids) and `GET /api/sync/plan`
 token comes from `POST /api/desktop/token` `{code, verifier}` → `{token, email}`; `DELETE /api/desktop/token` revokes
 it.
 
+For promptbackups.com only, before it deletes the shared sign-in
+([docs/adr/0012](adr/0012-website-account-deletion.md)): `GET /api/cloud-account` with a Firebase ID token →
+`{account, paying}` (401 without one). It creates nothing. 429 past 30 a minute for one person, or past 30 refused
+tokens a minute from one address.
+
 Errors are RFC 9457 problem details (`400` invalid input/regex or text with a NUL character, `403` foreign origin/host,
 `404` missing, `409` duplicate or a backup copy this PC didn't make, `413` attachment too large, `415` not an
 image/video/audio file, `503` database unavailable, `Database out of memory` when PostgreSQL ran out of memory, or

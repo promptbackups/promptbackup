@@ -25,8 +25,22 @@ let clock = new Date('2026-11-25T10:00:00Z');
 const signed = [];
 const errors = [];
 const ADMIN = 'boss@example.com';
+/**
+ * What PromptBackup Cloud answers about the caller; an Error stands for no answer, a function gives the answer to each
+ * question in turn. Asked with the caller's token.
+ */
+const NO_CLOUD = { account: false, paying: false };
+const IN_CLOUD = { account: true, paying: false };
+let cloud = NO_CLOUD;
+const askedWith = [];
 const handle = createApi({
     auth, db, release,
+    cloudAccount: async idToken => {
+        askedWith.push(idToken);
+        const answer = typeof cloud === 'function' ? await cloud() : cloud;
+        if (answer instanceof Error) throw answer;
+        return answer;
+    },
     signUrl: async r => { signed.push(r.file); return `https://storage.example/${r.file}?sig=1`; },
     now: () => clock,
     log: (...a) => errors.push(a),
@@ -84,6 +98,8 @@ beforeEach(async () => {
     await wipe();
     signed.length = 0;
     errors.length = 0;
+    askedWith.length = 0;
+    cloud = NO_CLOUD;
     clock = new Date('2026-11-25T10:00:00Z');
 });
 after(wipe);
@@ -263,7 +279,7 @@ describe('/api/account', () => {
 
         const out = await call('DELETE', '/api/account', token);
         assert.equal(out.status, 200);
-        assert.deepEqual(out.body, { deleted: true });
+        assert.deepEqual(out.body, { deleted: true, signInKept: false });
 
         assert.equal((await db.collection('users').doc(uid).get()).exists, false);
         await assert.rejects(auth.getUser(uid), /no user record/i);
@@ -273,6 +289,160 @@ describe('/api/account', () => {
         // the old token no longer works
         assert.equal((await call('GET', '/api/account', token)).status, 401);
         assert.equal((await call('GET', '/api/account', other.token)).status, 200);
+    });
+});
+
+describe('deleting an account that PromptBackup Cloud uses too', () => {
+    /** Someone with something on the website: a download and a rating. */
+    async function member(email = 'member@example.com') {
+        const user = await passwordUser(email);
+        await call('POST', '/api/download', user.token);
+        await call('PUT', '/api/feedback', user.token, { rating: 4 });
+        return user;
+    }
+
+    async function untouched(uid) {
+        assert.equal((await auth.getUser(uid)).uid, uid);
+        assert.equal((await db.collection('users').doc(uid).get()).exists, true);
+        assert.equal((await db.collection('feedback').doc(uid).get()).exists, true);
+        assert.deepEqual((await downloadRows()).map(r => r.uid), [uid]);
+    }
+
+    const remove = (token, query) => call('DELETE', '/api/account', token, undefined, query);
+    const KEEP = { keepSignIn: 'true' };
+
+    test('GET /account/deletion says beforehand what it would mean, asking with the person\'s own token', async () => {
+        const { token } = await member();
+        for (const [answer, told] of [
+            [NO_CLOUD, { cloud: false, paying: false }],
+            [IN_CLOUD, { cloud: true, paying: false }],
+            [{ account: true, paying: true }, { cloud: true, paying: true }],
+        ]) {
+            cloud = answer;
+            assert.deepEqual(await call('GET', '/api/account/deletion', token), { status: 200, body: told });
+        }
+        assert.deepEqual(askedWith, [token, token, token]);
+    });
+
+    test('it needs a sign-in, and the cloud is not asked without one', async () => {
+        assert.equal((await call('GET', '/api/account/deletion')).status, 401);
+        assert.equal((await remove(undefined, KEEP)).status, 401);
+        assert.deepEqual(askedWith, []);
+    });
+
+    test('a request that has not told the person first deletes nothing', async () => {
+        const { uid, token } = await member();
+        cloud = IN_CLOUD;
+        for (const query of [undefined, {}, { keepSignIn: 'no' }]) {
+            const out = await remove(token, query);
+            assert.equal(out.status, 409);
+            assert.equal(out.body.code, 'cloud-account');
+            assert.match(out.body.error, /PromptBackup Cloud/);
+            assert.match(out.body.error, /nothing was deleted/i);
+        }
+        await untouched(uid);
+    });
+
+    test('once told, the website data goes and the sign-in stays and still works', async () => {
+        const { uid, token } = await member();
+        cloud = { account: true, paying: true };
+
+        const out = await remove(token, KEEP);
+
+        assert.deepEqual(out, { status: 200, body: { deleted: true, signInKept: true } });
+        assert.equal((await db.collection('users').doc(uid).get()).exists, false);
+        assert.equal((await db.collection('feedback').doc(uid).get()).exists, false);
+        assert.deepEqual((await downloadRows()).map(r => r.uid), [null]);
+        // the same person signs in again, as app.promptbackups.com does: same uid, so the same cloud account
+        const again = await emulator('accounts:signInWithPassword',
+            { email: 'member@example.com', password: 'correct-horse-battery', returnSecureToken: true });
+        assert.equal(again.localId, uid);
+    });
+
+    test('with no cloud account the sign-in goes as before', async () => {
+        const { uid, token } = await member();
+        assert.deepEqual((await remove(token)).body, { deleted: true, signInKept: false });
+        await assert.rejects(auth.getUser(uid), /no user record/i);
+    });
+
+    test('asked to keep a sign-in that no cloud account uses, it deletes nothing and has the page ask again', async () => {
+        const { uid, token } = await member();
+
+        const out = await remove(token, KEEP);
+
+        assert.equal(out.status, 409);
+        assert.equal(out.body.code, 'no-cloud-account');
+        assert.match(out.body.error, /nothing was deleted/i);
+        await untouched(uid);
+    });
+
+    test('the cloud is asked again after the rest is deleted, just before the sign-in goes', async () => {
+        const { uid, token } = await member();
+        const dataThere = [];
+        cloud = async () => {
+            dataThere.push((await db.collection('users').doc(uid).get()).exists);
+            return NO_CLOUD;
+        };
+
+        await remove(token);
+
+        assert.deepEqual(dataThere, [true, false]);
+    });
+
+    test('a cloud account made while the data was being deleted keeps its sign-in', async () => {
+        const { uid, token } = await member();
+        const answers = [NO_CLOUD, IN_CLOUD];
+        cloud = () => answers.shift();
+
+        const out = await remove(token);
+
+        assert.deepEqual(out, { status: 200, body: { deleted: true, signInKept: true } });
+        assert.equal((await auth.getUser(uid)).uid, uid);
+    });
+
+    test('when the second question gets no answer, the sign-in is kept, said so, and can be deleted again', async () => {
+        const { uid, token } = await member();
+        const answers = [NO_CLOUD, new Error('the cloud answered 503')];
+        cloud = () => answers.shift();
+
+        const out = await remove(token);
+
+        assert.equal(out.status, 503);
+        assert.equal(out.body.code, 'sign-in-kept');
+        assert.match(out.body.error, /sign-in, so it was kept/);
+        assert.match(out.body.error, /rest of your website account is deleted/);
+        assert.equal((await db.collection('users').doc(uid).get()).exists, false);
+        assert.equal((await auth.getUser(uid)).uid, uid);
+        assert.equal(errors.length, 1);
+
+        cloud = NO_CLOUD;
+        assert.deepEqual((await remove(token)).body, { deleted: true, signInKept: false });
+        await assert.rejects(auth.getUser(uid), /no user record/i);
+    });
+
+    test('when the cloud cannot be asked, nothing is deleted', async () => {
+        const { uid, token } = await member();
+        cloud = new Error('the cloud answered 503');
+        for (const [method, path, query] of [
+            ['GET', '/api/account/deletion'], ['DELETE', '/api/account'], ['DELETE', '/api/account', KEEP],
+        ]) {
+            const out = await call(method, path, token, undefined, query);
+            assert.equal(out.status, 503, `${method} ${path}`);
+            assert.equal(out.body.code, 'cloud-unknown');
+            assert.match(out.body.error, /nothing was deleted/i);
+        }
+        await untouched(uid);
+        assert.equal(errors.length, 3); // each failure is logged for the owner
+        assert.ok(!JSON.stringify(errors).includes(token), 'the token must not be logged');
+    });
+
+    test('only a plain "no account" lets the sign-in go', async () => {
+        const { uid, token } = await member();
+        for (const unclear of [{}, { account: null }, { account: 'false' }]) {
+            cloud = unclear;
+            assert.equal((await remove(token)).status, 409, JSON.stringify(unclear));
+        }
+        await untouched(uid);
     });
 });
 

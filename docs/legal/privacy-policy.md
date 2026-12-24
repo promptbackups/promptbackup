@@ -116,7 +116,9 @@ rate PromptBackup and suggest features. You sign in with Google, or with an emai
 - **How long:** until you delete your account. You can do that at any time on your account page
   (https://promptbackups.com/account). We then delete your account, your email address and your rating straight
   away and keep only an anonymous count of past downloads. Your votes and the ideas that weren't approved yet are
-  deleted too; approved ideas stay on the ideas board, no longer linked to you.
+  deleted too; approved ideas stay on the ideas board, no longer linked to you. If you also have a PromptBackup Cloud
+  account, we keep your sign-in and email address, because that account signs in with them; delete the cloud account
+  first to remove them too.
 - **In your browser:** to keep you signed in, Firebase saves a sign-in token in your browser's storage for
   promptbackups.com. It isn't used for tracking.
 
@@ -170,6 +172,8 @@ data protection authority.
 
 If we change this policy, we update the date at the top and say what changed on the website.
 
+- **24 December 2026:** what deleting your website account keeps if you also have a PromptBackup Cloud account (under
+  "Your account on promptbackups.com").
 - **24 December 2026:** Sync to cloud (under "The PromptBackup app"), and PromptBackup Cloud as a server for the
   Chrome extension.
 - **24 December 2026:** Insert prompt (under "The PromptBackup Chrome extension").
