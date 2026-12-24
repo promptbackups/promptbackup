@@ -99,8 +99,8 @@ class CloudUpgradeTest {
         for (int i = 0; i < accounts.size(); i++) {
             assertThat(columns.get(i).read(jdbc)).as(accounts.get(i)).isEqualTo(before.get(i));
         }
-        assertThat(versionsFrom45("public")).containsExactly("45", "46", "47", "48", "49");
-        assertThat(versionsFrom45("acct_1")).containsExactly("45", "46", "47", "48", "49");
+        assertThat(versionsFrom45("public")).containsExactly("45", "46", "47", "48", "49", "50");
+        assertThat(versionsFrom45("acct_1")).containsExactly("45", "46", "47", "48", "49", "50");
         assertThat(jdbc.sql("select sync_id from acct_1.prompt_entry").query(UUID.class).single()).isEqualTo(syncId);
         assertThat(jdbc.sql("""
                 select count(*) from acct_1.prompt_template where description = '' and tags = '{}' and use_count = 0

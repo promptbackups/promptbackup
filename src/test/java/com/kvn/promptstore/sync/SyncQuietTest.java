@@ -42,6 +42,9 @@ class SyncQuietTest extends ApiTestSupport {
     /** How the cloud answers the last step of "Remove the cloud copy"; 0: the connection drops without an answer. */
     private volatile int namesStatus = 200;
     private volatile int receivingStatus = 200;
+    /** The path a proxy or a network sign-in page answers, with 200 and {@link #strangeAnswer}. */
+    private volatile String strangePath;
+    private volatile String strangeAnswer = "<html>Sign in to this network</html>";
 
     @Autowired
     SyncService sync;
@@ -63,6 +66,9 @@ class SyncQuietTest extends ApiTestSupport {
                     : path.equals("/api/desktop/token")
                             ? "{\"token\":\"" + givenToken + "\",\"email\":\"a@b.test\"}"
                             : "{\"done\":[],\"failed\":[]}").getBytes(StandardCharsets.UTF_8);
+            if (path.equals(strangePath)) {
+                answer = strangeAnswer.getBytes(StandardCharsets.UTF_8);
+            }
             int status = path.equals("/api/sync/plan") ? planStatus
                     : path.equals("/api/sync/remove-names") ? namesStatus
                     : path.equals("/api/sync") ? receivingStatus : 200;
@@ -164,9 +170,62 @@ class SyncQuietTest extends ApiTestSupport {
 
         assertThat(sync.status().enabled()).isFalse();
         assertThat(sync.status().hasToken()).as("kept, to try again").isTrue();
+        assertThat(sync.status().removalUnfinished()).as("so the first upload is not offered").isTrue();
         int before = requests.size();
         everythingTheAppDoesOnItsOwn();
         assertThat(requests).hasSize(before);
+    }
+
+    /** One refusal asks for a sign-out and a sign-in: after those the removal is still what is unfinished. */
+    @Test
+    void anUnfinishedRemovalIsRememberedUntilSyncIsChosenAgain() {
+        sync.signedIn(url, "pbk_x", "a@b.test");
+        sync.confirm("a@b.test");
+        sync.syncNow();
+        assertThat(sync.status().removalUnfinished()).isFalse();
+        namesStatus = 500;
+        assertThatThrownBy(sync::removeCloudCopy).isInstanceOf(BadRequestException.class);
+
+        sync.signOut();
+        assertThat(sync.status().removalUnfinished()).as("nothing to remove it with").isFalse();
+        sync.signedIn(url, "pbk_y", "other@b.test");
+        assertThat(sync.status().removalUnfinished()).as("nothing went to this account").isFalse();
+        sync.signedIn(url, "pbk_z", "A@b.test");
+        assertThat(sync.status().removalUnfinished()).isTrue();
+
+        sync.confirm("A@b.test");
+
+        assertThat(sync.status().removalUnfinished()).isFalse();
+        sync.configure(false, url, null);
+        assertThat(sync.status().removalUnfinished()).isFalse();
+    }
+
+    @Test
+    void turningOffKeepsAnUnfinishedRemovalAndTurningOnEndsIt() {
+        sync.configure(true, url, "pbk_x");
+        sync.syncNow();
+        namesStatus = 500;
+        assertThatThrownBy(sync::removeCloudCopy).isInstanceOf(BadRequestException.class);
+
+        sync.configure(false, url, null);
+        assertThat(sync.status().removalUnfinished()).isTrue();
+        sync.configure(true, url, null);
+        assertThat(sync.status().removalUnfinished()).isFalse();
+    }
+
+    @Test
+    void aRemovalThatFinishesLeavesNothingUnfinished() {
+        sync.signedIn(url, "pbk_x", "a@b.test");
+        sync.confirm("a@b.test");
+        sync.syncNow();
+        namesStatus = 500;
+        assertThatThrownBy(sync::removeCloudCopy).isInstanceOf(BadRequestException.class);
+        namesStatus = 200;
+
+        sync.removeCloudCopy();
+        sync.signedIn(url, "pbk_y", "a@b.test");
+
+        assertThat(sync.status().removalUnfinished()).isFalse();
     }
 
     /** No "Sign in" button shows while a sign-in's token is kept, so the message says to sign out first. */
@@ -184,6 +243,51 @@ class SyncQuietTest extends ApiTestSupport {
         namesStatus = 200;
         sync.removeCloudCopy();
         assertThat(sync.status().hasToken()).isFalse();
+    }
+
+    /** A proxy or a network sign-in page says 200 with a page of its own: the removal stops there and says why. */
+    @ParameterizedTest
+    @ValueSource(strings = {"<html>Sign in to this network</html>", "", "null", "{}", "[]", "{\"status\":\"ok\"}"})
+    void aRemovalAnsweredByAnotherPageStopsAndSaysWhy(String answer) {
+        sync.configure(true, url, "pbk_x");
+        sync.syncNow();
+        strangePath = "/api/sync/remove-names";
+        strangeAnswer = answer;
+
+        assertStopsForAnAnswerThatCannotBeRead();
+    }
+
+    @Test
+    void soDoesOneAnsweredThatWayWhileTheChatsAreBeingRemoved() {
+        sync.configure(true, url, "pbk_x");
+        sync.syncNow();
+        strangePath = "/api/sync/bulk-delete";
+
+        assertStopsForAnAnswerThatCannotBeRead();
+    }
+
+    private void assertStopsForAnAnswerThatCannotBeRead() {
+        String why = "The cloud's answer could not be read. A proxy or a network sign-in page may be in the way. "
+                + "Sync is now off, so nothing is uploaded again. Choose Remove the cloud copy to try again.";
+
+        assertThatThrownBy(sync::removeCloudCopy).isInstanceOf(BadRequestException.class).hasMessage(why);
+
+        assertThat(sync.status().lastError()).isEqualTo(why);
+        assertThat(sync.status().enabled()).isFalse();
+        assertThat(sync.status().hasToken()).as("kept, to try again").isTrue();
+    }
+
+    @Test
+    void anUploadAnsweredByAnotherPageSaysSoAndIsTriedAgain() {
+        sync.configure(true, url, "pbk_x");
+        strangePath = "/api/sync";
+
+        sync.syncNow();
+
+        assertThat(sync.status().lastError()).isEqualTo("The cloud's answer could not be read. A proxy or a network "
+                + "sign-in page may be in the way. It will be tried again.");
+        assertThat(sync.status().enabled()).isTrue();
+        assertThat(sync.status().pending()).as("nothing counted as sent").isPositive();
     }
 
     /** While it is syncing, "slow down" still says the rest follows by itself. */

@@ -311,7 +311,9 @@ plan is full, new chats wait; edits and deletions still go.
 - **Sign out** also forgets this computer's token and revokes it. If the cloud can't be told, you are asked to revoke
   the computer on your account page.
 - **Remove the cloud copy** deletes what sync sent, then signs out. The chats wait 30 days in the cloud's Recently
-  deleted.
+  deleted. If it can't finish (the cloud can't be reached, say), sync is turned off, so nothing is uploaded again, and
+  the line says why: choose **Remove the cloud copy** again. Until the removal has finished, the upload is not offered
+  again; **Turn sync on again** is there if you would rather keep syncing, and asks first.
 - Revoking the computer on your account page stops sync when it next runs.
 
 Signing in to another account asks before anything is uploaded to it, and the first account keeps its copy.

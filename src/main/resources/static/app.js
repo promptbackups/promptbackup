@@ -15091,19 +15091,24 @@ function otherCloud(state) {
 
 /** What to ask before the first upload to the account signed in to; '' when there is nothing to ask. */
 function syncAskText(state) {
-    if (state.enabled || !state.email) return '';
+    if (state.enabled || (!state.email && !state.removalUnfinished)) return '';
+    const on = otherCloud(state) ? ` on ${otherCloud(state)}` : '';
+    const who = state.email ? `Signed in as ${state.email}${on}. ` : '';
+    // never the upload question over a removal that did not finish: it would send again what was to be removed
+    if (state.removalUnfinished) {
+        return `${who}The cloud copy is not fully removed yet. Choose Remove the cloud copy to finish.`;
+    }
     const before = state.syncedEmail && state.syncedEmail.toLowerCase() !== state.email.toLowerCase()
         ? `This computer synced to ${state.syncedEmail} before; that copy stays there. ` : '';
-    const on = otherCloud(state) ? ` on ${otherCloud(state)}` : '';
-    return `Signed in as ${state.email}${on}. ${before}Upload ${plural(state.chats, 'chat')} and `
+    return `${who}${before}Upload ${plural(state.chats, 'chat')} and `
         + `${plural(state.notes, 'note')} to this account, and keep them up to date?`;
 }
 
 /**
  * Fills and wires the Sync to cloud part of Backup & restore. `calls` (tests): the calls to the server. `signedInNow`:
- * the browser is just back from signing in.
+ * the browser is just back from signing in. `sure` (tests): asks before something that is hard to take back.
  */
-async function showSync(box, calls = api, signedInNow = false) {
+async function showSync(box, calls = api, signedInNow = false, sure = confirmDialog) {
     const status = box.querySelector('.sync-status');
     const [signIn, on, now, off, out, remove] = ['signin', 'on', 'now', 'off', 'signout', 'remove']
         .map(n => box.querySelector(`[data-sync-${n}]`));
@@ -15119,8 +15124,18 @@ async function showSync(box, calls = api, signedInNow = false) {
         ask.hidden = !ask.textContent;
         signIn.hidden = state.hasToken && !!state.email; // a pasted token can be replaced by a sign-in
         on.hidden = state.enabled || !state.hasToken;
-        on.textContent = state.email ? 'Upload and turn on sync' : 'Turn on sync';
-        on.onclick = () => {
+        // over a removal that did not finish it is a choice of its own: it does not stand out, and asks first
+        on.className = state.removalUnfinished ? 'text-btn' : 'btn btn-outline';
+        on.textContent = state.removalUnfinished ? 'Turn sync on again\u2026'
+            : state.email ? 'Upload and turn on sync' : 'Turn on sync';
+        on.onclick = async () => {
+            if (state.removalUnfinished) {
+                if (!await sure('The cloud copy is not fully removed. Turning sync on again uploads '
+                    + `${plural(state.chats, 'chat')} and ${plural(state.notes, 'note')} to `
+                    + `${state.email || 'your cloud account'} again, and keeps them up to date.`,
+                'Turn on and upload', 'btn btn-primary', true)) return;
+                ask.hidden = true;
+            }
             const uploading = run('Syncing\u2026', state.email ? () => calls.syncConfirm(state.email) : async () => {
                 await calls.syncSave({ enabled: true });
                 return calls.syncNow();
@@ -15168,7 +15183,7 @@ async function showSync(box, calls = api, signedInNow = false) {
     off.addEventListener('click', () => run('Turning off\u2026', () => calls.syncSave({ enabled: false }), off));
     out.addEventListener('click', () => run('Signing out\u2026', calls.syncSignOut, out));
     remove.addEventListener('click', async () => {
-        if (!await confirmDialog('Remove from the cloud everything sync sent there, and sign this PC out? '
+        if (!await sure('Remove from the cloud everything sync sent there, and sign this PC out? '
             + 'Your chats on this PC stay. In the cloud they wait in Recently deleted for 30 days, and count toward '
             + 'a free plan until you empty it there.', 'Remove')) return;
         await run('Removing\u2026', calls.syncRemoveCopy, remove);

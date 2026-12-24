@@ -95,7 +95,7 @@ public class SyncService {
     }
 
     private record Setting(boolean enabled, String url, String token, OffsetDateTime lastSyncedAt, String lastError,
-            String email, String syncedEmail) {
+            String email, String syncedEmail, boolean removalUnfinished) {
     }
 
     private record Change(UUID id, String kind, String fingerprint, boolean sentBefore) {
@@ -106,11 +106,12 @@ public class SyncService {
     }
 
     private Setting setting() {
-        return jdbc.sql("select enabled, url, token, last_synced_at, last_error, account_email, synced_email "
-                + "from sync_setting")
+        return jdbc.sql("select enabled, url, token, last_synced_at, last_error, account_email, synced_email, "
+                + "removal_unfinished from sync_setting")
                 .query((rs, n) -> new Setting(rs.getBoolean(1), rs.getString(2), rs.getString(3),
-                        rs.getObject(4, OffsetDateTime.class), rs.getString(5), rs.getString(6), rs.getString(7)))
-                .optional().orElse(new Setting(false, null, null, null, null, null, null));
+                        rs.getObject(4, OffsetDateTime.class), rs.getString(5), rs.getString(6), rs.getString(7),
+                        rs.getBoolean(8)))
+                .optional().orElse(new Setting(false, null, null, null, null, null, null, false));
     }
 
     public SyncStatus status() {
@@ -120,10 +121,14 @@ public class SyncService {
                 + "        where s.fingerprint is distinct from c.fingerprint) "
                 + "     + (select count(*) from sync_sent s where not exists "
                 + "        (select 1 from c where c.sync_id = s.sync_id))").query(Long.class).single();
+        // said only where "Remove the cloud copy" can be chosen: signed in as another account, there is nothing to
+        // remove
+        boolean removalUnfinished = s.removalUnfinished() && s.token() != null
+                && (s.email() == null || s.email().equalsIgnoreCase(s.syncedEmail()));
         return new SyncStatus(s.enabled(), s.url(), s.token() != null, pending,
                 s.lastSyncedAt() == null ? null : s.lastSyncedAt().toInstant(), s.lastError(),
                 s.enabled() && paymentFailed ? s.url() + "/profile.html" : null, s.email(), s.syncedEmail(),
-                upload(s, "chat"), upload(s, "note"));
+                upload(s, "chat"), upload(s, "note"), removalUnfinished);
     }
 
     private long upload(Setting s, String kind) {
@@ -186,7 +191,8 @@ public class SyncService {
             sendAllAgain();
         }
         fresh();
-        jdbc.sql("update sync_setting set enabled = true, synced_email = account_email, last_error = null").update();
+        jdbc.sql("update sync_setting set enabled = true, synced_email = account_email, last_error = null, "
+                + "removal_unfinished = false").update();
     }
 
     /**
@@ -307,7 +313,9 @@ public class SyncService {
         jdbc.sql("""
                 insert into sync_setting (enabled, url, token) values (?, ?, ?)
                 on conflict (one) do update set enabled = excluded.enabled, url = excluded.url,
-                    token = excluded.token, last_error = null""").params(enabled, address, key).update();
+                    token = excluded.token, last_error = null,
+                    removal_unfinished = sync_setting.removal_unfinished and not excluded.enabled""")
+                .params(enabled, address, key).update();
         if (newToken) {
             jdbc.sql("update sync_setting set account_email = null").update(); // a pasted token: whose isn't known
         }
@@ -460,7 +468,7 @@ public class SyncService {
             return;
         }
         // off before anything is removed: however this ends, the next run must not upload it all again
-        jdbc.sql("update sync_setting set enabled = false").update();
+        jdbc.sql("update sync_setting set enabled = false, removal_unfinished = true").update();
         try {
             // to the end, whoever else waits: it is what takes chats out of the cloud
             if (!delete(s, jdbc.sql("select sync_id from sync_sent").query(UUID.class).list(), () -> false)) {
@@ -479,6 +487,7 @@ public class SyncService {
             Thread.currentThread().interrupt();
             return;
         }
+        jdbc.sql("update sync_setting set removal_unfinished = false").update();
         signOut();
     }
 
@@ -735,7 +744,7 @@ public class SyncService {
         HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
         int status = response.statusCode();
         if (status == 200) {
-            return json.readValue(response.body(), SyncResult.class);
+            return result(response.body());
         }
         if (status == 401) {
             throw new SignedOut();
@@ -750,5 +759,19 @@ public class SyncService {
             // not JSON: the status says enough
         }
         throw new Refused(detail != null ? detail : "The cloud answered with error " + status + ".");
+    }
+
+    /** What a 200 answer says. A proxy or a network sign-in page says 200 too, with a page of its own. */
+    private SyncResult result(String body) {
+        try {
+            SyncResult result = json.readValue(body, SyncResult.class);
+            if (result != null && result.done() != null && result.failed() != null) {
+                return result;
+            }
+        } catch (tools.jackson.core.JacksonException e) {
+            log.debug("The cloud's answer could not be read: {}", e.toString());
+        }
+        throw new Refused("The cloud's answer could not be read. A proxy or a network sign-in page may be in the way.",
+                " It will be tried again.");
     }
 }

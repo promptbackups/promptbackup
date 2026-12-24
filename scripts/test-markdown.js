@@ -10067,6 +10067,74 @@ await testAsync('Sync to cloud: back from signing in, the keyboard is on the upl
     assert.match(app, /<p data-sync-ask tabindex="-1" hidden><\/p>/);
 });
 
+const UNFINISHED = { ...SIGNED_IN, removalUnfinished: true };
+
+test('Sync to cloud: while a removal is unfinished the upload is not the question asked', () => {
+    const { syncAskText } = render;
+    const rest = 'The cloud copy is not fully removed yet. Choose Remove the cloud copy to finish.';
+    assert.equal(syncAskText(UNFINISHED), `Signed in as a@b.test. ${rest}`);
+    assert.equal(syncAskText({ ...UNFINISHED, email: null }), rest); // a pasted token
+});
+
+await testAsync('Sync to cloud: after a removal that stopped, one click does not upload it all again', async () => {
+    const sync = syncBox();
+    let removed = false;
+    let uploads = 0;
+    let sure = true;
+    const questions = [];
+    const calls = {
+        syncStatus: async () => removed ? UNFINISHED : { ...SIGNED_IN, enabled: true },
+        syncRemoveCopy: async () => { removed = true; throw new Error('The cloud could not be reached.'); },
+        syncConfirm: async () => { uploads++; return { ...SIGNED_IN, enabled: true }; },
+    };
+    await render.showSync(sync.box, calls, false, async (...question) => { questions.push(question); return sure; });
+    await sync.remove.press();
+    assert.equal(sync.status.textContent, 'The cloud could not be reached.');
+    assert.doesNotMatch(sync.ask.textContent, /Upload/);
+    assert.equal(sync.on.textContent, 'Turn sync on again\u2026');
+    assert.equal(sync.on.className, 'text-btn', 'not the button that stands out');
+    assert.equal(sync.remove.hidden, false);
+
+    sure = false;
+    await sync.on.press();
+    assert.equal(uploads, 0, 'Cancel uploads nothing');
+    assert.deepEqual(questions.at(-1), ['The cloud copy is not fully removed. Turning sync on again uploads 1 chat and '
+        + '0 notes to a@b.test again, and keeps them up to date.', 'Turn on and upload', 'btn btn-primary', true]);
+
+    sure = true;
+    await sync.on.press();
+    assert.equal(uploads, 1);
+    assert.equal(sync.ask.hidden, true, 'no longer said once it was chosen');
+});
+
+await testAsync('Sync to cloud: the same with a pasted token, which has no account to name', async () => {
+    const sync = syncBox();
+    const sent = [];
+    let question;
+    const state = { ...UNFINISHED, email: null, syncedEmail: null };
+    await render.showSync(sync.box, { syncStatus: async () => state,
+        syncSave: async body => { sent.push(body); return state; },
+        syncNow: async () => { sent.push('now'); return { ...state, enabled: true, removalUnfinished: false }; } },
+    false, async message => { question = message; return true; });
+    assert.equal(sent.length, 0);
+    await sync.on.press();
+    assert.match(question, /0 notes to your cloud account again/);
+    assert.deepEqual(sent, [{ enabled: true }, 'now']);
+});
+
+await testAsync('Sync to cloud: with no removal unfinished, turning on asks nothing more', async () => {
+    const sync = syncBox();
+    let asked = 0;
+    let uploads = 0;
+    await render.showSync(sync.box, { syncStatus: async () => SIGNED_IN,
+        syncConfirm: async () => { uploads++; return { ...SIGNED_IN, enabled: true }; } },
+    false, async () => { asked++; return false; });
+    assert.equal(sync.on.textContent, 'Upload and turn on sync');
+    assert.equal(sync.on.className, 'btn btn-outline');
+    await sync.on.press();
+    assert.deepEqual([asked, uploads], [0, 1]);
+});
+
 await testAsync('Sync to cloud: when the button pressed goes away, the keyboard goes to the status line', async () => {
     const { box, status, now, off, signout: out } = syncBox();
     const account = { hasToken: true, email: 'a@b.test', syncedEmail: 'a@b.test', pending: 0, chats: 1, notes: 0 };
