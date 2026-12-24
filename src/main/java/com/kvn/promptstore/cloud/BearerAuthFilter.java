@@ -142,7 +142,8 @@ class BearerAuthFilter extends OncePerRequestFilter {
                 (k, w) -> w == null ? new long[] {minute, 1} : new long[] {minute, w[1] + 1})[1] > 30;
     }
 
-    private static void secure(HttpServletResponse response) {
+    /** The headers every answer carries; put back by whoever resets one. */
+    static void secure(HttpServletResponse response) {
         response.setHeader("X-Content-Type-Options", "nosniff");
         response.setHeader("X-Frame-Options", "DENY");
         response.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");

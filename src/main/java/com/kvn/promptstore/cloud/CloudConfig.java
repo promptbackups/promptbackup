@@ -51,7 +51,10 @@ class CloudConfig {
 
     @Bean
     ApplicationRunner controlSchema(DataSource dataSource) {
-        return args -> AccountStore.migrate(dataSource);
+        return args -> {
+            AccountStore.migrate(dataSource);
+            AccountSchemas.keepPublicEmpty(dataSource); // after the startup migrations have built public
+        };
     }
 
     @Bean

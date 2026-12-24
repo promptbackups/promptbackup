@@ -5,12 +5,12 @@ import { auth, call, say } from "/firebase.js";
 
 const byId = (id) => document.getElementById(id);
 
-async function attempt(action) {
+async function attempt(action, tell = say) {
   try {
     await action();
   } catch (error) {
     if (error.status === 401) return location.assign("/signin.html");
-    say(error.code ? "That didn't work (" + error.code.replace("auth/", "") + ")." : error.message, true);
+    tell(error.code ? "That didn't work (" + error.code.replace("auth/", "") + ")." : error.message, true);
   }
 }
 
@@ -21,11 +21,14 @@ const day = (when) => new Date(when).toLocaleDateString(undefined, { dateStyle: 
 const rupees = (paise) => "Rs " + (paise / 100).toLocaleString("en-IN");
 let shown;
 
-function planSays(text, bad) {
-  const box = byId("plan-message");
+/** A message next to what it is about, so it is seen without scrolling to the top. */
+const saysIn = (id) => (text, bad) => {
+  const box = byId(id);
   box.textContent = text;
   box.className = bad ? "bad" : "";
-}
+};
+const planSays = saysIn("plan-message");
+const dataSays = saysIn("data-message");
 
 async function loadPlan() {
   const plan = await call("GET", "/api/account/billing");
@@ -193,8 +196,12 @@ async function load() {
     revoke.setAttribute("aria-label", "Revoke " + token.name);
     revoke.onclick = () => attempt(async () => {
       if (!confirm("Revoke " + token.name + "? Tools using it stop working.")) return;
+      const at = [...byId("tokens").children].indexOf(item);
       await call("DELETE", "/api/account/tokens/" + token.id);
       await load();
+      // the button pressed is gone: on to the token now in its place, else to naming a new one
+      const left = byId("tokens").querySelectorAll("button");
+      (left[Math.min(at, left.length - 1)] ?? byId("token-name")).focus();
       say("Token revoked.");
     });
     item.append(text, revoke);
@@ -206,8 +213,9 @@ byId("token-form").onsubmit = (event) => {
   event.preventDefault();
   attempt(async () => {
     const { token } = await call("POST", "/api/account/tokens", { name: byId("token-name").value });
-    byId("command").textContent = "claude mcp add --transport http --scope user prompt-backup " + location.origin
-      + "/mcp --header \"Authorization: Bearer " + token + "\"";
+    // a name of its own, beside the desktop app's "prompt-backup"
+    byId("command").textContent = "claude mcp add --transport http --scope user prompt-backup-cloud "
+      + location.origin + "/mcp --header \"Authorization: Bearer " + token + "\"";
     byId("made").hidden = false;
     byId("command").focus();
     await load();
@@ -243,6 +251,7 @@ byId("code-form").onsubmit = (event) => {
     else await linkWithCredential(user, credential);
     await call("PUT", "/api/account/phone", { idToken: await user.getIdToken(true) });
     byId("code-form").hidden = true;
+    byId("phone").focus(); // the Verify button went away with its form
     await load();
     say("Number verified.");
   });
@@ -254,13 +263,28 @@ byId("signout").onclick = () => attempt(async () => {
   location.assign("/signin.html");
 });
 
+// the link alone can't say why a download didn't start: ask first
+byId("download").onclick = (event) => {
+  event.preventDefault();
+  attempt(async () => {
+    await call("GET", "/api/account/export/ready");
+    Object.assign(document.createElement("a"), { href: "/api/account/export", download: "" }).click();
+    dataSays("Your download is starting. Your browser shows it with your other downloads.");
+  }, dataSays);
+};
+
 byId("delete").onclick = () => attempt(async () => {
-  if (prompt("This deletes every chat for good and cancels a Pro subscription. Type DELETE to confirm.")
-    !== "DELETE") return;
+  const typed = prompt("This deletes every chat for good and cancels a Pro subscription. Type DELETE to confirm.");
+  if (typed !== "DELETE") {
+    dataSays(typed === null ? "Cancelled. Nothing was deleted."
+      : "Nothing was deleted: type DELETE, in capital letters, to confirm.", typed !== null);
+    return;
+  }
+  dataSays("Deleting your account…");
   await call("DELETE", "/api/account");
   await signOut(auth);
   location.assign("/signin.html");
-});
+}, dataSays);
 
 onAuthStateChanged(auth, () => {});
 attempt(load);
