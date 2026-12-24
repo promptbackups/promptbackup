@@ -17,6 +17,8 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -44,6 +46,8 @@ class SyncQuietTest extends ApiTestSupport {
     /** How the cloud answers the last step of "Remove the cloud copy"; 0: the connection drops without an answer. */
     private volatile int namesStatus = 200;
     private volatile int receivingStatus = 200;
+    /** Whether the cloud answers that it stored what was sent: the next run then has nothing new. */
+    private volatile boolean storing;
     /** The path a proxy or a network sign-in page answers, with 200 and {@link #strangeAnswer}. */
     private volatile String strangePath;
     private volatile String strangeAnswer = "<html>Sign in to this network</html>";
@@ -68,6 +72,11 @@ class SyncQuietTest extends ApiTestSupport {
                     : path.equals("/api/desktop/token")
                             ? "{\"token\":\"" + givenToken + "\",\"email\":\"a@b.test\"}"
                             : "{\"done\":[],\"failed\":[]}").getBytes(StandardCharsets.UTF_8);
+            if (storing && path.equals("/api/sync")) {
+                answer = ("{\"done\":[" + Pattern.compile("\"id\":\"([0-9a-f-]{36})\"").matcher(body).results()
+                        .map(id -> "\"" + id.group(1) + "\"").collect(Collectors.joining(",")) + "],\"failed\":[]}")
+                        .getBytes(StandardCharsets.UTF_8);
+            }
             if (path.equals(strangePath)) {
                 answer = strangeAnswer.getBytes(StandardCharsets.UTF_8);
             }
@@ -157,6 +166,37 @@ class SyncQuietTest extends ApiTestSupport {
         everythingTheAppDoesOnItsOwn();
 
         assertThat(requests).hasSize(before);
+    }
+
+    /** Another computer removed the cloud copy: asked by hand, this one must not go on saying all is there. */
+    @Test
+    void syncNowWithNothingNewFindsThatThisComputerWasSignedOut() {
+        everythingSyncedWithASignIn();
+        planStatus = 401;
+
+        sync.syncNow();
+
+        assertThat(sync.status().lastError()).contains("was signed out of your cloud account");
+        assertThat(sync.status().enabled()).isFalse();
+    }
+
+    /** An idle PC asks the cloud at most hourly: a run on the clock with nothing new is quiet. */
+    @Test
+    void aRunOnTheClockWithNothingNewSendsNoRequestWithinTheHour() {
+        everythingSyncedWithASignIn();
+        int before = requests.size();
+
+        sync.onTheClock();
+
+        assertThat(requests).hasSize(before);
+    }
+
+    private void everythingSyncedWithASignIn() {
+        storing = true;
+        sync.signedIn(url, "pbk_x", "a@b.test");
+        sync.confirm("a@b.test");
+        sync.syncNow();
+        assertThat(sync.status().pending()).isZero();
     }
 
     /** A removal that stops at its last step leaves sync off: the next run must not upload again what it removed. */

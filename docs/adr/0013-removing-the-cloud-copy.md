@@ -21,7 +21,9 @@ cloud. A row that was already there when sync sent the same words is not marked.
 | Leave the other computers signed in | Nothing changes on them | The next chat written or edited there goes back up, so the copy returns without anyone asking |
 | **Sign them out (chosen)** | Nothing returns until someone signs in on a computer again and confirms the upload | Each computer has to sign in again to sync |
 
-A computer signed out this way turns sync off at its next run and says it was signed out. What is on it stays.
+A computer signed out this way finds out when it next asks the cloud: at its next run that has something to send, at
+**Sync now**, or else within about an hour, with the hourly question about the plan (an idle PC asks no more often).
+Until then it still shows what it last knew. It then turns sync off and says it was signed out. What is on it stays.
 
 ## Consequences
 

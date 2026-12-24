@@ -391,9 +391,10 @@ public class SyncService {
                     .query((rs, n) -> new Change(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
                             rs.getBoolean(4), rs.getString(5)))
                     .list();
-            // asked before anything is sent: a computer revoked on the account page sends nothing more
+            // asked before anything is sent: a computer revoked on the account page sends nothing more. By hand also
+            // with nothing new: "Sync now" must not say all is in the cloud once another computer has removed it
             boolean news = !gone.isEmpty() || !changed.isEmpty();
-            JsonNode plan = news ? askPlan(s) : null;
+            JsonNode plan = news || asked ? askPlan(s) : null;
             delete(s, gone);
             boolean held = !asked && System.currentTimeMillis() < newChatsHeldUntil
                     && changed.stream().anyMatch(Change::newChat);
