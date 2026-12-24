@@ -1,15 +1,19 @@
 package com.kvn.promptstore.cloud;
 
 import com.kvn.promptstore.backup.BackupService;
+import com.kvn.promptstore.billing.Subscriptions;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
@@ -25,6 +29,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -34,6 +39,9 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @org.springframework.context.annotation.Profile("cloud")
 class AccountController {
+
+    /** Where the website asks about an account (see {@link #lookUp}). */
+    static final String LOOKUP = "/api/cloud-account";
 
     record SignIn(String idToken) {
     }
@@ -53,11 +61,13 @@ class AccountController {
     private final BackupService backups;
     private final Set<String> invited;
     private final AccountDeletion deletion;
+    private final Subscriptions subscriptions;
     private final java.util.concurrent.Semaphore exporting = new java.util.concurrent.Semaphore(1);
 
     AccountController(JdbcClient jdbc, JwtDecoder decoder, AccountStore accounts, SessionService sessions,
             TokenService tokens, AccountSchemas schemas, BackupService backups, Set<String> invitedEmails,
-            AccountDeletion deletion) {
+            AccountDeletion deletion, Subscriptions subscriptions) {
+        this.subscriptions = subscriptions;
         this.deletion = deletion;
         this.jdbc = jdbc;
         this.decoder = decoder;
@@ -85,6 +95,25 @@ class AccountController {
         Account account = accounts.signedIn(jwt.getSubject(), email);
         schemas.prepare(account.id());
         return cookie(sessions.start(account.id()), SessionService.LIFETIME.toSeconds());
+    }
+
+    /**
+     * For promptbackups.com, before it deletes a sign-in that the two share: whether the person this Firebase ID token
+     * names has a cloud account, and a subscription that can still charge. It makes nothing, and answers for people no
+     * longer invited too: their account is still here. Never cached: an old "no" would cost someone their sign-in.
+     */
+    @GetMapping(LOOKUP)
+    ResponseEntity<Object> lookUp(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String header) {
+        Jwt jwt = header != null && header.startsWith("Bearer ") ? verified(header.substring(7)) : null;
+        if (jwt == null) {
+            return refuse(HttpStatus.UNAUTHORIZED, "That sign-in didn't check out. Sign in again.");
+        }
+        Optional<Long> account = accounts.idOf(jwt.getSubject());
+        boolean paying = account.map(subscriptions::mayStillCharge).orElse(false);
+        var answer = new LinkedHashMap<String, Object>();
+        answer.put("account", account.isPresent());
+        answer.put("paying", paying);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(answer);
     }
 
     @DeleteMapping("/api/session")
