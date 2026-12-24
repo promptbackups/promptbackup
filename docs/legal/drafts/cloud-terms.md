@@ -13,8 +13,8 @@ give 30 days' notice to download your data, and refund the part of a Pro month y
 ## Your account
 - You must be 18 or older. [OWNER TO FILL IN: confirm the age limit.]
 - Keep your sign-in and tokens to yourself. You can revoke a token or a computer on your account page.
-- Your sign-in is the same as on promptbackups.com. Deleting your account there does not delete your cloud account or
-  cancel Pro: do that in the cloud first.
+- Your sign-in is the same as on promptbackups.com. While you have a cloud account, deleting your account there keeps
+  the sign-in, and does not delete your cloud account or cancel Pro: do that in the cloud.
 - **Keep your own copy** of anything you cannot afford to lose.
 
 ## Your content
