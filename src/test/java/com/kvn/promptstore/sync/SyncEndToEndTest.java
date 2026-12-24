@@ -13,6 +13,7 @@ import com.kvn.promptstore.cloud.Tenant;
 import com.kvn.promptstore.cloud.TokenService;
 import com.kvn.promptstore.web.BadRequestException;
 import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -241,12 +242,12 @@ class SyncEndToEndTest {
         assertThat(sync.status().pending()).isEqualTo(1);
     }
 
-    /** The connection drops after the cloud saved what was sent: the next run sends it again, and nothing doubles. */
-    @Test
-    void anAnswerLostOnTheWayIsSentAgainWithoutDuplicates() throws Exception {
-        chat("p", "tapir question", "a");
-        note("tapir note", "about tapirs");
-        var lose = new AtomicBoolean(true);
+    /**
+     * Turns sync on through a server that stands between the desktop and the cloud and loses the answer to the first
+     * upload: the cloud saves what was sent, and the desktop never hears of it. {@code lose} turns false once that has
+     * happened.
+     */
+    private HttpServer onLosingTheFirstAnswer(AtomicBoolean lose) throws IOException {
         HttpServer between = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         between.createContext("/", exchange -> {
             var forward = HttpRequest.newBuilder(URI.create(url() + exchange.getRequestURI()))
@@ -267,9 +268,18 @@ class SyncEndToEndTest {
             exchange.close(); // without an answer when it is the one to lose
         });
         between.start();
-        try {
-            sync.configure(true, "http://127.0.0.1:" + between.getAddress().getPort(), token);
+        sync.configure(true, "http://127.0.0.1:" + between.getAddress().getPort(), token);
+        return between;
+    }
 
+    /** The connection drops after the cloud saved what was sent: the next run sends it again, and nothing doubles. */
+    @Test
+    void anAnswerLostOnTheWayIsSentAgainWithoutDuplicates() throws Exception {
+        chat("p", "tapir question", "a");
+        note("tapir note", "about tapirs");
+        var lose = new AtomicBoolean(true);
+        HttpServer between = onLosingTheFirstAnswer(lose);
+        try {
             sync.syncNow();
             assertThat(lose).as("the answer was lost").isFalse();
             assertThat(cloud("GET", "/api/prompts?q=tapir", null)).as("after the cloud saved it")
@@ -285,6 +295,90 @@ class SyncEndToEndTest {
         } finally {
             between.stop(0);
         }
+    }
+
+    /**
+     * The answer is lost after the cloud saved what was sent, and before the next run the chat is deleted here (or
+     * hidden from AI tools): it must still leave the cloud.
+     */
+    @Test
+    void aChatDeletedOrHiddenAfterALostAnswerStillLeavesTheCloud() throws Exception {
+        long deleted = chat("p", "serval question", "a");
+        long hidden = chat("p", "caracal question", "a");
+        var lose = new AtomicBoolean(true);
+        HttpServer between = onLosingTheFirstAnswer(lose);
+        try {
+            sync.syncNow();
+            assertThat(cloud("GET", "/api/prompts?size=100", null)).contains("serval question", "caracal question");
+
+            desk.sql("delete from prompt_entry where id = ?").param(deleted).update();
+            desk.sql("update prompt_entry set ai_hidden_at = now() where id = ?").param(hidden).update();
+            sync.syncNow();
+
+            assertThat(sync.status().pending()).isZero();
+            assertThat(cloud("GET", "/api/prompts?size=100", null))
+                    .doesNotContain("serval question", "caracal question");
+        } finally {
+            between.stop(0);
+        }
+    }
+
+    @Test
+    void aNoteDeletedAfterALostAnswerStillLeavesTheCloud() throws Exception {
+        note("margay note", "wombats and margays");
+        var lose = new AtomicBoolean(true);
+        HttpServer between = onLosingTheFirstAnswer(lose);
+        try {
+            sync.syncNow();
+            assertThat(cloudNotes()).contains("wombats and margays");
+
+            desk.sql("delete from note").update();
+            sync.syncNow();
+
+            assertThat(sync.status().pending()).isZero();
+            assertThat(cloudNotes()).doesNotContain("margays");
+        } finally {
+            between.stop(0);
+        }
+    }
+
+    /** "Remove the cloud copy" right after the lost answer, before anything was sent again. */
+    @Test
+    void removingTheCloudCopyAlsoTakesWhatWasSavedWhenTheAnswerWasLost() throws Exception {
+        chat("p", "ocelot question", "a");
+        note("ocelot note", "wombats and ocelots");
+        var lose = new AtomicBoolean(true);
+        HttpServer between = onLosingTheFirstAnswer(lose);
+        try {
+            sync.syncNow();
+            assertThat(cloud("GET", "/api/prompts?size=100", null)).contains("ocelot question");
+            assertThat(cloudNotes()).contains("wombats and ocelots");
+
+            sync.removeCloudCopy();
+
+            assertThat(cloud("GET", "/api/prompts?size=100", null)).doesNotContain("ocelot question");
+            assertThat(cloudNotes()).doesNotContain("ocelots");
+        } finally {
+            between.stop(0);
+        }
+    }
+
+    /** The cloud names a chat's whole conversation when one is saved with a name: sync must not do that. */
+    @Test
+    void aCloudChatWithoutANameKeepsNoneWhenTheDesktopsConversationArrives() throws Exception {
+        String schema = AccountSchemas.name(accounts.signedIn("sub-sync", "sync@b.test").id());
+        cloud("POST", "/api/prompts",
+                "{\"workspace\":\"p\",\"prompt\":\"saved in the cloud\",\"response\":\"a\",\"conversationId\":\"c9\"}");
+        long id = chat("p", "saved on the desktop", "a");
+        desk.sql("update prompt_entry set conversation_id = 'c9', conversation_title = 'Desktop name' where id = ?")
+                .param(id).update();
+        on();
+
+        sync.syncNow();
+
+        assertThat(cloudDb.sql("select prompt || ': ' || coalesce(conversation_title, '-') from " + schema
+                + ".prompt_entry order by prompt").query(String.class).list())
+                .containsExactly("saved in the cloud: -", "saved on the desktop: Desktop name");
     }
 
     /** The cloud fails between saving an item and marking it as synced: nothing of it may stay, or the next run doubles it. */

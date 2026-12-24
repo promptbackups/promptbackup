@@ -94,6 +94,21 @@ class SyncBackoffTest extends ApiTestSupport {
         assertThat(posted).hasSize(2);
     }
 
+    /** It is noted as posted, but the cloud may not have it: with the plan full it waits like any new chat. */
+    @Test
+    void aChatWhoseUploadNeverGotAnAnswerIsStillHeldBackAsNew() {
+        status = 500;
+        sync.syncNow();
+        sync.configure(true, "http://127.0.0.1:" + cloud.getAddress().getPort(), "pbk_other"); // everything again
+        status = 200; // and now the plan is full
+
+        sync.onTheClock();
+        sync.onTheClock();
+
+        assertThat(posted).hasSize(2);
+        assertThat(sync.status().pending()).isEqualTo(1);
+    }
+
     @Test
     void thePaymentNewsArrivesEvenWhenSendingFails() {
         status = 413;

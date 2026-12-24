@@ -131,8 +131,10 @@ class SyncReceiver {
 
     private void chat(SyncItem item) {
         String response = item.response() == null ? "" : item.response();
+        // without the name: saved with it, it would reach the chats of the conversation that have none, the cloud's
+        // own among them. It is written to this chat only, below
         var input = new PromptInput(item.workspace(), null, item.prompt(), response, item.model(), item.source(),
-                item.tags(), item.conversationId(), item.createdAt(), null, item.conversationTitle());
+                item.tags(), item.conversationId(), item.createdAt(), null, null);
         Optional<Long> here = find("prompt_entry", item.id());
         Optional<Long> twin = jdbc.sql("""
                 select p.id from prompt_entry p join workspace w on w.id = p.workspace_id
@@ -150,7 +152,8 @@ class SyncReceiver {
             id = prompts.backup(input).id();
         }
         jdbc.sql("update prompt_entry set sync_id = ?, conversation_title = ? where id = ?")
-                .params(item.id(), item.conversationTitle(), id).update();
+                .params(item.id(), PromptService.cutConversationTitle(rules.clean(item.conversationTitle())), id)
+                .update();
     }
 
     private void note(SyncItem item) {

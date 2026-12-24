@@ -35,6 +35,8 @@ class SyncQuietTest extends ApiTestSupport {
     private volatile Runnable whileAsked = () -> { };
     private volatile Runnable whileReceiving = () -> { };
     private volatile String givenToken = "pbk_x";
+    /** What the cloud answers to the question that opens a run: 401 when it no longer takes the token. */
+    private volatile int planStatus = 200;
 
     @Autowired
     SyncService sync;
@@ -56,7 +58,7 @@ class SyncQuietTest extends ApiTestSupport {
                     : path.equals("/api/desktop/token")
                             ? "{\"token\":\"" + givenToken + "\",\"email\":\"a@b.test\"}"
                             : "{\"done\":[],\"failed\":[]}").getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(200, answer.length);
+            exchange.sendResponseHeaders(path.equals("/api/sync/plan") ? planStatus : 200, answer.length);
             exchange.getResponseBody().write(answer);
             exchange.close();
         });
@@ -98,6 +100,31 @@ class SyncQuietTest extends ApiTestSupport {
 
         assertThat(requests).isEmpty();
         assertThat(sync.status().enabled()).isFalse();
+    }
+
+    @Test
+    void signingInAgainTakesAwayTheWordThatThisComputerWasSignedOut() {
+        sync.signedIn(url, "pbk_x", "a@b.test");
+        sync.confirm("a@b.test");
+        planStatus = 401;
+        sync.syncNow();
+        assertThat(sync.status().lastError()).contains("was signed out of your cloud account");
+
+        sync.signedIn(url, "pbk_y", "a@b.test");
+
+        assertThat(sync.status().lastError()).isNull();
+    }
+
+    /** The stand-in answers 200, not 204, to the revoke: the old token is still alive there, so it is still said. */
+    @Test
+    void aSignOutTheCloudNeverHeardOfIsStillSaidAfterSigningInAgain() {
+        sync.signedIn(url, "pbk_x", "a@b.test");
+        sync.signOut();
+        assertThat(sync.status().lastError()).contains("the cloud could not be told");
+
+        sync.signedIn(url, "pbk_y", "a@b.test");
+
+        assertThat(sync.status().lastError()).contains("the cloud could not be told");
     }
 
     @Test

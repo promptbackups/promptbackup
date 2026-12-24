@@ -50,6 +50,13 @@ public class SyncService {
     /** How much of a conversation's first chat is read for what its name may hold: a long one is not read for each. */
     private static final int NAMED_FROM = 100_000;
     private static final Set<String> THIS_COMPUTER = Set.of("localhost", "127.0.0.1", "[::1]");
+    /**
+     * The fingerprint in {@code sync_sent} of what was posted and never confirmed. The cloud may hold it, so a delete or
+     * a hide must still reach it; it may not, so it still counts as new where room in the cloud matters.
+     */
+    private static final String UNCONFIRMED = "?";
+    /** How the word begins about a sign-out the cloud never heard of. */
+    private static final String UNTOLD = "Signed out on this PC, but the cloud could not be told.";
 
     /** Every chat and note that may be sent, with a fingerprint of everything sync carries. */
     private static final String CURRENT = """
@@ -128,6 +135,9 @@ public class SyncService {
     public synchronized void signedIn(String url, String token, String email) {
         requireToken(token);
         rememberPastedAccount();
+        // signing in ends whatever was wrong before it; a token the cloud still thinks alive is not ended
+        jdbc.sql("update sync_setting set last_error = null where not starts_with(coalesce(last_error, ''), ?)")
+                .params(UNTOLD).update();
         signOut(); // the token there was, if it was a sign-in's, is not left alive
         String untold = setting().lastError();
         fresh();
@@ -170,7 +180,7 @@ public class SyncService {
         if (s.syncedEmail() != null && !s.syncedEmail().equalsIgnoreCase(s.email())) {
             jdbc.sql("delete from sync_sent").update(); // nothing has been sent to this account
         } else {
-            jdbc.sql("update sync_sent set fingerprint = ''").update();
+            sendAllAgain();
         }
         fresh();
         jdbc.sql("update sync_setting set enabled = true, synced_email = account_email, last_error = null").update();
@@ -221,8 +231,8 @@ public class SyncService {
                 Thread.currentThread().interrupt();
             }
             if (!revoked) {
-                untold = "Signed out on this PC, but the cloud could not be told. Revoke this computer on the account "
-                        + "page of " + s.email() + ": " + s.url() + "/profile.html";
+                untold = UNTOLD + " Revoke this computer on the account page of " + s.email() + ": " + s.url()
+                        + "/profile.html";
             }
         }
         forget(untold);
@@ -289,7 +299,7 @@ public class SyncService {
         }
         fresh(); // another account, maybe: ask again
         if (key != null && (moved || !key.equals(old.token()))) {
-            jdbc.sql("update sync_sent set fingerprint = ''").update(); // kept, so deletes still follow
+            sendAllAgain();
         }
         jdbc.sql("""
                 insert into sync_setting (enabled, url, token) values (?, ?, ?)
@@ -298,6 +308,11 @@ public class SyncService {
         if (newToken) {
             jdbc.sql("update sync_setting set account_email = null").update(); // a pasted token: whose isn't known
         }
+    }
+
+    /** The next run sends everything again; the rows stay, so deletes still follow. */
+    private void sendAllAgain() {
+        jdbc.sql("update sync_sent set fingerprint = '' where fingerprint <> ?").params(UNCONFIRMED).update();
     }
 
     static String address(String url) {
@@ -347,10 +362,11 @@ public class SyncService {
             List<UUID> gone = jdbc.sql("with c as (" + CURRENT + ") select s.sync_id from sync_sent s "
                     + "where not exists (select 1 from c where c.sync_id = s.sync_id)").query(UUID.class).list();
             List<Change> changed = jdbc.sql("with c as (" + CURRENT + ") "
-                    + "select c.sync_id, c.kind, c.fingerprint, s.sync_id is not null from c "
+                    + "select c.sync_id, c.kind, c.fingerprint, coalesce(s.fingerprint, :new) <> :new as sent from c "
                     + "left join sync_sent s using (sync_id) where s.fingerprint is distinct from c.fingerprint "
                     // what needs no room in the cloud goes first
-                    + "order by (s.sync_id is null and c.kind = 'chat')")
+                    + "order by (coalesce(s.fingerprint, :new) = :new and c.kind = 'chat')")
+                    .param("new", UNCONFIRMED)
                     .query((rs, n) -> new Change(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
                             rs.getBoolean(4)))
                     .list();
@@ -532,13 +548,16 @@ public class SyncService {
         if (batch.isEmpty() || stopped()) {
             return;
         }
+        // noted before posting: the answer may be lost after the cloud saved them
+        for (Change c : inBatch) {
+            jdbc.sql("insert into sync_sent (sync_id, kind, fingerprint) values (?, ?, ?) on conflict do nothing")
+                    .params(c.id(), c.kind(), UNCONFIRMED).update();
+        }
         SyncResult result = post(s, "/api/sync", "[" + String.join(",", batch) + "]");
         for (Change c : inBatch) {
             if (result.done().contains(c.id())) {
-                jdbc.sql("""
-                        insert into sync_sent (sync_id, kind, fingerprint) values (?, ?, ?)
-                        on conflict (sync_id) do update set fingerprint = excluded.fingerprint""")
-                        .params(c.id(), c.kind(), c.fingerprint()).update();
+                jdbc.sql("update sync_sent set fingerprint = ? where sync_id = ?")
+                        .params(c.fingerprint(), c.id()).update();
             }
         }
         batch.clear();
