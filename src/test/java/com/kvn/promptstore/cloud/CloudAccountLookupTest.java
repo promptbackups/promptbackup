@@ -15,7 +15,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -30,7 +32,7 @@ import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.test.context.ActiveProfiles;
 
 /**
- * What promptbackups.com asks before it deletes a sign-in (docs/adr/0011): does this person have a cloud account, and
+ * What promptbackups.com asks before it deletes a sign-in (docs/adr/0012): does this person have a cloud account, and
  * can a subscription of theirs still charge? Asking makes nothing, and billing needs no keys to answer.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -97,6 +99,24 @@ class CloudAccountLookupTest {
         return send("GET", "/api/cloud-account", null, "Authorization", "Bearer " + idToken(who, "demo"));
     }
 
+    private HttpResponse<String> lookUpFrom(String address, String token) throws Exception {
+        return send("GET", "/api/cloud-account", null, "Authorization", "Bearer " + token, "X-Forwarded-For", address);
+    }
+
+    private int signInFrom(String address) throws Exception {
+        return send("POST", "/api/session", "{\"idToken\":\"" + idToken("member", "demo") + "\"}",
+                "X-Forwarded-For", address).statusCode();
+    }
+
+    /** Asks over and over: more than twice the limit, so that a new minute in the middle still leaves one over it. */
+    private List<Integer> askOften(String address, String token) throws Exception {
+        var statuses = new ArrayList<Integer>();
+        for (int i = 0; i < 62; i++) {
+            statuses.add(lookUpFrom(address, token).statusCode());
+        }
+        return statuses;
+    }
+
     /** An account as a sign-in would have made it, also for an address that is no longer invited. */
     private long account(String who) {
         return jdbc.sql("""
@@ -149,6 +169,30 @@ class CloudAccountLookupTest {
             assertThat(lookUp(c.who()).body()).as(c.who())
                     .isEqualTo("{\"account\":true,\"paying\":" + c.paying() + "}");
         }
+    }
+
+    /** Everyone's question comes from the website's one function: a limit by address would let one person stop all. */
+    @Test
+    void theLimitIsThePersonsNotTheAddresses() throws Exception {
+        String function = "203.0.113.7";
+
+        assertThat(askOften(function, idToken("greedy", "demo"))).contains(429).containsOnly(200, 429);
+
+        assertThat(lookUpFrom(function, idToken("patient", "demo")).statusCode()).isEqualTo(200);
+        assertThat(signInFrom(function)).isEqualTo(204);
+    }
+
+    @Test
+    void failedChecksAreLimitedByAddressAndStopNobodyElse() throws Exception {
+        String address = "198.51.100.9";
+
+        assertThat(askOften(address, "junk")).contains(429).containsOnly(401, 429);
+
+        // a sign-in that checks out is answered all the same, and signing in has its own count
+        assertThat(lookUpFrom(address, idToken("honest", "demo")).statusCode()).isEqualTo(200);
+        assertThat(signInFrom(address)).isEqualTo(204);
+        // another address has a count of its own
+        assertThat(lookUpFrom("198.51.100.10", "junk").statusCode()).isEqualTo(401);
     }
 
     @Test

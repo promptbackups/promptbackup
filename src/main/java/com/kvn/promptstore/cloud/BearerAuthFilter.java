@@ -29,6 +29,7 @@ class BearerAuthFilter extends OncePerRequestFilter {
     /** Request attribute: the signed-in {@link Account}. */
     static final String ACCOUNT = "promptstore.account";
     private static final int REQUESTS_A_MINUTE = 300;
+    private static final int SIGN_INS_A_MINUTE = 30;
     /** Billing requests reach Razorpay: far fewer are enough for a person. */
     private static final int BILLING_A_MINUTE = 30;
     private final ConcurrentHashMap<Long, long[]> billingRate = new ConcurrentHashMap<>();
@@ -63,14 +64,14 @@ class BearerAuthFilter extends OncePerRequestFilter {
             chain.doFilter(request, response);
             return;
         }
-        if ((path.equals("/api/session") || path.equals(DesktopSignInController.TOKEN)
-                || path.equals(AccountController.LOOKUP)) && tooManySignIns(request)) {
+        if ((path.equals("/api/session") || path.equals(DesktopSignInController.TOKEN))
+                && tooManyThisMinute(signIns, address(request), SIGN_INS_A_MINUTE)) {
             response.sendError(429, "Too many sign-in attempts; wait a minute.");
             return;
         }
         // the scheduler's own sign-in is checked there, and Razorpay's signature by the webhook
         // a desktop signing in proves itself with its one-time code, or its own token, checked there
-        // the website's question carries the person's Firebase ID token, checked there
+        // the website's question carries the person's Firebase ID token, checked and limited there
         if (path.equals("/api/session") || path.equals("/internal/jobs") || path.equals(BillingController.WEBHOOK)
                 || path.equals(DesktopSignInController.TOKEN) || path.equals(AccountController.LOOKUP)
                 || (PUBLIC_PATHS.matcher(path).matches() && !path.contains(".."))) {
@@ -133,15 +134,19 @@ class BearerAuthFilter extends OncePerRequestFilter {
         return window[1] > most;
     }
 
-    /** By the caller's address: Cloud Run appends it last to X-Forwarded-For, so earlier entries don't count. */
-    private boolean tooManySignIns(HttpServletRequest request) {
+    /** The caller's address: Cloud Run appends it last to X-Forwarded-For, so earlier entries don't count. */
+    static String address(HttpServletRequest request) {
         String forwarded = request.getHeader("X-Forwarded-For");
-        String from = forwarded == null ? request.getRemoteAddr()
+        return forwarded == null ? request.getRemoteAddr()
                 : forwarded.substring(forwarded.lastIndexOf(',') + 1).strip();
+    }
+
+    /** Fixed one-minute window per key; earlier minutes are dropped. */
+    static boolean tooManyThisMinute(ConcurrentHashMap<String, long[]> windows, String key, int most) {
         long minute = System.currentTimeMillis() / 60_000;
-        signIns.values().removeIf(w -> w[0] != minute);
-        return signIns.compute(from,
-                (k, w) -> w == null ? new long[] {minute, 1} : new long[] {minute, w[1] + 1})[1] > 30;
+        windows.values().removeIf(w -> w[0] != minute);
+        return windows.compute(key,
+                (k, w) -> w == null ? new long[] {minute, 1} : new long[] {minute, w[1] + 1})[1] > most;
     }
 
     /** The headers every answer carries; put back by whoever resets one. */
