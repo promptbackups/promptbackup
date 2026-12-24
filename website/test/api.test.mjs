@@ -25,7 +25,10 @@ let clock = new Date('2026-11-25T10:00:00Z');
 const signed = [];
 const errors = [];
 const ADMIN = 'boss@example.com';
-/** What PromptBackup Cloud answers about the caller; an Error stands for no answer. Asked with the caller's token. */
+/**
+ * What PromptBackup Cloud answers about the caller; an Error stands for no answer, a function gives the answer to each
+ * question in turn. Asked with the caller's token.
+ */
 const NO_CLOUD = { account: false, paying: false };
 const IN_CLOUD = { account: true, paying: false };
 let cloud = NO_CLOUD;
@@ -34,8 +37,9 @@ const handle = createApi({
     auth, db, release,
     cloudAccount: async idToken => {
         askedWith.push(idToken);
-        if (cloud instanceof Error) throw cloud;
-        return cloud;
+        const answer = typeof cloud === 'function' ? await cloud() : cloud;
+        if (answer instanceof Error) throw answer;
+        return answer;
     },
     signUrl: async r => { signed.push(r.file); return `https://storage.example/${r.file}?sig=1`; },
     now: () => clock,
@@ -355,9 +359,64 @@ describe('deleting an account that PromptBackup Cloud uses too', () => {
         assert.equal(again.localId, uid);
     });
 
-    test('with no cloud account the sign-in goes as before, whatever the request says', async () => {
+    test('with no cloud account the sign-in goes as before', async () => {
         const { uid, token } = await member();
-        assert.deepEqual((await remove(token, KEEP)).body, { deleted: true, signInKept: false });
+        assert.deepEqual((await remove(token)).body, { deleted: true, signInKept: false });
+        await assert.rejects(auth.getUser(uid), /no user record/i);
+    });
+
+    test('asked to keep a sign-in that no cloud account uses, it deletes nothing and has the page ask again', async () => {
+        const { uid, token } = await member();
+
+        const out = await remove(token, KEEP);
+
+        assert.equal(out.status, 409);
+        assert.equal(out.body.code, 'no-cloud-account');
+        assert.match(out.body.error, /nothing was deleted/i);
+        await untouched(uid);
+    });
+
+    test('the cloud is asked again after the rest is deleted, just before the sign-in goes', async () => {
+        const { uid, token } = await member();
+        const dataThere = [];
+        cloud = async () => {
+            dataThere.push((await db.collection('users').doc(uid).get()).exists);
+            return NO_CLOUD;
+        };
+
+        await remove(token);
+
+        assert.deepEqual(dataThere, [true, false]);
+    });
+
+    test('a cloud account made while the data was being deleted keeps its sign-in', async () => {
+        const { uid, token } = await member();
+        const answers = [NO_CLOUD, IN_CLOUD];
+        cloud = () => answers.shift();
+
+        const out = await remove(token);
+
+        assert.deepEqual(out, { status: 200, body: { deleted: true, signInKept: true } });
+        assert.equal((await auth.getUser(uid)).uid, uid);
+    });
+
+    test('when the second question gets no answer, the sign-in is kept, said so, and can be deleted again', async () => {
+        const { uid, token } = await member();
+        const answers = [NO_CLOUD, new Error('the cloud answered 503')];
+        cloud = () => answers.shift();
+
+        const out = await remove(token);
+
+        assert.equal(out.status, 503);
+        assert.equal(out.body.code, 'sign-in-kept');
+        assert.match(out.body.error, /sign-in, so it was kept/);
+        assert.match(out.body.error, /rest of your website account is deleted/);
+        assert.equal((await db.collection('users').doc(uid).get()).exists, false);
+        assert.equal((await auth.getUser(uid)).uid, uid);
+        assert.equal(errors.length, 1);
+
+        cloud = NO_CLOUD;
+        assert.deepEqual((await remove(token)).body, { deleted: true, signInKept: false });
         await assert.rejects(auth.getUser(uid), /no user record/i);
     });
 
