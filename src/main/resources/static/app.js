@@ -15193,7 +15193,7 @@ async function showSync(box, calls = api, signedInNow = false, sure = confirmDia
             + 'signed out of the cloud, and what is on them stays. Chats wait in the cloud\u2019s Recently deleted for '
             + '30 days and count toward a free plan until you empty it there. Notes are deleted for good. If you lost a '
             + 'computer, the cloud may hold the only copy of its chats and notes: choose Download everything on your '
-            + 'cloud account page first.', 'Remove')) return;
+            + 'cloud account page first.', 'Remove', 'btn btn-danger', true)) return;
         await run('Removing\u2026', calls.syncRemoveCopy, remove);
     });
     await run('Checking\u2026', calls.syncStatus);

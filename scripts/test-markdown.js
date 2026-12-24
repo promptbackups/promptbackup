@@ -10168,9 +10168,11 @@ await testAsync('Sync to cloud: removing the copy says whose, from which compute
         + 'empty it there. Notes are deleted for good. If you lost a computer, the cloud may hold the only copy of its '
         + 'chats and notes: choose Download everything on your cloud account page first.';
 
+    // Cancel has the focus (the last argument): Enter must not delete
+    const choices = ['Remove', 'btn btn-danger', true];
     // a computer that never synced, after a restore say, can remove what the others sent
-    assert.deepEqual(await asked({ ...SIGNED_IN, syncedEmail: null }), [[`Remove from a@b.test${rest}`, 'Remove']]);
-    assert.deepEqual(await asked({ ...SIGNED_IN, email: null }), [[`Remove from your cloud account${rest}`, 'Remove']]);
+    assert.deepEqual(await asked({ ...SIGNED_IN, syncedEmail: null }), [[`Remove from a@b.test${rest}`, ...choices]]);
+    assert.deepEqual(await asked({ ...SIGNED_IN, email: null }), [[`Remove from your cloud account${rest}`, ...choices]]);
 });
 
 await testAsync('Sync to cloud: when the button pressed goes away, the keyboard goes to the status line', async () => {
