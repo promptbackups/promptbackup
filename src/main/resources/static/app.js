@@ -2789,15 +2789,22 @@ function secretsHeadline({ total, answers, pending }, shown = Infinity) {
     return parts.length ? parts.join(' ') : 'Nothing found. PromptBackup checks every chat it saves.';
 }
 
-/** The question before blanking out: what the text becomes, and that it can't be undone (backups keep the old text). */
-function secretConfirm(items) {
+/**
+ * The question before blanking out: what the text becomes, that it can't be undone (backups keep the old text), and,
+ * on the desktop, that only this place changes. `cloud`: the cloud edition, which has no Sync to cloud.
+ */
+function secretConfirm(items, cloud) {
     const tail = 'This can’t be undone, and backup files saved before now still contain';
+    // Sync to cloud masks no copies of a value under 8 characters: the hint of one shows none of it
+    const copies = cloud ? '' : items.some(i => i.hint === '…') ? ' Any other copies stay on this PC.'
+        : ' Any other copies stay on this PC; Sync to cloud masks exact ones.';
     if (items.length === 1) {
-        return `Blank out this ${secretNoun(items[0])}? It becomes ${items[0].replacement} in the chat. ${tail} it.`;
+        return `Blank out this ${secretNoun(items[0])}? It becomes ${items[0].replacement} in the chat. ${tail} it.`
+            + copies;
     }
     const chats = new Set(items.map(i => i.promptId)).size;
     return `Blank out all ${items.length.toLocaleString('en-US')} in ${plural(chats, 'chat')}? Each becomes a note `
-        + `like ${items[0].replacement}. ${tail} them.`;
+        + `like ${items[0].replacement}. ${tail} them.${copies}`;
 }
 
 /** What blanking out did, for the message afterwards. */
@@ -2924,7 +2931,8 @@ function secretRow(item, index) {
 }
 
 async function blankOut(items, index) {
-    if (!await confirmDialog(secretConfirm(items), items.length === 1 ? 'Blank out' : 'Blank out all')) return;
+    const question = secretConfirm(items, cloudEdition);
+    if (!await confirmDialog(question, items.length === 1 ? 'Blank out' : 'Blank out all')) return;
     let result;
     try {
         result = await api.redactSecrets(items.map(i => i.id));

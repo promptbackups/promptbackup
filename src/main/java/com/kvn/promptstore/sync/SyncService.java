@@ -1,6 +1,8 @@
 package com.kvn.promptstore.sync;
 
 import com.kvn.promptstore.prompt.PromptService;
+import com.kvn.promptstore.secret.BlankedMask;
+import com.kvn.promptstore.secret.BlankedMemory;
 import com.kvn.promptstore.secret.Secrets;
 import com.kvn.promptstore.support.RestartLoop;
 import com.kvn.promptstore.support.Text;
@@ -15,6 +17,7 @@ import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -26,7 +29,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
@@ -73,6 +78,13 @@ public class SyncService {
             from note n join workspace w on w.id = n.workspace_id join notebook b on b.id = n.notebook_id
             where w.ai_hidden_at is null""";
 
+    /**
+     * What is to be looked at, of {@link #CURRENT} as c and what was sent as s: changed since it was sent, or sent when
+     * something else was blanked (another detector, or fewer values blanked out on this PC).
+     */
+    private static final String STALE = "(s.fingerprint is distinct from c.fingerprint "
+            + "or s.detector is distinct from :detector or coalesce(s.blanked, 0) <> :blanked)";
+
     /** A token as the cloud makes them. Nothing else goes into a request header: the complaint about it quotes it. */
     private static final Pattern TOKEN = Pattern.compile("pbk_[A-Za-z0-9_-]{1,200}");
 
@@ -89,12 +101,15 @@ public class SyncService {
 
     private final JdbcClient jdbc;
     private final RestartLoop loop;
+    /** What was blanked out on this PC: every other copy of it is masked in what is sent. */
+    private final BlankedMemory memory;
     private final JsonMapper json = JsonMapper.builder().build();
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
     public SyncService(JdbcClient jdbc, RestartLoop loop) {
         this.jdbc = jdbc;
         this.loop = loop;
+        this.memory = new BlankedMemory(jdbc);
     }
 
     private record Setting(boolean enabled, String url, String token, OffsetDateTime lastSyncedAt, String lastError,
@@ -102,14 +117,22 @@ public class SyncService {
     }
 
     /**
-     * A chat or note to look at. {@code sentHash}: of what was last sent, when only the secret detector has changed
-     * since; null when it goes whatever it looks like now.
+     * A chat or note to look at. {@code sentHash}: of what was last sent, when only what gets blanked may have changed
+     * since (the secret detector, or what was blanked out on this PC); null when it goes whatever it looks like now.
      */
     private record Change(UUID id, String kind, String fingerprint, boolean sentBefore, String sentHash) {
 
         boolean newChat() {
             return !sentBefore && kind.equals("chat");
         }
+    }
+
+    /** A chat or note as it goes, and how many of the values blanked out on this PC were looked for in it. */
+    private record Ready(SyncItem item, int blanked) {
+    }
+
+    /** One of a batch, written out. */
+    private record Queued(Change change, String text, int blanked) {
     }
 
     private Setting setting() {
@@ -124,11 +147,10 @@ public class SyncService {
     public SyncStatus status() {
         Setting s = setting();
         long pending = s.token() == null ? 0 : jdbc.sql("with c as (" + CURRENT + ") "
-                + "select (select count(*) from c left join sync_sent s using (sync_id) "
-                + "        where s.fingerprint is distinct from c.fingerprint or s.detector is distinct from :detector) "
+                + "select (select count(*) from c left join sync_sent s using (sync_id) where " + STALE + ") "
                 + "     + (select count(*) from sync_sent s where not exists "
                 + "        (select 1 from c where c.sync_id = s.sync_id))")
-                .param("detector", detector).query(Long.class).single();
+                .param("detector", detector).param("blanked", memory.count()).query(Long.class).single();
         // signed in as another account, that account's upload is what is asked
         boolean removalUnfinished = s.removalUnfinished() && s.token() != null
                 && (s.email() == null || s.removalEmail() == null || s.email().equalsIgnoreCase(s.removalEmail()));
@@ -383,11 +405,10 @@ public class SyncService {
             List<Change> changed = jdbc.sql("with c as (" + CURRENT + ") "
                     + "select c.sync_id, c.kind, c.fingerprint, coalesce(s.fingerprint, :new) <> :new as sent, "
                     + "case when s.fingerprint = c.fingerprint then s.sent_hash end from c "
-                    + "left join sync_sent s using (sync_id) "
-                    + "where s.fingerprint is distinct from c.fingerprint or s.detector is distinct from :detector "
+                    + "left join sync_sent s using (sync_id) where " + STALE + " "
                     // what needs no room in the cloud goes first
                     + "order by (coalesce(s.fingerprint, :new) = :new and c.kind = 'chat')")
-                    .param("new", UNCONFIRMED).param("detector", detector)
+                    .param("new", UNCONFIRMED).param("detector", detector).param("blanked", memory.count())
                     .query((rs, n) -> new Change(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
                             rs.getBoolean(4), rs.getString(5)))
                     .list();
@@ -544,8 +565,7 @@ public class SyncService {
      */
     private String send(Setting s, List<Change> changes) throws IOException, InterruptedException {
         var sent = new Sent();
-        List<String> batch = new ArrayList<>();
-        List<Change> inBatch = new ArrayList<>();
+        List<Queued> batch = new ArrayList<>();
         int bytes = 0;
         for (Change change : changes) {
             if (stopped() || sent.full && change.newChat()) {
@@ -556,33 +576,33 @@ public class SyncService {
                 sent.problem(tooLargeMessage(change, tooLarge.get()));
                 continue;
             }
-            SyncItem item = read(change);
-            if (item == null) {
+            Ready ready = read(change);
+            if (ready == null) {
                 continue; // deleted since the list was made: the next run sees it
             }
-            String text = json.writeValueAsString(item);
+            String text = json.writeValueAsString(ready.item());
             if (Text.sha256(text).equals(change.sentHash())) {
-                // this detector blanks it no differently: sending it would only bring back what was deleted there
-                jdbc.sql("update sync_sent set detector = ? where sync_id = ?").params(detector, change.id()).update();
+                // nothing of it is blanked differently: sending it would only bring back what was deleted there
+                jdbc.sql("update sync_sent set detector = ?, blanked = ? where sync_id = ?")
+                        .params(detector, ready.blanked(), change.id()).update();
                 continue;
             }
             int size = text.getBytes(StandardCharsets.UTF_8).length;
             if (size > BATCH_BYTES) {
-                sent.problem(tooLargeMessage(change, item.workspace()));
+                sent.problem(tooLargeMessage(change, ready.item().workspace()));
                 continue;
             }
             if (batch.size() == BATCH_ITEMS || bytes + size > BATCH_BYTES) {
-                flush(s, batch, inBatch, sent);
+                flush(s, batch, sent);
                 bytes = 0;
                 if (sent.full && change.newChat()) {
                     break;
                 }
             }
-            batch.add(text);
-            inBatch.add(change);
+            batch.add(new Queued(change, text, ready.blanked()));
             bytes += size;
         }
-        flush(s, batch, inBatch, sent);
+        flush(s, batch, sent);
         if (sent.full) {
             newChatsHeldUntil = System.currentTimeMillis() + Duration.ofHours(1).toMillis();
         } else if (changes.stream().anyMatch(Change::newChat)) {
@@ -601,27 +621,28 @@ public class SyncService {
         }
     }
 
-    private void flush(Setting s, List<String> batch, List<Change> inBatch, Sent sent)
-            throws IOException, InterruptedException {
+    private void flush(Setting s, List<Queued> batch, Sent sent) throws IOException, InterruptedException {
         if (batch.isEmpty() || stopped()) {
             return;
         }
         // noted before posting: the answer may be lost after the cloud saved them, and what it holds is then not known
-        for (Change c : inBatch) {
+        for (Queued q : batch) {
             jdbc.sql("insert into sync_sent (sync_id, kind, fingerprint) values (?, ?, ?) "
                     + "on conflict (sync_id) do update set sent_hash = null")
-                    .params(c.id(), c.kind(), UNCONFIRMED).update();
+                    .params(q.change().id(), q.change().kind(), UNCONFIRMED).update();
         }
-        SyncResult result = post(s, "/api/sync", "[" + String.join(",", batch) + "]");
-        for (int i = 0; i < inBatch.size(); i++) {
-            Change c = inBatch.get(i);
-            if (result.done().contains(c.id())) {
-                jdbc.sql("update sync_sent set fingerprint = ?, detector = ?, sent_hash = ? where sync_id = ?")
-                        .params(c.fingerprint(), detector, Text.sha256(batch.get(i)), c.id()).update();
+        SyncResult result = post(s, "/api/sync",
+                batch.stream().map(Queued::text).collect(Collectors.joining(",", "[", "]")));
+        for (Queued q : batch) {
+            if (result.done().contains(q.change().id())) {
+                jdbc.sql("update sync_sent set fingerprint = ?, detector = ?, blanked = ?, sent_hash = ? "
+                        + "where sync_id = ?")
+                        .params(q.change().fingerprint(), detector, q.blanked(), Text.sha256(q.text()),
+                                q.change().id())
+                        .update();
             }
         }
         batch.clear();
-        inBatch.clear();
         for (SyncResult.Failed failed : result.failed()) {
             boolean full = "chat_limit".equals(failed.code());
             sent.full = sent.full || full;
@@ -658,14 +679,16 @@ public class SyncService {
     }
 
     /**
-     * The chat or note as it goes to the cloud, with every key and password PromptBackup recognises blanked; null when
-     * it is gone, or was hidden from AI tools after the run listed what to send.
+     * The chat or note as it goes to the cloud, with every key and password PromptBackup recognises blanked, and every
+     * copy of one blanked out on this PC; null when it is gone, or was hidden from AI tools after the run listed what to
+     * send.
      */
-    private SyncItem read(Change change) {
+    private Ready read(Change change) {
+        Optional<Function<Masking, SyncItem>> row;
         if (change.kind().equals("chat")) {
             // every chat carries its conversation's name, which is usually taken from the first question: what is
             // recognised there is looked for too
-            return jdbc.sql("""
+            row = jdbc.sql("""
                     select p.*, w.name as workspace, f.first_prompt, f.first_response
                     from prompt_entry p join workspace w on w.id = p.workspace_id
                     left join lateral (
@@ -675,46 +698,100 @@ public class SyncService {
                         order by created_at, id limit 1) f on true
                     where p.sync_id = ? and p.ai_hidden_at is null and w.ai_hidden_at is null""")
                     .params(NAMED_FROM, NAMED_FROM, change.id())
-                    .query((rs, n) -> chat(change.id(), rs)).optional().orElse(null);
+                    .query((rs, n) -> chat(change.id(), rs)).optional();
+        } else {
+            row = jdbc.sql("""
+                    select n.*, w.name as workspace, b.name as notebook from note n
+                    join workspace w on w.id = n.workspace_id join notebook b on b.id = n.notebook_id
+                    where n.sync_id = ? and w.ai_hidden_at is null""").params(change.id())
+                    .query((rs, n) -> note(change.id(), rs)).optional();
         }
-        return jdbc.sql("""
-                select n.*, w.name as workspace, b.name as notebook from note n
-                join workspace w on w.id = n.workspace_id join notebook b on b.id = n.notebook_id
-                where n.sync_id = ? and w.ai_hidden_at is null""").params(change.id())
-                .query((rs, n) -> note(change.id(), rs)).optional().orElse(null);
+        return row.map(blank -> {
+            // loaded after the row is read: values are kept before a chat is blanked out, so one read blanked has them
+            BlankedMask mask = memory.mask();
+            return new Ready(blank.apply(new Masking(mask)), mask.count());
+        }).orElse(null);
     }
 
-    private static SyncItem chat(UUID id, ResultSet rs) throws SQLException {
+    /** The values blanked out on this PC, as found in the texts of one chat or note. */
+    private static final class Masking {
+        private final BlankedMask mask;
+        /** What was found, in small letters, as a tag holds it. */
+        private final Set<String> found = new HashSet<>();
+
+        Masking(BlankedMask mask) {
+            this.mask = mask;
+        }
+
+        List<int[]> in(String text) {
+            List<int[]> at = mask.in(text);
+            at.forEach(part -> found.add(text.substring(part[0], part[1]).toLowerCase(Locale.ROOT)));
+            return at;
+        }
+
+        /** A name or label with the copies masked, and nothing else blanked. */
+        String mask(String text) {
+            return mask.mask(text);
+        }
+
+        boolean holds(String tag) {
+            return found.stream().anyMatch(tag::contains) || !mask.in(tag).isEmpty();
+        }
+    }
+
+    /** Reads a chat's row; what it returns blanks it. */
+    private static Function<Masking, SyncItem> chat(UUID id, ResultSet rs) throws SQLException {
         String prompt = rs.getString("prompt");
         String response = rs.getString("response");
         String name = rs.getString("conversation_title");
-        var found = Secrets.found(prompt, response, name, rs.getString("first_prompt"),
-                rs.getString("first_response"));
-        String sentPrompt = Secrets.redact(prompt, found);
-        String sentResponse = Secrets.redact(response, found);
-        String sentName = name == null ? null : Secrets.redactTitle(name, found, cut(name));
-        boolean blanked = !Objects.equals(sentPrompt, prompt) || !Objects.equals(sentResponse, response)
-                || !Objects.equals(sentName, name);
-        return new SyncItem("chat", id, rs.getString("workspace"), null, null, sentPrompt, sentResponse, null,
-                rs.getString("model"), rs.getString("source"), rs.getString("conversation_id"), sentName,
-                tags(rs, found, blanked), created(rs));
+        String firstPrompt = rs.getString("first_prompt");
+        String firstResponse = rs.getString("first_response");
+        String workspace = rs.getString("workspace");
+        String model = rs.getString("model");
+        String source = rs.getString("source");
+        String conversation = rs.getString("conversation_id");
+        List<String> tags = strings(rs, "tags");
+        List<String> autoTags = strings(rs, "auto_tags");
+        Instant created = created(rs);
+        return masking -> {
+            var found = Secrets.found(prompt, response, name, firstPrompt, firstResponse);
+            String sentPrompt = Secrets.redact(prompt, found, masking.in(prompt));
+            String sentResponse = Secrets.redact(response, found, masking.in(response));
+            String sentName = name == null ? null
+                    : Secrets.redactTitle(name, found, cut(name), masking.in(name));
+            boolean blanked = !Objects.equals(sentPrompt, prompt) || !Objects.equals(sentResponse, response)
+                    || !Objects.equals(sentName, name);
+            return new SyncItem("chat", id, masking.mask(workspace), null, null, sentPrompt, sentResponse, null,
+                    masking.mask(model), masking.mask(source), conversation, sentName,
+                    tags(tags, autoTags, found, masking, blanked), created);
+        };
     }
 
-    private static SyncItem note(UUID id, ResultSet rs) throws SQLException {
+    /** Reads a note's row; what it returns blanks it. */
+    private static Function<Masking, SyncItem> note(UUID id, ResultSet rs) throws SQLException {
         String title = rs.getString("title");
         String content = rs.getString("content");
         String from = rs.getString("source_prompt");
-        var found = Secrets.found(from, content, title);
-        String sentContent = Secrets.redact(content, found);
-        // a title taken from the text is taken again from the blanked text, where the key is still whole: taking it
-        // drops *, _ and backticks and cuts it to fit
-        String base = title.equals(Text.deriveTitle(from, content))
-                ? Text.deriveTitle(Secrets.redact(from, found), sentContent) : title;
-        String sentTitle = Secrets.redactTitle(base, found, cut(base));
-        boolean blanked = !sentTitle.equals(title) || !Objects.equals(sentContent, content);
-        return new SyncItem("note", id, rs.getString("workspace"), rs.getString("notebook"), sentTitle, null, null,
-                sentContent, rs.getString("model"), rs.getString("source"), null, null, tags(rs, found, blanked),
-                created(rs));
+        String workspace = rs.getString("workspace");
+        String notebook = rs.getString("notebook");
+        String model = rs.getString("model");
+        String source = rs.getString("source");
+        List<String> tags = strings(rs, "tags");
+        List<String> autoTags = strings(rs, "auto_tags");
+        Instant created = created(rs);
+        return masking -> {
+            var found = Secrets.found(from, content, title);
+            String sentContent = Secrets.redact(content, found, masking.in(content));
+            // a title taken from the text is taken again from the blanked text, where the key is still whole: taking
+            // it drops *, _ and backticks and cuts it to fit
+            String base = title.equals(Text.deriveTitle(from, content))
+                    ? Text.deriveTitle(Secrets.redact(from, found, masking.in(from)), sentContent) : title;
+            String sentTitle = Secrets.redactTitle(base, found, cut(base), masking.in(base));
+            boolean blanked = !sentTitle.equals(title) || !Objects.equals(sentContent, content);
+            return new SyncItem("note", id, masking.mask(workspace), masking.mask(notebook), sentTitle, null, null,
+                    sentContent, masking.mask(model), masking.mask(source), null, null,
+                    tags(tags, autoTags, found, masking, blanked), created);
+        };
     }
 
     /** Whether a title may have been cut to fit: an import cuts a conversation's name without saying so with "…". */
@@ -725,14 +802,16 @@ public class SyncService {
 
     /**
      * The tags to send. Where something was blanked, those the app took from the text are left out, as they can be
-     * pieces of a key (the cloud tags the blanked text itself), and so is any tag that holds a distinctive value found.
+     * pieces of a key (the cloud tags the blanked text itself), and so is any tag that holds a distinctive value found
+     * or one blanked out on this PC.
      */
-    private static List<String> tags(ResultSet rs, Map<String, String> found, boolean blanked) throws SQLException {
-        var tags = new ArrayList<>(strings(rs, "tags"));
+    private static List<String> tags(List<String> all, List<String> auto, Map<String, String> found, Masking masking,
+            boolean blanked) {
+        var tags = new ArrayList<>(all);
         if (blanked) {
-            tags.removeAll(strings(rs, "auto_tags"));
+            tags.removeAll(auto);
         }
-        tags.removeIf(tag -> found.keySet().stream().filter(Secrets::distinctive)
+        tags.removeIf(tag -> masking.holds(tag) || found.keySet().stream().filter(Secrets::distinctive)
                 .anyMatch(value -> tag.contains(value.toLowerCase(Locale.ROOT))));
         return tags;
     }
@@ -742,7 +821,7 @@ public class SyncService {
         return array == null ? List.of() : List.of((String[]) array.getArray());
     }
 
-    private static java.time.Instant created(ResultSet rs) throws SQLException {
+    private static Instant created(ResultSet rs) throws SQLException {
         return rs.getObject("created_at", OffsetDateTime.class).toInstant();
     }
 

@@ -914,13 +914,22 @@ test('keys and passwords: blanking out asks first, saying what the text becomes 
     const { secretConfirm } = render;
     const openai = { kind: 'openai-key', label: 'OpenAI API key', replacement: '[OpenAI API key removed]', promptId: 7 };
     const password = { kind: 'password', label: 'Password', replacement: '[password removed]', promptId: 9 };
+    const copies = ' Any other copies stay on this PC; Sync to cloud masks exact ones.';
     assert.equal(secretConfirm([openai]), 'Blank out this OpenAI API key? It becomes [OpenAI API key removed] in the '
-        + 'chat. This can’t be undone, and backup files saved before now still contain it.');
+        + `chat. This can’t be undone, and backup files saved before now still contain it.${copies}`);
     assert.equal(secretConfirm([password]), 'Blank out this password? It becomes [password removed] in the chat. '
-        + 'This can’t be undone, and backup files saved before now still contain it.');
+        + `This can’t be undone, and backup files saved before now still contain it.${copies}`);
     assert.equal(secretConfirm([openai, password, { ...password, promptId: 7 }]), 'Blank out all 3 in 2 chats? Each '
         + 'becomes a note like [OpenAI API key removed]. This can’t be undone, and backup files saved before now '
-        + 'still contain them.');
+        + `still contain them.${copies}`);
+    // a value under 8 characters (its hint shows none of it) is not masked anywhere else: nothing says it is
+    assert.equal(secretConfirm([{ ...password, hint: '…' }]), 'Blank out this password? It becomes [password removed] '
+        + 'in the chat. This can’t be undone, and backup files saved before now still contain it. Any other copies '
+        + 'stay on this PC.');
+    assert.match(secretConfirm([openai, { ...password, hint: '…' }]), /contain them\. Any other copies stay on this PC\.$/);
+    // the cloud edition has no Sync to cloud
+    assert.equal(secretConfirm([password], true), 'Blank out this password? It becomes [password removed] in the chat. '
+        + 'This can’t be undone, and backup files saved before now still contain it.');
 });
 
 test('keys and passwords: what blanking out did, in a sentence', () => {

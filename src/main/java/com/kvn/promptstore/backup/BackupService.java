@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -45,6 +46,8 @@ import com.kvn.promptstore.prompt.PromptService;
 import com.kvn.promptstore.savedsearch.SavedSearchRequest;
 import com.kvn.promptstore.savedsearch.SavedSearchService;
 import com.kvn.promptstore.search.ContentKind;
+import com.kvn.promptstore.secret.BlankedMask;
+import com.kvn.promptstore.secret.BlankedMemory;
 import com.kvn.promptstore.support.AdvisoryLocks;
 import com.kvn.promptstore.support.Text;
 import com.kvn.promptstore.tagging.Tagging;
@@ -97,6 +100,8 @@ public class BackupService {
     private final SavedSearchService savedSearches;
     private final TemplateService templates;
     private final HighlightService highlights;
+    /** On the desktop, what Sync to cloud keeps of the values blanked out; it travels with backups. */
+    private final ObjectProvider<BlankedMemory> blanked;
     private final AdvisoryLocks locks;
     private final JsonMapper json;
     /** Reads a part of an export where it is in the file (the rest of the file comes after it). */
@@ -110,7 +115,7 @@ public class BackupService {
 
     BackupService(BackupRepository repository, WorkspaceService workspaces, NotebookService notebooks,
             AttachmentService attachments, SavedSearchService savedSearches, TemplateService templates,
-            HighlightService highlights, AdvisoryLocks locks, JsonMapper json,
+            HighlightService highlights, ObjectProvider<BlankedMemory> blanked, AdvisoryLocks locks, JsonMapper json,
             PlatformTransactionManager transactionManager) {
         this.repository = repository;
         this.workspaces = workspaces;
@@ -119,6 +124,7 @@ public class BackupService {
         this.savedSearches = savedSearches;
         this.templates = templates;
         this.highlights = highlights;
+        this.blanked = blanked;
         this.locks = locks;
         this.json = json.rebuild().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
         this.unfinishedOnFailure = this.json.writer().without(StreamWriteFeature.AUTO_CLOSE_CONTENT);
@@ -180,6 +186,8 @@ public class BackupService {
                     gen.writePOJOProperty("savedSearches", repository.savedSearches());
                     gen.writePOJOProperty("templates", repository.templates());
                     gen.writePOJOProperty("highlights", repository.highlights());
+                    BlankedMemory memory = blanked.getIfAvailable();
+                    gen.writePOJOProperty("blankedSecrets", memory == null ? List.of() : memory.all());
                     gen.writeEndObject();
                     gen.close(); // finishes the gzip data and closes out
                     whole = true;
@@ -276,6 +284,7 @@ public class BackupService {
     private static final TypeReference<List<SavedSearchRow>> SAVED_SEARCHES = new TypeReference<>() { };
     private static final TypeReference<List<TemplateRow>> TEMPLATES = new TypeReference<>() { };
     private static final TypeReference<List<HighlightRow>> HIGHLIGHTS = new TypeReference<>() { };
+    private static final TypeReference<List<BlankedMask.Kept>> BLANKED = new TypeReference<>() { };
 
     /**
      * Reads exports within {@code limits}, and refuses an object with a field twice (no export has one). Names aren't
@@ -349,6 +358,7 @@ public class BackupService {
         List<SavedSearchRow> savedSearchRows = null;
         List<TemplateRow> templateRows = null;
         List<HighlightRow> highlightRows = null;
+        List<BlankedMask.Kept> blankedRows = null;
         boolean pictures = false;
         try (InputStream raw = source.open()) {
             unpacked = new AtMost(unpacked(raw), maxUnpacked);
@@ -386,6 +396,7 @@ public class BackupService {
                         case "savedSearches" -> savedSearchRows = part.forType(SAVED_SEARCHES).readValue(p);
                         case "templates" -> templateRows = part.forType(TEMPLATES).readValue(p);
                         case "highlights" -> highlightRows = part.forType(HIGHLIGHTS).readValue(p);
+                        case "blankedSecrets" -> blankedRows = part.forType(BLANKED).readValue(p);
                         default -> p.skipChildren(); // not PromptBackup's (or a newer one's): read past, never kept
                     }
                 }
@@ -433,7 +444,7 @@ public class BackupService {
                     + " (this server reads versions 1 to " + BackupDocument.VERSION + ")");
         }
         return new Outline(new BackupDocument(format, version, exportedAt, workspaceRows, notebookRows, promptRows,
-                noteRows, null, savedSearchRows, templateRows, highlightRows), pictures);
+                noteRows, null, savedSearchRows, templateRows, highlightRows, blankedRows), pictures);
     }
 
     /** Where the JSON reader is, in bytes from the start (in characters for a file that isn't UTF-8). */
@@ -1001,6 +1012,7 @@ public class BackupService {
                 highlightsSkipped++;
             }
         }
+        blanked.ifAvailable(memory -> memory.restore(nullSafe(doc.blankedSecrets())));
         return new ImportResult(workspacesCreated, notebooksCreated, promptsImported, promptsSkipped, notesImported,
                 notesSkipped, attachmentsImported, attachmentsSkipped, savedSearchesImported, savedSearchesSkipped,
                 templatesImported, templatesSkipped, templatesLibraryFull, templatesInvalid, highlightsImported,

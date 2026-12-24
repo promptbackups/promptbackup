@@ -5,6 +5,8 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import com.kvn.promptstore.highlight.HighlightService;
 import com.kvn.promptstore.prompt.PromptEntry;
@@ -19,7 +21,8 @@ import com.kvn.promptstore.web.NotFoundException;
  * text stays exactly as it was. Each chat is changed as an ordinary edit (its own transaction: tags, code library and
  * this check follow), so one that can't be changed doesn't stop the others. A finding whose text no longer matches
  * (the chat changed since it was checked) is skipped and the chat checked again. The chat's highlights hold copies of
- * its text: the same values are blanked out of them.
+ * its text: the same values are blanked out of them. Nothing else is rewritten: other copies of a value stay, and on
+ * the desktop Sync to cloud masks them in what it sends ({@link BlankedMemory}).
  */
 @Service
 public class SecretRedactor {
@@ -28,13 +31,16 @@ public class SecretRedactor {
     private final SecretService secrets;
     private final PromptService prompts;
     private final HighlightService highlights;
+    /** On the desktop, what Sync to cloud keeps of the values blanked out, to mask their other copies. */
+    private final ObjectProvider<BlankedMemory> memory;
 
     SecretRedactor(SecretRepository repository, SecretService secrets, PromptService prompts,
-            HighlightService highlights) {
+            HighlightService highlights, ObjectProvider<BlankedMemory> memory) {
         this.repository = repository;
         this.secrets = secrets;
         this.prompts = prompts;
         this.highlights = highlights;
+        this.memory = memory;
     }
 
     public SecretList.Redacted redact(List<Long> ids) {
@@ -48,6 +54,9 @@ public class SecretRedactor {
         List<SecretRepository.Stored> found = repository.find(wanted);
         Map<Long, List<SecretRepository.Stored>> byChat = new LinkedHashMap<>();
         found.forEach(s -> byChat.computeIfAbsent(s.promptId(), k -> new java.util.ArrayList<>()).add(s));
+
+        // kept before any chat changes: a sync that reads a chat already blanked then masks the other copies too
+        memory.ifAvailable(kept -> kept.keep(values(byChat)));
 
         int removed = 0;
         int answers = 0;
@@ -71,11 +80,10 @@ public class SecretRedactor {
                     .sorted(Comparator.comparingInt(SecretRepository.Stored::start).reversed()).toList();
             for (SecretRepository.Stored s : last) {
                 boolean inPrompt = s.field().equals("prompt");
-                String original = inPrompt ? entry.prompt() : entry.response();
-                if (s.end() <= original.length()
-                        && Secrets.fingerprint(original.substring(s.start(), s.end())).equals(s.fingerprint())) {
+                String value = value(entry, s);
+                if (value != null) {
                     (inPrompt ? prompt : response).replace(s.start(), s.end(), Secrets.replacement(s.kind()));
-                    values.putIfAbsent(original.substring(s.start(), s.end()), Secrets.replacement(s.kind()));
+                    values.putIfAbsent(value, Secrets.replacement(s.kind()));
                     promptChanged |= inPrompt;
                     responseChanged |= !inPrompt;
                     done++;
@@ -98,5 +106,29 @@ public class SecretRedactor {
             }
         }
         return new SecretList.Redacted(removed, answers, skipped);
+    }
+
+    /** The values these findings still point at. */
+    private List<String> values(Map<Long, List<SecretRepository.Stored>> byChat) {
+        LinkedHashSet<String> values = new LinkedHashSet<>();
+        byChat.forEach((id, stored) -> {
+            try {
+                PromptEntry entry = prompts.get(id);
+                stored.stream().map(s -> value(entry, s)).filter(Objects::nonNull).forEach(values::add);
+            } catch (NotFoundException e) {
+                // deleted meanwhile: nothing of it to keep
+            }
+        });
+        return List.copyOf(values);
+    }
+
+    /** What the finding points at; null when the chat has changed since it was checked. */
+    private static String value(PromptEntry entry, SecretRepository.Stored s) {
+        String original = s.field().equals("prompt") ? entry.prompt() : entry.response();
+        if (s.end() > original.length()) {
+            return null;
+        }
+        String value = original.substring(s.start(), s.end());
+        return Secrets.fingerprint(value).equals(s.fingerprint()) ? value : null;
     }
 }

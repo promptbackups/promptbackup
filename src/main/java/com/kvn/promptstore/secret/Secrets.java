@@ -821,6 +821,62 @@ public final class Secrets {
         return clean == null ? null : copies(clean, found, COPIED_MAX, UnaryOperator.identity());
     }
 
+    /**
+     * As {@link #redact(String, Map)}, and the stretches in {@code also} (see {@link BlankedMask#in}) are blanked too.
+     * All are found in the text as it is and replaced in one go: replaced one after the other, the note one leaves
+     * could hide the rest of a longer value from the next.
+     */
+    public static String redact(String text, Map<String, String> found, List<int[]> also) {
+        return also.isEmpty() ? redact(text, found) : replaced(text, spans(text, found), also, replacement("secret"));
+    }
+
+    /** A stretch of a text to be replaced, and by what. */
+    record Span(int start, int end, String note) {
+    }
+
+    /** Where what {@link #redact(String, Map)} blanks stands in the text. */
+    private static List<Span> spans(String text, Map<String, String> found) {
+        List<Span> spans = new ArrayList<>();
+        scan(text).forEach(f -> spans.add(new Span(f.start(), f.end(), replacement(f.kind()))));
+        found.entrySet().stream().filter(v -> distinctive(v.getKey())).limit(COPIED_MAX).forEach(v -> {
+            String value = v.getKey();
+            for (int at = text.indexOf(value); at >= 0;) {
+                int end = at + value.length();
+                if (midWord(text, at) || midWord(text, end)) {
+                    at = text.indexOf(value, at + 1);
+                } else {
+                    spans.add(new Span(at, end, v.getValue()));
+                    at = text.indexOf(value, end);
+                }
+            }
+        });
+        return spans;
+    }
+
+    /**
+     * The text with these stretches replaced, those that overlap as one: by the note of one in {@code known}, else by
+     * {@code note}.
+     */
+    static String replaced(String text, List<Span> known, List<int[]> others, String note) {
+        List<Span> all = new ArrayList<>(known);
+        others.forEach(o -> all.add(new Span(o[0], o[1], null)));
+        all.sort(Comparator.comparingInt(Span::start));
+        StringBuilder clean = new StringBuilder(text.length());
+        int kept = 0;
+        for (int i = 0; i < all.size();) {
+            int start = all.get(i).start();
+            int end = all.get(i).end();
+            String said = null;
+            for (; i < all.size() && all.get(i).start() < end; i++) {
+                end = Math.max(end, all.get(i).end());
+                said = said == null ? all.get(i).note() : said;
+            }
+            clean.append(text, kept, start).append(said == null ? note : said);
+            kept = end;
+        }
+        return clean.append(text, kept, text.length()).toString();
+    }
+
     /** The first {@code most} distinctive values replaced in the text, each written as {@code form} makes it. */
     private static String copies(String text, Map<String, String> found, long most, UnaryOperator<String> form) {
         for (var value : found.entrySet().stream().filter(v -> distinctive(v.getKey())).limit(most).toList()) {
@@ -857,7 +913,7 @@ public final class Secrets {
      * Whether {@code at} is inside a word: an ASCII letter or digit on both sides. Other scripts are written without
      * spaces, and the n, r or t of a {@code \n} written out in a string is not a letter of a word.
      */
-    private static boolean midWord(String text, int at) {
+    static boolean midWord(String text, int at) {
         return at > 0 && at < text.length() && asciiLetterOrDigit(text.charAt(at - 1))
                 && asciiLetterOrDigit(text.charAt(at))
                 && !(at > 1 && text.charAt(at - 2) == '\\' && "nrt".indexOf(text.charAt(at - 1)) >= 0)
@@ -881,10 +937,16 @@ public final class Secrets {
      * @param cut   whether the title was cut to fit
      */
     public static String redactTitle(String title, Map<String, String> found, boolean cut) {
-        String clean = redact(title);
-        if (clean == null) {
+        return redactTitle(title, found, cut, List.of());
+    }
+
+    /** As {@link #redactTitle(String, Map, boolean)}, and the stretches in {@code also} are blanked too. */
+    public static String redactTitle(String title, Map<String, String> found, boolean cut, List<int[]> also) {
+        if (title == null) {
             return null;
         }
+        String clean = also.isEmpty() ? redact(title)
+                : replaced(title, spans(title, found), also, replacement("secret"));
         // a title is short, so every distinctive value is looked for in it: as it is, and as a title holds it
         clean = copies(clean, found, Long.MAX_VALUE, UnaryOperator.identity());
         clean = copies(clean, found, Long.MAX_VALUE, Secrets::unmarked);
@@ -892,7 +954,7 @@ public final class Secrets {
         return cut ? blank(cutValue(clean, found), CUT_OFF) : clean;
     }
 
-    private static String unmarked(String value) {
+    static String unmarked(String value) {
         return value.replace("*", "").replace("_", "").replace("`", "");
     }
 

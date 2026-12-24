@@ -2,6 +2,7 @@ package com.kvn.promptstore.backup;
 
 import java.time.Instant;
 import java.util.List;
+import com.kvn.promptstore.secret.BlankedMask;
 
 /**
  * The {@value #FORMAT} format, version {@value #VERSION}: every workspace, notebook, prompt and note with its
@@ -10,13 +11,15 @@ import java.util.List;
  * the bytes, the same in every database, so note Markdown that shows an attachment needs no rewriting. Version 1
  * files (no attachments) are still read. Prompts may carry {@code starredAt} (when someone starred them) and
  * {@code starRank} (the starred chat's place in the Starred list, lowest first), and the file
- * may carry {@code savedSearches}, {@code templates} and {@code highlights}; these were added later without a new
- * version: older apps ignore them, and files without them import unstarred and without saved searches, templates or
- * highlights.
+ * may carry {@code savedSearches}, {@code templates}, {@code highlights} and {@code blankedSecrets} (of each key or
+ * password blanked out, a SHA-256 and a length, never the value: Sync to cloud on the restoring PC then masks its other
+ * copies too); these were added later without a new version: older apps ignore them, and files without them import
+ * unstarred and without saved searches, templates, highlights or those.
  */
 public record BackupDocument(String format, Integer version, Instant exportedAt, List<WorkspaceRow> workspaces,
         List<NotebookRow> notebooks, List<PromptRow> prompts, List<NoteRow> notes, List<AttachmentRow> attachments,
-        List<SavedSearchRow> savedSearches, List<TemplateRow> templates, List<HighlightRow> highlights) {
+        List<SavedSearchRow> savedSearches, List<TemplateRow> templates, List<HighlightRow> highlights,
+        List<BlankedMask.Kept> blankedSecrets) {
 
     public static final String FORMAT = "promptbackup-export";
     public static final int VERSION = 2;
