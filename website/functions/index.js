@@ -7,12 +7,9 @@ import { getStorage } from 'firebase-admin/storage';
 import { logger } from 'firebase-functions';
 import { onRequest } from 'firebase-functions/https';
 import { createApi, HttpError } from './api.js';
-import { cloudAccountCheck } from './cloud.js';
+import { cloudAccountFor } from './cloud.js';
 
 const LINK_MINUTES = 5;
-// a local run never asks the live cloud (its people exist only in the emulator), unless told where to ask
-const CLOUD_ACCOUNT_URL = process.env.CLOUD_ACCOUNT_URL
-    || (process.env.FUNCTIONS_EMULATOR === 'true' ? '' : 'https://app.promptbackups.com/api/cloud-account');
 
 initializeApp();
 // written by website/build.mjs from the setup it built the pages for
@@ -51,9 +48,7 @@ const handle = createApi({
     db: getFirestore(),
     release,
     signUrl,
-    cloudAccount: CLOUD_ACCOUNT_URL
-        ? cloudAccountCheck({ url: CLOUD_ACCOUNT_URL })
-        : async () => ({ account: false, paying: false }),
+    cloudAccount: cloudAccountFor(process.env),
     log: (message, details) => logger.error(message, details),
 });
 
