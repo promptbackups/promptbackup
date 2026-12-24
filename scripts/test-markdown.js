@@ -912,20 +912,38 @@ test('keys and passwords: the line above the list says what was found and what i
 
 test('keys and passwords: blanking out asks first, saying what the text becomes and that backups keep it', () => {
     const { secretConfirm } = render;
-    const openai = { kind: 'openai-key', label: 'OpenAI API key', replacement: '[OpenAI API key removed]', promptId: 7 };
-    const password = { kind: 'password', label: 'Password', replacement: '[password removed]', promptId: 9 };
-    const copies = ' Any other copies stay on this PC. Sync to cloud masks exact copies, but not of ordinary words, '
-        + 'names in code or values under 8 characters.';
+    // copiesMasked: whether what was blanked out is remembered, so that Sync to cloud masks its other copies
+    const openai = { kind: 'openai-key', label: 'OpenAI API key', replacement: '[OpenAI API key removed]', promptId: 7,
+        copiesMasked: true };
+    const password = { kind: 'password', label: 'Password', replacement: '[password removed]', promptId: 9,
+        copiesMasked: true };
+    const short = { ...password, copiesMasked: false };
+    const masked = ' Other copies are not changed; Sync to cloud masks exact copies in what it sends.';
+    const sent = ' Other copies are not changed, and Sync to cloud can send them.';
+    const one = 'Blank out this password? It becomes [password removed] in the chat. This can’t be undone, and backup '
+        + 'files saved before now still contain it.';
+    const all = 'This can’t be undone, and backup files saved before now still contain them.';
     assert.equal(secretConfirm([openai]), 'Blank out this OpenAI API key? It becomes [OpenAI API key removed] in the '
-        + `chat. This can’t be undone, and backup files saved before now still contain it.${copies}`);
-    assert.equal(secretConfirm([password]), 'Blank out this password? It becomes [password removed] in the chat. '
-        + `This can’t be undone, and backup files saved before now still contain it.${copies}`);
+        + `chat. This can’t be undone, and backup files saved before now still contain it.${masked}`);
+    assert.equal(secretConfirm([password]), one + masked);
+    assert.equal(secretConfirm([short]), one + sent);
     assert.equal(secretConfirm([openai, password, { ...password, promptId: 7 }]), 'Blank out all 3 in 2 chats? Each '
-        + 'becomes a note like [OpenAI API key removed]. This can’t be undone, and backup files saved before now '
-        + `still contain them.${copies}`);
+        + `becomes a note like [OpenAI API key removed]. ${all}${masked}`);
+    assert.equal(secretConfirm([short, { ...short, promptId: 7 }]), 'Blank out all 2 in 2 chats? Each becomes a note '
+        + `like [password removed]. ${all}${sent}`);
+    // some remembered and some not: both are said
+    assert.equal(secretConfirm([openai, short, { ...short, promptId: 7 }]), 'Blank out all 3 in 2 chats? Each becomes '
+        + `a note like [OpenAI API key removed]. ${all} Other copies are not changed. Sync to cloud masks exact copies `
+        + 'of 1 of these, and can send copies of the other 2.');
+    assert.equal(secretConfirm([openai, password, short]), 'Blank out all 3 in 2 chats? Each becomes a note like '
+        + `[OpenAI API key removed]. ${all} Other copies are not changed. Sync to cloud masks exact copies of 2 of `
+        + 'these, and can send copies of the other one.');
+    // an item that does not say counts as one Sync can send
+    assert.equal(secretConfirm([{ ...short, copiesMasked: undefined }]), one + sent);
     // the cloud edition has no Sync to cloud
-    assert.equal(secretConfirm([password], true), 'Blank out this password? It becomes [password removed] in the chat. '
-        + 'This can’t be undone, and backup files saved before now still contain it.');
+    assert.equal(secretConfirm([password], true), one);
+    assert.equal(secretConfirm([openai, short], true), 'Blank out all 2 in 2 chats? Each becomes a note like '
+        + `[OpenAI API key removed]. ${all}`);
 });
 
 test('keys and passwords: what blanking out did, in a sentence', () => {

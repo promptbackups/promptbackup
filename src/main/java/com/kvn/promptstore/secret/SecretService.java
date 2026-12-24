@@ -70,7 +70,7 @@ public class SecretService {
             String fingerprint = Secrets.fingerprint(value);
             Secrets.Around around = Secrets.around(text, found, f);
             rows.add(new SecretRepository.Row(field, f.kind(), f.start(), f.end(), Secrets.hint(f.kind(), value),
-                    around.before(), around.after(), question, fingerprint));
+                    around.before(), around.after(), question, fingerprint, BlankedMask.keeps(value)));
         }
     }
 

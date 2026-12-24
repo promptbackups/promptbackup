@@ -1,8 +1,12 @@
 package com.kvn.promptstore.sync;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import com.kvn.promptstore.ApiTestSupport;
+import com.kvn.promptstore.secret.BlankedMemory;
 import com.kvn.promptstore.support.Text;
 import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayInputStream;
@@ -22,6 +26,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Once a key or password is blanked out on this PC, Sync to cloud masks its other copies in all it sends, whichever
@@ -142,6 +148,19 @@ class SyncBlankedOutTest extends ApiTestSupport {
     }
 
     @Test
+    void aValueWithABracketAfterItIsMaskedWithoutItToo() {
+        String value = "Kj7abc" + "123def";
+        chat("a", null, "(see https://db.example.com/x?u=1&password=" + value + ") now", "noted");
+        chat("b", null, "why does it fail?", "Because " + value + " is too short.");
+
+        blankOutAll();
+        List<JsonNode> sent = run();
+
+        assertThat(sent.toString()).doesNotContain(value);
+        assertThat(field(sent, "response")).contains("Because [secret removed] is too short.");
+    }
+
+    @Test
     void chatsGroupedOnlyByTimeAndNotesAreCoveredAndGoAgainMasked() {
         chat(null, null, "DB_PASSWORD=" + VALUE, "noted");
         chat(null, null, "why does it fail?", "Because " + VALUE + " is too short.");
@@ -187,6 +206,42 @@ class SyncBlankedOutTest extends ApiTestSupport {
         assertThat(next).isNotEmpty();
         assertThat(next.toString()).doesNotContain(PART).contains("Because [secret removed] is too short.");
         assertThat(run()).isEmpty();
+    }
+
+    /** The list of what was blanked out grows with use: a run reads it once, not once for every chat and note. */
+    @Test
+    void whatWasBlankedOutIsReadOnceInARun() {
+        chat("a", null, "DB_PASSWORD=" + VALUE, "noted");
+        chat("b", null, "why does it fail?", "Because " + VALUE + " is too short.");
+        note("Rotate " + VALUE + " next week.");
+        blankOutAll();
+        BlankedMemory memory = sync.memory;
+        BlankedMemory watched = spy(memory);
+        sync.memory = watched;
+        try {
+            assertThat(run()).hasSize(3);
+        } finally {
+            sync.memory = memory;
+        }
+
+        verify(watched, times(1)).all();
+    }
+
+    /** 54 chats go in two requests; the button is pressed while the first is on its way. */
+    @Test
+    void moreBlankedOutDuringARunIsReadAgainForWhatIsStillToBeRead() {
+        chat("key", null, "DB_PASSWORD=" + VALUE, "noted");
+        for (int i = 0; i < 53; i++) {
+            chat("c" + i, null, "question " + i, "Because " + VALUE + " is too short.");
+        }
+        whileUploading = this::blankOutAll;
+
+        run();
+
+        assertThat(bodies).hasSize(2);
+        // the fifty-first was read before the first request went; those after it, afterwards
+        assertThat(json.readTree(bodies.get(1)).valueStream().filter(item -> item.toString().contains(PART)).count())
+                .isLessThanOrEqualTo(1);
     }
 
     @Test
@@ -344,5 +399,33 @@ class SyncBlankedOutTest extends ApiTestSupport {
 
         assertThat(jdbc.sql("select fingerprint from secret_blanked").query(String.class).list())
                 .containsExactly("c".repeat(64));
+    }
+
+    /**
+     * Sync hashes a stretch of every kept length at every word of every chat: a made-up file must not make that endless.
+     * What is already kept counts towards the most there may be.
+     */
+    @Test
+    void aBackupAddsNoMoreThanSyncCanLookForAndRestoresEverythingElse() throws IOException {
+        chat("a", null, "a restored question", "a restored answer");
+        ObjectNode file = (ObjectNode) json.readTree(new GZIPInputStream(new ByteArrayInputStream(
+                get("/api/backup/export").getResponse().getContentAsByteArray())).readAllBytes());
+        ArrayNode entries = file.putArray("blankedSecrets");
+        // 300 lengths, then far more values of the first of them
+        for (int i = 0; i < 11_000; i++) {
+            entries.addObject().put("sha256", "%064x".formatted(i)).put("length", i < 300 ? 10 + i : 10);
+        }
+        jdbc.sql("TRUNCATE workspace, secret_blanked CASCADE").update();
+        jdbc.sql("insert into secret_blanked (fingerprint, length) values (?, 9)").params("f".repeat(64)).update();
+
+        assertThat(mvc.post().uri("/api/backup/import").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(file)).exchange()).hasStatusOk();
+
+        assertThat(jdbc.sql("select count(*) from secret_blanked").query(Long.class).single()).isEqualTo(10_000);
+        assertThat(jdbc.sql("select count(distinct length) from secret_blanked").query(Long.class).single())
+                .isEqualTo(200);
+        // the first 199 lengths are new, the one that was there is the 200th: the 101 after them are refused
+        assertThat(jdbc.sql("select max(length) from secret_blanked").query(Integer.class).single()).isEqualTo(208);
+        assertThat(stored("response", "prompt_entry")).containsExactly("a restored answer");
     }
 }

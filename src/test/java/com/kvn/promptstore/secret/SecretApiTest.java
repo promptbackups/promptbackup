@@ -120,6 +120,20 @@ class SecretApiTest extends ApiTestSupport {
         assertThat(ids()).isEmpty();
     }
 
+    /** The question before blanking out says it: of a short value or a word, Sync to cloud can send the copies. */
+    @Test
+    void aFindingSaysWhetherItsOtherCopiesAreMaskedOnceItIsBlankedOut() {
+        answer("alpha", "DB_PASSWORD=" + PASSWORD + "\nmysql -u root -pAb3$x9 shop\n"
+                + "DATABASE_URL=postgres://postgres:postgres@db:5432/app", "noted");
+        assertThat(list(list(""), "$.items[*].copiesMasked")).containsExactly(true, false, false);
+
+        assertThat(postJson("/api/secrets/redact", Map.of("ids", ids()))).hasStatusOk();
+
+        // and that is what is kept
+        assertThat(jdbc.sql("select length from secret_blanked").query(Integer.class).list())
+                .containsExactly(PASSWORD.length());
+    }
+
     @Test
     void blankingOutReplacesOnlyTheValueWithANote() {
         long id = answer("alpha", QUESTION, ANSWER);

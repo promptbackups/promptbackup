@@ -18,9 +18,9 @@ class SecretRepository {
         this.jdbc = jdbc;
     }
 
-    /** One finding to store (see V12__secrets.sql). */
+    /** One finding to store (see V12__secrets.sql and V54__secret_finding_copies.sql). */
     record Row(String field, String kind, int start, int end, String hint, String before, String after, String question,
-            String fingerprint) {
+            String fingerprint, boolean copiesMasked) {
     }
 
     /** A stored finding, as blanking out needs it. */
@@ -37,10 +37,10 @@ class SecretRepository {
         for (Row r : rows) {
             jdbc.sql("""
                     insert into secret_finding(prompt_id, field, kind, start_at, end_at, hint, before_text, after_text,
-                                               question, fingerprint)
-                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
+                                               question, fingerprint, copies_masked)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
                     .params(promptId, r.field(), r.kind(), r.start(), r.end(), r.hint(), r.before(), r.after(),
-                            r.question(), r.fingerprint())
+                            r.question(), r.fingerprint(), r.copiesMasked())
                     .update();
         }
     }
@@ -94,7 +94,8 @@ class SecretRepository {
         params.add(limit);
         return jdbc.sql("""
                 select f.id, f.prompt_id, f.field, f.kind, f.hint, f.end_at - f.start_at as length, f.before_text,
-                       f.after_text, f.question, p.workspace_id, w.name as workspace, p.created_at, p.model, p.source
+                       f.after_text, f.question, p.workspace_id, w.name as workspace, p.created_at, p.model, p.source,
+                       coalesce(f.copies_masked, false) as copies_masked
                 from secret_finding f
                 join prompt_entry p on p.id = f.prompt_id
                 join workspace w on w.id = p.workspace_id
@@ -108,7 +109,7 @@ class SecretRepository {
                         rs.getInt("length"), rs.getString("before_text"), rs.getString("after_text"),
                         rs.getString("question"), rs.getLong("workspace_id"), rs.getString("workspace"),
                         rs.getObject("created_at", OffsetDateTime.class).toInstant(), rs.getString("model"),
-                        rs.getString("source")))
+                        rs.getString("source"), rs.getBoolean("copies_masked")))
                 .list();
     }
 

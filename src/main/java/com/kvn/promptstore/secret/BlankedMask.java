@@ -53,9 +53,10 @@ public final class BlankedMask {
 
     /**
      * What is kept of a value blanked out, each at least {@value #SHORTEST} long: the value itself; the value without
-     * the punctuation a line of code put after it; and each of those as a title holds it, without *, _ and backticks.
-     * Nothing that reads like a word or a name in code ({@link Secrets#wordOrName}): masked wherever it stands, it would
-     * be taken out of chats that merely say it, and nothing takes a value back.
+     * the punctuation, and without the brackets too, that a sentence or a line of code put after it; and each of those
+     * as a title holds it, without *, _ and backticks. Nothing that reads like a word or a name in code
+     * ({@link Secrets#wordOrName}): masked wherever it stands, it would be taken out of chats that merely say it, and
+     * nothing takes a value back.
      */
     static Set<String> forms(String value) {
         String whole = value.strip();
@@ -63,12 +64,25 @@ public final class BlankedMask {
         if (Secrets.wordOrName(whole)) {
             return forms;
         }
-        for (String form : new String[] {whole, whole.replaceFirst("[.,;:]++$", "")}) {
+        for (String form : new String[] {whole, whole.replaceFirst("[.,;:]++$", ""), bare(whole)}) {
             forms.add(form);
             forms.add(Secrets.unmarked(form).strip());
         }
         forms.removeIf(form -> form.length() < SHORTEST || form.length() > LONGEST || Secrets.wordOrName(form));
         return forms;
+    }
+
+    /**
+     * Whether the value itself, without what was put after it, is among what is kept of it: what the question before
+     * blanking out says of its other copies.
+     */
+    static boolean keeps(String value) {
+        return forms(value).contains(bare(value.strip()));
+    }
+
+    /** A value without the brackets and punctuation that close what it stands in. */
+    private static String bare(String value) {
+        return value.replaceFirst("[)\\]}>.,;:]++$", "");
     }
 
     /** Where those values stand in the text: {start, end} pairs, which may overlap. */

@@ -823,7 +823,7 @@ public final class Secrets {
      * Such a text stands in many chats that hold no secret.
      */
     static boolean wordOrName(String value) {
-        String core = value.replaceFirst("[-./,;:]++$", "");
+        String core = value.replaceFirst("[-./,;:)\\]}>]++$", "");
         return LETTER_WORDS.matcher(core).matches() || MEMBER.matcher(core).matches()
                 || UNDERSCORED.matcher(core).matches();
     }

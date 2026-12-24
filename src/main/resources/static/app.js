@@ -2790,13 +2790,25 @@ function secretsHeadline({ total, answers, pending }, shown = Infinity) {
 }
 
 /**
+ * What the question says of the other copies of these: only this place changes, and Sync to cloud masks them or can
+ * send them. An item's `copiesMasked` says which; a short value, a word or a name in code is not remembered.
+ */
+function secretCopies(items) {
+    const rest = items.filter(i => !i.copiesMasked).length;
+    const unchanged = ' Other copies are not changed';
+    if (rest === 0) return `${unchanged}; Sync to cloud masks exact copies in what it sends.`;
+    if (rest === items.length) return `${unchanged}, and Sync to cloud can send them.`;
+    return `${unchanged}. Sync to cloud masks exact copies of ${(items.length - rest).toLocaleString('en-US')} of `
+        + `these, and can send copies of the other ${rest === 1 ? 'one' : rest.toLocaleString('en-US')}.`;
+}
+
+/**
  * The question before blanking out: what the text becomes, that it can't be undone (backups keep the old text), and,
- * on the desktop, that only this place changes. `cloud`: the cloud edition, which has no Sync to cloud.
+ * on the desktop, what becomes of other copies. `cloud`: the cloud edition, which has no Sync to cloud.
  */
 function secretConfirm(items, cloud) {
     const tail = 'This can’t be undone, and backup files saved before now still contain';
-    const copies = cloud ? '' : ' Any other copies stay on this PC. Sync to cloud masks exact copies, but not of '
-        + 'ordinary words, names in code or values under 8 characters.';
+    const copies = cloud ? '' : secretCopies(items);
     if (items.length === 1) {
         return `Blank out this ${secretNoun(items[0])}? It becomes ${items[0].replacement} in the chat. ${tail} it.`
             + copies;

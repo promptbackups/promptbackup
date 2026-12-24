@@ -1,6 +1,7 @@
 package com.kvn.promptstore.secret;
 
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -18,6 +19,13 @@ import com.kvn.promptstore.support.Text;
 @Repository
 @Profile("!cloud")
 public class BlankedMemory {
+
+    /**
+     * The most a backup may fill the table to, and with how many different lengths: sync hashes a stretch of every
+     * kept length at every word of every chat it sends, so a made-up file must not make that endless.
+     */
+    private static final int MOST_RESTORED = 10_000;
+    private static final int MOST_LENGTHS = 200;
 
     private final JdbcClient jdbc;
 
@@ -88,16 +96,31 @@ public class BlankedMemory {
         }
     }
 
-    /** As a backup holds them; one that cannot be right is left out. */
+    /**
+     * As a backup holds them. One that cannot be right is left out, and so is what would bring the table past
+     * {@value #MOST_RESTORED} rows or {@value #MOST_LENGTHS} lengths, what is already in it included.
+     */
     public void restore(List<BlankedMask.Kept> kept) {
-        kept.stream()
-                .filter(k -> k != null && k.sha256() != null && k.sha256().matches("[0-9a-f]{64}")
-                        && k.length() >= BlankedMask.SHORTEST && k.length() <= BlankedMask.LONGEST)
-                .forEach(k -> add(k.sha256(), k.length()));
+        int rows = count();
+        Set<Integer> lengths = new HashSet<>(
+                jdbc.sql("select distinct length from secret_blanked").query(Integer.class).list());
+        for (BlankedMask.Kept k : kept) {
+            if (rows >= MOST_RESTORED) {
+                return;
+            }
+            boolean possible = k != null && k.sha256() != null && k.sha256().matches("[0-9a-f]{64}")
+                    && k.length() >= BlankedMask.SHORTEST && k.length() <= BlankedMask.LONGEST;
+            if (possible && (lengths.contains(k.length()) || lengths.size() < MOST_LENGTHS)
+                    && add(k.sha256(), k.length())) {
+                rows++;
+                lengths.add(k.length());
+            }
+        }
     }
 
-    private void add(String sha256, int length) {
-        jdbc.sql("insert into secret_blanked (fingerprint, length) values (?, ?) on conflict do nothing")
-                .params(sha256, length).update();
+    /** Whether it is new. */
+    private boolean add(String sha256, int length) {
+        return jdbc.sql("insert into secret_blanked (fingerprint, length) values (?, ?) on conflict do nothing")
+                .params(sha256, length).update() == 1;
     }
 }

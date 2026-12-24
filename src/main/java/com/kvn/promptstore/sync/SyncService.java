@@ -101,8 +101,8 @@ public class SyncService {
 
     private final JdbcClient jdbc;
     private final RestartLoop loop;
-    /** What was blanked out on this PC: every other copy of it is masked in what is sent. */
-    private final BlankedMemory memory;
+    /** What was blanked out on this PC: every other copy of it is masked in what is sent; a test watches it. */
+    BlankedMemory memory;
     private final JsonMapper json = JsonMapper.builder().build();
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
@@ -576,7 +576,7 @@ public class SyncService {
                 sent.problem(tooLargeMessage(change, tooLarge.get()));
                 continue;
             }
-            Ready ready = read(change);
+            Ready ready = read(change, sent);
             if (ready == null) {
                 continue; // deleted since the list was made: the next run sees it
             }
@@ -615,6 +615,8 @@ public class SyncService {
     private static final class Sent {
         String problem;
         boolean full;
+        /** What was blanked out on this PC, as last read; null until the first chat or note is. */
+        BlankedMask mask;
 
         void problem(String message) {
             problem = problem == null ? message : problem;
@@ -683,7 +685,7 @@ public class SyncService {
      * copy of one blanked out on this PC; null when it is gone, or was hidden from AI tools after the run listed what to
      * send.
      */
-    private Ready read(Change change) {
+    private Ready read(Change change, Sent run) {
         Optional<Function<Masking, SyncItem>> row;
         if (change.kind().equals("chat")) {
             // every chat carries its conversation's name, which is usually taken from the first question: what is
@@ -707,9 +709,12 @@ public class SyncService {
                     .query((rs, n) -> note(change.id(), rs)).optional();
         }
         return row.map(blank -> {
-            // loaded after the row is read: values are kept before a chat is blanked out, so one read blanked has them
-            BlankedMask mask = memory.mask();
-            return new Ready(blank.apply(new Masking(mask)), mask.count());
+            // looked at after the row is read: values are kept before a chat is blanked out, so one read blanked has
+            // them. In a run they are only added, so the same count is the same list
+            if (run.mask == null || run.mask.count() != memory.count()) {
+                run.mask = memory.mask();
+            }
+            return new Ready(blank.apply(new Masking(run.mask)), run.mask.count());
         }).orElse(null);
     }
 

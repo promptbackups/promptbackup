@@ -69,6 +69,22 @@ class BlankedMaskTest {
         assertThat(BlankedMask.forms("my_Pass*word`9")).containsExactly("my_Pass*word`9", "myPassword9");
         assertThat(BlankedMask.forms("a_b_c_1_2")).containsExactly("a_b_c_1_2"); // without them, too short
         assertThat(BlankedMask.forms("pa*ss*wo*rd")).containsExactly("pa*ss*wo*rd"); // without them, a word
+        // the bracket a sentence or a line of code put after it: "&password=…) now"
+        assertThat(BlankedMask.forms("Abc!23456)")).containsExactly("Abc!23456)", "Abc!23456");
+        assertThat(BlankedMask.forms("Abc!23456)]}>.,;:")).containsExactly("Abc!23456)]}>.,;:", "Abc!23456)]}>",
+                "Abc!23456");
+    }
+
+    /** What the blank-out question says of a value's other copies: masked only when the value itself is kept. */
+    @Test
+    void whetherAValueItselfIsKept() {
+        for (String value : List.of(VALUE, " " + VALUE + " ", VALUE + ");", "my_Pass*word`9", "password123")) {
+            assertThat(BlankedMask.keeps(value)).as(value).isTrue();
+        }
+        for (String value : List.of("short1!", "postgres", "(postgres)".substring(1), "input1.value",
+                "Ab3$x9z)")) { // the last: kept with its bracket, but the seven characters before it are not
+            assertThat(BlankedMask.keeps(value)).as(value).isFalse();
+        }
     }
 
     /** Masking one of these would take it out of every chat that merely says it, and nothing takes a value back. */
@@ -77,9 +93,9 @@ class BlankedMaskTest {
         for (String word : List.of("postgres", "Postgres!".replace("!", ""), "getUserPasswordFromStore",
                 "correct-horse-battery", "new-password", "GOOGLE_CLIENT_SECRET", "__init_password__", "pässwörter",
                 "e.target.value", "process.env.API_TOKEN", "input1.value", "response.data.v2.access", "row.pw_hash2",
-                "api_key_v2", "DB_PASSWORD_2", "etc/app/secret")) {
+                "api_key_v2", "DB_PASSWORD_2", "etc/app/secret", "my_pass_12", "john.smith2024")) {
             assertThat(BlankedMask.forms(word)).as(word).isEmpty();
-            for (String after : List.of(";", ",", ".", ":")) {
+            for (String after : List.of(";", ",", ".", ":", ")", "]", "}", ">", ");")) {
                 assertThat(BlankedMask.forms(word + after)).as(word + after).isEmpty();
             }
         }
