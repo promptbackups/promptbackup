@@ -200,7 +200,7 @@ const META = {
     'index.html': {
         path: '/', title: 'PromptBackup: save and search your Claude Code and Copilot chats',
         description: 'Free Windows app that keeps a copy of every Claude Code, GitHub Copilot and ChatGPT answer on your '
-            + 'own PC, so you can search them later. Nothing leaves your computer.',
+            + 'own PC, so you can search them later. Nothing leaves your computer unless you turn on sync.',
     },
     'ideas.html': {
         path: '/ideas', title: 'Ideas and feature requests: PromptBackup',
@@ -214,7 +214,7 @@ const META = {
     'docker.html': {
         path: '/docker', title: 'Run PromptBackup in Docker on Linux, macOS or Windows',
         description: 'Run PromptBackup and its PostgreSQL database with Docker Compose, then connect Claude Code, '
-            + 'GitHub Copilot and Claude Desktop. Your answers stay on your computer.',
+            + 'GitHub Copilot and Claude Desktop. Your answers stay on your computer unless you turn on sync.',
     },
     'source.html': {
         path: '/source', title: 'Run PromptBackup from its source code with Java and Spring Boot',
@@ -235,7 +235,7 @@ const META = {
     },
     'privacy.html': {
         path: '/privacy', title: 'Privacy policy: PromptBackup',
-        description: 'What PromptBackup and promptbackups.com keep about you. Your prompts, answers and notes stay on your own PC.',
+        description: 'What PromptBackup and promptbackups.com keep about you. Your prompts, answers and notes stay on your own PC unless you turn on sync.',
     },
     'download.html': { path: '/download', title: 'Download PromptBackup for Windows', index: false },
     'signin.html': { path: '/signin', title: 'Sign in: PromptBackup', index: false },

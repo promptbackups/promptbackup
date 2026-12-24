@@ -7,12 +7,14 @@ does with it. Contact: the form at https://promptbackups.com/contact.
 
 ## The short version
 
-- **Your prompts, answers, notes and saved files stay on your computer.** PromptBackup stores them in a database on
-  your own PC and never sends them to us or anyone else.
+- **Your prompts, answers, notes and saved files stay on your computer,** in a database on your own PC. PromptBackup
+  sends them nowhere unless you turn on Sync to cloud, which copies your chats and notes to your PromptBackup Cloud
+  account.
 - **No tracking:** the software has no analytics, tracking or advertising, and it doesn't report how you use it.
 - **What we keep about you:** nothing when you download PromptBackup without an account. If you make an account on
   our website: your email address and your downloads, your rating of PromptBackup if you give one, and the ideas you
-  suggest and your votes on them. Also the messages you send us, and the standard logs any website keeps.
+  suggest and your votes on them. If you use PromptBackup Cloud: what you save or sync there. Also the messages you
+  send us, and the standard logs any website keeps.
 
 ## The PromptBackup app
 
@@ -24,9 +26,30 @@ PromptBackup runs on your computer and saves AI conversations and notes sent to 
 It keeps them, with any images, videos and audio you save, in a PostgreSQL database on that computer. Nightly backups
 go to a folder on the same computer.
 
-- **Who can connect:** only programs on the same computer. It has no user accounts.
-- **What we can access:** nothing. Your data is never sent to us, so we can't see it or recover it for you.
-- **When it goes online:** never on its own. You download updates yourself.
+- **Who can connect:** only programs on the same computer. The app itself has no user accounts.
+- **What we can access:** nothing, unless you turn on Sync to cloud. Without it your data is never sent to us, so we
+  can't see it or recover it for you.
+- **When it goes online:** never, unless you sign in to use Sync to cloud. You download updates yourself.
+- **Sync to cloud (off until you turn it on):** PromptBackup Cloud is an invite-only beta. If you have an account
+  there, you can sign in from Backup & restore. None of your chats or notes are sent until you have seen the account
+  and how much will be uploaded, and confirmed.
+  - **Signing in** opens your browser on app.promptbackups.com and sends your computer's name, so that you can tell
+    your computers apart and revoke one.
+  - **What is sent:** your chats and notes, with their workspace, notebook, title, tags, model, AI tool,
+    conversation and date. Keys and passwords that PromptBackup recognises are blanked before sending; the check can
+    miss some. Chats hidden from AI tools are not sent, nor are notes in workspaces hidden from AI tools, and neither
+    are images, videos, audio, stars or highlights. A note you made from a hidden chat is still sent, unless its
+    workspace is hidden.
+  - **When:** once you confirm, every few minutes and when you choose Sync now. While sync is on, what you add,
+    change or delete on your computer follows in the cloud. A chat you hide from AI tools after it was sent is then
+    deleted there, and so are the notes of a workspace you hide later; a deleted chat waits 30 days in the cloud's
+    Recently deleted. Nothing comes back to your computer.
+  - **Where it is kept:** on our server, on Google Cloud in Mumbai, India, until you delete it there or delete your
+    cloud account. We run that server, so we are technically able to read what is on it. We don't, unless you ask us
+    to help with a problem or the law requires it. We don't sell it, use it for advertising or train models on it.
+  - **Stopping:** **Turn off** stops sending. **Sign out** also takes away this computer's access; what was sent
+    stays in your cloud account. **Remove the cloud copy** deletes there everything sync sent, where chats wait 30
+    days in Recently deleted.
 - **Your AI tools:** the setup can connect Claude Code and GitHub Copilot to PromptBackup by changing their settings
   files on your computer. Those tools are run by other companies and send your conversations to their own services
   under their own privacy policies. PromptBackup doesn't change that.
@@ -40,18 +63,22 @@ go to a folder on the same computer.
 The extension adds a **Save note** button to supported AI chat websites (ChatGPT, Gemini, Claude, Copilot,
 Perplexity). It also adds a **Save selection to PromptBackup** item to the right-click menu.
 
-Insert prompt gets your prompts from PromptBackup on your computer and puts the one you pick into the chat box, unsent.
+Insert prompt gets your prompts from the PromptBackup you set as its server (on your computer, unless you change it)
+and puts the one you pick into the chat box, unsent.
 
 - **What it reads:** an answer, the question before it, and the links and media in it, only when you click
   **Save note**; or the selected text when you use the right-click menu.
-- **Where that goes:** only to PromptBackup on your own computer (`localhost`).
+- **Where that goes:** only to the PromptBackup you set as its server: on your own computer (`localhost`, unless you
+  change it), on your local network, or your PromptBackup Cloud account (`https://app.promptbackups.com`), with the
+  token you paste in.
 - **Images and videos:** when a saved answer shows them, the extension downloads them so your note keeps copies.
   - **By default:** only files the website shares openly, without your cookies.
   - **With "Copy files from other sites" switched on:** with your own access to those sites. Chrome asks for this
     permission first, and you can switch it off at any time.
-- **What it stores in your browser:** your settings (server address, default workspace, notebook and tags), in
-  Chrome's extension storage.
-- **What it never does:** collect your browsing history, track you, show ads, or send data to us or anyone else.
+- **What it stores in your browser:** your settings (server address, default workspace, notebook and tags) and, for
+  PromptBackup Cloud, your token, in Chrome's extension storage.
+- **What it never does:** collect your browsing history, track you, show ads, or send data anywhere but the
+  PromptBackup you set. If that is PromptBackup Cloud, we run that server.
 
 The use of information received by the extension adheres to the
 [Chrome Web Store User Data Policy](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq),
@@ -143,6 +170,8 @@ data protection authority.
 
 If we change this policy, we update the date at the top and say what changed on the website.
 
+- **24 December 2026:** Sync to cloud (under "The PromptBackup app"), and PromptBackup Cloud as a server for the
+  Chrome extension.
 - **24 December 2026:** Insert prompt (under "The PromptBackup Chrome extension").
 - **23 December 2026:** a second copy of your backups, if you choose one (under "The PromptBackup app").
 - **2 December 2026:** you can download PromptBackup without an account; "Downloading PromptBackup" says what we

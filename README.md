@@ -7,13 +7,25 @@ Works with Claude Code, GitHub Copilot, Claude Desktop, ChatGPT, Gemini, Claude,
 
 ## Start in three steps
 
-Your chats stay on your PC: free, no account. For Windows 10 and 11:
+Your chats are saved on your PC and are sent nowhere unless you turn on Sync to cloud. Free, no account needed. For
+Windows 10 and 11:
 
 1. Download the setup from https://promptbackups.com.
 2. Run it, then restart your AI tool.
 3. Open http://localhost:18080 and search.
 
 On macOS or Linux, [run it in Docker](docker/README.md) or [from source](QUICKSTART.md).
+
+### In the cloud (invite-only beta)
+
+Your chats are stored on our server, so you can reach them from any computer:
+
+1. Sign in at https://app.promptbackups.com with your invited address.
+2. On your account page, create a token and run the command it shows.
+3. Use your AI tool as usual, then search at https://app.promptbackups.com.
+
+The app on your PC can also copy its chats and notes there: Backup & restore, Sync to cloud.
+More: [PromptBackup Cloud](docs/cloud.md).
 
 ## What you can do
 
