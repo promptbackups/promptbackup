@@ -32,10 +32,13 @@ import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 import java.util.zip.GZIPInputStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
@@ -58,6 +61,7 @@ import org.springframework.test.context.ActiveProfiles;
                 "spring.datasource.hikari.connection-init-sql=set statement_timeout = '3s'"})
 @ActiveProfiles("cloud")
 @Import({TestcontainersConfiguration.class, AccountSafetyTest.Keys.class})
+@ExtendWith(OutputCaptureExtension.class)
 class AccountSafetyTest {
 
     static final RSAKey KEY = newKey();
@@ -332,13 +336,13 @@ class AccountSafetyTest {
     }
 
     @Test
-    void aSaveStillOnItsWayWhenTheAccountIsDeletedIsKeptNowhere() throws Exception {
+    void aSaveStillOnItsWayWhenTheAccountIsDeletedIsKeptNowhere(CapturedOutput log) throws Exception {
         String cookie = cookie("locks");
         long id = account("locks");
         var made = Pattern.compile("pbk_[A-Za-z0-9_-]+").matcher(
                 new String(send("POST", "/api/account/tokens", "{\"name\":\"t\"}", cookie).body()));
         assertThat(made.find()).isTrue();
-        String body = "{\"workspace\":\"w\",\"prompt\":\"said while it was deleted\"}";
+        String body = "{\"workspace\":\"not-for-the-log\",\"prompt\":\"said while it was deleted\"}";
         String answer;
         // a plain socket: the headers go when told to, the rest of the request only after the delete
         try (Socket socket = new Socket("127.0.0.1", port)) {
@@ -364,6 +368,9 @@ class AccountSafetyTest {
         assertThat(jdbc.sql("select count(*) from public.prompt_entry").query(Long.class).single()).isZero();
         assertThat(jdbc.sql("select count(*) from public.workspace").query(Long.class).single()).isZero();
         assertThat(schemaCount(id)).isZero();
+        // the refusal is logged, never with what was being saved (Postgres adds "Failing row contains (...)")
+        assertThat(log).contains("cloud_keeps_no_chats")
+                .doesNotContain("Failing row contains", "not-for-the-log", "said while it was deleted");
     }
 
     @Test
