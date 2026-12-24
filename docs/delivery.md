@@ -17,6 +17,32 @@ approval.
 
 All of it is in the Google Cloud project `promptbackups`.
 
+## Scripts
+
+Two scripts do the steps below. Both need a clean tree in which `pom.xml` and `installer/PromptBackup.iss` name the
+same version, stop at the first failure, and take `-DryRun` (print every command, change nothing) and `-Source <tree>`
+(default: the repository they are in), e.g. a release worktree. A dry run does not ask anything outside this PC, so it
+checks only what the PC can tell.
+
+```powershell
+# build: tests, Windows setup, Docker image for amd64 and arm64 (not pushed), website
+powershell -ExecutionPolicy Bypass -File scripts\release-build.ps1
+# publish: one step or several, always in this order
+powershell -ExecutionPolicy Bypass -File scripts\release-deploy.ps1 -Step Cloud,Docker,Installer,Website,Main -DryRun
+```
+
+- `release-build.ps1` can leave parts out: `-SkipTests`, `-SkipSetup` (keep the setup that was tested), `-SkipDocker`,
+  `-SkipWebsite`.
+- Run `-Step Docker` first of the two that name the image, then set `DOCKER_VERSION` in `website/build.mjs`, commit,
+  and only then `-Step Website`. The scripts commit nothing.
+- `-Step Cloud` keeps the invited list the service has, without printing it. To change the list, use
+  `cloud\deploy.ps1` ([below](#cloud-app)).
+- Each step prints its rollback command. The notes on rolling back below still apply.
+- Not in the scripts: trying the Docker image (also over the previous version) before it is pushed, the signed-in
+  checks, the browser download, and the release record.
+- Their own checks, which build and publish nothing:
+  `powershell -ExecutionPolicy Bypass -File scripts\test\release-scripts.tests.ps1`
+
 ## Order
 
 - **Upload a setup before deploying the website.** The site hands out the file its build saw. If that file is not in
