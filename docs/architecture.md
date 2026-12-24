@@ -571,6 +571,9 @@ second one, and notes are added a second time.
 
 ## Deployment
 
+Releasing, rolling back and watching the setup, the website and the cloud app: [delivery](delivery.md) and
+[monitoring](monitoring.md).
+
 ```mermaid
 flowchart TB
     subgraph pc["Windows PC"]

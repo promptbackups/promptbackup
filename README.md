@@ -48,6 +48,7 @@ All of it, feature by feature: [docs/features.md](docs/features.md).
 | Call the REST API | [docs/rest-api.md](docs/rest-api.md) |
 | See how it is built | [docs/architecture.md](docs/architecture.md), [decisions](docs/adr/) |
 | See what changed | [release notes](docs/release-notes/) |
+| Release, roll back and watch the live website and cloud | [delivery](docs/delivery.md), [monitoring](docs/monitoring.md) |
 | Build the Windows setup, or run containers | [installer](installer/README.md), [Docker](docker/README.md), [Kubernetes](k8s/kubernetes.yaml) |
 | Ready-made files for the MCP connection | [MCP](mcp/README.md), [Claude Code](integrations/claude-code/README.md), [Copilot](integrations/copilot/README.md) |
 | Work on the website or legal texts | [website](website/README.md), [legal](docs/legal/README.md), [Microsoft Store](docs/store/microsoft-store.md) |
