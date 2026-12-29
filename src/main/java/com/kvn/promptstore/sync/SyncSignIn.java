@@ -15,6 +15,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Map;
+import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,6 +37,10 @@ public class SyncSignIn {
 
     private static final Logger log = LoggerFactory.getLogger(SyncSignIn.class);
     private static final Duration WAIT = Duration.ofMinutes(10);
+    /** A Kubernetes Deployment's pod (its suffixes have no vowels), or a Docker container's 12-digit hex id. */
+    private static final Pattern MADE_UP_NAME = Pattern.compile(
+            ".+-[bcdfghjklmnpqrstvwxz2456789]{6,10}-[bcdfghjklmnpqrstvwxz2456789]{5}|[0-9a-f]{12}");
+    private static final String IN_A_CONTAINER = "promptbackups.com";
 
     private record Pending(String state, String verifier, String cloud, Instant until) {
     }
@@ -68,7 +74,7 @@ public class SyncSignIn {
         pending = new Pending(secret(), secret(), cloud, Instant.now().plus(WAIT));
         return cloud + "/connect.html#challenge=" + challenge(pending.verifier()) + "&state=" + pending.state()
                 + "&host=" + ("localhost".equalsIgnoreCase(host) ? "localhost" : "127.0.0.1") + "&port=" + port
-                + "&name=" + URLEncoder.encode(computerName(), StandardCharsets.UTF_8).replace("+", "%20");
+                + "&name=" + URLEncoder.encode(computerName(System::getenv), StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     /** The browser is back. False when this isn't the sign-in that was started, or the cloud turned the code down. */
@@ -116,12 +122,15 @@ public class SyncSignIn {
         }
     }
 
-    /** As Windows or the shell names this computer: shown on the approval page and the account's token list. */
-    private static String computerName() {
+    /**
+     * As Windows or the shell names this computer: shown on the approval page and the account's token list. Kubernetes
+     * and Docker make names up, which mean nothing to a person, so those are shown as {@link #IN_A_CONTAINER}.
+     */
+    static String computerName(UnaryOperator<String> environment) {
         for (String variable : new String[] {"COMPUTERNAME", "HOSTNAME"}) {
-            String name = System.getenv(variable);
+            String name = environment.apply(variable);
             if (name != null && !name.isBlank()) {
-                return name.strip();
+                return MADE_UP_NAME.matcher(name.strip()).matches() ? IN_A_CONTAINER : name.strip();
             }
         }
         return "this computer";
