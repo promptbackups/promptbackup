@@ -10219,4 +10219,53 @@ await testAsync('Sync to cloud: when the button pressed goes away, the keyboard 
     assert.equal(status.focused, 2, 'and so for Sign out');
 });
 
+await testAsync('Sidebar: Sign in to sync shows only while signed out, and never in the cloud edition', async () => {
+    const shown = async syncStatus => {
+        const entry = { hidden: true };
+        await render.offerSignIn(entry, { syncStatus });
+        return !entry.hidden;
+    };
+    assert.equal(await shown(async () => ({ hasToken: false })), true);
+    assert.equal(await shown(async () => SIGNED_IN), false);
+    assert.equal(await shown(async () => ({ hasToken: true, email: null })), true, 'a pasted token has no account');
+    assert.equal(await shown(async () => { throw new Error('Not found'); }), false, 'no /api/sync in the cloud');
+});
+
+await testAsync('Sidebar: Sign in to sync follows a sign-out made in Backup & restore', async () => {
+    const entry = { hidden: true };
+    await render.offerSignIn(entry, { syncStatus: async () => SIGNED_IN });
+    const sync = syncBox();
+    await render.showSync(sync.box, { syncStatus: async () => SIGNED_IN,
+        syncSignOut: async () => ({ enabled: false, hasToken: false }) });
+    assert.equal(entry.hidden, true);
+    await sync.signout.press();
+    assert.equal(entry.hidden, false);
+});
+
+await testAsync('Sidebar: Sign in goes to the cloud from localhost, and says why not from a network address', async () => {
+    const press = async (host, syncSignIn) => {
+        const went = [];
+        const said = [];
+        await render.signInFromSidebar(host, { syncSignIn }, url => went.push(url), message => said.push(message));
+        return { went, said };
+    };
+    const ok = async () => ({ url: 'https://cloud.example/connect.html' });
+    for (const host of ['localhost', '127.0.0.1']) {
+        assert.deepEqual(await press(host, ok), { went: ['https://cloud.example/connect.html'], said: [] });
+    }
+    let asked = 0;
+    const lan = await press('192.168.1.43', async () => { asked++; return ok(); });
+    assert.equal(asked, 0);
+    assert.deepEqual(lan.went, []);
+    assert.match(lan.said[0], /opened as localhost/);
+    const refused = await press('localhost', async () => { throw new Error('Try again.'); });
+    assert.deepEqual(refused, { went: [], said: ['Try again.'] });
+});
+
+test('Sidebar: Sign in to sync stands above Backup & restore', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    assert.match(functionSource(app, 'function placeIcons('),
+        /el\.sideFooter\.append\(signIn, button\('Backup & restore'/);
+});
+
 console.log(`\n${passed} passed`);

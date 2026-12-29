@@ -281,9 +281,9 @@ Back to the [README](../README.md).
 Copies your chats and notes to your PromptBackup Cloud account, which is invite-only for now. It is off until you turn
 it on, and nothing is sent while it is off.
 
-**Turn it on:** in **Backup & restore**, under **Sync to cloud**, choose **Sign in**. Your browser opens the cloud,
-where you approve this computer; back here you see the account and how many chats and notes would go. Nothing is
-uploaded until you choose **Upload and turn on sync**.
+**Turn it on:** choose **Sign in to sync** at the bottom of the sidebar, or **Sign in** in **Backup & restore**, under
+**Sync to cloud**. Your browser opens the cloud, where you approve this computer; back here you see the account and how
+many chats and notes would go. Nothing is uploaded until you choose **Upload and turn on sync**.
 
 **What follows:** chats and notes you add, edit or delete, about every five minutes, and at once with **Sync now**. A
 chat deleted here goes to the cloud's Recently deleted; a note deleted here is deleted there.

@@ -15123,6 +15123,37 @@ function syncAskText(state) {
         + `${plural(state.notes, 'note')} to this account, and keep them up to date?`;
 }
 
+/** Signed in with an account: Sign in has nothing left to offer. A pasted token has none, and a sign-in replaces it. */
+const signedInToCloud = state => Boolean(state.hasToken && state.email);
+
+/** The sidebar's Sign in to sync, once offerSignIn has it. */
+let sidebarSignIn = null;
+
+/** Shows the sidebar's Sign in while signed out. The cloud edition has no /api/sync, so there it stays hidden. */
+async function offerSignIn(entry, calls = api) {
+    sidebarSignIn = entry;
+    try {
+        entry.hidden = signedInToCloud(await calls.syncStatus());
+    } catch {
+        entry.hidden = true;
+    }
+}
+
+/**
+ * Sign in from the sidebar. The cloud sends the browser back to localhost, so from a network address it would not arrive.
+ * `calls`, `go` and `say` (tests): the server, leaving the page, and the message.
+ */
+async function signInFromSidebar(host, calls = api, go = url => location.assign(url), say = toast) {
+    if (host !== 'localhost' && host !== '127.0.0.1') {
+        return say('Sign-in works only when PromptBackup is opened as localhost, not from a network address.', 'error');
+    }
+    try {
+        go((await calls.syncSignIn()).url);
+    } catch (e) {
+        say(e.message, 'error');
+    }
+}
+
 /**
  * Fills and wires the Sync to cloud part of Backup & restore. `calls` (tests): the calls to the server. `signedInNow`:
  * the browser is just back from signing in. `sure` (tests): asks before something that is hard to take back.
@@ -15143,7 +15174,8 @@ async function showSync(box, calls = api, signedInNow = false, sure = confirmDia
         payment.hidden = !state.fixPaymentUrl;
         ask.textContent = syncAskText(state);
         ask.hidden = !ask.textContent;
-        signIn.hidden = state.hasToken && !!state.email; // a pasted token can be replaced by a sign-in
+        signIn.hidden = signedInToCloud(state);
+        if (sidebarSignIn) sidebarSignIn.hidden = signIn.hidden;
         on.hidden = state.enabled || !state.hasToken;
         // "again" only where this computer's chats went to this account before
         const sent = state.email ? state.syncedEmail?.toLowerCase() === state.email.toLowerCase() : state.lastSyncedAt;
@@ -16874,7 +16906,10 @@ function bind() {
     });
 }
 
-/** The sidebar's backup entry, and a link to rate PromptBackup (it opens the website; the app itself sends nothing). */
+/**
+ * The sidebar's last entries: Sign in to sync (while this computer is signed out), Backup & restore, and a link to rate
+ * PromptBackup (it opens the website; the app itself sends nothing).
+ */
 function placeIcons() {
     const feedback = document.createElement('a');
     feedback.className = 'text-btn';
@@ -16883,7 +16918,13 @@ function placeIcons() {
     feedback.rel = 'noopener noreferrer';
     feedback.title = 'Rate PromptBackup on promptbackups.com (opens your browser)';
     feedback.textContent = 'Give feedback';
-    el.sideFooter.append(button('Backup & restore', 'text-btn', () => openBackupDialog()), feedback);
+    const signIn = button('Sign in to sync', 'text-btn', () => signInFromSidebar(location.hostname), {
+        title: 'Copy your chats and notes to a PromptBackup Cloud account (invite-only). '
+            + 'Nothing is uploaded until you confirm.',
+    });
+    signIn.hidden = true; // until the server says this computer is signed out
+    el.sideFooter.append(signIn, button('Backup & restore', 'text-btn', () => openBackupDialog()), feedback);
+    offerSignIn(signIn);
 }
 
 /** True in the hosted edition, which has accounts and none of the features about this PC's folders. */
@@ -18614,4 +18655,4 @@ export { actionName, addChatImport, isSplitDownload, partsBody, askedLine, backu
     checklistsStats, checklistTextHtml, pairChecklist,
     BESIDE_KEY, BESIDE_MAX, BESIDE_MIN, BESIDE_SHEET_QUERY, BESIDE_START, BESIDE_WIDTH_KEY, besideGoneText,
     besideHeadHtml, besideKept, besideKeyWidth, besideTakesEscape, besideTitle, besideWidth, keepBesideTitle, showSync,
-    syncAskText, syncText, libraryNotes, placeNotes, secretsIntro };
+    offerSignIn, signInFromSidebar, syncAskText, syncText, libraryNotes, placeNotes, secretsIntro };
