@@ -183,6 +183,8 @@ class CodexConfigTest {
         String section = docs.substring(docs.indexOf("\n## Codex CLI\n"), docs.indexOf("\n## Gemini CLI"));
         Matcher snippet = Pattern.compile("(?s)```toml\n(.*?)```").matcher(section);
         assertThat(snippet.find()).isTrue();
+        // PromptBackup's tools need no approval; switching it off would cover a destructive tool added later too
+        assertThat(section).doesNotContain("approval_mode");
         do {
             CodexConfig pasted = CodexConfig.read(snippet.group(1));
             assertThatCode(() -> pasted.connected("http://localhost:18095/mcp")).doesNotThrowAnyException();

@@ -32,8 +32,9 @@ Jump to: [Claude Code](#claude-code), [Claude Desktop](#claude-desktop), [VS Cod
 
 **The Windows setup does this for you** for Claude Code, Claude Desktop, GitHub Copilot in VS Code, GitHub Copilot
 in IntelliJ, Codex CLI and Gemini CLI, if they are installed. Run **PromptBackup - Connect AI tools** from the Start
-menu after you install one of them. It keeps a `.bak` copy of each file it changes. See
-[running.md](running.md#automatic-backup--one-time-setup).
+menu after you install one of them. It keeps a `.bak` copy of each file it changes. A copy holds whatever the file
+held, API keys and tokens included; only those who can read the file can read it, and it stays after you uninstall
+PromptBackup, so delete it if you don't want it. See [running.md](running.md#automatic-backup--one-time-setup).
 
 ### Check that it works
 
@@ -249,10 +250,10 @@ An older Windsurf, with the Cascade agent, reads `~/.codeium/windsurf/mcp_config
 
 ## Codex CLI
 
-The Windows setup does this when Codex CLI is installed: it adds the `[mcp_servers.prompt-backup]` table below
-(without the optional line) at the end of `config.toml` and the instruction to `AGENTS.md` (and to
-`AGENTS.override.md` when that has text), in `CODEX_HOME` if you set it. A `config.toml` with comments, or one it
-cannot read, is left as it is, and the setup says what to add. By hand:
+The Windows setup does this when Codex CLI is installed: it adds the `[mcp_servers.prompt-backup]` table below at the
+end of `config.toml` and the instruction to `AGENTS.md` (and to `AGENTS.override.md` when that has text), in
+`CODEX_HOME` if you set it. A `config.toml` with comments, or one it cannot read, is left as it is, and the setup says
+what to add. By hand:
 
 ```bash
 codex mcp add prompt-backup --url http://localhost:18080/mcp
@@ -263,10 +264,7 @@ That writes to `%USERPROFILE%\.codex\config.toml` (`~/.codex/config.toml`):
 ```toml
 [mcp_servers.prompt-backup]
 url = "http://localhost:18080/mcp"
-default_tools_approval_mode = "approve"
 ```
-
-The last line is optional: with it Codex does not ask before it uses these tools.
 
 Codex documents streamable HTTP and programs (stdio) only, not SSE.
 

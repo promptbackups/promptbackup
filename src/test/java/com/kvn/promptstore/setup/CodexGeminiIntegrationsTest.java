@@ -1,6 +1,7 @@
 package com.kvn.promptstore.setup;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.abort;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -12,6 +13,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -512,6 +520,119 @@ class CodexGeminiIntegrationsTest {
         assertThat(read(AGENTS)).endsWith(Integrations.MARK + "\r\nb\r\n").doesNotContain("OUTDATED");
         assertThat(read(AGENTS).replace("\r\n", "")).doesNotContain("\n", "\r");
         assertThat(read(GEMINI_MD)).isEqualTo(mixed);
+    }
+
+    // ----------------------------------------------------------------------------------- what the files can hold
+
+    @Test
+    void theCopiesAndNewFilesCanBeReadByNoMorePeopleThanTheFilesWithKeys() throws IOException {
+        // on Windows a new file gets its folder's access list, not that of the file it copies or replaces
+        String copilot = ".copilot/mcp-config.json";
+        write("AppData/Roaming/Code/User/mcp.json", "{}");
+        write(CONFIG, THEIR_CONFIG);
+        write(SETTINGS, THEIR_SETTINGS);
+        write(copilot, "{}");
+        for (String file : List.of(CONFIG, SETTINGS, copilot)) {
+            ownerOnly(home.resolve(file));
+        }
+        Object guarded = access(home.resolve(CONFIG));
+
+        integrations().install();
+
+        for (String file : List.of(CONFIG, SETTINGS, copilot)) {
+            assertThat(access(home.resolve(file))).as(file).isEqualTo(guarded);
+            assertThat(access(home.resolve(file + ".bak"))).as(file + ".bak").isEqualTo(guarded);
+        }
+
+        integrations().remove(CODEX_AND_GEMINI);
+
+        for (String file : List.of(CONFIG, CONFIG + ".bak", SETTINGS, SETTINGS + ".bak")) {
+            assertThat(access(home.resolve(file))).as(file + " after removing").isEqualTo(guarded);
+        }
+    }
+
+    /** Takes away everyone but the owner, as someone who guards a file with keys would. */
+    private static void ownerOnly(Path file) throws IOException {
+        if (Files.getFileAttributeView(file, PosixFileAttributeView.class) != null) {
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+            return;
+        }
+        Files.getFileAttributeView(file, AclFileAttributeView.class).setAcl(List.of(AclEntry.newBuilder()
+                .setType(AclEntryType.ALLOW).setPrincipal(Files.getOwner(file))
+                .setPermissions(EnumSet.allOf(AclEntryPermission.class)).build()));
+    }
+
+    /** Who may do what with a file, as its file system records it. */
+    private static Object access(Path file) throws IOException {
+        if (Files.getFileAttributeView(file, PosixFileAttributeView.class) != null) {
+            return Files.getPosixFilePermissions(file);
+        }
+        return Files.getFileAttributeView(file, AclFileAttributeView.class).getAcl().stream()
+                .map(entry -> entry.principal().getName()).distinct().sorted().toList();
+    }
+
+    @Test
+    void aLinkToAFileThatIsNotThereIsLeftAloneAndSaid() throws IOException {
+        // it reads as no file: writing would put a file of the setup's own where the person's link was
+        write("AppData/Roaming/npm/gemini.cmd", "@echo off");
+        Files.createDirectories(codex);
+        Files.createDirectories(home.resolve("AppData/Roaming/Code/User"));
+        Path nowhere = home.resolve("dotfiles/gone");
+        List<String> files = List.of(CONFIG, AGENTS, SETTINGS, GEMINI_MD, ".copilot/mcp-config.json",
+                "AppData/Roaming/Code/User/mcp.json");
+        for (String file : files) {
+            Files.createDirectories(home.resolve(file).getParent());
+            try {
+                Files.createSymbolicLink(home.resolve(file), nowhere);
+            } catch (IOException | UnsupportedOperationException e) {
+                abort("This account can't make symbolic links: " + e.getMessage());
+            }
+        }
+
+        Integrations.Report report = integrations().install();
+
+        for (String file : files) {
+            assertThat(home.resolve(file)).as(file).isSymbolicLink();
+            assertThat(report.todo()).as(file).anyMatch(todo -> todo.contains(home.resolve(file).toString())
+                    && todo.contains("it is a link to a file that isn't there"));
+        }
+        assertThat(nowhere).doesNotExist();
+    }
+
+    @Test
+    void instructionFilesThatAreOneFileKeepTheFirstToolsSection() throws IOException {
+        // otherwise every run replaces one tool's section with the next one's, source id and all
+        bothInstalled();
+        write(".claude/CLAUDE.md", "# Mine\n");
+        Files.createLink(home.resolve(AGENTS), home.resolve(".claude/CLAUDE.md"));
+        Files.createLink(home.resolve(GEMINI_MD), home.resolve(".claude/CLAUDE.md"));
+        integrations().install();
+        String first = read(AGENTS);
+
+        Integrations.Report second = integrations().install();
+
+        assertThat(read(AGENTS)).isEqualTo(first).contains("claude-code-mcp")
+                .doesNotContain("codex-mcp", "gemini-cli-mcp");
+        assertThat(first.split(Pattern.quote(Integrations.MARK), -1)).hasSize(3); // one section
+        assertThat(second.added()).isEmpty();
+        assertThat(second.done()).anyMatch(d -> d.startsWith("~/.codex/AGENTS.md is the same file as "))
+                .anyMatch(d -> d.startsWith("~/.gemini/GEMINI.md is the same file as "));
+    }
+
+    @Test
+    void codexAndGeminiReadingOneFileGetCodexsSection() throws IOException {
+        bothInstalled();
+        write(AGENTS, "# Mine\n");
+        Files.createDirectories(gemini);
+        Files.createLink(home.resolve(GEMINI_MD), home.resolve(AGENTS));
+
+        integrations().install();
+        integrations().install();
+
+        assertThat(read(GEMINI_MD)).contains("codex-mcp").doesNotContain("gemini-cli-mcp");
+
+        integrations().remove(CODEX_AND_GEMINI);
+        assertThat(read(AGENTS)).isEqualTo("# Mine\n");
     }
 
     @Test

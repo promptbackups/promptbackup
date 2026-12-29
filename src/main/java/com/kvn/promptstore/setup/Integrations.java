@@ -4,11 +4,17 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.AclFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
@@ -85,6 +91,7 @@ final class Integrations {
     static final String MARK = "<!-- prompt-backup -->";
     static final String SERVER = "prompt-backup";
     static final String PERMISSION = "mcp__prompt-backup";
+    private static final String LEADS_NOWHERE = "it is a link to a file that isn't there";
     private static final Pattern SECTION = Pattern.compile(Pattern.quote(MARK) + "[\\s\\S]*?" + Pattern.quote(MARK)
             + "(?:\\r?\\n)?");
     /** "claude mcp get" also reports a project's .mcp.json or a local entry; only the user-scope one serves every project. */
@@ -119,6 +126,8 @@ final class Integrations {
     private final Commands commands;
     private final List<String> done = new ArrayList<>();
     private final List<String> todo = new ArrayList<>();
+    /** The instruction files handled in this run, each with the section meant for it. */
+    private final Map<Path, String> sections = new LinkedHashMap<>();
     private final Set<Item> added = EnumSet.noneOf(Item.class);
     private String sessionHook;
 
@@ -349,6 +358,9 @@ final class Integrations {
      * parser's own message quotes it): it can hold keys, and this goes into the setup's log.
      */
     private static String settingsProblem(Path file) {
+        if (leadsNowhere(file)) {
+            return LEADS_NOWHERE;
+        }
         try {
             Object servers = asObject(read(file), file).get("mcpServers");
             if (servers != null && !(servers instanceof Map<?, ?>)) {
@@ -475,6 +487,10 @@ final class Integrations {
     private void installCodexMcp() {
         Path file = codexFolder.resolve(CODEX_CONFIG);
         String url = server + "/mcp";
+        if (leadsNowhere(file)) {
+            todo.add(codexByHand(file, url, null) + LEADS_NOWHERE + ")");
+            return;
+        }
         String text;
         CodexConfig config = null;
         boolean existed;
@@ -1139,6 +1155,11 @@ final class Integrations {
         if (before.equals(after) || (text == null && after.isEmpty())) {
             return false;
         }
+        if (leadsNowhere(file)) {
+            todo.add(manualStep != null ? manualStep + " " + file + " by hand (" + LEADS_NOWHERE + ")"
+                    : file + " was left alone: " + LEADS_NOWHERE);
+            return false;
+        }
         writeWithBackup(file, Json.write(after));
         if (doneMessage != null) {
             done.add(doneMessage);
@@ -1230,6 +1251,20 @@ final class Integrations {
 
     /** Appends (or replaces) the marked prompt-backup section of a Markdown instructions file; true when written. */
     private boolean upsertSection(Path file, String section, Item item) {
+        if (leadsNowhere(file)) {
+            todo.add("add the backup instructions to " + file + " by hand (" + LEADS_NOWHERE + ")");
+            return false;
+        }
+        for (Map.Entry<Path, String> earlier : sections.entrySet()) {
+            if (sameFile(file, earlier.getKey())) { // linked: a second section would replace the first on every run
+                if (!earlier.getValue().equals(section)) {
+                    done.add(shown(file) + " is the same file as " + shown(earlier.getKey())
+                            + ", so it keeps the instructions written there");
+                }
+                return false;
+            }
+        }
+        sections.put(file, section);
         String current = read(file);
         String nl = lineEnd(current == null ? "" : SECTION.matcher(current).replaceFirst(""));
         String lines = MARK + "\n" + section.strip() + "\n" + MARK + "\n";
@@ -1272,7 +1307,7 @@ final class Integrations {
             return writeWithBackup(file, content);
         }
         try {
-            Files.copy(file, file.resolveSibling(file.getFileName() + ".bak"), StandardCopyOption.REPLACE_EXISTING);
+            keepCopy(file);
             Files.delete(file);
             return true;
         } catch (IOException e) {
@@ -1295,7 +1330,7 @@ final class Integrations {
                 if (Files.readString(file, StandardCharsets.UTF_8).equals(content)) {
                     return false;
                 }
-                Files.copy(file, file.resolveSibling(file.getFileName() + ".bak"), StandardCopyOption.REPLACE_EXISTING);
+                keepCopy(file);
             } else {
                 Files.createDirectories(file.toAbsolutePath().getParent());
             }
@@ -1324,7 +1359,8 @@ final class Integrations {
         Path target = Files.exists(file) ? file.toRealPath() : file.toAbsolutePath();
         Path beside = Files.createTempFile(target.getParent(), target.getFileName() + ".", ".tmp");
         try {
-            Files.writeString(beside, content, StandardCharsets.UTF_8);
+            ByteBuffer bytes = StandardCharsets.UTF_8.newEncoder().encode(CharBuffer.wrap(content));
+            fill(beside, Files.exists(target) ? target : null, bytes);
             try {
                 Files.move(beside, target, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException e) {
@@ -1332,6 +1368,53 @@ final class Integrations {
             }
         } finally {
             Files.deleteIfExists(beside); // nothing to delete once it was moved
+        }
+    }
+
+    /** Keeps {@code file} as it is now in {@code <file>.bak}, for no more people to read than the file. */
+    private static void keepCopy(Path file) throws IOException {
+        Path copy = file.resolveSibling(file.getFileName() + ".bak");
+        Files.deleteIfExists(copy);
+        fill(Files.createFile(copy), file, ByteBuffer.wrap(Files.readAllBytes(file)));
+    }
+
+    /**
+     * Fills {@code target}, a file just made, after giving it the access list of {@code original} (null: none to
+     * follow). On Windows a new file gets its folder's list, which can let more people read keys than could read the
+     * file they are from.
+     */
+    private static void fill(Path target, Path original, ByteBuffer content) throws IOException {
+        // opened first: an access list that forbids writing doesn't stop what is open already
+        try (FileChannel out = FileChannel.open(target, StandardOpenOption.WRITE)) {
+            if (original != null) {
+                copyAccess(original, target);
+            }
+            while (content.hasRemaining()) {
+                out.write(content);
+            }
+        }
+    }
+
+    private static void copyAccess(Path from, Path to) throws IOException {
+        PosixFileAttributeView posix = Files.getFileAttributeView(from, PosixFileAttributeView.class);
+        if (posix != null) {
+            Files.setPosixFilePermissions(to, posix.readAttributes().permissions());
+        } else if (Files.getFileStore(from).supportsFileAttributeView(AclFileAttributeView.class)) {
+            Files.getFileAttributeView(to, AclFileAttributeView.class)
+                    .setAcl(Files.getFileAttributeView(from, AclFileAttributeView.class).getAcl());
+        }
+    }
+
+    /** A link to a file that isn't there reads as no file: writing would put a file of ours in the link's place. */
+    private static boolean leadsNowhere(Path file) {
+        return Files.isSymbolicLink(file) && !Files.exists(file);
+    }
+
+    private static boolean sameFile(Path one, Path other) {
+        try {
+            return Files.exists(one) && Files.exists(other) && Files.isSameFile(one, other);
+        } catch (IOException e) {
+            return false; // said when it can't be read or written
         }
     }
 
