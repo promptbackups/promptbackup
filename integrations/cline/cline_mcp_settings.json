@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "prompt-backup": {
+      "type": "streamableHttp",
+      "url": "http://localhost:18080/mcp",
+      "disabled": false,
+      "autoApprove": []
+    }
+  }
+}

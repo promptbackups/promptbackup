@@ -8,6 +8,13 @@ Connecting takes two things:
 1. **The server** in the tool's MCP settings.
 2. **A [standing instruction](#the-standing-instruction)** that tells the tool to save every turn.
 
+**The app gives you both, ready to copy.** Open **Connect your AI tool** (at the bottom of the sidebar, on the first
+screen, or in Quick actions, Ctrl+K), pick your tool, and it shows the settings with the address the app is open on,
+where to paste them, the standing instruction with the tool's id, how to check, and whether that tool's connection has
+been tested. It offers every tool below except Roo Code and Continue, which are no longer maintained. The same
+settings are kept as ready-made files, for `http://localhost:18080`, in [integrations/](../integrations/README.md).
+The cloud edition has its own [account page](cloud.md) instead.
+
 Jump to: [Claude Code](#claude-code), [Claude Desktop](#claude-desktop), [VS Code](#github-copilot-in-vs-code),
 [Visual Studio](#visual-studio), [Cursor](#cursor-now-grok-build), [Windsurf](#windsurf-now-devin-desktop),
 [Codex CLI](#codex-cli), [Gemini CLI](#gemini-cli-and-antigravity-cli), [Cline](#cline), [Roo Code](#roo-code),
@@ -75,7 +82,7 @@ instruction in this page has been tried with a model.
 | Tool | Tested for real | From documentation only |
 |---|---|---|
 | Claude Code 2.1.357 | Connected, `/mcp` and `/sse` | instruction |
-| Gemini CLI 0.74.1 | Connected, `/mcp` and `/sse` | instruction |
+| Gemini CLI 0.74.1 | `/sse` connected; `/mcp` with `httpUrl`, since deprecated | the `url` and `type` entry for `/mcp`, instruction |
 | OpenCode 1.19.6 | Connected, `/mcp` and `/sse` | instruction |
 | Codex CLI 0.180.0 | Settings accepted and listed | connection, instruction |
 | Cline CLI 3.0.77 | Settings read and listed | connection, editor extension, instruction |
@@ -232,12 +239,8 @@ Windsurf is now Devin Desktop, and its current documentation describes the **Dev
 
 For SSE use `"transport": "sse"` and the `/sse` address.
 
-An older Windsurf, with the Cascade agent, reads `~/.codeium/windsurf/mcp_config.json` instead
-(`%USERPROFILE%\.codeium\windsurf`). The current documentation no longer describes this file, so it is unconfirmed:
-
-```json
-{ "mcpServers": { "prompt-backup": { "serverUrl": "http://localhost:18080/mcp" } } }
-```
+The older Cascade agent, and its file `~/.codeium/windsurf/mcp_config.json`, were
+[removed on 8 September 2026](https://docs.devin.ai/desktop/changelog).
 
 - **Check:** **Customize → MCPs** in the Agents window. To stop the approval prompts, allow
   `mcp__prompt-backup__*`.
@@ -257,7 +260,7 @@ That writes to `%USERPROFILE%\.codex\config.toml` (`~/.codex/config.toml`):
 ```toml
 [mcp_servers.prompt-backup]
 url = "http://localhost:18080/mcp"
-default_tools_approval_mode = "approve"   # optional, add by hand: no approval prompts for these tools
+# default_tools_approval_mode = "approve"   # remove the first # to stop approval prompts for these tools
 ```
 
 Codex documents streamable HTTP and programs (stdio) only, not SSE.
@@ -272,13 +275,15 @@ Codex documents streamable HTTP and programs (stdio) only, not SSE.
 Google [moved personal accounts to Antigravity CLI](https://developers.googleblog.com/en/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)
 on 18 June 2026. Gemini CLI still works with paid API keys and business licences.
 
-**Gemini CLI**, `%USERPROFILE%\.gemini\settings.json` (`~/.gemini/settings.json`). Note `httpUrl`, not `url`:
+**Gemini CLI**, `%USERPROFILE%\.gemini\settings.json` (`~/.gemini/settings.json`):
 
 ```json
-{ "mcpServers": { "prompt-backup": { "httpUrl": "http://localhost:18080/mcp" } } }
+{ "mcpServers": { "prompt-backup": { "url": "http://localhost:18080/mcp", "type": "http" } } }
 ```
 
-For SSE: `{ "url": "http://localhost:18080/sse", "type": "sse" }`.
+For SSE: `{ "url": "http://localhost:18080/sse", "type": "sse" }`. The older `httpUrl` property is deprecated: Gemini
+CLI's [source](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/tools/mcp-client.ts) asks for
+`url` with `type` instead, though its documentation still shows `httpUrl`.
 
 - **Check:** `gemini mcp list` shows `Connected`. Inside Gemini, `/mcp`. In a folder you have not trusted, all
   servers show as disabled: trust the folder first.

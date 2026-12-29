@@ -1,0 +1,8 @@
+{
+  "servers": {
+    "prompt-backup": {
+      "type": "http",
+      "url": "http://localhost:18080/mcp"
+    }
+  }
+}

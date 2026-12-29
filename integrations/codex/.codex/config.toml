@@ -1,0 +1,3 @@
+[mcp_servers.prompt-backup]
+url = "http://localhost:18080/mcp"
+# default_tools_approval_mode = "approve"

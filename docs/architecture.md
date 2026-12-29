@@ -51,7 +51,7 @@ PromptBackup app".
 ```mermaid
 flowchart TB
     subgraph clients["Programs on this PC"]
-        ui["Web UI<br/>static/app.js"]
+        ui["Web UI<br/>static/app.js, connect-tools.js"]
         aitools["AI tools"]
         allow["Start menu item<br/>Allow backup copies<br/>allow-backup-copies.ps1"]
     end

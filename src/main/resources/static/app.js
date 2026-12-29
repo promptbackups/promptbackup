@@ -1,8 +1,11 @@
 // Prompt Backup UI — one dependency-free ES module. Spec: index.html loads only styles.css, theme.js, math.js,
 // markdown.js and app.js. Sections: rendering helpers · REST client · PDF export · app (state, sidebar, search, results,
 // dialogs, start-up). Markdown is rendered by markdown.js (globalThis.PromptBackupMarkdown), the math in it by math.js
-// (a formula is a span.math holding MathML, its TeX in data-tex). Under Node (scripts/test-markdown.js) the DOM
-// start-up is skipped and the pure helpers are exported.
+// (a formula is a span.math holding MathML, its TeX in data-tex). Its one import is connect-tools.js, the AI tools'
+// settings, kept apart so other pages can use them too. Under Node (scripts/test-markdown.js) the DOM start-up is
+// skipped and the pure helpers are exported.
+
+import { CONNECT_TOOLS, connectGuide } from './connect-tools.js';
 
 // =============================================================================== rendering helpers
 
@@ -4306,7 +4309,8 @@ const TOOL_ENDINGS = [['-export', ' (imported)'], ['-import', ' (imported)'], ['
 /** Words of tool ids, written the way their makers write them. */
 const TOOL_WORDS = {
     ai: 'AI', api: 'API', chatgpt: 'ChatGPT', cli: 'CLI', deepseek: 'DeepSeek', github: 'GitHub', gpt: 'GPT',
-    ide: 'IDE', jetbrains: 'JetBrains', llm: 'LLM', mcp: 'MCP', openai: 'OpenAI', vscode: 'VS Code',
+    ide: 'IDE', jetbrains: 'JetBrains', llm: 'LLM', mcp: 'MCP', openai: 'OpenAI', opencode: 'OpenCode',
+    vscode: 'VS Code',
 };
 
 /**
@@ -4664,7 +4668,10 @@ function suggestion(label, action) {
     return `<button type="button" class="btn btn-outline btn-sm" data-suggest="${action}">${escapeHtml(label)}</button>`;
 }
 
-/** The first screen, before anything is saved: how to connect the AI tools (a Microsoft Store install leaves it out). */
+/**
+ * The first screen, before anything is saved: how to connect the AI tools (a Microsoft Store install, which skips the
+ * setup's box, relies on it).
+ */
 function nothingBackedUpHtml(origin, cloud = false) {
     if (cloud) {
         return `<div class="empty-state"><h3>Nothing backed up yet</h3>
@@ -4674,10 +4681,12 @@ function nothingBackedUpHtml(origin, cloud = false) {
     }
     return `<div class="empty-state"><h3>Nothing backed up yet</h3>
         <p>On Windows, open <strong>PromptBackup - Connect AI tools</strong> from the Start menu: it connects Claude
-        Code, GitHub Copilot and Claude Desktop, and every answer is saved from then on. Other AI tools can use the MCP
-        server <code>${escapeHtml(origin)}/mcp</code>. Or save an exchange by hand.</p>
+        Code, GitHub Copilot and Claude Desktop, and every answer is saved from then on. For any other AI tool,
+        <strong>Connect your AI tool</strong> gives the settings for the MCP server
+        <code>${escapeHtml(origin)}/mcp</code>. Or save an exchange by hand.</p>
         <p>Used Claude Code on this PC before? It deletes its sessions after 30 days: import the ones it still keeps.</p>
-        <div class="suggestions">${suggestion('Add prompt & response', 'add')}
+        <div class="suggestions">${suggestion('Connect your AI tool', 'connect')}
+            ${suggestion('Add prompt & response', 'add')}
             ${suggestion('Import Claude Code sessions', 'claude-code')}</div></div>`;
 }
 
@@ -4714,6 +4723,7 @@ function emptyState() {
 function onSuggestion(action) {
     if (action === 'add') return state.view === 'notes' ? openNoteForm() : openPromptForm();
     if (action === 'claude-code') return openBackupAt('[data-choose-code]');
+    if (action === 'connect') return openConnect();
     if (action === 'fuzzy') state.mode = 'fuzzy';
     if (action === 'scope') state.scope = 'all';
     if (action === 'any-language') state.language = '';
@@ -16907,8 +16917,8 @@ function bind() {
 }
 
 /**
- * The sidebar's last entries: Sign in to sync (while this computer is signed out), Backup & restore, and a link to rate
- * PromptBackup (it opens the website; the app itself sends nothing).
+ * The sidebar's last entries: Sign in to sync (while this computer is signed out), Backup & restore, Connect your AI
+ * tool, and a link to rate PromptBackup (it opens the website; the app itself sends nothing).
  */
 function placeIcons() {
     const feedback = document.createElement('a');
@@ -16923,7 +16933,10 @@ function placeIcons() {
             + 'Nothing is uploaded until you confirm.',
     });
     signIn.hidden = true; // until the server says this computer is signed out
-    el.sideFooter.append(signIn, button('Backup & restore', 'text-btn', () => openBackupDialog()), feedback);
+    const connect = button('Connect your AI tool', 'text-btn', () => openConnect(), {
+        'data-connect': '', title: 'The MCP settings and saving instruction for your AI tool',
+    });
+    el.sideFooter.append(signIn, button('Backup & restore', 'text-btn', () => openBackupDialog()), connect, feedback);
     offerSignIn(signIn);
 }
 
@@ -16963,7 +16976,106 @@ async function readEdition() {
     account.href = '/profile.html';
     account.textContent = 'Your account';
     el.sideFooter.querySelector('button').replaceWith(account);
+    el.sideFooter.querySelector('[data-connect]')?.remove(); // the account page connects tools to the cloud
     refreshAll();
+}
+
+// ---------------------------------------------------------------- Connect your AI tool (settings: connect-tools.js)
+
+/** A text of connect-tools.js as HTML: escaped, its `backticks` as code. */
+const withCode = text => escapeHtml(text).replace(/`([^`]+)`/g, '<code>$1</code>');
+
+/** The page's frame: the tool to pick, whether its connection was tested, and where its guide goes. */
+function connectShellHtml(tools) {
+    return `<div class="connect">
+        <p>Pick your AI tool, add PromptBackup to its MCP settings, then add the instruction that makes it save every
+            turn. A tool that runs elsewhere, such as a cloud agent or another computer, cannot reach a
+            <code>localhost</code> address.</p>
+        <div class="form-row"><label for="connect-tool">AI tool</label>
+            <select id="connect-tool" aria-describedby="connect-tested">${tools.map(t =>
+                `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)}</option>`).join('')}</select></div>
+        <p class="connect-tested" id="connect-tested" role="status"></p>
+        <div class="connect-guide" id="connect-guide"></div>
+        <p class="sr-only" id="connect-said" role="status"></p></div>`;
+}
+
+/** One tool's settings, saving instruction, check and notes. Each Copy button names what it copies. */
+function connectGuideHtml(guide) {
+    const name = escapeHtml(guide.id === 'other' ? 'your tool' : guide.name);
+    const block = (key, where, text, what) => `<p class="connect-where">${withCode(where)}</p>
+        <div class="connect-block"><pre class="connect-code"><code>${escapeHtml(text)}</code></pre>
+        <button type="button" class="btn btn-outline btn-sm" data-connect-copy="${key}"><span
+            class="copy-word">Copy</span><span class="sr-only"> ${what}</span></button></div>`;
+    return `<h3>1. Add PromptBackup to ${name}</h3>
+        ${guide.settings.map((s, i) => `<h4>${withCode(s.title)}</h4>${block(i, s.where, s.text,
+            `settings for ${name}: ${escapeHtml(s.title)}`)}`).join('')}
+        <h3>2. Add the saving instruction</h3>
+        ${block('instruction', guide.instruction.where, guide.instruction.text, `saving instruction for ${name}`)}
+        <h3>3. Check it</h3>
+        <ol>${guide.check.map(step => `<li>${withCode(step)}</li>`).join('')}</ol>
+        ${guide.notes.length ? `<h3>Good to know</h3>
+        <ul>${guide.notes.map(note => `<li>${withCode(note)}</li>`).join('')}</ul>` : ''}`;
+}
+
+/** What a Copy button copies, exactly: a settings block by its number, or the saving instruction. */
+function connectCopyText(guide, key) {
+    return key === 'instruction' ? guide.instruction.text : guide.settings[Number(key)].text;
+}
+
+function selectToCopy(code) {
+    getSelection().selectAllChildren(code);
+    toast(`The browser didn’t allow copying: the text is selected, copy it with ${MAC ? 'Cmd' : 'Ctrl'}+C`, 'error');
+}
+
+/**
+ * Copies one block of the connect page exactly and says "Copied" where a screen reader hears it. Where the browser
+ * won't (a page on plain http from another computer has no clipboard), the text is selected to be copied by hand.
+ */
+async function copyConnect(button, text, code, said, { write = s => navigator.clipboard.writeText(s),
+    later = setTimeout, fail = selectToCopy } = {}) {
+    try {
+        await write(text);
+    } catch {
+        return fail(code);
+    }
+    const word = button.querySelector('.copy-word');
+    word.textContent = 'Copied';
+    button.classList.add('copied');
+    said.textContent = ''; // emptied first, so the same word is read again
+    later(() => { said.textContent = 'Copied'; }, 50);
+    clearTimeout(button.copiedTimer);
+    button.copiedTimer = later(() => {
+        word.textContent = 'Copy';
+        button.classList.remove('copied');
+    }, 1500);
+}
+
+/** "Connect your AI tool": pick a tool, copy its settings and saving instruction, see how to check it. */
+function openConnect() {
+    const page = fragment(connectShellHtml(CONNECT_TOOLS));
+    const select = page.querySelector('#connect-tool');
+    const tested = page.querySelector('#connect-tested');
+    const box = page.querySelector('#connect-guide');
+    const said = page.querySelector('#connect-said');
+    let guide;
+    const show = () => {
+        guide = connectGuide(select.value, { server: location.origin });
+        tested.textContent = `${guide.tested.label}. ${guide.tested.detail}`;
+        tested.dataset.connected = String(guide.tested.connected);
+        box.innerHTML = connectGuideHtml(guide);
+        said.textContent = '';
+    };
+    select.addEventListener('change', show);
+    box.addEventListener('click', event => {
+        const copy = event.target.closest('[data-connect-copy]');
+        if (copy) {
+            copyConnect(copy, connectCopyText(guide, copy.dataset.connectCopy),
+                copy.closest('.connect-block').querySelector('code'), said);
+        }
+    });
+    show();
+    openModal({ title: 'Connect your AI tool', body: page, foot: [button('Close', 'btn btn-primary', closeModal)] });
+    select.focus();
 }
 
 // ---------------------------------------------------------------- the light and the dark theme
@@ -17530,6 +17642,8 @@ function finderEntries(s) {
     add('Create', 'New prompt in the library', { create: 'template' }, { words: 'add prompt reuse templates',
         hint: libraryFull(s.templates ?? []) ? 'the library is full' : '' });
     add('Tags', 'Manage tags', { open: 'tags' }, { words: 'tags labels rename merge delete remove tidy clean up' });
+    if (!cloudEdition) add('Set up', 'Connect your AI tool', { open: 'connect' }, {
+        words: 'mcp server settings instruction add integrate ide editor agent claude copilot cursor codex gemini' });
     if (!cloudEdition) add('Backup and import', 'Backup & restore', { open: 'backup' }, { words: 'export download restore copy' });
     if (!cloudEdition) add('Backup and import', 'Import a ChatGPT or Claude export', { open: 'import-chats' },
         { words: 'zip json conversations file' });
@@ -17740,7 +17854,7 @@ function finderAction(a) {
         return template && openTemplate(template);
     }
     const opens = { recap: () => openRecap(), secrets: () => openSecrets(), backup: () => openBackupDialog(),
-        tags: () => openTags(),
+        tags: () => openTags(), connect: () => openConnect(),
         'claude-code': () => openBackupAt('[data-choose-code]'), 'import-chats': () => openBackupAt('[data-chats-file]'),
         copilot: () => openBackupAt('[data-choose-copilot]') };
     if (a.open) return opens[a.open]?.();
@@ -18596,7 +18710,8 @@ export { actionName, addChatImport, isSplitDownload, partsBody, askedLine, backu
     findHighlight, firstDayOfWeek, formatBytes, handoffSize, handoffText, heatLevel, highlightAnchor, highlightPattern,
     highlightRanges, highlightStats, importSummary, insideItems, languageName, parseContains, readableQuote,
     markdown, markdownDocument, monthTitle, movedBackMessage, movedMessage, moveSuggestions, moveThreadChoice,
-    nothingBackedUpHtml, pickDates, plural, promptPreviewHtml, relatedItemHtml, restoreLineEndings,
+    nothingBackedUpHtml, connectShellHtml, connectGuideHtml, connectCopyText, copyConnect,
+    pickDates, plural, promptPreviewHtml, relatedItemHtml, restoreLineEndings,
     restoredMessage, savedSearchState, missingPicturesSearch, pictureSummary,
     searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,
     sidebarTarget, snippetHtml, templateFields, texForCopy, threadNav, toggleContains, tokenEstimate, conversationGauge, lengthMeterHtml, CONTEXT_WINDOWS, windowLabel,

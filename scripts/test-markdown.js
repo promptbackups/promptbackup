@@ -2,10 +2,11 @@
 // Focus: server snippets ([[HL]] markers) and escaping must never turn stored text into markup.
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
-import { resolve, dirname } from 'node:path';
+import { resolve, dirname, relative } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -340,7 +341,11 @@ test('the UI renders Markdown with markdown.js (no marked / DOMPurify)', () => {
     const md = '# T\n\n**b** [x](javascript:alert(1)) <script>x</script>';
     assert.equal(render.markdown(md), renderMarkdown(md));
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
-    assert.ok(!/\bmarked\.|DOMPurify|webjars\/(marked|dompurify)|^import\b/m.test(app), 'app.js uses no library and imports nothing');
+    assert.ok(!/\bmarked\.|DOMPurify|webjars\/(marked|dompurify)/.test(app), 'app.js uses no library');
+    // it imports only our own connect-tools.js, which imports nothing and reaches nowhere
+    assert.deepEqual([...app.matchAll(/^import\b[^;]*?from\s+'([^']+)'/gm)].map(m => m[1]), ['./connect-tools.js']);
+    const own = readFileSync(resolve(STATIC, 'connect-tools.js'), 'utf8');
+    assert.ok(!/^\s*import\b|\bimport\(|\bfetch\(|XMLHttpRequest|sendBeacon/m.test(own), 'connect-tools.js stands alone');
     const css = readFileSync(resolve(STATIC, 'styles.css'), 'utf8');
     assert.ok(!/@import|webjars\/[^'")]*\.css/i.test(css), 'styles.css pulls in no other stylesheet');
 });
@@ -10266,6 +10271,237 @@ test('Sidebar: Sign in to sync stands above Backup & restore', () => {
     const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
     assert.match(functionSource(app, 'function placeIcons('),
         /el\.sideFooter\.append\(signIn, button\('Backup & restore'/);
+});
+
+// ---------------------------------------------------------------- Connect your AI tool (connect-tools.js, one source)
+
+const connect = await import(pathToFileURL(resolve(STATIC, 'connect-tools.js')).href);
+const { CONNECT_TOOLS, connectGuide, standingInstruction } = connect;
+const ROOT = resolve(here, '..');
+const lf = text => text.replace(/\r\n/g, '\n');
+const GUIDE = lf(readFileSync(resolve(ROOT, 'docs/connect-ai-tools.md'), 'utf8'));
+const LOCAL = 'http://localhost:18080';
+const settingTexts = guide => guide.settings.map(s => s.text);
+
+test('Connect: every maintained tool of the guide can be picked, and no other', () => {
+    // each tool section of the guide and its entry; Roo Code was shut down and Continue is unmaintained
+    const sections = {
+        'Claude Code': ['claude-code'], 'Claude Desktop': ['claude-desktop'], 'GitHub Copilot in VS Code': ['copilot'],
+        'Visual Studio': ['visual-studio'], 'Cursor (now Grok Build)': ['cursor'],
+        'Windsurf (now Devin Desktop)': ['windsurf'], 'Codex CLI': ['codex'],
+        'Gemini CLI and Antigravity CLI': ['gemini-cli', 'antigravity'], Cline: ['cline'], 'Roo Code': [],
+        Continue: [], Zed: ['zed'], 'JetBrains: AI Assistant, Junie and Copilot': [], 'AI Assistant': ['jetbrains'],
+        Junie: ['junie'], 'GitHub Copilot in IntelliJ': ['copilot-intellij'], Kiro: ['kiro'], OpenCode: ['opencode'],
+        'Any other tool': ['other'],
+    };
+    const part = GUIDE.slice(GUIDE.indexOf('\n## Claude Code\n'), GUIDE.indexOf('\n## The tools the server offers'));
+    const headings = [...part.matchAll(/^#{2,3} (.+)$/gm)].map(m => m[1]);
+    assert.deepEqual(headings, Object.keys(sections), 'a tool added to the guide needs its entry here');
+    assert.deepEqual(CONNECT_TOOLS.map(t => t.id), Object.values(sections).flat());
+    const sources = [...GUIDE.matchAll(/`SOURCE`\s*=\s*`([a-z-]+)`/g)].map(m => m[1])
+        .filter(source => !['roo-code-mcp', 'continue-mcp'].includes(source));
+    const offered = CONNECT_TOOLS.map(t => t.source).filter(source => source !== 'mcp');
+    assert.deepEqual([...new Set(offered)].sort(), [...new Set(sources)].sort());
+});
+
+test('Connect: each tool shows its settings at the address the app is open on, where they go and how to check', () => {
+    const server = 'http://192.168.1.43:9000';
+    for (const { id, name, source } of CONNECT_TOOLS) {
+        const guide = connectGuide(id, { server });
+        assert.equal(guide.name, name);
+        assert.equal(guide.source, source);
+        assert.ok(guide.settings.length, id);
+        for (const setting of guide.settings) {
+            assert.ok(setting.title && setting.where && setting.text, id);
+            assert.ok(setting.text.includes(server), `${id}: ${setting.title}`);
+            assert.ok(!setting.text.includes('18080'), `${id}: ${setting.title}`);
+            if (setting.language === 'json') JSON.parse(setting.text);
+        }
+        assert.ok(guide.instruction.where, id);
+        assert.ok(guide.check.length >= 2 && guide.check.join(' ').includes(server), id);
+    }
+    assert.ok(settingTexts(connectGuide('cursor', { server: `${LOCAL}/` }))[0].includes('"http://localhost:18080/mcp"'));
+    assert.throws(() => connectGuide('cursor', { server: 'javascript:alert(1)' }));
+    assert.throws(() => connectGuide('cursor', { server: 'http://x"><img src=y>' }));
+    assert.throws(() => connectGuide('nothing', { server: LOCAL }));
+});
+
+test('Connect: the saving instruction carries the tool’s source id', () => {
+    for (const { id, source } of CONNECT_TOOLS) {
+        const { text } = connectGuide(id, { server: LOCAL }).instruction;
+        assert.ok(text.includes(`\`source\` \`${source}\` and`), `${id}: ${text}`);
+        assert.ok(text.includes('`backup_prompt`') && text.includes('(MCP server `prompt-backup`)'), id);
+    }
+    // a Claude Desktop chat has no project folder
+    const desktop = connectGuide('claude-desktop', { server: LOCAL }).instruction.text;
+    assert.ok(desktop.includes('`workspace` (always `claude-desktop`)') && !desktop.includes('root folder'), desktop);
+});
+
+test('Connect: the guide’s standing instruction is the one the page gives', () => {
+    const block = /## The standing instruction[\s\S]*?```markdown\n([\s\S]*?)\n```/.exec(GUIDE)[1];
+    assert.equal(standingInstruction({ source: 'SOURCE' }), block);
+});
+
+test('Connect: every JSON entry the page shows is the one in the guide', () => {
+    const inGuide = [...GUIDE.matchAll(/```json\n([\s\S]*?)\n```/g)].map(m => JSON.parse(m[1]));
+    for (const { id } of CONNECT_TOOLS) {
+        for (const setting of connectGuide(id, { server: LOCAL }).settings.filter(s => s.language === 'json')) {
+            const shown = JSON.parse(setting.text);
+            assert.ok(inGuide.some(block => isDeepStrictEqual(block, shown)),
+                `${id}: docs/connect-ai-tools.md has no block equal to ${setting.text}`);
+        }
+    }
+});
+
+test('Connect: only the tools whose connection was tested say so; every other says Not yet tested', () => {
+    const guides = CONNECT_TOOLS.map(t => connectGuide(t.id, { server: LOCAL }));
+    const connected = guides.filter(g => g.tested.connected);
+    // Gemini CLI connected with the httpUrl entry, since deprecated: the url and type entry shown now was not tried
+    assert.deepEqual(connected.map(g => g.id), ['claude-code', 'opencode']);
+    for (const guide of guides.filter(g => !g.tested.connected)) {
+        assert.equal(guide.tested.label, 'Not yet tested', guide.id);
+        assert.ok(guide.tested.detail && !guide.tested.detail.includes('`'), `${guide.id}: shown as plain text`);
+    }
+    // the guide's table: the rows that say a connection was made
+    const table = GUIDE.split('## What has been tested')[1].split('\n## ')[0];
+    const rows = [...table.matchAll(/^\| ([^|]+?) \| Connected/gm)].map(m => m[1].replace(/ [\d.]+$/, ''));
+    assert.deepEqual(rows, connected.map(g => g.name));
+});
+
+test('Connect: the ready-made files under integrations/ are what the page shows', () => {
+    const listed = new Set();
+    for (const { id } of CONNECT_TOOLS) {
+        for (const file of connectGuide(id, { server: LOCAL }).files) {
+            listed.add(file.path);
+            assert.equal(lf(readFileSync(resolve(ROOT, file.path), 'utf8')), file.text,
+                `${file.path} differs from connect-tools.js: run node integrations/write-ready-made.mjs`);
+        }
+    }
+    assert.ok(listed.has('integrations/claude-code/.mcp.json') && listed.has('integrations/copilot/.vscode/mcp.json'));
+    // written by hand (the longer instructions the Windows setup installs): they keep their tool's source id
+    for (const [file, source] of [['integrations/claude-code/CLAUDE.md', 'claude-code-mcp'],
+        ['integrations/copilot/.github/copilot-instructions.md', 'copilot-mcp']]) {
+        assert.ok(readFileSync(resolve(ROOT, file), 'utf8').includes(`\`${source}\``), file);
+        listed.add(file);
+    }
+    listed.add('integrations/claude-code/settings.json'); // the tools Claude Code may use without asking
+    // nothing else lives there: a file left behind by a changed setting fails too
+    const found = readdirSync(resolve(ROOT, 'integrations'), { recursive: true, withFileTypes: true })
+        .filter(entry => entry.isFile() && entry.name !== 'README.md' && !entry.name.endsWith('.mjs'))
+        .map(entry => relative(ROOT, resolve(entry.parentPath, entry.name)).replace(/\\/g, '/'));
+    assert.deepEqual(found.filter(file => !listed.has(file)), []);
+});
+
+test('Connect: with a token every tool sends it as a bearer header; without one nothing mentions it', () => {
+    const token = 'pbt_test-token';
+    for (const { id } of CONNECT_TOOLS) {
+        const open = connectGuide(id, { server: LOCAL });
+        assert.ok(!settingTexts(open).join('\n').includes('Authorization'), id);
+        const cloud = connectGuide(id, { server: 'https://cloud.example', token, serverName: 'prompt-backup-cloud' });
+        assert.ok(cloud.settings.some(s => s.text.includes(`Bearer ${token}`)), id);
+        for (const setting of cloud.settings) {
+            // a block is the bare address, or it carries the token
+            assert.ok(setting.text === 'https://cloud.example/mcp' || setting.text.includes(token), `${id}: ${setting.title}`);
+            assert.ok(!setting.text.includes('mcp-stdio'), `${id}: the desktop bridge has no token`);
+            assert.ok(!/"prompt-backup"|mcp_servers\.prompt-backup\]/.test(setting.text), `${id}: ${setting.title}`);
+        }
+        assert.ok(!cloud.instruction.text.includes(token), id);
+        assert.ok(cloud.instruction.text.includes('(MCP server `prompt-backup-cloud`)'), id);
+        assert.deepEqual(cloud.files, [], 'no ready-made file holds a token');
+    }
+});
+
+test('Connect: a tool that only starts programs gets mcp-remote, which allows plain http only off this computer', () => {
+    const texts = server => settingTexts(connectGuide('claude-desktop', { server })).join('\n');
+    for (const server of [LOCAL, 'http://127.0.0.1:18080', 'http://[::1]:18080', 'https://backup.example']) {
+        assert.ok(texts(server).includes('mcp-remote') && !texts(server).includes('--allow-http'), server);
+    }
+    assert.ok(texts('http://192.168.1.43:18080').includes('"--allow-http"'));
+    // the Windows setup's own bridge, aimed at the address the app is open on
+    const bridge = connectGuide('claude-desktop', { server: LOCAL }).settings
+        .map(s => (s.language === 'json' ? JSON.parse(s.text).mcpServers['prompt-backup'] : null))
+        .find(entry => entry?.command.endsWith('java.exe'));
+    assert.deepEqual(bridge.args.slice(2), ['mcp-stdio', '--server', LOCAL]);
+});
+
+test('Connect: the app shows each source id by its tool’s name', () => {
+    const names = Object.fromEntries(CONNECT_TOOLS.map(t => [t.source, render.toolName(t.source)]));
+    assert.deepEqual(names, {
+        'claude-code-mcp': 'Claude Code', 'claude-desktop-mcp': 'Claude Desktop', 'copilot-mcp': 'GitHub Copilot',
+        'cursor-mcp': 'Cursor', 'windsurf-mcp': 'Windsurf', 'codex-mcp': 'Codex', 'gemini-cli-mcp': 'Gemini CLI',
+        'antigravity-mcp': 'Antigravity', 'cline-mcp': 'Cline', 'zed-mcp': 'Zed', 'jetbrains-mcp': 'JetBrains',
+        'junie-mcp': 'Junie', 'kiro-mcp': 'Kiro', 'opencode-mcp': 'OpenCode', mcp: 'Unnamed AI tool (MCP)',
+    });
+});
+
+test('Connect: the page labels the choice, announces what it says, and names every Copy', () => {
+    const shell = render.connectShellHtml(CONNECT_TOOLS);
+    assert.match(shell, /<label for="connect-tool">AI tool<\/label>/);
+    assert.match(shell, /<select id="connect-tool"/);
+    for (const { id } of CONNECT_TOOLS) assert.ok(shell.includes(`<option value="${id}">`), id);
+    assert.match(shell, /id="connect-tested" role="status"/);
+    assert.match(shell, /class="sr-only" id="connect-said" role="status"/);
+    for (const { id } of CONNECT_TOOLS) {
+        const guide = connectGuide(id, { server: LOCAL });
+        const html = render.connectGuideHtml(guide);
+        const buttons = [...html.matchAll(/<button type="button"[^>]*data-connect-copy="(\w+)"[^>]*>([\s\S]*?)<\/button>/g)];
+        assert.deepEqual(buttons.map(b => b[1]), [...guide.settings.map((s, i) => String(i)), 'instruction'], id);
+        const names = buttons.map(b => b[2].replace(/<[^>]+>/g, ''));
+        assert.ok(names.every(n => n.startsWith('Copy ')) && new Set(names).size === names.length, `${id}: ${names}`);
+        assert.ok(!html.includes('<script') && !/ on\w+="| style="/.test(html), `${id}: nothing inline`);
+    }
+    assert.match(render.connectGuideHtml(connectGuide('other', { server: LOCAL })),
+        /<h3>1\. Add PromptBackup to your tool<\/h3>/);
+});
+
+test('Connect: what the guide object holds is shown as text, never as markup', () => {
+    const html = render.connectGuideHtml({
+        id: 'x', name: '<img src=1>', settings: [{ title: '<b>t', where: '`<i>` here', text: '"<script>"' }],
+        instruction: { where: 'w', text: '</pre><img src=2>' }, check: ['open `http://a/<u>`'], notes: ['<s>n'],
+    });
+    assert.ok(!/<(img|b|i|script|u|s)[ >]/.test(html), html);
+    assert.ok(html.includes('<code>&lt;i&gt;</code> here'), 'backticks mark code');
+});
+
+await testAsync('Connect: Copy copies exactly the block’s text and says Copied', async () => {
+    const guide = connectGuide('codex', { server: LOCAL });
+    for (const [key, expected] of [...guide.settings.map((s, i) => [String(i), s.text]),
+        ['instruction', guide.instruction.text]]) {
+        const written = [];
+        const timers = [];
+        const word = { textContent: 'Copy' };
+        const button = { querySelector: () => word, classList: { add() {}, remove() {} } };
+        const said = { textContent: '' };
+        await render.copyConnect(button, render.connectCopyText(guide, key), null, said,
+            { write: async s => written.push(s), later: fn => timers.push(fn) });
+        assert.deepEqual(written, [expected], key);
+        assert.equal(word.textContent, 'Copied');
+        timers.shift()(); // the live region is filled a moment after it is emptied, so it is read again
+        assert.equal(said.textContent, 'Copied');
+        timers.shift()();
+        assert.equal(word.textContent, 'Copy');
+    }
+    const failed = [];
+    const said = { textContent: '' };
+    await render.copyConnect({ querySelector: () => ({ textContent: 'Copy' }) }, 'x', null, said,
+        { write: () => { throw new TypeError('no clipboard on plain http'); }, fail: code => failed.push(code) });
+    assert.deepEqual([failed, said.textContent], [[null], '']);
+});
+
+test('Connect: offered with and without saved chats, from the sidebar, the first screen and Quick actions', () => {
+    assert.match(render.nothingBackedUpHtml(LOCAL), /data-suggest="connect">Connect your AI tool</);
+    assert.ok(!render.nothingBackedUpHtml(LOCAL, true).includes('data-suggest="connect"'), 'the cloud has its own');
+    for (const chats of [0, 5]) {
+        const entry = render.finderEntries({ view: 'prompts', chats, today: '2026-12-06', workspaces: [],
+            savedSearches: [], templates: [], sources: [], models: [], tags: [], windowActions: [] })
+            .find(e => e.label === 'Connect your AI tool');
+        assert.deepEqual(entry.action, { open: 'connect' });
+    }
+    const app = lf(readFileSync(resolve(STATIC, 'app.js'), 'utf8'));
+    assert.match(functionSource(app, 'function placeIcons('), /'Connect your AI tool'/);
+    assert.match(functionSource(app, 'async function readEdition('), /data-connect\]'\)\?\.remove\(\)/);
+    assert.match(app, /if \(action === 'connect'\) return openConnect\(\);/);
+    assert.match(app, /connect: \(\) => openConnect\(\)/);
 });
 
 console.log(`\n${passed} passed`);
