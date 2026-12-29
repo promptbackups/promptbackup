@@ -16,10 +16,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Connects PromptBackup to the current user's AI tools, for every project: the {@code prompt-backup} MCP server plus
@@ -39,6 +41,11 @@ import java.util.regex.Pattern;
  * {@code %APPDATA%/Claude} (classic installer), {@code %LOCALAPPDATA%/Claude-Data/<package>} (Microsoft Store app) or,
  * for older Store versions, {@code %LOCALAPPDATA%/Packages/Claude_<id>/LocalCache/Roaming/Claude}. Its instructions
  * live in the Claude account, so the setup can't write them: the MCP server's own instructions ask for the backups.</li>
+ * <li>Codex CLI (its IDE extension and app read the same files): {@code [mcp_servers.prompt-backup]} in
+ * {@code ~/.codex/config.toml} ({@link CodexConfig}) + {@code ~/.codex/AGENTS.md}. {@code CODEX_HOME} moves the
+ * folder.</li>
+ * <li>Gemini CLI: {@code mcpServers.prompt-backup} in {@code ~/.gemini/settings.json} + {@code ~/.gemini/GEMINI.md}.
+ * {@code GEMINI_CLI_HOME} moves the folder (docs/adr/0015-codex-and-gemini-settings.md).</li>
  * </ul>
  * Only tools that look installed are touched (unless {@code all}). Idempotent; every changed file is first copied to
  * {@code *.bak}; a settings file with comments is never rewritten (the step is reported for doing by hand).
@@ -50,13 +57,23 @@ final class Integrations {
     /** What the setup can add, each removable on its own. */
     enum Item {
         CLAUDE_PERMISSION, CLAUDE_INSTRUCTIONS, CLAUDE_MCP, VSCODE_MCP, VSCODE_INSTRUCTIONS, INTELLIJ_MCP,
-        INTELLIJ_INSTRUCTIONS, CLAUDE_DESKTOP_MCP, CLAUDE_SESSION_HOOK, COPILOT_MCP
+        INTELLIJ_INSTRUCTIONS, CLAUDE_DESKTOP_MCP, CLAUDE_SESSION_HOOK, COPILOT_MCP, CODEX_MCP, CODEX_INSTRUCTIONS,
+        GEMINI_MCP, GEMINI_INSTRUCTIONS
     }
 
     static final String DESKTOP_CONFIG = "claude_desktop_config.json";
     /** Copilot's own list of MCP servers, in its folder: the new Copilot in VS Code and the Copilot CLI read it. */
     static final String COPILOT_CONFIG = "mcp-config.json";
     private static final String COPILOT_INSTRUCTIONS = "copilot-instructions.md";
+    static final String CODEX_CONFIG = "config.toml";
+    /** Codex's instructions; Gemini CLI can be set to read a file of this name too. */
+    private static final String AGENTS_FILE = "AGENTS.md";
+    /** When it has text, Codex reads it instead of AGENTS.md. */
+    private static final String CODEX_OVERRIDE_FILE = "AGENTS.override.md";
+    static final String GEMINI_SETTINGS = "settings.json";
+    private static final String GEMINI_CONTEXT_FILE = "GEMINI.md";
+    /** A text file's name, never a path: what Gemini CLI's settings may name for its instructions. */
+    private static final Pattern FILE_NAME = Pattern.compile("[\\w][\\w .-]{0,99}\\.(?i:md|markdown|txt)");
     /**
      * Claude Code's SessionEnd hook, in the installed app's scripts folder: it hands every session to PromptBackup
      * before Claude Code deletes it (installer/scripts/keep-claude-code-sessions.ps1).
@@ -92,6 +109,8 @@ final class Integrations {
     private final Path appData;
     private final Path localAppData;
     private final Path copilotFolder;
+    private final Path codexFolder;
+    private final Path geminiFolder;
     private final String server;
     private final boolean all;
     private final boolean claudeMcp;
@@ -104,16 +123,21 @@ final class Integrations {
 
     /**
      * @param copilotFolder where Copilot keeps its files: {@code ~/.copilot}, or what {@code COPILOT_HOME} names
+     * @param codexFolder   where Codex keeps its files: {@code ~/.codex}, or what {@code CODEX_HOME} names
+     * @param geminiFolder  where Gemini CLI keeps its files: {@code .gemini} in the home folder, or in the folder
+     *                      {@code GEMINI_CLI_HOME} names
      * @param bridge        how Claude Desktop starts the stdio bridge (java, -jar, the app file, mcp-stdio), without
      *                      {@code --server}; null when the setup doesn't run from an installed app (Claude Desktop is
      *                      then a to-do)
      */
-    Integrations(Path home, Path appData, Path localAppData, Path copilotFolder, String server, boolean all,
-            boolean claudeMcp, List<String> bridge, Commands commands) {
+    Integrations(Path home, Path appData, Path localAppData, Path copilotFolder, Path codexFolder, Path geminiFolder,
+            String server, boolean all, boolean claudeMcp, List<String> bridge, Commands commands) {
         this.home = home;
         this.appData = appData;
         this.localAppData = localAppData;
         this.copilotFolder = copilotFolder;
+        this.codexFolder = codexFolder;
+        this.geminiFolder = geminiFolder;
         this.server = server.replaceAll("/+$", "");
         this.all = all;
         this.claudeMcp = claudeMcp;
@@ -142,7 +166,8 @@ final class Integrations {
             mcpEntry(vsCodeMcp(), "servers", ordered("type", "http", "url", server + "/mcp"),
                     "VS Code: prompt-backup added to the user MCP config", "VS Code", Item.VSCODE_MCP);
             installCopilotMcp();
-            installCopilotInstructions();
+            installInstructions("VS Code", "Copilot", instructionFiles(), copilotInstructions(),
+                    Item.VSCODE_INSTRUCTIONS);
         }
         if (all || Files.isDirectory(localAppData.resolve("github-copilot"))) {
             tools.add("IntelliJ Copilot");
@@ -158,6 +183,16 @@ final class Integrations {
         if (!desktop.isEmpty()) {
             tools.add("Claude Desktop");
             installClaudeDesktop(desktop);
+        }
+        // a folder of its own, or installed with npm and not run yet
+        if (all || Files.isDirectory(codexFolder) || npmHas("codex")) {
+            tools.add("Codex CLI");
+            installCodex();
+        }
+        // not by the folder alone: Antigravity keeps its files in ~/.gemini too
+        if (all || Files.exists(geminiFolder.resolve(GEMINI_SETTINGS)) || npmHas("gemini")) {
+            tools.add("Gemini CLI");
+            installGemini();
         }
         return new Report(List.copyOf(done), List.copyOf(todo), List.copyOf(tools), Set.copyOf(added), sessionHook);
     }
@@ -246,18 +281,38 @@ final class Integrations {
         }
     }
 
-    /**
-     * prompt-backup in Copilot's own file. It can hold other servers and their keys: only our entry is touched, and a
-     * file the setup can't safely rewrite is left as it is, with what to add by hand.
-     */
+    /** prompt-backup in Copilot's own file. */
     private void installCopilotMcp() {
-        Path file = copilotFolder.resolve(COPILOT_CONFIG);
         String url = server + "/mcp";
-        String byHand = "Copilot: add \"" + SERVER + "\": {\"type\": \"http\", \"url\": \"" + url
-                + "\", \"tools\": [\"*\"]} to \"mcpServers\" in " + file + " by hand (";
-        String problem = copilotProblem(file);
+        installKeyedMcp("Copilot", copilotFolder.resolve(COPILOT_CONFIG),
+                "\"" + SERVER + "\": {\"type\": \"http\", \"url\": \"" + url + "\", \"tools\": [\"*\"]}",
+                servers -> putCopilotEntry(servers, url),
+                file -> "Copilot: prompt-backup added to " + shown(file)
+                        + ", for VS Code; the Copilot CLI reads this file too, so it is connected as well",
+                file -> "Copilot: prompt-backup in " + shown(file) + " now points at " + url
+                        + " (VS Code and the Copilot CLI read this file)",
+                Item.COPILOT_MCP);
+    }
+
+    /**
+     * prompt-backup in a tool's JSON settings that can hold other servers and their keys: only our entry is touched, and
+     * a file the setup can't safely rewrite is left as it is, with what to add by hand.
+     *
+     * @param put puts our entry among the file's servers, or changes the one there; true when one existed
+     */
+    private void installKeyedMcp(String tool, Path file, String byHandEntry, Predicate<Map<String, Object>> put,
+            Function<Path, String> addedMessage, Function<Path, String> movedMessage, Item item) {
+        String byHand = tool + ": add " + byHandEntry + " to \"mcpServers\" in " + file + " by hand (";
+        String problem = settingsProblem(file);
         if (problem != null) {
-            todo.add(byHand + problem + ")");
+            // comments are no bar to reading: ours already there, or another computer's, leaves nothing to do by hand
+            Object entry = entryAsRead(file);
+            String elsewhere = elsewhere(entry);
+            if (elsewhere != null) {
+                done.add(kept(tool, elsewhere));
+            } else if (!isAt(entry, server + "/mcp")) {
+                todo.add(byHand + problem + ")");
+            }
             return;
         }
         boolean[] existed = {false};
@@ -267,7 +322,7 @@ final class Integrations {
             written = mergeJson(file, config -> {
                 Map<String, Object> servers = object(config, "mcpServers");
                 if ((other[0] = elsewhere(servers.get(SERVER))) == null) {
-                    existed[0] = putCopilotEntry(servers, url);
+                    existed[0] = put.test(servers);
                 }
                 return config;
             }, null, null);
@@ -276,22 +331,20 @@ final class Integrations {
             return;
         }
         if (other[0] != null) {
-            done.add(kept("Copilot", other[0]));
+            done.add(kept(tool, other[0]));
         } else if (written && existed[0]) {
-            done.add("Copilot: prompt-backup in " + shown(file) + " now points at " + url
-                    + " (VS Code and the Copilot CLI read this file)");
+            done.add(movedMessage.apply(file));
         } else if (written) {
-            done.add("Copilot: prompt-backup added to " + shown(file)
-                    + ", for VS Code; the Copilot CLI reads this file too, so it is connected as well");
-            added.add(Item.COPILOT_MCP);
+            done.add(addedMessage.apply(file));
+            added.add(item);
         }
     }
 
     /**
-     * Why Copilot's file must not be rewritten, or null when it can be. Never with any text of the file (the parser's
-     * own message quotes it): it can hold keys, and this goes into the setup's log.
+     * Why a JSON settings file must not be rewritten, or null when it can be. Never with any text of the file (the
+     * parser's own message quotes it): it can hold keys, and this goes into the setup's log.
      */
-    private static String copilotProblem(Path file) {
+    private static String settingsProblem(Path file) {
         try {
             Object servers = asObject(read(file), file).get("mcpServers");
             if (servers != null && !(servers instanceof Map<?, ?>)) {
@@ -331,16 +384,15 @@ final class Integrations {
         return true;
     }
 
-    /** Takes our prompt-backup out of Copilot's file; one that reaches another computer is not ours and stays. */
-    private void removeCopilotMcp() {
-        Path file = copilotFolder.resolve(COPILOT_CONFIG);
+    /** Takes our prompt-backup out of such a file; one that reaches another computer is not ours and stays. */
+    private void removeKeyedMcp(String tool, Path file) {
         if (!Files.exists(file)) {
             return;
         }
-        String byHand = "Copilot: take \"" + SERVER + "\" out of \"mcpServers\" in " + file + " by hand (";
-        String problem = copilotProblem(file);
+        String byHand = tool + ": take \"" + SERVER + "\" out of \"mcpServers\" in " + file + " by hand (";
+        String problem = settingsProblem(file);
         if (problem != null) {
-            if (mayName(file, SERVER)) {
+            if (mayName(file, SERVER) && elsewhere(entryAsRead(file)) == null) {
                 todo.add(byHand + problem + ")");
             }
             return;
@@ -351,10 +403,183 @@ final class Integrations {
                     servers.remove(SERVER);
                 }
                 return config;
-            }, "Copilot: prompt-backup removed from " + shown(file), null);
+            }, tool + ": prompt-backup removed from " + shown(file), null);
         } catch (UncheckedIOException e) {
             todo.add(byHand + "it couldn't be written)");
         }
+    }
+
+    /** A JSON settings file's content for reading only (comments are fine); empty when it can't be read. */
+    private static Map<?, ?> asRead(Path file) {
+        try {
+            String text = read(file);
+            return text != null && Json.parseWithComments(text) instanceof Map<?, ?> map ? map : Map.of();
+        } catch (UncheckedIOException | IllegalArgumentException e) {
+            return Map.of();
+        }
+    }
+
+    private static Object entryAsRead(Path file) {
+        return asRead(file).get("mcpServers") instanceof Map<?, ?> servers ? servers.get(SERVER) : null;
+    }
+
+    /** Whether a JSON entry already reaches {@code url} over streamable HTTP ({@code httpUrl} wins over {@code url}). */
+    private static boolean isAt(Object entry, String url) {
+        return entry instanceof Map<?, ?> map && (map.containsKey("httpUrl") ? url.equals(map.get("httpUrl"))
+                : url.equals(map.get("url")) && !"sse".equals(map.get("type")));
+    }
+
+    // ------------------------------------------------------------------------------------------------ Codex, Gemini
+
+    /** Whether npm installed this command for the person (a tool that has not run yet has no folder of its own). */
+    private boolean npmHas(String command) {
+        return Files.isRegularFile(appData.resolve("npm").resolve(command + ".cmd"));
+    }
+
+    private void installCodex() {
+        installCodexMcp();
+        Path usual = codexFolder.resolve(AGENTS_FILE);
+        Path override = codexFolder.resolve(CODEX_OVERRIDE_FILE);
+        // Codex reads the override instead when it has text; filling an empty one would hide AGENTS.md
+        installInstructions("Codex CLI", "Codex CLI", hasText(override) ? List.of(usual, override) : List.of(usual),
+                codexInstructions(), Item.CODEX_INSTRUCTIONS);
+    }
+
+    private static boolean hasText(Path file) {
+        try {
+            String text = read(file);
+            return text != null && !text.isBlank();
+        } catch (UncheckedIOException e) {
+            return true; // said when the instruction can't be added to it
+        }
+    }
+
+    private void installCodexMcp() {
+        Path file = codexFolder.resolve(CODEX_CONFIG);
+        String url = server + "/mcp";
+        String byHand = "Codex CLI: add the line [mcp_servers." + SERVER + "] and below it url = \"" + url + "\" to "
+                + file + " by hand (";
+        String text;
+        boolean existed;
+        String next;
+        try {
+            text = read(file);
+            CodexConfig config = CodexConfig.read(text);
+            existed = config.hasTable();
+            String other = elsewhere(config.server());
+            if (other != null) {
+                done.add(kept("Codex CLI", other));
+                return;
+            }
+            next = config.connected(url);
+        } catch (UncheckedIOException e) {
+            todo.add(byHand + "it couldn't be read)");
+            return;
+        } catch (CodexConfig.ByHand e) {
+            todo.add(byHand + e.getMessage() + ")");
+            return;
+        } catch (IllegalArgumentException e) {
+            todo.add(byHand + "it is " + e.getMessage() + ")"); // "not valid TOML"
+            return;
+        }
+        if (next.equals(text)) {
+            return;
+        }
+        try {
+            writeWithBackup(file, next);
+        } catch (UncheckedIOException e) {
+            todo.add(byHand + "it couldn't be written)");
+            return;
+        }
+        if (existed) {
+            done.add("Codex CLI: prompt-backup in " + shown(file) + " now points at " + url);
+        } else {
+            done.add("Codex CLI: prompt-backup added to " + shown(file)
+                    + " (the Codex IDE extension and app read this file too)");
+            added.add(Item.CODEX_MCP);
+        }
+    }
+
+    /** Takes our table out of Codex's settings; one that reaches another computer is not ours and stays. */
+    private void removeCodexMcp() {
+        Path file = codexFolder.resolve(CODEX_CONFIG);
+        if (!Files.exists(file)) {
+            return;
+        }
+        String byHand = "Codex CLI: take [mcp_servers." + SERVER + "] out of " + file + " by hand (";
+        try {
+            String text = read(file);
+            CodexConfig config = CodexConfig.read(text);
+            if (elsewhere(config.server()) != null) {
+                return;
+            }
+            String next = config.removed();
+            if (!next.equals(text)) {
+                writeOrDelete(file, next);
+                done.add("Codex CLI: prompt-backup removed from " + shown(file));
+            }
+        } catch (UncheckedIOException e) {
+            todo.add(byHand + "it couldn't be read or written)");
+        } catch (CodexConfig.ByHand e) {
+            todo.add(byHand + e.getMessage() + ")");
+        } catch (IllegalArgumentException e) {
+            if (mayName(file, SERVER)) {
+                todo.add(byHand + "it is " + e.getMessage() + ")");
+            }
+        }
+    }
+
+    private void installGemini() {
+        String url = server + "/mcp";
+        installKeyedMcp("Gemini CLI", geminiFolder.resolve(GEMINI_SETTINGS),
+                "\"" + SERVER + "\": {\"url\": \"" + url + "\", \"type\": \"http\"}",
+                servers -> putGeminiEntry(servers, url),
+                file -> "Gemini CLI: prompt-backup added to " + shown(file),
+                file -> "Gemini CLI: prompt-backup in " + shown(file) + " now points at " + url, Item.GEMINI_MCP);
+        installInstructions("Gemini CLI", "Gemini CLI", List.of(geminiContextFile()), geminiInstructions(),
+                Item.GEMINI_INSTRUCTIONS);
+    }
+
+    /**
+     * Our entry among Gemini CLI's servers, written as {@code gemini mcp add --transport http} writes it: {@code url}
+     * with {@code "type": "http"} (Gemini CLI 0.21.0 and later; it calls {@code httpUrl} deprecated). One that already
+     * reaches this address is left as it is, in either spelling; a repointed one loses its {@code httpUrl}, which would
+     * win over {@code url}. Its other settings (headers, trust) are kept. True when one existed.
+     */
+    @SuppressWarnings("unchecked")
+    private static boolean putGeminiEntry(Map<String, Object> servers, String url) {
+        if (!(servers.get(SERVER) instanceof Map<?, ?> current)) {
+            servers.put(SERVER, ordered("url", url, "type", "http"));
+            return false;
+        }
+        if (!isAt(current, url)) {
+            Map<String, Object> entry = (Map<String, Object>) current;
+            List.of("httpUrl", "command", "args").forEach(entry::remove);
+            entry.put("url", url);
+            entry.put("type", "http");
+        }
+        return true;
+    }
+
+    /** The names Gemini CLI is set to read its instructions from ({@code context.fileName}); none when it says nothing. */
+    private List<String> geminiContextNames() {
+        Map<?, ?> settings = asRead(geminiFolder.resolve(GEMINI_SETTINGS));
+        Object name = settings.get("context") instanceof Map<?, ?> context ? context.get("fileName")
+                : settings.get("contextFileName"); // what older versions call it
+        List<?> names = name instanceof List<?> list ? list : name == null ? List.of() : List.of(name);
+        return names.stream().map(String::valueOf).filter(n -> FILE_NAME.matcher(n).matches()).toList();
+    }
+
+    private Path geminiContextFile() {
+        List<String> names = geminiContextNames();
+        return geminiFolder.resolve(names.isEmpty() || names.contains(GEMINI_CONTEXT_FILE) ? GEMINI_CONTEXT_FILE
+                : names.getFirst());
+    }
+
+    /** Every file the setup may have put Gemini's instruction into. */
+    private List<Path> geminiInstructionFiles() {
+        return Stream.concat(Stream.of(GEMINI_CONTEXT_FILE, AGENTS_FILE), geminiContextNames().stream())
+                .distinct().map(geminiFolder::resolve).toList();
     }
 
     /** Whether {@code file} mentions {@code word}; true too when it can't be read, so that nothing is passed over. */
@@ -377,35 +602,42 @@ final class Integrations {
         return folders.stream().map(folder -> folder.resolve(COPILOT_INSTRUCTIONS)).toList();
     }
 
-    private void installCopilotInstructions() {
-        for (Path file : instructionFiles()) {
+    /** Puts the instruction into each file; one that can't be changed is said, and the setup goes on. */
+    private void installInstructions(String tool, String byHandTool, List<Path> files, String section, Item item) {
+        for (Path file : files) {
             try {
-                if (upsertSection(file, copilotInstructions(), Item.VSCODE_INSTRUCTIONS)) {
-                    done.add("VS Code: backup instructions added to " + shown(file));
+                if (upsertSection(file, section, item)) {
+                    done.add(tool + ": backup instructions added to " + shown(file));
                 }
             } catch (UncheckedIOException e) {
-                todo.add("Copilot: add the backup instructions to " + file + " by hand (it couldn't be written)");
+                todo.add(byHandTool + ": add the backup instructions to " + file + " by hand (it couldn't be written)");
             }
         }
     }
 
-    private void removeCopilotInstructions() {
+    private void removeInstructions(String tool, String byHandTool, List<Path> files) {
         boolean removed = false;
-        for (Path file : instructionFiles()) {
+        for (Path file : files) {
             try {
                 removed |= removeSection(file);
             } catch (UncheckedIOException e) {
-                todo.add("Copilot: take the backup instructions out of " + file + " by hand (it couldn't be changed)");
+                todo.add(byHandTool + ": take the backup instructions out of " + file
+                        + " by hand (it couldn't be changed)");
             }
         }
         if (removed) {
-            done.add("VS Code: backup instructions removed");
+            done.add(tool + ": backup instructions removed");
         }
     }
 
-    /** A file of Copilot's as the messages name it: {@code ~/.copilot/...}, unless {@code COPILOT_HOME} moved it. */
+    /** A file as the messages name it: {@code ~/.codex/...} in a tool's usual folder, its full path elsewhere. */
     private String shown(Path file) {
-        return home.resolve(".copilot").equals(file.getParent()) ? "~/.copilot/" + file.getFileName() : file.toString();
+        for (String folder : List.of(".copilot", ".codex", ".gemini")) {
+            if (home.resolve(folder).equals(file.getParent())) {
+                return "~/" + folder + "/" + file.getFileName();
+            }
+        }
+        return file.toString();
     }
 
     private void installClaudeDesktop(List<Path> configs) {
@@ -454,8 +686,10 @@ final class Integrations {
         if (!(entry instanceof Map<?, ?> map)) {
             return null;
         }
-        if (map.get("url") instanceof String url) {
-            return onThisPc(url) ? null : reaches(url);
+        for (String key : List.of("httpUrl", "url")) { // Gemini CLI takes httpUrl first
+            if (map.get(key) instanceof String url) {
+                return onThisPc(url) ? null : reaches(url);
+            }
         }
         if (map.get("command") instanceof String command) {
             List<String> args = map.get("args") instanceof List<?> list
@@ -637,10 +871,23 @@ final class Integrations {
             }, "VS Code: prompt-backup removed from the user MCP config", null);
         }
         if (items.contains(Item.COPILOT_MCP)) {
-            removeCopilotMcp();
+            removeKeyedMcp("Copilot", copilotFolder.resolve(COPILOT_CONFIG));
         }
         if (items.contains(Item.VSCODE_INSTRUCTIONS)) {
-            removeCopilotInstructions();
+            removeInstructions("VS Code", "Copilot", instructionFiles());
+        }
+        if (items.contains(Item.CODEX_MCP)) {
+            removeCodexMcp();
+        }
+        if (items.contains(Item.CODEX_INSTRUCTIONS)) {
+            removeInstructions("Codex CLI", "Codex CLI", List.of(codexFolder.resolve(AGENTS_FILE),
+                    codexFolder.resolve(CODEX_OVERRIDE_FILE)));
+        }
+        if (items.contains(Item.GEMINI_MCP)) {
+            removeKeyedMcp("Gemini CLI", geminiFolder.resolve(GEMINI_SETTINGS));
+        }
+        if (items.contains(Item.GEMINI_INSTRUCTIONS)) {
+            removeInstructions("Gemini CLI", "Gemini CLI", geminiInstructionFiles());
         }
         if (items.contains(Item.INTELLIJ_MCP)) {
             mergeJson(intellijDir().resolve("mcp.json"), s -> {
@@ -956,16 +1203,21 @@ final class Integrations {
             return false;
         }
         String next = SECTION.matcher(current).replaceFirst("").stripTrailing();
+        return writeOrDelete(file, next.isEmpty() ? "" : next + "\n");
+    }
+
+    /** Writes what is left of a file after taking ours out; nothing left: the file goes (its .bak holds it). */
+    private boolean writeOrDelete(Path file, String content) {
+        if (!content.isEmpty() && !content.equals("\uFEFF")) {
+            return writeWithBackup(file, content);
+        }
         try {
-            if (next.isEmpty()) {
-                Files.copy(file, file.resolveSibling(file.getFileName() + ".bak"), StandardCopyOption.REPLACE_EXISTING);
-                Files.delete(file);
-                return true;
-            }
+            Files.copy(file, file.resolveSibling(file.getFileName() + ".bak"), StandardCopyOption.REPLACE_EXISTING);
+            Files.delete(file);
+            return true;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        return writeWithBackup(file, next + "\n");
     }
 
     private static String read(Path file) {
@@ -987,7 +1239,7 @@ final class Integrations {
             } else {
                 Files.createDirectories(file.toAbsolutePath().getParent());
             }
-            if (file.equals(copilotFolder.resolve(COPILOT_CONFIG))) {
+            if (holdsKeys(file)) {
                 replace(file, content); // other tools' servers and keys: never half written
             } else {
                 Files.writeString(file, content, StandardCharsets.UTF_8);
@@ -996,6 +1248,12 @@ final class Integrations {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /** The settings files that can hold other servers' keys. */
+    private boolean holdsKeys(Path file) {
+        return file.equals(copilotFolder.resolve(COPILOT_CONFIG)) || file.equals(codexFolder.resolve(CODEX_CONFIG))
+                || file.equals(geminiFolder.resolve(GEMINI_SETTINGS));
     }
 
     /**
@@ -1028,13 +1286,27 @@ final class Integrations {
      * ChatService.COPILOT). The template names no source: it is for Cursor, Gemini and AGENTS.md as well.
      */
     static String copilotInstructions() {
+        return instructions("copilot-mcp", "Copilot's");
+    }
+
+    /** The same for Codex's AGENTS.md. */
+    static String codexInstructions() {
+        return instructions("codex-mcp", "Codex's");
+    }
+
+    /** The same for Gemini CLI's GEMINI.md. */
+    static String geminiInstructions() {
+        return instructions("gemini-cli-mcp", "Gemini CLI's");
+    }
+
+    private static String instructions(String source, String whose) {
         String template = resource("/integrations/mcp/copilot-instructions-template.md");
-        String copilot = template.replaceFirst("(?m)^(- `model`: [^\\r\\n]*)(\\r?\\n)",
-                "$1$2- `source`: `copilot-mcp` (so PromptBackup knows the chat is Copilot's)$2");
-        if (copilot.equals(template)) {
+        String named = template.replaceFirst("(?m)^(- `model`: [^\\r\\n]*)(\\r?\\n)",
+                "$1$2- `source`: `" + source + "` (so PromptBackup knows the chat is " + whose + ")$2");
+        if (named.equals(template)) {
             throw new IllegalStateException("The instructions template no longer lists backup_prompt's `model`");
         }
-        return copilot.replaceFirst("^# [^\\n]*\\n",
+        return named.replaceFirst("^# [^\\n]*\\n",
                 Matcher.quoteReplacement("# Prompt Backup (MCP server `prompt-backup`)\n"));
     }
 

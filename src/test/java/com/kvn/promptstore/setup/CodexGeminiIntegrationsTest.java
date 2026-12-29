@@ -1,0 +1,518 @@
+package com.kvn.promptstore.setup;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** Connect AI tools for Codex CLI and Gemini CLI (PBACKUP-50), in a sandbox home: no real tool is run or touched. */
+class CodexGeminiIntegrationsTest {
+
+    private static final String CONFIG = ".codex/config.toml";
+    private static final String AGENTS = ".codex/AGENTS.md";
+    private static final String SETTINGS = ".gemini/settings.json";
+    private static final String GEMINI_MD = ".gemini/GEMINI.md";
+    private static final String TABLE = "[mcp_servers.prompt-backup]\nurl = \"http://localhost:18080/mcp\"\n";
+    /** The four things the setup can add for these two tools. */
+    private static final Set<Integrations.Item> CODEX_AND_GEMINI = EnumSet.of(Integrations.Item.CODEX_MCP,
+            Integrations.Item.CODEX_INSTRUCTIONS, Integrations.Item.GEMINI_MCP, Integrations.Item.GEMINI_INSTRUCTIONS);
+
+    /** Someone's own Codex settings, with another server and its key. */
+    private static final String THEIR_CONFIG = """
+            model = "gpt-5"
+
+            [mcp_servers.github]
+            url = "https://api.githubcopilot.com/mcp/"
+            http_headers = { Authorization = "Bearer s3cretvalue" }
+            """;
+    private static final String THEIR_SETTINGS = """
+            {
+              "security": { "auth": { "selectedType": "gemini-api-key" } },
+              "mcpServers": {
+                "github": { "httpUrl": "https://api.githubcopilot.com/mcp/", "headers": { "Authorization": "s3cretvalue" } }
+              }
+            }
+            """;
+
+    @TempDir
+    Path home;
+
+    private Path codex;
+    private Path gemini;
+    private String server = "http://localhost:18080";
+
+    @BeforeEach
+    void folders() {
+        codex = home.resolve(".codex");
+        gemini = home.resolve(".gemini");
+    }
+
+    private Integrations integrations() {
+        return new Integrations(home, home.resolve("AppData/Roaming"), home.resolve("AppData/Local"),
+                home.resolve(".copilot"), codex, gemini, server, false, false, null,
+                command -> new Integrations.Commands.Result(9009, ""));
+    }
+
+    private void write(String relative, String content) throws IOException {
+        Path file = home.resolve(relative);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, content, StandardCharsets.UTF_8);
+    }
+
+    private String read(String relative) throws IOException {
+        return Files.readString(home.resolve(relative), StandardCharsets.UTF_8);
+    }
+
+    private void bothInstalled() throws IOException {
+        Files.createDirectories(codex);
+        write(SETTINGS, "{}");
+    }
+
+    private static List<String> said(Integrations.Report report) {
+        return Stream.concat(report.done().stream(), report.todo().stream()).toList();
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> geminiServers() throws IOException {
+        return (Map<String, Object>) ((Map<String, Object>) Json.parse(read(SETTINGS))).get("mcpServers");
+    }
+
+    // ------------------------------------------------------------------------------------------------ connect
+
+    @Test
+    void codexAndGeminiGetPromptBackupAndTheSavingInstructionWithTheirSourceId() throws IOException {
+        bothInstalled();
+
+        Integrations.Report report = integrations().install();
+
+        assertThat(report.tools()).containsExactly("Codex CLI", "Gemini CLI");
+        assertThat(report.todo()).isEmpty();
+        assertThat(report.added()).containsExactlyInAnyOrderElementsOf(CODEX_AND_GEMINI);
+        assertThat(read(CONFIG)).isEqualTo(TABLE);
+        assertThat(geminiServers()).isEqualTo(Map.of("prompt-backup",
+                Map.of("url", "http://localhost:18080/mcp", "type", "http")));
+        assertThat(read(AGENTS)).startsWith(Integrations.MARK + "\n# Prompt Backup (MCP server `prompt-backup`)\n")
+                .contains(Integrations.codexInstructions().strip()).contains("- `source`: `codex-mcp`")
+                .doesNotContain("copilot");
+        assertThat(read(GEMINI_MD)).contains(Integrations.geminiInstructions().strip())
+                .contains("- `source`: `gemini-cli-mcp`").doesNotContain("copilot");
+        assertThat(report.done()).contains("Codex CLI: prompt-backup added to ~/.codex/config.toml (the Codex IDE "
+                        + "extension and app read this file too)", "Codex CLI: backup instructions added to ~/.codex/AGENTS.md",
+                "Gemini CLI: prompt-backup added to ~/.gemini/settings.json",
+                "Gemini CLI: backup instructions added to ~/.gemini/GEMINI.md");
+    }
+
+    @Test
+    void toolsThatAreNotInstalledGetNothing() throws IOException {
+        // Antigravity keeps its own things in ~/.gemini and reads GEMINI.md: that is not Gemini CLI
+        write(".gemini/config/mcp_config.json", "{}");
+        write(GEMINI_MD, "# Mine\n");
+
+        Integrations.Report report = integrations().install();
+
+        assertThat(report.tools()).isEmpty();
+        assertThat(report.done()).isEmpty();
+        assertThat(codex).doesNotExist();
+        assertThat(home.resolve(SETTINGS)).doesNotExist();
+        assertThat(read(GEMINI_MD)).isEqualTo("# Mine\n");
+    }
+
+    @Test
+    void aToolInstalledWithNpmThatHasNotRunYetCounts() throws IOException {
+        write("AppData/Roaming/npm/codex.cmd", "@echo off");
+        write("AppData/Roaming/npm/gemini.cmd", "@echo off");
+
+        Integrations.Report report = integrations().install();
+
+        assertThat(report.tools()).containsExactly("Codex CLI", "Gemini CLI");
+        assertThat(read(CONFIG)).isEqualTo(TABLE);
+        assertThat(geminiServers()).containsKey("prompt-backup");
+    }
+
+    @Test
+    void theirOwnContentStaysAndTheBakHoldsThePreviousVersion() throws IOException {
+        write(CONFIG, THEIR_CONFIG);
+        write(AGENTS, "# My rules\n\nBe brief.\n");
+        write(SETTINGS, THEIR_SETTINGS);
+        write(GEMINI_MD, "# Mine\n");
+
+        Integrations.Report report = integrations().install();
+
+        assertThat(report.todo()).isEmpty();
+        assertThat(read(CONFIG)).isEqualTo(THEIR_CONFIG + "\n" + TABLE);
+        assertThat(read(CONFIG + ".bak")).isEqualTo(THEIR_CONFIG);
+        assertThat(read(AGENTS)).startsWith("# My rules\n\nBe brief.\n\n" + Integrations.MARK + "\n");
+        assertThat(read(AGENTS + ".bak")).isEqualTo("# My rules\n\nBe brief.\n");
+        Map<String, Object> servers = geminiServers();
+        assertThat(servers.remove("prompt-backup")).isNotNull();
+        assertThat(Map.of("security", Map.of("auth", Map.of("selectedType", "gemini-api-key")), "mcpServers", servers))
+                .isEqualTo(Json.parse(THEIR_SETTINGS));
+        assertThat(read(SETTINGS + ".bak")).isEqualTo(THEIR_SETTINGS);
+        assertThat(read(GEMINI_MD)).startsWith("# Mine\n\n" + Integrations.MARK + "\n");
+        assertThat(read(GEMINI_MD + ".bak")).isEqualTo("# Mine\n");
+        assertThat(said(report)).noneMatch(l -> l.contains("s3cret"));
+    }
+
+    @Test
+    void aSecondRunChangesNothing() throws IOException {
+        bothInstalled();
+        integrations().install();
+        String config = read(CONFIG);
+        String settings = read(SETTINGS);
+        String agents = read(AGENTS);
+
+        Integrations.Report second = integrations().install();
+
+        assertThat(second.done()).isEmpty();
+        assertThat(second.todo()).isEmpty();
+        assertThat(second.added()).isEmpty();
+        assertThat(read(CONFIG)).isEqualTo(config);
+        assertThat(read(SETTINGS)).isEqualTo(settings);
+        assertThat(read(AGENTS)).isEqualTo(agents);
+        assertThat(home.resolve(CONFIG + ".bak")).doesNotExist(); // never rewritten
+    }
+
+    // ------------------------------------------------------------------------------- left alone, and what to add
+
+    @Test
+    void aCodexConfigWithCommentsOrOneItCantReadIsLeftAsItIsAndSaysWhatToAdd() throws IOException {
+        Path file = home.resolve(CONFIG);
+        Files.createDirectories(codex);
+        Map<String, byte[]> theirs = new LinkedHashMap<>();
+        theirs.put("it has comments", "# my key below\nmodel = \"s3cretvalue\"\n".getBytes(StandardCharsets.UTF_8));
+        theirs.put("it is not valid TOML", "api_key = \"s3cretvalue".getBytes(StandardCharsets.UTF_8));
+        theirs.put("it couldn't be read", "model = \"x\"\n".getBytes(StandardCharsets.UTF_16));
+        theirs.put("prompt-backup or mcp_servers is written in it in a way the setup doesn't change",
+                "mcp_servers = { other = { url = \"s3cretvalue\" } }\n".getBytes(StandardCharsets.UTF_8));
+
+        for (var entry : theirs.entrySet()) {
+            Files.write(file, entry.getValue());
+
+            Integrations.Report report = integrations().install();
+
+            assertThat(Files.readAllBytes(file)).as(entry.getKey()).isEqualTo(entry.getValue());
+            assertThat(report.todo()).as(entry.getKey()).containsExactly("Codex CLI: add the line "
+                    + "[mcp_servers.prompt-backup] and below it url = \"http://localhost:18080/mcp\" to " + file
+                    + " by hand (" + entry.getKey() + ")");
+            assertThat(said(report)).noneMatch(l -> l.contains("s3cret"));
+            assertThat(report.added()).doesNotContain(Integrations.Item.CODEX_MCP);
+            assertThat(read(AGENTS)).contains("codex-mcp"); // the instruction is its own file
+        }
+    }
+
+    @Test
+    void aGeminiSettingsFileWithCommentsOrOneItCantReadIsLeftAsItIsAndSaysWhatToAdd() throws IOException {
+        Path file = home.resolve(SETTINGS);
+        Files.createDirectories(gemini);
+        Map<String, byte[]> theirs = new LinkedHashMap<>();
+        theirs.put("comments", "{\n  // s3cretvalue\n  \"mcpServers\": {}\n}\n".getBytes(StandardCharsets.UTF_8));
+        theirs.put("broken", "{\"mcpServers\": {\"x\": {\"headers\": s3cretvalue".getBytes(StandardCharsets.UTF_8));
+        theirs.put("a list", "[1]".getBytes(StandardCharsets.UTF_8));
+        theirs.put("UTF-16", "{}".getBytes(StandardCharsets.UTF_16));
+        theirs.put("our entry is text", "{\"mcpServers\": {\"prompt-backup\": \"x\"}}".getBytes(StandardCharsets.UTF_8));
+
+        for (var entry : theirs.entrySet()) {
+            Files.write(file, entry.getValue());
+
+            Integrations.Report report = integrations().install();
+
+            assertThat(Files.readAllBytes(file)).as(entry.getKey()).isEqualTo(entry.getValue());
+            assertThat(report.todo()).as(entry.getKey()).singleElement().asString()
+                    .startsWith("Gemini CLI: add \"prompt-backup\": {\"url\": \"http://localhost:18080/mcp\", "
+                            + "\"type\": \"http\"} to \"mcpServers\" in " + file + " by hand (")
+                    .doesNotContain("s3cret");
+            assertThat(report.added()).doesNotContain(Integrations.Item.GEMINI_MCP);
+        }
+    }
+
+    @Test
+    void aCommentedFileThatAlreadyHasTheEntryIsNotAskedAboutAgain() throws IOException {
+        // the person followed the "by hand" step, or had added it before: the next run has nothing to ask for
+        bothInstalled();
+        write(CONFIG, "# mine\n" + TABLE);
+        for (String entry : List.of("{\"url\":\"http://localhost:18080/mcp\",\"type\":\"http\"}",
+                "{\"httpUrl\":\"http://localhost:18080/mcp\"}")) {
+            String settings = "// mine\n{\"mcpServers\":{\"prompt-backup\":" + entry + "}}";
+            write(SETTINGS, settings);
+
+            assertThat(integrations().install().todo()).as(entry).isEmpty();
+            assertThat(read(SETTINGS)).as(entry).isEqualTo(settings);
+        }
+    }
+
+    @Test
+    void anEntryForAnotherComputerInACommentedFileIsKeptNotAskedToBeReplaced() throws IOException {
+        bothInstalled();
+        for (String key : List.of("url", "httpUrl")) {
+            write(SETTINGS, "// mine\n{\"mcpServers\":{\"prompt-backup\":{\"" + key + "\":\"http://nas:18080/mcp\"}}}");
+
+            Integrations.Report report = integrations().install();
+
+            assertThat(report.todo()).as(key).isEmpty();
+            assertThat(report.done()).as(key)
+                    .anyMatch(line -> line.startsWith("Gemini CLI: prompt-backup kept as it is: it "));
+        }
+    }
+
+    @Test
+    void aFolderThatCantBeWrittenDoesNotStopTheSetup() throws IOException {
+        codex = home.resolve("not-a-folder"); // CODEX_HOME names a file
+        write("not-a-folder", "x");
+        write("AppData/Roaming/npm/codex.cmd", "@echo off");
+        write(SETTINGS, "{}");
+
+        Integrations.Report report = integrations().install();
+
+        assertThat(report.todo()).hasSize(2).allMatch(t -> t.startsWith("Codex CLI: ") && t.contains("by hand ("));
+        assertThat(read("not-a-folder")).isEqualTo("x");
+        assertThat(geminiServers()).containsKey("prompt-backup"); // the rest is done
+    }
+
+    // ------------------------------------------------------------------------------------------ another computer
+
+    @Test
+    void anEntryForAnotherComputerStaysThroughInstallAndRemove() throws IOException {
+        Files.createDirectories(codex);
+        for (String table : List.of("url = \"http://192.168.1.43:31880/mcp\"", "command = \"docker\"\nargs = [\"exec\"]",
+                "url = \"https://u:s3cretpassword@pb.example.com/mcp\"")) {
+            String theirs = "[mcp_servers.prompt-backup]\n" + table + "\n";
+            write(CONFIG, theirs);
+
+            Integrations.Report report = integrations().install();
+
+            assertThat(read(CONFIG)).as(table).isEqualTo(theirs);
+            assertThat(report.done()).as(table).anyMatch(d -> d.startsWith("Codex CLI: prompt-backup kept as it is: it "));
+            assertThat(said(report)).noneMatch(l -> l.contains("s3cret"));
+            assertThat(report.added()).doesNotContain(Integrations.Item.CODEX_MCP);
+
+            integrations().remove();
+            assertThat(read(CONFIG)).as(table).isEqualTo(theirs);
+        }
+        for (String entry : List.of("{\"httpUrl\": \"http://192.168.1.43:31880/mcp\"}",
+                "{\"url\": \"http://pb-server:18080/mcp\", \"type\": \"http\"}",
+                "{\"httpUrl\": \"http://pb.example.com/mcp\", \"url\": \"http://localhost:18080/sse\"}",
+                "{\"httpUrl\": \"http://$PB_HOST:18080/mcp\"}")) {
+            String theirs = "{ \"mcpServers\": { \"prompt-backup\": " + entry + " } }";
+            write(SETTINGS, theirs);
+
+            Integrations.Report report = integrations().install();
+
+            assertThat(read(SETTINGS)).as(entry).isEqualTo(theirs);
+            assertThat(report.done()).as(entry).anyMatch(d -> d.startsWith("Gemini CLI: prompt-backup kept as it is: it "));
+            assertThat(report.added()).doesNotContain(Integrations.Item.GEMINI_MCP);
+
+            integrations().remove();
+            assertThat(read(SETTINGS)).as(entry).isEqualTo(theirs);
+        }
+    }
+
+    // --------------------------------------------------------------------------------------------------- update
+
+    @Test
+    void anEntryForThisPcIsRepointedOnAnUpdate() throws IOException {
+        server = "http://localhost:18095";
+        write(CONFIG, TABLE);
+        write(SETTINGS, "{\"mcpServers\":{\"prompt-backup\":{\"url\":\"http://127.0.0.1:18080/sse\",\"type\":\"sse\","
+                + "\"trust\":true}}}");
+
+        Integrations.Report report = integrations().install();
+
+        assertThat(read(CONFIG)).isEqualTo(TABLE.replace("18080", "18095"));
+        assertThat(geminiServers()).isEqualTo(Map.of("prompt-backup",
+                Map.of("url", "http://localhost:18095/mcp", "type", "http", "trust", true)));
+        assertThat(report.done()).contains(
+                "Codex CLI: prompt-backup in ~/.codex/config.toml now points at http://localhost:18095/mcp",
+                "Gemini CLI: prompt-backup in ~/.gemini/settings.json now points at http://localhost:18095/mcp");
+        assertThat(report.added()).doesNotContain(Integrations.Item.CODEX_MCP, Integrations.Item.GEMINI_MCP);
+    }
+
+    @Test
+    void aCodexTableAddedBesideOnlyItsSubTablesCountsAsAdded() throws IOException {
+        // so that an uninstall takes it out again
+        write(CONFIG, "[mcp_servers.prompt-backup.tools.backup_prompt]\napproval_mode = \"approve\"\n");
+
+        assertThat(integrations().install().added()).contains(Integrations.Item.CODEX_MCP);
+    }
+
+    @Test
+    void aWorkingGeminiEntryIsNotTouched() throws IOException {
+        // what "gemini mcp add" writes now, the same without its type, and the older httpUrl, which still works
+        for (String entry : List.of("{\"url\":\"http://localhost:18080/mcp\",\"type\":\"http\",\"timeout\":5000}",
+                "{\"url\":\"http://localhost:18080/mcp\"}",
+                "{\"httpUrl\":\"http://localhost:18080/mcp\",\"timeout\":5000}")) {
+            String theirs = "{\"mcpServers\":{\"prompt-backup\":" + entry + "}}";
+            write(SETTINGS, theirs);
+
+            integrations().install();
+
+            assertThat(read(SETTINGS)).as(entry).isEqualTo(theirs);
+        }
+    }
+
+    @Test
+    void aRepointedGeminiEntryHasTheCurrentFormAndNoOldHttpUrlBesideIt() throws IOException {
+        // Gemini CLI takes httpUrl first: left in, the old address would still win
+        server = "http://localhost:18095";
+        for (String entry : List.of("{\"httpUrl\": \"http://localhost:18080/mcp\", \"trust\": true}",
+                "{\"httpUrl\": \"http://localhost:18080/mcp\", \"url\": \"http://localhost:18095/mcp\", \"trust\": true}",
+                "{\"url\": \"http://localhost:18095/mcp\", \"type\": \"sse\", \"trust\": true}",
+                "{\"command\": \"java\", \"args\": [\"-jar\", \"prompt-store.war\", \"mcp-stdio\"], \"trust\": true}")) {
+            write(SETTINGS, "{\"mcpServers\":{\"prompt-backup\":" + entry + "}}");
+
+            integrations().install();
+
+            assertThat(geminiServers()).as(entry).isEqualTo(Map.of("prompt-backup",
+                    Map.of("url", "http://localhost:18095/mcp", "type", "http", "trust", true)));
+        }
+    }
+
+    // --------------------------------------------------------------------------------------------------- remove
+
+    @Test
+    void removingTakesOutOnlyWhatTheSetupAdded() throws IOException {
+        write(CONFIG, THEIR_CONFIG);
+        write(AGENTS, "# My rules\n");
+        write(SETTINGS, THEIR_SETTINGS);
+        write(GEMINI_MD, "# Mine\n");
+        Integrations.Report installed = integrations().install();
+
+        Integrations.Report removed = integrations().remove(installed.added());
+
+        assertThat(removed.todo()).isEmpty();
+        assertThat(read(CONFIG)).isEqualTo(THEIR_CONFIG);
+        assertThat(read(AGENTS)).isEqualTo("# My rules\n");
+        assertThat(Json.parse(read(SETTINGS))).isEqualTo(Json.parse(THEIR_SETTINGS));
+        assertThat(read(GEMINI_MD)).isEqualTo("# Mine\n");
+        assertThat(removed.done()).containsExactlyInAnyOrder("Codex CLI: prompt-backup removed from ~/.codex/config.toml",
+                "Codex CLI: backup instructions removed",
+                "Gemini CLI: prompt-backup removed from ~/.gemini/settings.json",
+                "Gemini CLI: backup instructions removed");
+    }
+
+    @Test
+    void removingDeletesTheFilesTheSetupMade() throws IOException {
+        bothInstalled();
+        integrations().install();
+
+        integrations().remove(CODEX_AND_GEMINI);
+
+        assertThat(home.resolve(CONFIG)).doesNotExist();
+        assertThat(home.resolve(AGENTS)).doesNotExist();
+        assertThat(home.resolve(GEMINI_MD)).doesNotExist();
+        assertThat(geminiServers()).isEmpty();
+        assertThat(integrations().remove(CODEX_AND_GEMINI).done()).isEmpty();
+    }
+
+    @Test
+    void removingFromFilesItWontRewriteSaysWhatToTakeOutByHand() throws IOException {
+        String config = "# mine\n" + TABLE;
+        String settings = "{ // mine\n \"mcpServers\": {\"prompt-backup\": {\"httpUrl\": \"http://localhost:18080/mcp\"}} }";
+        write(CONFIG, config);
+        write(SETTINGS, settings);
+
+        Integrations.Report removed = integrations().remove(CODEX_AND_GEMINI);
+
+        assertThat(read(CONFIG)).isEqualTo(config);
+        assertThat(read(SETTINGS)).isEqualTo(settings);
+        assertThat(removed.todo()).hasSize(2).anySatisfy(t -> assertThat(t).startsWith(
+                        "Codex CLI: take [mcp_servers.prompt-backup] out of " + home.resolve(CONFIG) + " by hand ("))
+                .anySatisfy(t -> assertThat(t).startsWith(
+                        "Gemini CLI: take \"prompt-backup\" out of \"mcpServers\" in " + home.resolve(SETTINGS) + " by hand ("));
+
+        write(CONFIG, "# nothing of ours\n");
+        write(SETTINGS, "{ // nothing of ours\n}");
+        assertThat(integrations().remove(CODEX_AND_GEMINI).todo()).isEmpty();
+    }
+
+    // ------------------------------------------------------------------------------- where each tool looks
+
+    @Test
+    void codexHomeSaysWhereCodexsFilesAre() throws IOException {
+        codex = home.resolve("work/codex");
+        Files.createDirectories(codex);
+
+        Integrations.Report report = integrations().install();
+
+        assertThat(read("work/codex/config.toml")).isEqualTo(TABLE);
+        assertThat(read("work/codex/AGENTS.md")).contains("codex-mcp");
+        assertThat(home.resolve(".codex")).doesNotExist();
+        assertThat(report.done()).anyMatch(d -> d.contains(home.resolve("work/codex/config.toml").toString()));
+    }
+
+    @Test
+    void codexsOverrideFileGetsTheInstructionTooWhenItHasText() throws IOException {
+        // Codex reads AGENTS.override.md instead of AGENTS.md when it has text
+        write(".codex/AGENTS.override.md", "Today: be brief.\n");
+
+        integrations().install();
+
+        assertThat(read(".codex/AGENTS.override.md")).startsWith("Today: be brief.\n").contains("codex-mcp");
+        assertThat(read(AGENTS)).contains("codex-mcp");
+
+        integrations().remove(CODEX_AND_GEMINI);
+        assertThat(read(".codex/AGENTS.override.md")).isEqualTo("Today: be brief.\n");
+        assertThat(home.resolve(AGENTS)).doesNotExist();
+    }
+
+    @Test
+    void anEmptyOverrideFileStaysEmptyAsFillingItWouldHideAgentsMd() throws IOException {
+        write(".codex/AGENTS.override.md", "\n");
+
+        integrations().install();
+
+        assertThat(read(".codex/AGENTS.override.md")).isEqualTo("\n");
+    }
+
+    @Test
+    void theInstructionGoesIntoTheContextFileGeminiIsSetToRead() throws IOException {
+        write(SETTINGS, "{ // comments here\n \"context\": { \"fileName\": \"AGENTS.md\" } }");
+
+        integrations().install();
+
+        assertThat(read(".gemini/AGENTS.md")).contains("gemini-cli-mcp");
+        assertThat(home.resolve(GEMINI_MD)).doesNotExist();
+        integrations().remove(CODEX_AND_GEMINI);
+        assertThat(home.resolve(".gemini/AGENTS.md")).doesNotExist();
+
+        write(SETTINGS, "{ \"context\": { \"fileName\": [\"CONTEXT.md\", \"GEMINI.md\"] } }");
+        integrations().install();
+        assertThat(read(GEMINI_MD)).contains("gemini-cli-mcp");
+        assertThat(home.resolve(".gemini/CONTEXT.md")).doesNotExist();
+
+        // never a path, nor a file that is no text file: the instruction stays in Gemini's GEMINI.md
+        for (String name : List.of("../x.md", "settings.json")) {
+            integrations().remove(CODEX_AND_GEMINI);
+            write(SETTINGS, "{ \"context\": { \"fileName\": \"" + name + "\" } }");
+            integrations().install();
+            assertThat(read(GEMINI_MD)).as(name).contains("gemini-cli-mcp");
+            assertThat(read(SETTINGS)).as(name).doesNotContain(Integrations.MARK);
+        }
+    }
+
+    @Test
+    void theSettingsThatHoldKeysAreReplacedNeverWrittenInto() throws IOException {
+        // so that a full disk can't leave them half written
+        write(CONFIG, THEIR_CONFIG);
+        write(SETTINGS, THEIR_SETTINGS);
+        Files.createLink(home.resolve("same-config"), home.resolve(CONFIG));
+        Files.createLink(home.resolve("same-settings"), home.resolve(SETTINGS));
+
+        integrations().install();
+
+        assertThat(read("same-config")).isEqualTo(THEIR_CONFIG);
+        assertThat(read("same-settings")).isEqualTo(THEIR_SETTINGS);
+        assertThat(read(CONFIG)).contains("prompt-backup");
+        assertThat(read(SETTINGS)).contains("prompt-backup");
+    }
+}

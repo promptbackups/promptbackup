@@ -40,6 +40,15 @@ final class Json {
         }
     }
 
+    /** The parsed value of a file that is only read, so comments and trailing commas are fine. */
+    static Object parseWithComments(String text) {
+        try {
+            return LENIENT.readValue(text.startsWith("\uFEFF") ? text.substring(1) : text, Object.class);
+        } catch (JacksonException e) {
+            throw new IllegalArgumentException("not valid JSON");
+        }
+    }
+
     /** The file has comments or trailing commas: it can be read but rewriting it would drop them. */
     static final class Unwritable extends RuntimeException {
         @Serial

@@ -42,7 +42,7 @@ class SessionHookIntegrationsTest {
 
     private Integrations integrations() {
         return new Integrations(home, home.resolve("AppData/Roaming"), home.resolve("AppData/Local"),
-                home.resolve(".copilot"), server, false, false, bridge,
+                home.resolve(".copilot"), home.resolve(".codex"), home.resolve(".gemini"), server, false, false, bridge,
                 command -> new Integrations.Commands.Result(9009, ""));
     }
 

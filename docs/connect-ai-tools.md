@@ -30,9 +30,10 @@ Jump to: [Claude Code](#claude-code), [Claude Desktop](#claude-desktop), [VS Cod
 - If the Windows setup gave PromptBackup another port, use that port everywhere below.
 - If a tool cannot connect to `localhost`, try `http://127.0.0.1:18080/mcp`.
 
-**The Windows setup does this for you** for Claude Code, Claude Desktop, GitHub Copilot in VS Code and GitHub Copilot
-in IntelliJ, if they are installed. Run **PromptBackup - Connect AI tools** from the Start menu after you install one
-of them. It keeps a `.bak` copy of each file it changes. See [running.md](running.md#automatic-backup--one-time-setup).
+**The Windows setup does this for you** for Claude Code, Claude Desktop, GitHub Copilot in VS Code, GitHub Copilot
+in IntelliJ, Codex CLI and Gemini CLI, if they are installed. Run **PromptBackup - Connect AI tools** from the Start
+menu after you install one of them. It keeps a `.bak` copy of each file it changes. See
+[running.md](running.md#automatic-backup--one-time-setup).
 
 ### Check that it works
 
@@ -248,6 +249,11 @@ An older Windsurf, with the Cascade agent, reads `~/.codeium/windsurf/mcp_config
 
 ## Codex CLI
 
+The Windows setup does this when Codex CLI is installed: it adds the `[mcp_servers.prompt-backup]` table below
+(without the optional line) at the end of `config.toml` and the instruction to `AGENTS.md` (and to
+`AGENTS.override.md` when that has text), in `CODEX_HOME` if you set it. A `config.toml` with comments, or one it
+cannot read, is left as it is, and the setup says what to add. By hand:
+
 ```bash
 codex mcp add prompt-backup --url http://localhost:18080/mcp
 ```
@@ -272,10 +278,15 @@ Codex documents streamable HTTP and programs (stdio) only, not SSE.
 Google [moved personal accounts to Antigravity CLI](https://developers.googleblog.com/en/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)
 on 18 June 2026. Gemini CLI still works with paid API keys and business licences.
 
-**Gemini CLI**, `%USERPROFILE%\.gemini\settings.json` (`~/.gemini/settings.json`). Note `httpUrl`, not `url`:
+**Gemini CLI**: the Windows setup does this when Gemini CLI is installed, in `GEMINI_CLI_HOME` if you set it. The
+instruction goes into `GEMINI.md`, or into the file your `context.fileName` names instead. A `settings.json` with
+comments, or one it cannot read, is left as it is, and the setup says what to add. Antigravity also reads `GEMINI.md`.
+
+By hand, in `%USERPROFILE%\.gemini\settings.json` (`~/.gemini/settings.json`), for Gemini CLI 0.21.0 or later (older
+versions need `"httpUrl"` in place of `"url"` and `"type"`):
 
 ```json
-{ "mcpServers": { "prompt-backup": { "httpUrl": "http://localhost:18080/mcp" } } }
+{ "mcpServers": { "prompt-backup": { "url": "http://localhost:18080/mcp", "type": "http" } } }
 ```
 
 For SSE: `{ "url": "http://localhost:18080/sse", "type": "sse" }`.

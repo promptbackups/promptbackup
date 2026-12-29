@@ -30,8 +30,8 @@ the Maven wrapper (`mvnw`, `mvnw.cmd`) fetches it.
    Set-Content .env 'DB_PASSWORD=choose-a-password'   # echo 'DB_PASSWORD=choose-a-password' > .env
    ```
 
-3. **AI tools, once.** Build the war, then connect Claude Code, GitHub Copilot (VS Code, IntelliJ) and Claude Desktop
-   for the current user (`--remove` at the end undoes it); restart them afterwards:
+3. **AI tools, once.** Build the war, then connect Claude Code, GitHub Copilot (VS Code, IntelliJ), Claude Desktop,
+   Codex CLI and Gemini CLI for the current user (`--remove` at the end undoes it); restart them afterwards:
 
    ```powershell
    .\mvnw.cmd -q clean package -DskipTests                                      # ./mvnw -q clean package -DskipTests
@@ -70,7 +70,8 @@ stay through updates; restart the PromptBackup service after a change).
 
 `installer\build.ps1` builds **`PromptBackup-Setup-<version>.exe`**: one wizard that installs the app with its own
 Java runtime and its own PostgreSQL 17 as Windows services (http://localhost:18080, starts with Windows), connects
-Claude Code and GitHub Copilot (VS Code, IntelliJ) of the installing user, and ships the Chrome extension. Busy ports
+the installing user's AI tools (Claude Code, GitHub Copilot, Claude Desktop, Codex CLI, Gemini CLI), and ships the
+Chrome extension. Busy ports
 can be changed on a Ports page. Updates keep the data and the ports; uninstalling asks before deleting the data. See
 [installer](../installer/README.md).
 
@@ -148,7 +149,10 @@ can be changed on a Ports page. Updates keep the data and the ports; uninstallin
 `setup integrations` task) sets up Claude Code for every project (CLI, IntelliJ plugin,
 VS Code: user-level MCP server, `~/.claude/CLAUDE.md` instructions, pre-approved tools) and GitHub Copilot in VS Code
 (with it the Copilot CLI, which reads the same `~/.copilot/mcp-config.json`) and IntelliJ (MCP server +
-instructions): each answer is backed up with `backup_prompt`, plus "save this as a note" everywhere. Run from the installed app on Windows, it also adds a Claude Code SessionEnd hook
+instructions): each answer is backed up with `backup_prompt`, plus "save this as a note" everywhere. It connects
+Claude Desktop, Codex CLI (`config.toml` and `AGENTS.md` in `~/.codex` or `CODEX_HOME`) and Gemini CLI
+(`settings.json` and `GEMINI.md` in `~/.gemini`) too: [connect-ai-tools.md](connect-ai-tools.md). Run from the installed
+app on Windows, it also adds a Claude Code SessionEnd hook
 (`scripts\keep-claude-code-sessions.ps1`, beside the person's own hooks) that hands each session to the app when it
 ends; `setup integrations --remove --only CLAUDE_SESSION_HOOK` takes that hook out alone. Details: [integrations/claude-code](../integrations/claude-code/README.md).
 

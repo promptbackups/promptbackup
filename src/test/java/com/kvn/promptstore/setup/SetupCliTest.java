@@ -128,6 +128,47 @@ class SetupCliTest {
     }
 
     @Test
+    void anInstallerUninstallTakesCodexAndGeminiOutAgainAndLeavesTheirOwnSettings() throws IOException {
+        Files.createDirectories(home.resolve(".codex"));
+        Files.createDirectories(home.resolve(".gemini"));
+        Files.writeString(home.resolve(".codex/config.toml"), "model = \"x\"\n", StandardCharsets.UTF_8);
+        Files.writeString(home.resolve(".gemini/settings.json"), "{\n  \"theme\": \"Dracula\"\n}\n",
+                StandardCharsets.UTF_8);
+
+        assertThat(run("--installer")).contains("done: Codex CLI: prompt-backup added",
+                "done: Gemini CLI: prompt-backup added");
+        assertThat(Files.readAllLines(record()))
+                .containsExactlyInAnyOrder("CODEX_MCP", "CODEX_INSTRUCTIONS", "GEMINI_MCP", "GEMINI_INSTRUCTIONS");
+        assertThat(run("--installer")).contains("Everything was already set up (Codex CLI, Gemini CLI).");
+
+        run("--installer", "--remove");
+
+        assertThat(read(".codex/config.toml")).isEqualTo("model = \"x\"\n");
+        assertThat(read(".gemini/settings.json")).contains("\"theme\": \"Dracula\"").doesNotContain("prompt-backup");
+        assertThat(home.resolve(".codex/AGENTS.md")).doesNotExist();
+        assertThat(home.resolve(".gemini/GEMINI.md")).doesNotExist();
+        assertThat(record()).doesNotExist();
+    }
+
+    @Test
+    void whenNoToolIsFoundTheAnswerNamesCodexAndGeminiToo() {
+        assertThat(run()).startsWith("No Claude Code, VS Code, IntelliJ Copilot, Claude Desktop, Codex CLI or Gemini CLI "
+                + "settings found for ");
+    }
+
+    @Test
+    void codexHomeAndGeminiCliHomeAreHonouredWhenTheyNameAFolderByItsFullPath() {
+        String full = home.resolve("work").toString();
+
+        assertThat(SetupCli.codexFolder(full, home)).isEqualTo(Path.of(full));
+        assertThat(SetupCli.geminiFolder(full, home)).isEqualTo(Path.of(full).resolve(".gemini")); // it makes .gemini in it
+        for (String unusable : new String[] {null, "", "  ", "codex", "~/codex", "a\0b"}) {
+            assertThat(SetupCli.codexFolder(unusable, home)).as(unusable).isEqualTo(home.resolve(".codex"));
+            assertThat(SetupCli.geminiFolder(unusable, home)).as(unusable).isEqualTo(home.resolve(".gemini"));
+        }
+    }
+
+    @Test
     void aRemoveByHandStillRemovesEverything() throws IOException {
         Files.createDirectories(home.resolve(".claude"));
         run();

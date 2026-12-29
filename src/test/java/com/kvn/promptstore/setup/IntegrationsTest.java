@@ -44,7 +44,8 @@ class IntegrationsTest {
     }
 
     private Integrations integrations() {
-        return new Integrations(home, appData, localAppData, copilotHome, server, false, true, bridge, command -> {
+        return new Integrations(home, appData, localAppData, copilotHome, home.resolve(".codex"),
+                home.resolve(".gemini"), server, false, true, bridge, command -> {
             String line = String.join(" ", command.subList(command.indexOf("claude"), command.size()));
             calls.add(line);
             if (mcpGet == null) {

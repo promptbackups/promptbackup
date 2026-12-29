@@ -206,7 +206,14 @@ try {
             'found for C:\Users\a - nothing to connect (run this again after installing one; --all sets them up anyway).')
         Assert ($r.Text -notmatch '--all') "text: $($r.Text)"
         Assert ($r.Text -match 'then open PromptBackup - Connect AI tools again') "text: $($r.Text)"
+        Assert ($r.Text -match 'Codex CLI' -and $r.Text -match 'Gemini CLI') "it doesn't name Codex and Gemini: $($r.Text)"
         Assert ($r.Icon -eq 'Information') "icon: $($r.Icon)"
+    }
+    Check 'connect: the answer of this version, which also looks for Codex CLI and Gemini CLI, reads the same' {
+        $r = Format-ConnectResult -ExitCode 0 -Lines @('No Claude Code, VS Code, IntelliJ Copilot, Claude Desktop, ' +
+            'Codex CLI or Gemini CLI settings found for C:\Users\a - nothing to connect (run this again after installing ' +
+            'one; --all sets them up anyway).')
+        Assert ($r.Text -notmatch '--all' -and $r.Text -match 'then open PromptBackup - Connect AI tools again') "text: $($r.Text)"
     }
     Check 'connect: a run that fails says so, with the app''s words and where the log is' {
         $r = Format-ConnectResult -ExitCode 1 -Lines @('Setup integrations failed: access denied')
@@ -438,15 +445,24 @@ try {
         Assert ($line[0] -match '-Server http://localhost:\{code:AppPortText\}') 'it does not pass the app''s port'
         Assert ($line[0] -match '-WindowStyle Hidden') 'it would show a console window'
         $text = $lines -join "`n"
-        Assert ($text -match 'connect Claude Code, GitHub Copilot and Claude Desktop later, open PromptBackup - Connect AI tools from the Start menu') `
+        Assert ($text -match 'connect Claude Code, GitHub Copilot, Claude Desktop, Codex CLI or Gemini CLI later, open PromptBackup - Connect AI tools from the Start menu') `
             'the finished page does not point to the Start-menu item when the box was left unticked'
+    }
+    # PBACKUP-50: the setup connects Codex CLI and Gemini CLI too, and says so wherever it names what it connects
+    Check 'PromptBackup.iss: the setup says it connects Codex CLI and Gemini CLI too' {
+        $lines = [IO.File]::ReadAllLines((Join-Path $installer 'PromptBackup.iss'))
+        foreach ($start in 'Name: "integrations"; Description:*', 'Name: "{autoprograms}\PromptBackup - Connect AI tools";*',
+                '*are connected where installed: restart them*') {
+            $line = @($lines | Where-Object { $_ -like $start })
+            Assert ($line.Count -eq 1 -and $line[0] -match 'Codex CLI' -and $line[0] -match 'Gemini CLI') "$start : $line"
+        }
     }
     # PBACKUP-44: VS Code's Copilot and the Copilot CLI share one settings file, so connecting one connects the other
     Check 'PromptBackup.iss: the setup says that connecting Copilot in VS Code connects the Copilot CLI too' {
         $lines = [IO.File]::ReadAllLines((Join-Path $installer 'PromptBackup.iss'))
         $task = @($lines | Where-Object { $_ -like 'Name: "integrations"; Description:*' })
         Assert ($task.Count -eq 1 -and $task[0] -match 'Copilot CLI') "the task: $task"
-        $finished = @($lines | Where-Object { $_ -match 'are connected: restart them' })
+        $finished = @($lines | Where-Object { $_ -match 'are connected where installed: restart them' })
         # the finish page can't tell whether VS Code is there, and without it the Copilot CLI is not connected
         Assert ($finished.Count -eq 1 -and $finished[0] -match '\(with VS Code, the Copilot CLI too\)') "the finished page: $finished"
     }
