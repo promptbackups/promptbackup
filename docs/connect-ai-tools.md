@@ -263,8 +263,10 @@ That writes to `%USERPROFILE%\.codex\config.toml` (`~/.codex/config.toml`):
 ```toml
 [mcp_servers.prompt-backup]
 url = "http://localhost:18080/mcp"
-default_tools_approval_mode = "approve"   # optional, add by hand: no approval prompts for these tools
+default_tools_approval_mode = "approve"
 ```
+
+The last line is optional: with it Codex does not ask before it uses these tools.
 
 Codex documents streamable HTTP and programs (stdio) only, not SSE.
 

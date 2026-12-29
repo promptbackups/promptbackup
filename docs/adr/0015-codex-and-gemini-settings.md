@@ -45,6 +45,11 @@ For Gemini CLI:
 - Gemini CLI counts as installed when `~/.gemini/settings.json` is there (or in `GEMINI_CLI_HOME`), or npm's
   `gemini.cmd`. The folder alone does not count: Antigravity uses it too, and Antigravity is not covered.
 
+A step left to the person must leave the file valid when followed: an entry that is there is changed, never written a
+second time, and `mcp_servers` written as one value gets the server inside that value. A `settings.json` the setup made
+is recorded, and uninstalling deletes it when nothing but an empty list of servers is left, since the file alone makes
+Gemini CLI look installed.
+
 As for Copilot's file: a file that can hold keys is replaced, never written into, and no text of it goes into the log.
 Neither tool's approval prompts are switched off; [connect-ai-tools.md](../connect-ai-tools.md) says how to.
 

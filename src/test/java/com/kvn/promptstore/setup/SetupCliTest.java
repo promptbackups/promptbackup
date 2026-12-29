@@ -151,6 +151,19 @@ class SetupCliTest {
     }
 
     @Test
+    void anInstallerUninstallAlsoTakesAwayTheSettingsFileItMadeForGeminiCli() throws IOException {
+        Files.createDirectories(home.resolve("AppData/Roaming/npm"));
+        Files.writeString(home.resolve("AppData/Roaming/npm/gemini.cmd"), "@echo off", StandardCharsets.UTF_8);
+        run("--installer");
+        assertThat(home.resolve(".gemini/settings.json")).exists();
+        run("--installer"); // an update: still remembered
+
+        run("--installer", "--remove");
+
+        assertThat(home.resolve(".gemini/settings.json")).doesNotExist();
+    }
+
+    @Test
     void whenNoToolIsFoundTheAnswerNamesCodexAndGeminiToo() {
         assertThat(run()).startsWith("No Claude Code, VS Code, IntelliJ Copilot, Claude Desktop, Codex CLI or Gemini CLI "
                 + "settings found for ");

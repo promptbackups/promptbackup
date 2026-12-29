@@ -73,6 +73,26 @@ final class CodexConfig {
     }
 
     /**
+     * Whether prompt-backup is written in the file, as its table or another way (dotted, inline, a list), so that a
+     * table of ours must not be added. Tables below ours alone don't count: ours can still be added beside them.
+     */
+    boolean hasEntry() {
+        return hasTable() || toml.statements().stream()
+                .anyMatch(s -> s.array() && s.path().equals(OURS) || writtenOutsideItsTable(s));
+    }
+
+    /** Whether {@code mcp_servers} is one value (an inline table, say) or a list: no table can be added for it. */
+    boolean serversInOneValue() {
+        return toml.statements().stream()
+                .anyMatch(s -> (!s.header() || s.array()) && s.path().equals(List.of(SERVERS)));
+    }
+
+    private static boolean writtenOutsideItsTable(Toml.Statement statement) {
+        return !statement.header() && !isOurs(statement.table())
+                && collect(statement.path(), statement.value(), new LinkedHashMap<>());
+    }
+
+    /**
      * Adds what {@code path} says about our server (a table below ours counts as its key); an inline table is read key
      * by key. True when it says anything about it.
      */
@@ -196,9 +216,7 @@ final class CodexConfig {
             boolean list = statement.array()
                     && (statement.path().equals(List.of(SERVERS)) || isOurs(statement.path()));
             boolean oneValue = !statement.header() && statement.path().equals(List.of(SERVERS));
-            boolean elsewhere = !statement.header() && !isOurs(statement.table())
-                    && collect(statement.path(), statement.value(), new LinkedHashMap<>());
-            if (list || oneValue || elsewhere) {
+            if (list || oneValue || writtenOutsideItsTable(statement)) {
                 throw ByHand.writtenAnotherWay();
             }
         }

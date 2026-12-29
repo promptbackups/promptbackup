@@ -202,13 +202,69 @@ class CodexGeminiIntegrationsTest {
             Integrations.Report report = integrations().install();
 
             assertThat(Files.readAllBytes(file)).as(entry.getKey()).isEqualTo(entry.getValue());
-            assertThat(report.todo()).as(entry.getKey()).containsExactly("Codex CLI: add the line "
-                    + "[mcp_servers.prompt-backup] and below it url = \"http://localhost:18080/mcp\" to " + file
-                    + " by hand (" + entry.getKey() + ")");
+            String url = "url = \"http://localhost:18080/mcp\"";
+            String what = switch (entry.getKey()) {
+                case "it has comments" -> "add the line [mcp_servers.prompt-backup] and below it " + url
+                        + " at the end of " + file;
+                case "it is not valid TOML", "it couldn't be read" -> "set " + url + " for prompt-backup in " + file
+                        + ", under the line [mcp_servers.prompt-backup] (add that line only if prompt-backup is not in "
+                        + "the file yet),";
+                default -> "add prompt-backup = { " + url + " } inside the value of mcp_servers in " + file;
+            };
+            assertThat(report.todo()).as(entry.getKey())
+                    .containsExactly("Codex CLI: " + what + " by hand (" + entry.getKey() + ")");
             assertThat(said(report)).noneMatch(l -> l.contains("s3cret"));
             assertThat(report.added()).doesNotContain(Integrations.Item.CODEX_MCP);
             assertThat(read(AGENTS)).contains("codex-mcp"); // the instruction is its own file
         }
+    }
+
+    @Test
+    void aCodexEntryThatIsThereIsNeverToBeAddedASecondTime() throws IOException {
+        // a second table, or a table beside a dotted or inline entry, would make the whole file invalid
+        server = "http://localhost:18095";
+        Files.createDirectories(codex);
+        for (String theirs : List.of("# mine\n" + TABLE,
+                "[mcp_servers.prompt-backup]\ncommand = \"java\"\nargs = [\"-jar\", \"app.war\", \"mcp-stdio\"]\n\n"
+                        + "[mcp_servers.prompt-backup.env]\nA = \"1\"\n",
+                "mcp_servers.prompt-backup.url = \"http://localhost:18080/mcp\"\n",
+                "[mcp_servers]\nprompt-backup = { url = \"http://localhost:18080/mcp\" }\n",
+                "mcp_servers = { prompt-backup = { url = \"http://localhost:18080/mcp\" } }\n",
+                "[[mcp_servers.prompt-backup]]\nurl = \"http://localhost:18080/mcp\"\n")) {
+            write(CONFIG, theirs);
+
+            Integrations.Report report = integrations().install();
+
+            assertThat(read(CONFIG)).isEqualTo(theirs);
+            assertThat(report.todo()).as(theirs).singleElement().asString()
+                    .startsWith("Codex CLI: set url = \"http://localhost:18095/mcp\" in the prompt-backup entry of "
+                            + home.resolve(CONFIG) + " and take command, args, env, env_vars and cwd out of it, by hand (")
+                    .doesNotContain("[mcp_servers");
+        }
+    }
+
+    @Test
+    void aListOfServersGetsNoTableAddedBesideIt() throws IOException {
+        write(CONFIG, "[[mcp_servers]]\nname = \"x\"\n");
+
+        assertThat(integrations().install().todo()).singleElement().asString()
+                .startsWith("Codex CLI: add prompt-backup = { url = \"http://localhost:18080/mcp\" } inside the value of "
+                        + "mcp_servers in ");
+    }
+
+    @Test
+    void anEntryInAFileItWontRewriteIsToBeReplacedNotAddedASecondTime() throws IOException {
+        server = "http://localhost:18095";
+        String theirs = "// mine\n{\"mcpServers\":{\"prompt-backup\":{\"url\":\"http://localhost:18080/mcp\","
+                + "\"type\":\"http\"}}}";
+        write(SETTINGS, theirs);
+
+        Integrations.Report report = integrations().install();
+
+        assertThat(read(SETTINGS)).isEqualTo(theirs);
+        assertThat(report.todo()).singleElement().asString()
+                .startsWith("Gemini CLI: replace the \"prompt-backup\" in \"mcpServers\" of " + home.resolve(SETTINGS)
+                        + " with \"prompt-backup\": {\"url\": \"http://localhost:18095/mcp\", \"type\": \"http\"} by hand (");
     }
 
     @Test
@@ -378,6 +434,85 @@ class CodexGeminiIntegrationsTest {
     }
 
     // --------------------------------------------------------------------------------------------------- remove
+
+    @Test
+    void removingFromAFileItWontRewriteLeavesAnotherComputersEntryWithoutAsking() throws IOException {
+        for (String theirs : List.of(
+                "// mine\n{\"mcpServers\":{\"prompt-backup\":{\"url\":\"http://nas:18080/mcp\",\"type\":\"http\"}}}",
+                "{\"mcpServers\":{\"prompt-backup\":{\"httpUrl\":\"http://nas:18080/mcp\"},},}")) {
+            write(SETTINGS, theirs);
+
+            assertThat(said(integrations().remove(CODEX_AND_GEMINI))).as(theirs).isEmpty();
+            assertThat(read(SETTINGS)).isEqualTo(theirs);
+        }
+        write(".copilot/mcp-config.json",
+                "// mine\n{\"mcpServers\":{\"prompt-backup\":{\"type\":\"http\",\"url\":\"http://nas:18080/mcp\"}}}");
+
+        assertThat(said(integrations().remove(Set.of(Integrations.Item.COPILOT_MCP)))).isEmpty();
+    }
+
+    @Test
+    void aSettingsFileTheSetupMadeGoesAgainSoGeminiCliNoLongerLooksInstalled() throws IOException {
+        write("AppData/Roaming/npm/gemini.cmd", "@echo off");
+        Integrations.Report installed = integrations().install();
+        Files.delete(home.resolve("AppData/Roaming/npm/gemini.cmd")); // Gemini CLI uninstalled since
+
+        integrations().remove(installed.added());
+
+        assertThat(home.resolve(SETTINGS)).doesNotExist();
+        assertThat(integrations().install().tools()).isEmpty();
+    }
+
+    @Test
+    void aSettingsFileStaysWhenItHasTheirSettingsOrWasTheirs() throws IOException {
+        write("AppData/Roaming/npm/gemini.cmd", "@echo off");
+        Integrations.Report made = integrations().install();
+        write(SETTINGS, read(SETTINGS).replaceFirst("\\{", "{\n  \"theme\": \"Dracula\",")); // theirs, added since
+
+        integrations().remove(made.added());
+
+        assertThat(read(SETTINGS)).contains("Dracula").doesNotContain("prompt-backup");
+
+        write(SETTINGS, "{}"); // there before the setup: it stays, even with nothing in it
+        integrations().remove(integrations().install().added());
+        assertThat(home.resolve(SETTINGS)).exists();
+    }
+
+    @Test
+    void theInstructionFilesKeepTheirOwnLineEndings() throws IOException {
+        bothInstalled();
+        String mine = "# Mine\r\n\r\nBe brief.\r\n";
+        write(AGENTS, mine);
+        write(GEMINI_MD, mine);
+
+        integrations().install();
+
+        for (String file : List.of(AGENTS, GEMINI_MD)) {
+            assertThat(read(file)).startsWith(mine).contains(Integrations.MARK + "\r\n");
+            assertThat(read(file).replace("\r\n", "")).as(file).doesNotContain("\n", "\r");
+        }
+
+        integrations().remove(CODEX_AND_GEMINI);
+
+        assertThat(read(AGENTS)).isEqualTo(mine);
+        assertThat(read(GEMINI_MD)).isEqualTo(mine);
+    }
+
+    @Test
+    void anUpdatedSectionKeepsTheFilesLineEndingsAndAnUnchangedOneIsNotRewritten() throws IOException {
+        bothInstalled();
+        write(AGENTS, "a\r\n\r\n" + Integrations.MARK + "\r\nOUTDATED\r\n" + Integrations.MARK + "\r\nb\r\n");
+        // as an earlier version wrote it: LF lines inside a CRLF file
+        String mixed = "a\r\n\r\n" + Integrations.MARK + "\n" + Integrations.geminiInstructions().strip().replace("\r\n", "\n")
+                + "\n" + Integrations.MARK + "\n";
+        write(GEMINI_MD, mixed);
+
+        integrations().install();
+
+        assertThat(read(AGENTS)).endsWith(Integrations.MARK + "\r\nb\r\n").doesNotContain("OUTDATED");
+        assertThat(read(AGENTS).replace("\r\n", "")).doesNotContain("\n", "\r");
+        assertThat(read(GEMINI_MD)).isEqualTo(mixed);
+    }
 
     @Test
     void removingTakesOutOnlyWhatTheSetupAdded() throws IOException {

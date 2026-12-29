@@ -58,7 +58,7 @@ final class Integrations {
     enum Item {
         CLAUDE_PERMISSION, CLAUDE_INSTRUCTIONS, CLAUDE_MCP, VSCODE_MCP, VSCODE_INSTRUCTIONS, INTELLIJ_MCP,
         INTELLIJ_INSTRUCTIONS, CLAUDE_DESKTOP_MCP, CLAUDE_SESSION_HOOK, COPILOT_MCP, CODEX_MCP, CODEX_INSTRUCTIONS,
-        GEMINI_MCP, GEMINI_INSTRUCTIONS
+        GEMINI_MCP, GEMINI_INSTRUCTIONS, GEMINI_SETTINGS_FILE
     }
 
     static final String DESKTOP_CONFIG = "claude_desktop_config.json";
@@ -85,7 +85,8 @@ final class Integrations {
     static final String MARK = "<!-- prompt-backup -->";
     static final String SERVER = "prompt-backup";
     static final String PERMISSION = "mcp__prompt-backup";
-    private static final Pattern SECTION = Pattern.compile(Pattern.quote(MARK) + "[\\s\\S]*?" + Pattern.quote(MARK) + "\\n?");
+    private static final Pattern SECTION = Pattern.compile(Pattern.quote(MARK) + "[\\s\\S]*?" + Pattern.quote(MARK)
+            + "(?:\\r?\\n)?");
     /** "claude mcp get" also reports a project's .mcp.json or a local entry; only the user-scope one serves every project. */
     private static final Pattern USER_SCOPE = Pattern.compile("(?im)^\\s*Scope:\\s*User\\b");
     private static final Pattern CLI_URL = Pattern.compile("(?im)^\\s*URL:\\s*(\\S+)");
@@ -302,11 +303,14 @@ final class Integrations {
      */
     private void installKeyedMcp(String tool, Path file, String byHandEntry, Predicate<Map<String, Object>> put,
             Function<Path, String> addedMessage, Function<Path, String> movedMessage, Item item) {
-        String byHand = tool + ": add " + byHandEntry + " to \"mcpServers\" in " + file + " by hand (";
+        // comments are no bar to reading: what is there decides what to say, if the file can't be rewritten
+        Object entry = entryAsRead(file);
+        String byHand = tool + (entry instanceof Map<?, ?>
+                ? ": replace the \"" + SERVER + "\" in \"mcpServers\" of " + file + " with " + byHandEntry
+                : ": add " + byHandEntry + " to \"mcpServers\" in " + file) + " by hand (";
         String problem = settingsProblem(file);
         if (problem != null) {
-            // comments are no bar to reading: ours already there, or another computer's, leaves nothing to do by hand
-            Object entry = entryAsRead(file);
+            // ours already there, or another computer's, leaves nothing to do by hand
             String elsewhere = elsewhere(entry);
             if (elsewhere != null) {
                 done.add(kept(tool, elsewhere));
@@ -409,6 +413,20 @@ final class Integrations {
         }
     }
 
+    /** A settings file the setup made goes again when all that is left in it is an empty list of servers. */
+    private void deleteIfLeftEmpty(String tool, Path file) {
+        if (!Files.exists(file) || settingsProblem(file) != null
+                || !Map.of("mcpServers", Map.of()).equals(asRead(file))) {
+            return;
+        }
+        try {
+            writeOrDelete(file, "");
+            done.add(tool + ": " + shown(file) + " removed (the setup had made it)");
+        } catch (UncheckedIOException e) {
+            todo.add(tool + ": delete " + file + " by hand (it couldn't be deleted)");
+        }
+    }
+
     /** A JSON settings file's content for reading only (comments are fine); empty when it can't be read. */
     private static Map<?, ?> asRead(Path file) {
         try {
@@ -457,14 +475,13 @@ final class Integrations {
     private void installCodexMcp() {
         Path file = codexFolder.resolve(CODEX_CONFIG);
         String url = server + "/mcp";
-        String byHand = "Codex CLI: add the line [mcp_servers." + SERVER + "] and below it url = \"" + url + "\" to "
-                + file + " by hand (";
         String text;
+        CodexConfig config = null;
         boolean existed;
         String next;
         try {
             text = read(file);
-            CodexConfig config = CodexConfig.read(text);
+            config = CodexConfig.read(text);
             existed = config.hasTable();
             String other = elsewhere(config.server());
             if (other != null) {
@@ -473,13 +490,13 @@ final class Integrations {
             }
             next = config.connected(url);
         } catch (UncheckedIOException e) {
-            todo.add(byHand + "it couldn't be read)");
+            todo.add(codexByHand(file, url, config) + "it couldn't be read)");
             return;
         } catch (CodexConfig.ByHand e) {
-            todo.add(byHand + e.getMessage() + ")");
+            todo.add(codexByHand(file, url, config) + e.getMessage() + ")");
             return;
         } catch (IllegalArgumentException e) {
-            todo.add(byHand + "it is " + e.getMessage() + ")"); // "not valid TOML"
+            todo.add(codexByHand(file, url, config) + "it is " + e.getMessage() + ")"); // "not valid TOML"
             return;
         }
         if (next.equals(text)) {
@@ -488,7 +505,7 @@ final class Integrations {
         try {
             writeWithBackup(file, next);
         } catch (UncheckedIOException e) {
-            todo.add(byHand + "it couldn't be written)");
+            todo.add(codexByHand(file, url, config) + "it couldn't be written)");
             return;
         }
         if (existed) {
@@ -498,6 +515,30 @@ final class Integrations {
                     + " (the Codex IDE extension and app read this file too)");
             added.add(Item.CODEX_MCP);
         }
+    }
+
+    /**
+     * What to do by hand in Codex's settings, so that following it leaves the file valid TOML: an entry that is there
+     * is never to be written a second time, and {@code mcp_servers} written as one value takes no table.
+     *
+     * @param config the file as read, null when it couldn't be: nothing is known about what it holds
+     */
+    private static String codexByHand(Path file, String url, CodexConfig config) {
+        String address = "url = \"" + url + "\"";
+        String header = "[mcp_servers." + SERVER + "]";
+        String what;
+        if (config == null) {
+            what = "set " + address + " for " + SERVER + " in " + file + ", under the line " + header
+                    + " (add that line only if " + SERVER + " is not in the file yet),";
+        } else if (config.hasEntry()) {
+            what = "set " + address + " in the " + SERVER + " entry of " + file
+                    + " and take command, args, env, env_vars and cwd out of it,";
+        } else if (config.serversInOneValue()) {
+            what = "add " + SERVER + " = { " + address + " } inside the value of mcp_servers in " + file;
+        } else {
+            what = "add the line " + header + " and below it " + address + " at the end of " + file;
+        }
+        return "Codex CLI: " + what + " by hand (";
     }
 
     /** Takes our table out of Codex's settings; one that reaches another computer is not ours and stays. */
@@ -531,11 +572,16 @@ final class Integrations {
 
     private void installGemini() {
         String url = server + "/mcp";
-        installKeyedMcp("Gemini CLI", geminiFolder.resolve(GEMINI_SETTINGS),
+        Path settings = geminiFolder.resolve(GEMINI_SETTINGS);
+        boolean theirs = Files.exists(settings);
+        installKeyedMcp("Gemini CLI", settings,
                 "\"" + SERVER + "\": {\"url\": \"" + url + "\", \"type\": \"http\"}",
                 servers -> putGeminiEntry(servers, url),
                 file -> "Gemini CLI: prompt-backup added to " + shown(file),
                 file -> "Gemini CLI: prompt-backup in " + shown(file) + " now points at " + url, Item.GEMINI_MCP);
+        if (!theirs && Files.exists(settings)) {
+            added.add(Item.GEMINI_SETTINGS_FILE); // ours to take away again: the file makes Gemini CLI look installed
+        }
         installInstructions("Gemini CLI", "Gemini CLI", List.of(geminiContextFile()), geminiInstructions(),
                 Item.GEMINI_INSTRUCTIONS);
     }
@@ -889,6 +935,9 @@ final class Integrations {
         if (items.contains(Item.GEMINI_INSTRUCTIONS)) {
             removeInstructions("Gemini CLI", "Gemini CLI", geminiInstructionFiles());
         }
+        if (items.contains(Item.GEMINI_SETTINGS_FILE)) {
+            deleteIfLeftEmpty("Gemini CLI", geminiFolder.resolve(GEMINI_SETTINGS));
+        }
         if (items.contains(Item.INTELLIJ_MCP)) {
             mergeJson(intellijDir().resolve("mcp.json"), s -> {
                 if (s.get("servers") instanceof Map<?, ?> m) {
@@ -1181,14 +1230,19 @@ final class Integrations {
 
     /** Appends (or replaces) the marked prompt-backup section of a Markdown instructions file; true when written. */
     private boolean upsertSection(Path file, String section, Item item) {
-        String block = MARK + "\n" + section.strip() + "\n" + MARK + "\n";
         String current = read(file);
-        boolean existed = current != null && SECTION.matcher(current).find();
+        String nl = lineEnd(current == null ? "" : SECTION.matcher(current).replaceFirst(""));
+        String lines = MARK + "\n" + section.strip() + "\n" + MARK + "\n";
+        String block = lines.replace("\n", nl);
+        Matcher there = current == null ? null : SECTION.matcher(current);
+        boolean existed = there != null && there.find();
         String next;
-        if (existed) {
+        if (existed && there.group().replace("\r\n", "\n").strip().equals(lines.strip())) {
+            return false; // there already, however its lines end
+        } else if (existed) {
             next = SECTION.matcher(current).replaceFirst(Matcher.quoteReplacement(block));
         } else {
-            next = (current == null || current.isEmpty() ? "" : current.stripTrailing() + "\n\n") + block;
+            next = (current == null || current.isEmpty() ? "" : current.stripTrailing() + nl + nl) + block;
         }
         boolean written = writeWithBackup(file, next);
         if (written && !existed) {
@@ -1202,8 +1256,14 @@ final class Integrations {
         if (current == null || !SECTION.matcher(current).find()) {
             return false;
         }
-        String next = SECTION.matcher(current).replaceFirst("").stripTrailing();
-        return writeOrDelete(file, next.isEmpty() ? "" : next + "\n");
+        String theirs = SECTION.matcher(current).replaceFirst("");
+        String next = theirs.stripTrailing();
+        return writeOrDelete(file, next.isEmpty() ? "" : next + lineEnd(theirs));
+    }
+
+    /** How the person's own lines in a file end (ours aside), so that what is added ends the same way. */
+    private static String lineEnd(String theirs) {
+        return theirs.contains("\r\n") ? "\r\n" : "\n";
     }
 
     /** Writes what is left of a file after taking ours out; nothing left: the file goes (its .bak holds it). */
@@ -1315,7 +1375,8 @@ final class Integrations {
             if (in == null) {
                 throw new IllegalStateException("Missing resource " + name + " (build with mvn package)");
             }
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            // LF, whatever the build's checkout made of it: a file gets its own line ending when it is written
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8).replace("\r\n", "\n");
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

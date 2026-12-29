@@ -1,10 +1,17 @@
 package com.kvn.promptstore.setup;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
 import java.util.Map;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -167,5 +174,19 @@ class CodexConfigTest {
             assertThatThrownBy(() -> CodexConfig.read(broken)).as(broken).isInstanceOf(IllegalArgumentException.class)
                     .hasMessage("not valid TOML"); // never the file's own words: it can hold keys
         }
+    }
+
+    @Test
+    void theSnippetsInTheDocsCanBePastedAndStillRepointedAndRemoved() throws IOException {
+        // a comment in a pasted line would make the setup leave the whole file alone
+        String docs = Files.readString(Path.of("docs/connect-ai-tools.md"), StandardCharsets.UTF_8).replace("\r\n", "\n");
+        String section = docs.substring(docs.indexOf("\n## Codex CLI\n"), docs.indexOf("\n## Gemini CLI"));
+        Matcher snippet = Pattern.compile("(?s)```toml\n(.*?)```").matcher(section);
+        assertThat(snippet.find()).isTrue();
+        do {
+            CodexConfig pasted = CodexConfig.read(snippet.group(1));
+            assertThatCode(() -> pasted.connected("http://localhost:18095/mcp")).doesNotThrowAnyException();
+            assertThatCode(pasted::removed).doesNotThrowAnyException();
+        } while (snippet.find());
     }
 }
