@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "prompt-backup": {
+      "url": "http://localhost:18080/mcp",
+      "autoApprove": [
+        "backup_prompt"
+      ]
+    }
+  }
+}

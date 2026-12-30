@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "prompt-backup": {
+      "httpUrl": "http://localhost:18080/mcp"
+    }
+  }
+}

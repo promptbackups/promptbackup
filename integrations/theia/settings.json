@@ -1,0 +1,7 @@
+{
+  "ai-features.mcp.mcpServers": {
+    "prompt-backup": {
+      "serverUrl": "http://localhost:18080/mcp"
+    }
+  }
+}

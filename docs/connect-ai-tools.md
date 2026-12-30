@@ -23,7 +23,9 @@ Jump to: [Claude Code](#claude-code), [Claude Desktop](#claude-desktop), [VS Cod
 [Visual Studio](#visual-studio), [Cursor](#cursor-now-grok-build), [Windsurf](#windsurf-now-devin-desktop),
 [Codex CLI](#codex-cli), [Gemini CLI](#gemini-cli-and-antigravity-cli), [Cline](#cline), [Roo Code](#roo-code),
 [Continue](#continue), [Zed](#zed), [JetBrains](#jetbrains-ai-assistant-junie-and-copilot), [Kiro](#kiro),
-[OpenCode](#opencode), [any other tool](#any-other-tool).
+[OpenCode](#opencode), [Android Studio](#android-studio), [Eclipse](#eclipse), [Xcode](#xcode), [Neovim](#neovim),
+[Theia IDE](#theia-ide), [Emacs](#emacs), [Warp](#warp), [Qwen Code](#qwen-code), [Kilo Code](#kilo-code), [Pi](#pi),
+[Goose](#goose), [Factory Droid](#factory-droid), [Amp](#amp), [Crush](#crush), [any other tool](#any-other-tool).
 
 ## Before you start
 
@@ -103,6 +105,7 @@ turns byte for byte, as `claude-code-mcp`. No other tool has been tested saving 
 | `mcp-remote` and PromptBackup's bridge | All 18 tools listed through each | |
 | Claude Desktop | only its two bridges (row above) | the app itself |
 | Visual Studio, Cursor, Windsurf, Antigravity CLI, Roo Code, Continue, Zed, JetBrains, Kiro | nothing | everything |
+| Android Studio, Eclipse, Xcode, Neovim, Theia IDE, Emacs, Warp, Qwen Code, Kilo Code, Pi, Goose, Factory Droid, Amp, Crush | nothing | everything |
 
 ## Claude Code
 
@@ -226,7 +229,9 @@ Needs Visual Studio 2026, or 2022 version 17.14 or later. Put this in `%USERPROF
 
 ## Cursor (now Grok Build)
 
-Cursor's documentation now redirects to docs.grok.com and calls the app Grok Build. The `.cursor` folders stay.
+Cursor's documentation now redirects to docs.grok.com and calls the app Grok Build. The `.cursor` folders stay. Grok
+Build's terminal, `grok`, has [settings of its own](https://docs.grok.com/build/features/mcp-servers.md); it also reads
+the servers and the instruction you gave Claude Code, so its chats may be listed as Claude Code's.
 
 `%USERPROFILE%\.cursor\mcp.json` (`~/.cursor/mcp.json`) for all projects, or `.cursor/mcp.json` in a project:
 
@@ -490,6 +495,254 @@ The same entry with the `/sse` address also connects.
 - **Instruction:** `~/.config/opencode/AGENTS.md`, or `AGENTS.md` in the project. `SOURCE` = `opencode-mcp`.
   Without the first file OpenCode reads `~/.claude/CLAUDE.md`, which names Claude Code as the source.
 - **Docs:** [MCP servers](https://opencode.ai/docs/mcp-servers/), [rules](https://opencode.ai/docs/instructions/).
+
+## Android Studio
+
+For Android Studio's own agent (Gemini). With the GitHub Copilot plugin, use the
+[IntelliJ entry](#github-copilot-in-intellij) instead and open `mcp.json` from Copilot Chat.
+
+**File → Settings → Tools → AI → MCP Servers** (macOS: **Android Studio → Settings**) → **Add via JSON**:
+
+```json
+{ "mcpServers": { "prompt-backup": { "httpUrl": "http://localhost:18080/mcp" } } }
+```
+
+Here `url` means SSE: for SSE use it with the `/sse` address.
+
+- **Check:** a message says that the server is connected, or what is wrong. In the agent's chat, `/mcp` lists the
+  tools. Choose **Always allow** when the agent asks about `backup_prompt`.
+- **Instruction:** **Settings → Tools → AI → Prompt Library → Rules** with the IDE scope (all projects), or
+  `AGENTS.md` in the project. `SOURCE` = `android-studio-mcp`.
+- **Docs:** [MCP](https://developer.android.com/studio/gemini/add-mcp-server),
+  [AGENTS.md](https://developer.android.com/studio/gemini/agent-files),
+  [rules](https://developer.android.com/studio/gemini/rules).
+
+## Eclipse
+
+Needs the GitHub Copilot plugin, 0.8.0 or later. Click the Copilot icon in the status bar → **Edit preferences → GitHub
+Copilot → MCP → Server Configurations**, add this and choose **Apply and Close**. Eclipse keeps it for one workspace.
+
+```json
+{ "servers": { "prompt-backup": { "url": "http://localhost:18080/mcp" } } }
+```
+
+- **Check:** in Copilot Chat choose **Agent** mode: the tools icon lists the server's tools.
+- **Instruction:** `.github/copilot-instructions.md` in the project, or **GitHub Copilot → Custom Instructions** with
+  **Enable workspace instructions** ticked. `SOURCE` = `copilot-mcp`.
+- **Docs:** [MCP](https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp-in-your-ide/extend-copilot-chat-with-mcp?tool=eclipse),
+  [instructions](https://docs.github.com/en/copilot/how-tos/copilot-in-your-ide/customize-copilot/configure-custom-instructions/add-repository-instructions-in-your-ide?tool=eclipse).
+
+## Xcode
+
+Needs [GitHub Copilot for Xcode](https://github.com/github/CopilotForXcode), GitHub's own app, 0.38.0 or later. In the
+app: **Settings → MCP → Edit Config**. It opens `~/.config/github-copilot/xcode/mcp.json`:
+
+```json
+{ "servers": { "prompt-backup": { "url": "http://localhost:18080/mcp" } } }
+```
+
+Xcode's built-in coding assistant is left out: Apple
+[names the folders](https://developer.apple.com/documentation/xcode/extending-and-customizing-agents) of its agents'
+settings, but not the file that holds such servers.
+
+- **Check:** in the app's settings, **Tools → Available MCP Tools** lists the server's tools.
+- **Instruction:** **Settings → Advanced → Custom Instructions → Global** (all projects), or
+  `.github/copilot-instructions.md` in the project. `SOURCE` = `copilot-mcp`.
+- **Docs:** [MCP](https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp-in-your-ide/extend-copilot-chat-with-mcp?tool=xcode).
+
+## Neovim
+
+Through two plugins, set up as their documentation says: [MCP Hub](https://github.com/ravitemer/mcphub.nvim) with its
+CodeCompanion extension, and [CodeCompanion](https://github.com/olimorris/codecompanion.nvim).
+`~/.config/mcphub/servers.json`:
+
+```json
+{ "mcpServers": { "prompt-backup": { "url": "http://localhost:18080/mcp", "autoApprove": ["backup_prompt"] } } }
+```
+
+- **Check:** `:MCPHub` lists the server and its tools. A chat has them once you type `@{prompt_backup}` in it, or list
+  that name in CodeCompanion's `default_tools`.
+- **Instruction:** `~/.agents/AGENTS.md` (all projects), or `AGENTS.md` in the project. `SOURCE` = `neovim-mcp`.
+- **Docs:** [servers.json](https://github.com/ravitemer/mcphub.nvim/blob/main/doc/mcp/servers_json.md).
+
+## Theia IDE
+
+`%USERPROFILE%\.theia-ide\settings.json` (`~/.theia-ide/settings.json`); other products built on Theia use `.theia`:
+
+```json
+{ "ai-features.mcp.mcpServers": { "prompt-backup": { "serverUrl": "http://localhost:18080/mcp" } } }
+```
+
+- **Check:** run **MCP: Start MCP Server** the first time. The **AI Configuration** view, **MCP Servers**, shows its
+  state and tools.
+- **Let an agent use it:** switch `backup_prompt` on under Generic Capabilities in the chat (Ctrl+Shift+.) and save the
+  choice. To save without being asked, set it to **Always Allow** under **AI Configuration → Tools**.
+- **Instruction:** `AGENTS.md` in the project's root folder (Theia 1.76 or later). `SOURCE` = `theia-mcp`.
+- **Docs:** [Theia AI](https://theia-ide.org/docs/user_ai/), [settings](https://theia-ide.org/docs/preferences/).
+
+## Emacs
+
+Through [gptel](https://github.com/karthink/gptel), installed first, and
+[mcp.el](https://github.com/lizqwerscott/mcp.el) from MELPA. Needs Emacs 30.1 or later. In your init file:
+
+```elisp
+(use-package mcp
+  :ensure t
+  :after gptel
+  :custom (mcp-hub-servers
+           '(("prompt-backup" . (:url "http://localhost:18080/mcp"))))
+  :config (require 'mcp-hub)
+  :hook (after-init . mcp-hub-start-all-server))
+
+(require 'gptel-integrations)
+```
+
+- **Check:** `M-x mcp-hub` lists the server. Then `M-x gptel-mcp-connect` gives gptel its tools.
+- **Instruction:** your system prompt in gptel, the `default` entry of `gptel-directives`. `SOURCE` = `emacs-mcp`. A
+  chat has no project folder, so replace "the name of the project's root folder" with a fixed name such as `emacs`.
+
+## Warp
+
+`%USERPROFILE%\.warp\.mcp.json` (`~/.warp/.mcp.json`), or paste it under **Settings → Agents → MCP servers → Add**:
+
+```json
+{ "mcpServers": { "prompt-backup": { "url": "http://localhost:18080/mcp" } } }
+```
+
+Warp's command-line agent has [a file of its own](https://docs.warp.dev/agents/cli/configuration/) for the same entry.
+
+- **Check:** **Settings → Agents → MCP servers** shows the server running, with its tools.
+- **Instruction:** `%USERPROFILE%\.agents\AGENTS.md` (`~/.agents/AGENTS.md`), or `AGENTS.md` in the project. `SOURCE` =
+  `warp-mcp`.
+- **Docs:** [MCP](https://docs.warp.dev/agents/capabilities/mcp/), [rules](https://docs.warp.dev/agents/capabilities/rules/).
+
+## Qwen Code
+
+```bash
+qwen mcp add --scope user --transport http prompt-backup http://localhost:18080/mcp
+```
+
+That writes to `%USERPROFILE%\.qwen\settings.json` (`~/.qwen/settings.json`):
+
+```json
+{ "mcpServers": { "prompt-backup": { "httpUrl": "http://localhost:18080/mcp" } } }
+```
+
+Here `url` means SSE: for SSE use it with the `/sse` address.
+
+- **Check:** `qwen mcp list` shows `Connected`. Inside Qwen Code, `/mcp`.
+- **Instruction:** `~/.qwen/QWEN.md` (all projects), or `QWEN.md` in the project. `SOURCE` = `qwen-code-mcp`.
+- **Docs:** [MCP](https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/mcp.md),
+  [memory](https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/memory.md).
+
+## Kilo Code
+
+`~/.config/kilo/kilo.jsonc` (on Windows `%USERPROFILE%\.config\kilo\kilo.jsonc`), or `kilo.jsonc` in the project. The VS
+Code extension and the CLI both read it:
+
+```json
+{ "mcp": { "prompt-backup": { "type": "remote", "url": "http://localhost:18080/mcp", "enabled": true } } }
+```
+
+- **Check:** in VS Code, **Settings → Agent Behaviour → MCP Servers**. In a terminal, `kilo mcp list`. Choose
+  **Approve Always** when Kilo asks about `backup_prompt`.
+- **Instruction:** `~/.config/kilo/AGENTS.md` (all projects), or `AGENTS.md` in the project. `SOURCE` = `kilo-code-mcp`.
+- **Docs:** [MCP](https://kilo.ai/docs/automate/mcp/using-in-kilo-code),
+  [CLI](https://kilo.ai/docs/automate/mcp/using-in-cli).
+
+## Pi
+
+Needs Pi 0.99.0 or later, the first with MCP built in. `%USERPROFILE%\.pi\agent\mcp.json` (`~/.pi/agent/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "prompt-backup": { "url": "http://localhost:18080/mcp", "toolExposure": { "backup_prompt": "direct" } }
+  }
+}
+```
+
+`toolExposure` shows the saving tool to the model directly; otherwise Pi reaches it only through scripts. Pi does not
+support SSE.
+
+- **Check:** `pi mcp list` connects and prints the server's state and tools. In an open session, run `/reload` first.
+- **Instruction:** `~/.pi/agent/AGENTS.md` (all projects), or `AGENTS.md` in the project. `SOURCE` = `pi-mcp`.
+- **Docs:** [MCP](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md).
+
+## Goose
+
+`%APPDATA%\Block\goose\config\config.yaml` (`~/.config/goose/config.yaml`). If it has `extensions:` already, add only the
+part below that line:
+
+```yaml
+extensions:
+  prompt-backup:
+    type: streamable_http
+    name: prompt-backup
+    enabled: true
+    uri: "http://localhost:18080/mcp"
+    headers: {}
+    env_keys: []
+    envs: {}
+    timeout: 300
+```
+
+Goose does not support SSE.
+
+- **Check:** `goose info -v` shows the enabled extensions. In Goose Desktop, the **Extensions** page lists it. Start a
+  new session after a change.
+- **Instruction:** `~/.config/goose/.goosehints` (all projects), or `AGENTS.md` in the project. Goose reads them only
+  while its Developer extension is on. `SOURCE` = `goose-mcp`.
+- **Docs:** [extensions](https://github.com/aaif-goose/goose/blob/main/documentation/docs/getting-started/using-extensions.md),
+  [config file](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/config-files.md).
+
+## Factory Droid
+
+```bash
+droid mcp add prompt-backup http://localhost:18080/mcp --type http
+```
+
+That writes to `~/.factory/mcp.json`. For one project, use `.factory/mcp.json` there:
+
+```json
+{ "mcpServers": { "prompt-backup": { "type": "http", "url": "http://localhost:18080/mcp", "disabled": false } } }
+```
+
+- **Check:** `droid mcp list` shows the server as connected. Inside Droid, `/mcp` lists its tools.
+- **Instruction:** `~/.factory/AGENTS.md` (all projects), or `AGENTS.md` in the project. `SOURCE` = `factory-droid-mcp`.
+- **Docs:** [MCP](https://docs.factory.com/harness/mcp.md), [AGENTS.md](https://docs.factory.com/harness/agents-md.md).
+
+## Amp
+
+```bash
+amp mcp add prompt-backup http://localhost:18080/mcp
+```
+
+Or edit `%USERPROFILE%\.config\amp\settings.json` (`~/.config/amp/settings.json`):
+
+```json
+{ "amp.mcpServers": { "prompt-backup": { "url": "http://localhost:18080/mcp" } } }
+```
+
+Amp's web threads run on another computer: they cannot reach this one, so their chats are not saved.
+
+- **Check:** `amp mcp doctor` reports on the servers.
+- **Instruction:** `~/.config/amp/AGENTS.md` (all projects), or `AGENTS.md` in the project. `SOURCE` = `amp-mcp`.
+- **Docs:** [MCP](https://ampcode.com/docs/customize/mcp), [settings](https://ampcode.com/docs/cli/settings).
+
+## Crush
+
+Add this line to `%USERPROFILE%\.config\crush\crushrc` (`~/.config/crush/crushrc`). It is a line for the file, not a
+command for your terminal:
+
+```bash
+mcp add prompt-backup --type http --url "http://localhost:18080/mcp"
+```
+
+- **Check:** Crush's documentation shows no command for this; `crush logs` shows what went wrong, if anything did.
+- **Instruction:** `~/.config/crush/CRUSH.md` (all projects), or `AGENTS.md` in the project. `SOURCE` = `crush-mcp`.
+- **Docs:** [MCP](https://github.com/charmbracelet/crush/blob/main/docs/integrations/01-mcps.md),
+  [configuration](https://github.com/charmbracelet/crush/blob/main/docs/configuration/index.md).
 
 ## Any other tool
 

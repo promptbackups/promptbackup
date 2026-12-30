@@ -10351,6 +10351,9 @@ const SECTIONS = {
     'Gemini CLI and Antigravity CLI': ['gemini-cli', 'antigravity'], Cline: ['cline'], 'Roo Code': [],
     Continue: [], Zed: ['zed'], 'JetBrains: AI Assistant, Junie and Copilot': [], 'AI Assistant': ['jetbrains'],
     Junie: ['junie'], 'GitHub Copilot in IntelliJ': ['copilot-intellij'], Kiro: ['kiro'], OpenCode: ['opencode'],
+    'Android Studio': ['android-studio'], Eclipse: ['eclipse'], Xcode: ['xcode'], Neovim: ['neovim'],
+    'Theia IDE': ['theia'], Emacs: ['emacs'], Warp: ['warp'], 'Qwen Code': ['qwen-code'], 'Kilo Code': ['kilo-code'],
+    Pi: ['pi'], Goose: ['goose'], 'Factory Droid': ['factory-droid'], Amp: ['amp'], Crush: ['crush'],
     'Any other tool': ['other'],
 };
 
@@ -10453,7 +10456,7 @@ test('Connect: both steps say to add to what a file already holds, not to replac
         const [settings, rest] = html.split('<h3>2. Add the saving instruction</h3>');
         assert.equal(settings.includes('If the file already exists, add this entry to it; don’t replace the file.'),
             id !== 'other', id);
-        assert.match(rest.split('<h3>3.')[0], id === 'claude-desktop'
+        assert.match(rest.split('<h3>3.')[0], ['claude-desktop', 'emacs'].includes(id)
             ? /add this after them; don’t replace them/
             : /add this to it instead of replacing it.*<code>AGENTS\.md<\/code> or <code>CLAUDE\.md<\/code>/, id);
     }
@@ -10796,6 +10799,10 @@ test('Connect: where a tool can read the token from a variable or a prompt, that
         cline: ['"Bearer ${env:PROMPTBACKUP_PAT}"'],
         kiro: ['"Bearer ${PROMPTBACKUP_PAT}"'],
         opencode: ['"Bearer {env:PROMPTBACKUP_PAT}"'],
+        neovim: ['"Bearer ${PROMPTBACKUP_PAT}"'], 'qwen-code': ['"Bearer ${PROMPTBACKUP_PAT}"'],
+        'kilo-code': ['"Bearer {env:PROMPTBACKUP_PAT}"'], pi: ['"Bearer ${PROMPTBACKUP_PAT}"'],
+        'factory-droid': ['"Bearer ${PROMPTBACKUP_PAT}"'], amp: ['"Bearer ${PROMPTBACKUP_PAT}"'],
+        crush: ['--header Authorization "Bearer $PROMPTBACKUP_PAT"'],
     };
     for (const id of WITH_TOKEN) {
         const { settings } = cloudGuide(id);
@@ -10817,18 +10824,21 @@ test('Connect: where a tool can read the token from a variable or a prompt, that
 test('Connect: a settings entry with a token is the entry without one, plus the token’s header', () => {
     // the two are written separately in connect-tools.js: this catches a change made to one only
     const entries = guide => guide.settings.filter(s => s.language === 'json').map(s => JSON.parse(s.text))
-        .map(file => (file.mcp?.servers ?? file.mcpServers ?? file.servers ?? file.context_servers)['prompt-backup-cloud']);
+        .map(file => (file.mcp?.servers ?? file.mcp ?? file.mcpServers ?? file.servers ?? file.context_servers
+            ?? file['amp.mcpServers'] ?? file['ai-features.mcp.mcpServers'])['prompt-backup-cloud']);
     // what a tool may put in the token's place
     const variables = { 'claude-code': ['${PROMPTBACKUP_PAT}'], cursor: ['${env:PROMPTBACKUP_PAT}'],
         copilot: ['${PROMPTBACKUP_PAT}', '${input:promptbackup-token}'], 'gemini-cli': ['${PROMPTBACKUP_PAT}'],
-        cline: ['${env:PROMPTBACKUP_PAT}'], kiro: ['${PROMPTBACKUP_PAT}'], opencode: ['{env:PROMPTBACKUP_PAT}'] };
-    const without = ({ headers, requestInit, oauth, ...entry }) => entry;
+        cline: ['${env:PROMPTBACKUP_PAT}'], kiro: ['${PROMPTBACKUP_PAT}'], opencode: ['{env:PROMPTBACKUP_PAT}'],
+        neovim: ['${PROMPTBACKUP_PAT}'], 'qwen-code': ['${PROMPTBACKUP_PAT}'], 'kilo-code': ['{env:PROMPTBACKUP_PAT}'],
+        pi: ['${PROMPTBACKUP_PAT}'], 'factory-droid': ['${PROMPTBACKUP_PAT}'], amp: ['${PROMPTBACKUP_PAT}'] };
+    const without = ({ headers, requestInit, oauth, serverAuthToken, ...entry }) => entry;
     const bridged = ['claude-desktop', 'jetbrains']; // a local program instead of an address
     for (const id of WITH_TOKEN) {
         const open = entries(connectGuide(id, { server: CLOUD, serverName: 'prompt-backup-cloud' }));
         const allowed = [PAT, ...(variables[id] ?? [])].map(token => `Bearer ${token}`);
         for (const entry of entries(cloudGuide(id))) {
-            const sent = entry.env?.AUTH_HEADER ?? (entry.headers ?? entry.requestInit?.headers)?.Authorization;
+            const sent = entry.serverAuthToken ? `Bearer ${entry.serverAuthToken}` : entry.env?.AUTH_HEADER ?? (entry.headers ?? entry.requestInit?.headers)?.Authorization;
             assert.ok(allowed.includes(sent), `${id}: sends ${sent}`);
             if (!bridged.includes(id) && !entry.command) {
                 assert.ok(open.some(o => isDeepStrictEqual(without(o), without(entry))), `${id}: ${JSON.stringify(entry)}`);
@@ -10950,8 +10960,41 @@ test('Connect: the app shows each source id by its tool’s name', () => {
         'claude-code-mcp': 'Claude Code', 'claude-desktop-mcp': 'Claude Desktop', 'copilot-mcp': 'GitHub Copilot',
         'cursor-mcp': 'Cursor', 'windsurf-mcp': 'Windsurf', 'codex-mcp': 'Codex', 'gemini-cli-mcp': 'Gemini CLI',
         'antigravity-mcp': 'Antigravity', 'cline-mcp': 'Cline', 'zed-mcp': 'Zed', 'jetbrains-mcp': 'JetBrains',
-        'junie-mcp': 'Junie', 'kiro-mcp': 'Kiro', 'opencode-mcp': 'OpenCode', mcp: 'Unnamed AI tool (MCP)',
+        'junie-mcp': 'Junie', 'kiro-mcp': 'Kiro', 'opencode-mcp': 'OpenCode',
+        'android-studio-mcp': 'Android Studio', 'neovim-mcp': 'Neovim', 'theia-mcp': 'Theia', 'emacs-mcp': 'Emacs',
+        'warp-mcp': 'Warp', 'qwen-code-mcp': 'Qwen Code', 'kilo-code-mcp': 'Kilo Code', 'pi-mcp': 'Pi', 'goose-mcp': 'Goose',
+        'factory-droid-mcp': 'Factory Droid', 'amp-mcp': 'Amp', 'crush-mcp': 'Crush', mcp: 'Unnamed AI tool (MCP)',
     });
+});
+
+test('Connect: Android Studio and Qwen Code get httpUrl, as url means SSE there, and Theia serverUrl', () => {
+    const entry = (id, list) => JSON.parse(connectGuide(id, { server: LOCAL }).settings
+        .find(s => s.language === 'json').text)[list]['prompt-backup'];
+    for (const id of ['android-studio', 'qwen-code']) {
+        assert.deepEqual(entry(id, 'mcpServers'), { httpUrl: `${LOCAL}/mcp` }, id);
+        for (const guide of [connectGuide(id, { server: LOCAL }), cloudGuide(id)]) {
+            assert.ok(guide.settings.filter(s => s.file).every(s => s.where.includes('`url` means SSE')), id);
+        }
+    }
+    assert.deepEqual(entry('theia', 'ai-features.mcp.mcpServers'), { serverUrl: `${LOCAL}/mcp` });
+});
+
+test('Connect: Goose, Crush and Emacs get their own kind of file, with the token quoted in it', () => {
+    const goose = settingTexts(cloudGuide('goose'))[0];
+    assert.match(goose, new RegExp(`^    headers:\\n      Authorization: "Bearer ${PAT}"\\n    env_keys`, 'm'));
+    assert.match(settingTexts(connectGuide('goose', { server: LOCAL }))[0], /^    headers: \{\}$/m);
+    // in single quotes Crush would send the variable's name as it stands
+    assert.ok(settingTexts(cloudGuide('crush')).some(t => t.endsWith('--header Authorization "Bearer $PROMPTBACKUP_PAT"')));
+    assert.ok(settingTexts(cloudGuide('emacs'))[0].includes(`(:url "${CLOUD}/mcp" :token "${PAT}")`));
+    assert.ok(connectGuide('emacs', { server: LOCAL }).instruction.text.includes('`workspace` (always `emacs`)'));
+});
+
+test('Connect: says what a tool cannot do: Amp’s web threads, Xcode’s own assistant, a variable in Kilo’s project', () => {
+    const notes = id => connectGuide(id, { server: LOCAL }).notes.join(' ');
+    assert.match(notes('amp'), /web threads run on another computer: they can’t reach this one/);
+    assert.match(cloudGuide('amp').notes.join(' '), /web threads run on another computer/);
+    assert.match(notes('xcode'), /Not for Xcode’s built-in coding assistant/);
+    assert.ok(cloudGuide('kilo-code').settings.filter(s => s.file).every(s => s.where.includes('not the one in a project')));
 });
 
 test('Connect: the page labels the choice, announces what it says, and names every Copy', () => {

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "prompt-backup": {
+      "url": "http://localhost:18080/mcp",
+      "toolExposure": {
+        "backup_prompt": "direct"
+      }
+    }
+  }
+}

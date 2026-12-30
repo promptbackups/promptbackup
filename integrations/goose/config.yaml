@@ -1,0 +1,10 @@
+extensions:
+  prompt-backup:
+    type: streamable_http
+    name: prompt-backup
+    enabled: true
+    uri: "http://localhost:18080/mcp"
+    headers: {}
+    env_keys: []
+    envs: {}
+    timeout: 300

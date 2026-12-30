@@ -58,6 +58,19 @@ Read on 30 December 2026.
 | Copilot in IntelliJ | `requestInit.headers` | https://github.com/github/github-mcp-server/blob/main/docs/installation-guides/install-other-copilot-ides.md |
 | Kiro | `${VAR}`, once approved | https://kiro.dev/docs/mcp/configuration/ |
 | OpenCode | `{env:VAR}` | https://opencode.ai/docs/mcp-servers/ |
+| Android Studio | literal | https://developer.android.com/studio/gemini/add-mcp-server |
+| Eclipse, Xcode (GitHub Copilot) | `requestInit.headers`, literal | https://github.com/github/github-mcp-server/blob/main/docs/installation-guides/install-other-copilot-ides.md |
+| Neovim (MCP Hub) | `${VAR}` | https://github.com/ravitemer/mcphub.nvim/blob/main/doc/mcp/servers_json.md |
+| Theia IDE | `serverAuthToken`, literal; Theia adds `Bearer` | https://github.com/eclipse-theia/theia/blob/master/packages/ai-mcp/README.md |
+| Emacs (mcp.el) | `:token`, literal | https://github.com/lizqwerscott/mcp.el/blob/master/Readme.org |
+| Warp | literal; its docs show variables for `env` only | https://docs.warp.dev/agents/capabilities/mcp/ |
+| Qwen Code | `${VAR}` | https://github.com/QwenLM/qwen-code/blob/main/docs/users/configuration/settings.md |
+| Kilo Code | `{env:VAR}`, in the user's own file only | https://kilo.ai/docs/automate/mcp/using-in-kilo-code |
+| Pi | `${VAR}` | https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/mcp.md |
+| Goose | literal; variables in headers are in its source only | https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/config-files.md |
+| Factory Droid | `${VAR}` | https://docs.factory.com/harness/mcp.md |
+| Amp | `${VAR}` | https://ampcode.com/docs/markdown/customize/mcp |
+| Crush | `$VAR` | https://github.com/charmbracelet/crush/blob/main/docs/integrations/01-mcps.md |
 | ChatGPT (not offered) | OAuth or no sign-in only | https://developers.openai.com/api/docs/guides/developer-mode |
 
 **Visual Studio** stays without settings. Microsoft's page shows an address and OAuth only. GitHub's page "Setting up

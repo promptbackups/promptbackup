@@ -1,0 +1,9 @@
+{
+  "mcp": {
+    "prompt-backup": {
+      "type": "remote",
+      "url": "http://localhost:18080/mcp",
+      "enabled": true
+    }
+  }
+}

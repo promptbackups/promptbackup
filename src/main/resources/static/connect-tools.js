@@ -96,6 +96,31 @@ const codexToml = (c, { title, line }) => ({ title, language: 'toml', file: '.co
 const openCodeBlock = (c, entry, { title, where }) => ({ title, where, language: 'json', file: 'opencode.json',
     text: json({ $schema: 'https://opencode.ai/config.json', mcp: { servers: { [c.name]: entry } } }) });
 
+/** A block of Kilo Code's kilo.jsonc, which keeps servers directly under mcp. */
+const kiloBlock = (c, more, { title, where }) => ({ title, where, language: 'json', file: 'kilo.jsonc',
+    text: json({ mcp: { [c.name]: { type: 'remote', url: c.url, ...more, enabled: true } } }) });
+
+/** Goose's config.yaml, which calls servers extensions. headers: what follows the key. */
+const gooseYaml = (c, sent) => ({ title: 'Add to config.yaml', language: 'yaml', file: 'config.yaml',
+    where: '`%APPDATA%\\Block\\goose\\config\\config.yaml` (`~/.config/goose/config.yaml`). If it has `extensions:` '
+        + 'already, add only the part below that line.',
+    text: ['extensions:', `  ${c.name}:`, '    type: streamable_http', `    name: ${c.name}`, '    enabled: true',
+        `    uri: ${JSON.stringify(c.url)}`, `    headers:${sent.startsWith('\n') ? '' : ' '}${sent}`, '    env_keys: []',
+        '    envs: {}', '    timeout: 300'].join('\n') });
+
+/** The line of Crush's crushrc, a script. In double quotes it reads a $VARIABLE. */
+const crushLine = (c, title, sent) => ({ title, language: 'text', file: 'crushrc',
+    where: '`%USERPROFILE%\\.config\\crush\\crushrc` (`~/.config/crush/crushrc`).',
+    text: `mcp add ${c.name} --type http --url "${c.url}"${sent ? ` --header Authorization "${sent}"` : ''}` });
+
+/** mcp.el's list of servers in an Emacs init file. */
+const emacsBlock = (c, sent = '') => ({ title: 'Add to your init file', language: 'elisp', file: 'prompt-backup.el',
+    where: '`~/.emacs.d/init.el`, or the init file you use. If it sets `mcp-hub-servers` already, add the server to that '
+        + 'list.',
+    text: ['(use-package mcp', '  :ensure t', '  :after gptel', '  :custom (mcp-hub-servers',
+        `           '((${JSON.stringify(c.name)} . (:url ${JSON.stringify(c.url)}${sent}))))`, "  :config (require 'mcp-hub)",
+        '  :hook (after-init . mcp-hub-start-all-server))', '', "(require 'gptel-integrations)"].join('\n') });
+
 /** For a tool that reads the token from the environment: the two blocks that put it there. */
 const setVariable = (c, title = 'Save the token in a variable') => [
     { title: `${title}: Windows`, language: 'shell',
@@ -288,6 +313,8 @@ const TOOLS = [
         frontMatter: '---\nalwaysApply: true\n---\n\n',
         check: 'Switch the server on under `Customize`. Errors are in the Output panel, `MCP Logs`. The app asks before it '
             + 'uses an MCP tool.',
+        notes: () => ['Grok Build’s terminal, `grok`, has settings of its own. It also reads the servers and the instruction '
+            + 'you gave Claude Code, so its chats may be listed as Claude Code’s.'],
     },
     {
         id: 'windsurf', name: 'Windsurf (now Devin Desktop)', source: 'windsurf-mcp',
@@ -350,7 +377,8 @@ const TOOLS = [
         instructionFile: 'GEMINI.md',
         check: '`gemini mcp list` shows `Connected`. Inside Gemini, `/mcp`. In a folder you have not trusted, all servers '
             + 'show as disabled: trust the folder first.',
-        notes: () => ['No approval prompts: add `"trust": true` to the server entry.',
+        notes: () => ['Fewer approval prompts: when Gemini CLI asks about `backup_prompt`, always allow that one tool, not the '
+                + 'whole server. Do not add `"trust": true`: it skips every confirmation, for every PromptBackup tool.',
             'Personal Google accounts moved to Antigravity CLI on 18 June 2026. Gemini CLI still works with paid API keys '
                 + 'and business licences.'],
     },
@@ -518,6 +546,276 @@ const TOOLS = [
         notes: c => [`OpenCode names the tools \`${c.name}_backup_prompt\` and so on.`,
             'Without the first instruction file, OpenCode reads `~/.claude/CLAUDE.md`, which names Claude Code as the '
                 + 'source.'],
+    },
+    {
+        id: 'android-studio', name: 'Android Studio', source: 'android-studio-mcp',
+        settings: c => [jsonBlock(c, 'mcpServers', { httpUrl: c.url }, {
+            title: 'Add as JSON',
+            where: '`File → Settings → Tools → AI → MCP Servers` (macOS: `Android Studio → Settings`), then `Add via JSON`. '
+                + 'Keep `httpUrl`: here `url` means SSE.',
+            file: 'mcp.json' })],
+        signedIn: c => [jsonBlock(c, 'mcpServers', { httpUrl: c.url, ...headers(c.bearer) }, {
+            title: 'Add as JSON',
+            where: '`File → Settings → Tools → AI → MCP Servers` (macOS: `Android Studio → Settings`), then `Add via JSON`. '
+                + 'Keep `httpUrl`: here `url` means SSE.',
+            file: 'mcp.json' })],
+        where: '`Settings → Tools → AI → Prompt Library → Rules`, with the scope set to the IDE (all projects), or '
+            + '`AGENTS.md` in the project.',
+        instructionFile: 'AGENTS.md',
+        check: 'A message says that the server is connected, or what is wrong. In the agent’s chat, `/mcp` lists the tools.',
+        notes: () => ['These are the settings of Android Studio’s own agent. If you use the GitHub Copilot plugin there, pick '
+            + 'GitHub Copilot in IntelliJ instead, and open its `mcp.json` from Copilot Chat.',
+            'When the agent asks about `backup_prompt`, choose `Always allow`.'],
+    },
+    {
+        id: 'eclipse', name: 'Eclipse (GitHub Copilot)', source: 'copilot-mcp',
+        settings: c => [jsonBlock(c, 'servers', { url: c.url }, {
+            title: 'Add to Server Configurations',
+            where: 'The Copilot icon in the status bar → `Edit preferences → GitHub Copilot → MCP → Server Configurations`, '
+                + 'then `Apply and Close`. Eclipse keeps it for one workspace: repeat it in each.',
+            file: 'mcp.json' })],
+        signedIn: c => [jsonBlock(c, 'servers', { url: c.url, requestInit: headers(c.bearer) }, {
+            title: 'Add to Server Configurations',
+            where: 'The Copilot icon in the status bar → `Edit preferences → GitHub Copilot → MCP → Server Configurations`, '
+                + 'then `Apply and Close`. Eclipse keeps it for one workspace: repeat it in each.',
+            file: 'mcp.json' })],
+        where: '`.github/copilot-instructions.md` in the project, or `Edit preferences → GitHub Copilot → Custom '
+            + 'Instructions` with `Enable workspace instructions` ticked.',
+        instructionFile: '.github/copilot-instructions.md',
+        check: 'In Copilot Chat choose Agent mode: the tools icon lists the server’s tools.',
+        notes: () => ['Needs the GitHub Copilot plugin for Eclipse, version 0.8.0 or later.',
+            'With Copilot Business or Enterprise, your organisation must allow MCP servers.'],
+    },
+    {
+        id: 'xcode', name: 'Xcode (GitHub Copilot)', source: 'copilot-mcp',
+        settings: c => [jsonBlock(c, 'servers', { url: c.url }, {
+            title: 'Add to mcp.json',
+            where: 'In the GitHub Copilot for Xcode app: `Settings → MCP → Edit Config`. It opens '
+                + '`~/.config/github-copilot/xcode/mcp.json`.',
+            file: 'mcp.json' })],
+        signedIn: c => [jsonBlock(c, 'servers', { url: c.url, requestInit: headers(c.bearer) }, {
+            title: 'Add to mcp.json',
+            where: 'In the GitHub Copilot for Xcode app: `Settings → MCP → Edit Config`. It opens '
+                + '`~/.config/github-copilot/xcode/mcp.json`.',
+            file: 'mcp.json' })],
+        where: 'In the same app, `Settings → Advanced → Custom Instructions → Global` (all projects), or '
+            + '`.github/copilot-instructions.md` in the project.',
+        instructionFile: '.github/copilot-instructions.md',
+        check: 'In the app’s settings, `Tools → Available MCP Tools` lists the server’s tools.',
+        notes: () => ['Needs GitHub Copilot for Xcode, GitHub’s own app, version 0.38.0 or later.',
+            'Not for Xcode’s built-in coding assistant: Apple doesn’t say in which file it keeps such servers.',
+            'With Copilot Business or Enterprise, your organisation must allow MCP servers.'],
+    },
+    {
+        id: 'neovim', name: 'Neovim (MCP Hub, CodeCompanion)', source: 'neovim-mcp',
+        settings: c => [jsonBlock(c, 'mcpServers', { url: c.url, autoApprove: ['backup_prompt'] }, {
+            title: 'Add to MCP Hub’s servers.json',
+            where: '`~/.config/mcphub/servers.json`. `autoApprove` saves chats without asking each time.',
+            file: 'servers.json' })],
+        signedIn: c => {
+            const entry = (value, title) => jsonBlock(c, 'mcpServers',
+                { url: c.url, ...headers(value), autoApprove: ['backup_prompt'] },
+                { title, where: '`~/.config/mcphub/servers.json`.', file: 'servers.json' });
+            return [
+                ...setVariable(c),
+                entry(`Bearer \${${TOKEN_VARIABLE}}`, 'Then add it to MCP Hub’s servers.json'),
+                entry(c.bearer, 'Or put the token in servers.json itself'),
+            ];
+        },
+        where: '`~/.agents/AGENTS.md` (all projects), or `AGENTS.md` in the project.',
+        instructionFile: 'AGENTS.md',
+        check: '`:MCPHub` lists the server and its tools.',
+        notes: c => ['Neovim needs two plugins, set up as their documentation says: `ravitemer/mcphub.nvim`, with its '
+            + 'CodeCompanion extension, and `olimorris/codecompanion.nvim`.',
+            `A chat has the tools only once you type \`@{${c.name.replaceAll('-', '_')}}\` in it, or list that name in `
+                + 'CodeCompanion’s `default_tools`.'],
+    },
+    {
+        id: 'theia', name: 'Theia IDE', source: 'theia-mcp',
+        settings: c => [{ title: 'Add to settings.json', language: 'json', file: 'settings.json',
+            where: '`%USERPROFILE%\\.theia-ide\\settings.json` (`~/.theia-ide/settings.json`). Keep `serverUrl`: Theia does '
+                + 'not read `url`.',
+            text: json({ 'ai-features.mcp.mcpServers': { [c.name]: { serverUrl: c.url } } }) }],
+        // Theia adds the word Bearer itself
+        signedIn: c => [{ title: 'Add to settings.json', language: 'json', file: 'settings.json',
+            where: '`%USERPROFILE%\\.theia-ide\\settings.json` (`~/.theia-ide/settings.json`), not the one in a project. '
+                + 'Theia adds `Bearer` itself.',
+            text: json({ 'ai-features.mcp.mcpServers': { [c.name]: { serverUrl: c.url, serverAuthToken: c.token } } }) }],
+        where: '`AGENTS.md` in the project’s root folder (Theia 1.76 or later).',
+        instructionFile: 'AGENTS.md',
+        check: 'Run `MCP: Start MCP Server` the first time. The `AI Configuration` view, `MCP Servers`, shows its state and '
+            + 'tools.',
+        notes: () => ['An agent has the tool only once you give it: switch `backup_prompt` on under Generic Capabilities in '
+            + 'the chat (Ctrl+Shift+.) and save the choice.',
+            'To save without being asked, set `backup_prompt` to `Always Allow` under `AI Configuration → Tools`.'],
+    },
+    {
+        id: 'emacs', name: 'Emacs (gptel, mcp.el)', source: 'emacs-mcp', workspace: 'emacs',
+        detail: 'These settings are put together from the documentation of gptel and mcp.el.',
+        settings: c => [emacsBlock(c)],
+        signedIn: c => [emacsBlock(c, ` :token ${JSON.stringify(c.token)}`)],
+        where: 'Your system prompt in gptel: add it to the `default` entry of `gptel-directives`.',
+        instructionFile: 'instructions.md',
+        instructionIsField: true,
+        check: '`M-x mcp-hub` lists the server with its state and number of tools.',
+        notes: () => ['Needs Emacs 30.1 or later and gptel, installed first. `mcp` comes from MELPA.',
+            'Then run `M-x gptel-mcp-connect`: it gives gptel the server’s tools.'],
+    },
+    {
+        id: 'warp', name: 'Warp', source: 'warp-mcp',
+        settings: c => [jsonBlock(c, 'mcpServers', { url: c.url }, {
+            title: 'Add to .mcp.json',
+            where: '`%USERPROFILE%\\.warp\\.mcp.json` (`~/.warp/.mcp.json`), or paste it under `Settings → Agents → MCP '
+                + 'servers → Add`.',
+            file: '.warp/.mcp.json' })],
+        signedIn: c => [jsonBlock(c, 'mcpServers', { url: c.url, ...headers(c.bearer) }, {
+            title: 'Add to .mcp.json',
+            where: '`%USERPROFILE%\\.warp\\.mcp.json` (`~/.warp/.mcp.json`), not the one in a project, or paste it under '
+                + '`Settings → Agents → MCP servers → Add`.',
+            file: '.warp/.mcp.json' })],
+        where: '`%USERPROFILE%\\.agents\\AGENTS.md` (`~/.agents/AGENTS.md`) for all projects, or `AGENTS.md` in the project.',
+        instructionFile: 'AGENTS.md',
+        check: '`Settings → Agents → MCP servers` shows the server running, with its tools.',
+        notes: () => ['Warp’s command-line agent has a file of its own for the same entry: type `/mcp` in it to see which.'],
+    },
+    {
+        id: 'qwen-code', name: 'Qwen Code', source: 'qwen-code-mcp',
+        settings: c => [
+            { title: 'Run this command', language: 'shell', where: 'In a terminal. It is saved for all your projects.',
+                text: `qwen mcp add --scope user --transport http ${c.name} ${c.url}` },
+            jsonBlock(c, 'mcpServers', { httpUrl: c.url }, { title: 'Or edit settings.json',
+                where: '`%USERPROFILE%\\.qwen\\settings.json` (`~/.qwen/settings.json`). Keep `httpUrl`: here `url` means '
+                    + 'SSE.', file: '.qwen/settings.json' }),
+        ],
+        signedIn: c => {
+            const entry = (value, title) => jsonBlock(c, 'mcpServers', { httpUrl: c.url, ...headers(value) }, { title,
+                where: '`%USERPROFILE%\\.qwen\\settings.json` (`~/.qwen/settings.json`). Keep `httpUrl`: here `url` means '
+                    + 'SSE.', file: '.qwen/settings.json' });
+            return [
+                ...setVariable(c),
+                entry(`Bearer \${${TOKEN_VARIABLE}}`, 'Then add it to settings.json'),
+                entry(c.bearer, 'Or put the token in settings.json itself'),
+            ];
+        },
+        where: '`~/.qwen/QWEN.md` (all projects), or `QWEN.md` in the project.',
+        instructionFile: 'QWEN.md',
+        check: '`qwen mcp list` shows `Connected`. Inside Qwen Code, `/mcp` lists the tools.',
+    },
+    {
+        id: 'kilo-code', name: 'Kilo Code', source: 'kilo-code-mcp',
+        settings: c => [kiloBlock(c, {}, { title: 'Add to kilo.jsonc',
+            where: '`~/.config/kilo/kilo.jsonc` (on Windows, `%USERPROFILE%\\.config\\kilo\\kilo.jsonc`), or `kilo.jsonc` in '
+                + 'the project. The VS Code extension and the CLI both read it.' })],
+        // Kilo refuses a variable in a project's file, and skips the server
+        signedIn: c => {
+            const where = '`~/.config/kilo/kilo.jsonc` (on Windows, `%USERPROFILE%\\.config\\kilo\\kilo.jsonc`), not the one '
+                + 'in a project. The VS Code extension and the CLI both read it.';
+            return [
+                ...setVariable(c),
+                kiloBlock(c, headers(`Bearer {env:${TOKEN_VARIABLE}}`), { title: 'Then add it to kilo.jsonc', where }),
+                kiloBlock(c, headers(c.bearer), { title: 'Or put the token in kilo.jsonc itself', where }),
+            ];
+        },
+        where: '`~/.config/kilo/AGENTS.md` (all projects), or `AGENTS.md` in the project.',
+        instructionFile: 'AGENTS.md',
+        check: 'In VS Code, `Settings → Agent Behaviour → MCP Servers` shows the server’s state. In a terminal, '
+            + '`kilo mcp list`.',
+        notes: () => ['When Kilo asks about `backup_prompt`, choose `Approve Always`.'],
+    },
+    {
+        id: 'pi', name: 'Pi', source: 'pi-mcp',
+        settings: c => [jsonBlock(c, 'mcpServers', { url: c.url, toolExposure: { backup_prompt: 'direct' } }, {
+            title: 'Add to mcp.json',
+            where: '`%USERPROFILE%\\.pi\\agent\\mcp.json` (`~/.pi/agent/mcp.json`). `toolExposure` shows the saving tool to the '
+                + 'model directly; otherwise Pi reaches it only through scripts.',
+            file: 'mcp.json' })],
+        signedIn: c => {
+            const entry = (value, title) => jsonBlock(c, 'mcpServers',
+                { url: c.url, ...headers(value), toolExposure: { backup_prompt: 'direct' } }, { title,
+                    where: '`%USERPROFILE%\\.pi\\agent\\mcp.json` (`~/.pi/agent/mcp.json`), not the one in a project.',
+                    file: 'mcp.json' });
+            return [
+                ...setVariable(c),
+                entry(`Bearer \${${TOKEN_VARIABLE}}`, 'Then add it to mcp.json'),
+                entry(c.bearer, 'Or put the token in mcp.json itself'),
+            ];
+        },
+        where: '`~/.pi/agent/AGENTS.md` (all projects), or `AGENTS.md` in the project.',
+        instructionFile: 'AGENTS.md',
+        check: '`pi mcp list` connects and prints the server’s state and tools. In an open session, run `/reload` first.',
+        notes: () => ['Needs Pi 0.99.0 or later, the first with MCP built in.'],
+    },
+    {
+        id: 'goose', name: 'Goose', source: 'goose-mcp',
+        settings: c => [gooseYaml(c, '{}')],
+        signedIn: c => [gooseYaml(c, `\n      Authorization: ${JSON.stringify(c.bearer)}`)],
+        where: '`~/.config/goose/.goosehints` (all projects), or `AGENTS.md` in the project.',
+        instructionFile: 'AGENTS.md',
+        check: '`goose info -v` shows the enabled extensions. In Goose Desktop, the `Extensions` page lists it.',
+        notes: () => ['Goose reads instruction files only while its Developer extension is on.',
+            'Start a new session after you change the file.'],
+    },
+    {
+        id: 'factory-droid', name: 'Factory Droid', source: 'factory-droid-mcp',
+        settings: c => [
+            { title: 'Run this command', language: 'shell', where: 'In a terminal. It is saved for all your projects.',
+                text: `droid mcp add ${c.name} ${c.url} --type http` },
+            jsonBlock(c, 'mcpServers', { type: 'http', url: c.url, disabled: false }, { title: 'Or edit mcp.json',
+                where: '`~/.factory/mcp.json`, or `.factory/mcp.json` in the project.', file: '.factory/mcp.json' }),
+        ],
+        signedIn: c => {
+            // oauth: false keeps Droid from starting a sign-in of its own
+            const entry = (value, title) => jsonBlock(c, 'mcpServers',
+                { type: 'http', url: c.url, oauth: false, ...headers(value), disabled: false },
+                { title, where: '`~/.factory/mcp.json`, not the one in a project.', file: '.factory/mcp.json' });
+            return [
+                ...setVariable(c),
+                entry(`Bearer \${${TOKEN_VARIABLE}}`, 'Then add it to mcp.json'),
+                entry(c.bearer, 'Or put the token in mcp.json itself'),
+            ];
+        },
+        where: '`~/.factory/AGENTS.md` (all projects), or `AGENTS.md` in the project.',
+        instructionFile: 'AGENTS.md',
+        check: '`droid mcp list` shows the server as connected. Inside Droid, `/mcp` lists its tools.',
+    },
+    {
+        id: 'amp', name: 'Amp', source: 'amp-mcp',
+        settings: c => [
+            { title: 'Run this command', language: 'shell', where: 'In a terminal.',
+                text: `amp mcp add ${c.name} ${c.url}` },
+            jsonBlock(c, 'amp.mcpServers', { url: c.url }, { title: 'Or edit settings.json',
+                where: '`%USERPROFILE%\\.config\\amp\\settings.json` (`~/.config/amp/settings.json`); `amp config edit` opens '
+                    + 'it.', file: 'settings.json' }),
+        ],
+        signedIn: c => {
+            const entry = (value, title) => jsonBlock(c, 'amp.mcpServers', { url: c.url, ...headers(value) }, { title,
+                where: '`%USERPROFILE%\\.config\\amp\\settings.json` (`~/.config/amp/settings.json`); `amp config edit` opens '
+                    + 'it.', file: 'settings.json' });
+            return [
+                ...setVariable(c),
+                entry(`Bearer \${${TOKEN_VARIABLE}}`, 'Then add it to settings.json'),
+                entry(c.bearer, 'Or put the token in settings.json itself'),
+            ];
+        },
+        where: '`~/.config/amp/AGENTS.md` (all projects), or `AGENTS.md` in the project.',
+        instructionFile: 'AGENTS.md',
+        check: '`amp mcp doctor` reports on the servers.',
+        notes: c => [c.token
+            ? 'Amp’s web threads run on another computer and don’t read this file: their chats are not saved with it.'
+            : 'Amp’s web threads run on another computer: they can’t reach this one, so their chats are not saved.'],
+    },
+    {
+        id: 'crush', name: 'Crush', source: 'crush-mcp',
+        settings: c => [crushLine(c, 'Add this line to crushrc')],
+        signedIn: c => [
+            ...setVariable(c),
+            crushLine(c, 'Then add this line to crushrc', `Bearer $${TOKEN_VARIABLE}`),
+            crushLine(c, 'Or put the token in crushrc itself', c.bearer),
+        ],
+        where: '`~/.config/crush/CRUSH.md` (all projects), or `AGENTS.md` in the project.',
+        instructionFile: 'AGENTS.md',
+        check: 'Crush’s documentation shows no command for this; `crush logs` shows what went wrong, if anything did.',
+        notes: () => ['It is a line for the file, not a command for your terminal: Crush reads the file as it starts.'],
     },
     {
         id: 'other', name: 'Another tool', source: 'mcp',
