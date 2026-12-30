@@ -16929,14 +16929,15 @@ function placeIcons() {
     feedback.title = 'Rate PromptBackup on promptbackups.com (opens your browser)';
     feedback.textContent = 'Give feedback';
     const signIn = button('Sign in to sync', 'text-btn', () => signInFromSidebar(location.hostname), {
-        title: 'Copy your chats and notes to a PromptBackup Cloud account (invite-only). '
+        'data-sign-in': '', title: 'Copy your chats and notes to a PromptBackup Cloud account (invite-only). '
             + 'Nothing is uploaded until you confirm.',
     });
     signIn.hidden = true; // until the server says this computer is signed out
     const connect = button('Connect your AI tool', 'text-btn', () => openConnect(), {
         'data-connect': '', title: 'The MCP settings and saving instruction for your AI tool',
     });
-    el.sideFooter.append(signIn, button('Backup & restore', 'text-btn', () => openBackupDialog()), connect, feedback);
+    el.sideFooter.append(signIn, button('Backup & restore', 'text-btn', () => openBackupDialog(), { 'data-backup': '' }),
+        connect, feedback);
     offerSignIn(signIn);
 }
 
@@ -16975,7 +16976,9 @@ async function readEdition() {
     account.className = 'text-btn';
     account.href = '/profile.html';
     account.textContent = 'Your account';
-    el.sideFooter.querySelector('button').replaceWith(account);
+    // by name: "the first button" was Backup & restore only until Sign in to sync went above it (PBACKUP-46)
+    el.sideFooter.querySelector('[data-sign-in]').remove();
+    el.sideFooter.querySelector('[data-backup]').replaceWith(account);
     el.sideFooter.querySelector('[data-connect]')?.remove(); // the account page connects tools to the cloud
     refreshAll();
 }
