@@ -22,5 +22,6 @@ connectors offer no token.
 
 For the Chrome extension, set Server to `https://app.promptbackups.com` and paste a token, then **Save settings**.
 
-Treat a token like a password, and never commit or share a file that holds it. If one leaks, revoke it on your account
-page and make another.
+Treat a token like a password, and never commit or share a file that holds it. Your terminal and clipboard history may
+keep it too. If one leaks, revoke it on your account page, make another, and remove the old one from any variable or file
+that holds it.

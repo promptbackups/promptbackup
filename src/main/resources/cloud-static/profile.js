@@ -297,8 +297,9 @@ addEventListener("pagehide", () => connect.forget());
 byId("token-form").onsubmit = (event) => {
   event.preventDefault();
   attempt(async () => {
+    const arrived = connect.awaitToken(); // a reply that comes after the page was left is not shown
     const { token } = await call("POST", "/api/account/tokens", { name: byId("token-name").value });
-    connect.start(token);
+    arrived(token);
     byId("connect-tool").focus();
     await load();
     say("Token created.");

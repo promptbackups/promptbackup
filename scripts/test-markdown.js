@@ -10770,6 +10770,8 @@ test('Connect: a tool with no confirmed way to send a token says so plainly and 
         assert.deepEqual([guide.settings, guide.instruction, guide.check, guide.notes, guide.files],
             [[], null, [], [], []], id);
         assert.ok(guide.noToken.includes('token') && !guide.noToken.includes('`'), 'shown as plain text');
+        // it must not promise that another tool connects: none was tried
+        assert.match(guide.noToken, /There are settings for GitHub Copilot in VS Code\.$/);
         assert.ok(!JSON.stringify(guide).includes(PAT), id);
         assert.equal(guide.tested.connected, false, id);
     }
@@ -10815,13 +10817,74 @@ test('Connect: where a tool can read the token from a variable or a prompt, that
 test('Connect: a settings entry with a token is the entry without one, plus the token’s header', () => {
     // the two are written separately in connect-tools.js: this catches a change made to one only
     const entries = guide => guide.settings.filter(s => s.language === 'json').map(s => JSON.parse(s.text))
-        .map(file => (file.mcp?.servers ?? file.mcpServers ?? file.servers ?? file.context_servers)['prompt-backup-cloud'])
-        .map(({ headers, requestInit, oauth, ...entry }) => entry);
+        .map(file => (file.mcp?.servers ?? file.mcpServers ?? file.servers ?? file.context_servers)['prompt-backup-cloud']);
+    // what a tool may put in the token's place
+    const variables = { 'claude-code': ['${PROMPTBACKUP_PAT}'], cursor: ['${env:PROMPTBACKUP_PAT}'],
+        copilot: ['${PROMPTBACKUP_PAT}', '${input:promptbackup-token}'], 'gemini-cli': ['${PROMPTBACKUP_PAT}'],
+        cline: ['${env:PROMPTBACKUP_PAT}'], kiro: ['${PROMPTBACKUP_PAT}'], opencode: ['{env:PROMPTBACKUP_PAT}'] };
+    const without = ({ headers, requestInit, oauth, ...entry }) => entry;
     const bridged = ['claude-desktop', 'jetbrains']; // a local program instead of an address
-    for (const id of WITH_TOKEN.filter(id => !bridged.includes(id))) {
+    for (const id of WITH_TOKEN) {
         const open = entries(connectGuide(id, { server: CLOUD, serverName: 'prompt-backup-cloud' }));
+        const allowed = [PAT, ...(variables[id] ?? [])].map(token => `Bearer ${token}`);
         for (const entry of entries(cloudGuide(id))) {
-            assert.ok(open.some(o => isDeepStrictEqual(o, entry)), `${id}: ${JSON.stringify(entry)}`);
+            const sent = entry.env?.AUTH_HEADER ?? (entry.headers ?? entry.requestInit?.headers)?.Authorization;
+            assert.ok(allowed.includes(sent), `${id}: sends ${sent}`);
+            if (!bridged.includes(id) && !entry.command) {
+                assert.ok(open.some(o => isDeepStrictEqual(without(o), without(entry))), `${id}: ${JSON.stringify(entry)}`);
+            }
+        }
+    }
+    for (const { text } of cloudGuide('codex').settings.filter(s => s.language === 'toml')) {
+        assert.match(text, new RegExp(`^(bearer_token_env_var = "PROMPTBACKUP_PAT"|`
+            + `http_headers = \\{ "Authorization" = "Bearer ${PAT}" \\})$`, 'm'));
+    }
+});
+
+test('Connect: mcp-remote, which is given the token, is pinned wherever it is offered', () => {
+    const guides = CONNECT_TOOLS.flatMap(({ id }) => [connectGuide(id, { server: LOCAL }), cloudGuide(id)]);
+    const file = path => lf(readFileSync(resolve(here, path), 'utf8'));
+    for (const [where, offered, least] of [
+        ['the guides', guides.flatMap(settingTexts), 4],
+        ['integrations', [file('../integrations/claude-desktop/claude_desktop_config.json')], 1],
+        ['docs/connect-ai-tools.md', [file('../docs/connect-ai-tools.md')], 2],
+    ]) {
+        const versions = offered.flatMap(text => [...text.matchAll(/(?:npx -y |"-y",\s*")mcp-remote(@[\w.-]+)?/g)])
+            .map(found => found[1]);
+        assert.ok(versions.length >= least, `${where}: ${versions.length}`);
+        assert.deepEqual([...new Set(versions)], ['@0.21.1'], where);
+    }
+});
+
+test('Connect: a bridge is never started with the token on its command line', () => {
+    for (const id of WITH_TOKEN) {
+        for (const { text, language } of cloudGuide(id).settings) {
+            if (language !== 'json') assert.ok(!(text.includes('npx') && text.includes(PAT)), id);
+            else assert.ok(!(JSON.stringify(JSON.parse(text)).match(/"args":\[[^\]]*\]/)?.[0] ?? '').includes(PAT), id);
+        }
+    }
+    const stdio = cloudGuide('other').settings.find(s => s.title.includes('stdio'));
+    const entry = JSON.parse(stdio.text).mcpServers['prompt-backup-cloud'];
+    assert.deepEqual([entry.args.at(-1), entry.env], ['Authorization:${AUTH_HEADER}', { AUTH_HEADER: `Bearer ${PAT}` }]);
+});
+
+test('Connect: a command with the token says that the terminal may keep it', () => {
+    for (const id of WITH_TOKEN) {
+        for (const setting of cloudGuide(id).settings) {
+            const typed = setting.language === 'shell' && !setting.inFile && setting.text.includes(PAT);
+            assert.equal(/terminal may keep this command in its history/.test(setting.warning ?? ''), typed,
+                `${id}: ${setting.title}`);
+        }
+    }
+});
+
+test('Connect: a variable is said to reach every program, and to go when the token is revoked', () => {
+    for (const id of WITH_TOKEN) {
+        for (const setting of cloudGuide(id).settings.filter(s => /^(setx|export) /.test(s.text))) {
+            // setx and a shell profile give it to every program of this user, not to one project
+            assert.ok(!/one project only/.test(setting.title), `${id}: ${setting.title}`);
+            assert.match(setting.where, /every program/i, `${id}: ${setting.title}`);
+            assert.match(setting.where, /revoke/, `${id}: ${setting.title}`);
         }
     }
 });
@@ -10847,7 +10910,7 @@ test('Connect: with a token no tool claims a tested connection, and Visual Studi
     const jetbrains = cloudGuide('jetbrains');
     assert.ok(jetbrains.tested.detail.includes('mcp-remote') && /shows no way/.test(jetbrains.tested.detail));
     const entry = JSON.parse(jetbrains.settings[0].text).mcpServers['prompt-backup-cloud'];
-    assert.ok(entry.args.includes('mcp-remote') && !entry.url && entry.env.AUTH_HEADER === `Bearer ${PAT}`);
+    assert.ok(entry.args.includes('mcp-remote@0.21.1') && !entry.url && entry.env.AUTH_HEADER === `Bearer ${PAT}`);
 });
 
 test('Connect: Claude Desktop takes the token as a connector header where the address is public', () => {
@@ -10978,6 +11041,17 @@ function fakeElement() {
     };
 }
 
+/** The block of one Copy button in what was drawn: querySelector finds in it what a browser would. */
+function drawnBlock(html, key) {
+    const block = html.split('<div class="connect-block">').slice(1).find(part => part.includes(`data-copy="${key}"`));
+    const patterns = { code: /<code>([\s\S]*?)<\/code>/, 'pre code': /<pre><code>([\s\S]*?)<\/code><\/pre>/ };
+    return { querySelector: selector => patterns[selector].exec(block)[1] };
+}
+
+/** An element's text as the browser reads it back from the HTML. */
+const unescapeHtmlText = html => html.replace(/&(lt|gt|quot|#39|amp);/g,
+    (all, name) => ({ lt: '<', gt: '>', quot: '"', '#39': "'", amp: '&' })[name]);
+
 /** The connect steps on fake elements, and what they wrote to the clipboard. */
 function steps(more = {}) {
     const elements = { made: fakeElement(), select: fakeElement(), tested: fakeElement(), box: fakeElement(),
@@ -10991,13 +11065,15 @@ function steps(more = {}) {
     const press = async key => {
         const word = { textContent: 'Copy' };
         const button = { dataset: { copy: key }, querySelector: () => word, classList: { add() {}, remove() {} },
-            closest: () => ({ querySelector: () => 'the block' }) };
+            closest: () => drawnBlock(elements.box.innerHTML, key) };
         await elements.box.fire('click', { target: { closest: () => button } });
         while (timers.length) timers.shift()();
         return word;
     };
     const pick = id => { elements.select.value = id; elements.select.fire('change'); };
-    return { page, elements, written, press, pick };
+    /** A token asked for and answered at once. */
+    const start = token => page.awaitToken()(token);
+    return { page, elements, written, press, pick, start };
 }
 
 test('Account page: each block is shown as text, with a named Copy and its warning tied to it', () => {
@@ -11036,10 +11112,10 @@ test('Account page: says to add to a file that is there already, not to replace 
 });
 
 test('Account page: nothing is shown before a token is made; then every tool can be picked', () => {
-    const { page, elements, pick } = steps();
+    const { start, elements, pick } = steps();
     assert.deepEqual([elements.box.innerHTML, elements.made.hidden], ['', true]);
     for (const { id, name } of CONNECT_TOOLS) assert.ok(elements.select.innerHTML.includes(`>${name}</option>`), id);
-    page.start(PAT);
+    start(PAT);
     assert.equal(elements.made.hidden, false);
     assert.ok(elements.box.innerHTML.includes(PAT), 'the first tool’s settings, with the token');
     pick('cursor');
@@ -11051,8 +11127,8 @@ test('Account page: nothing is shown before a token is made; then every tool can
 });
 
 await testAsync('Account page: Copy copies exactly the block and says Copied', async () => {
-    const { page, elements, written, press, pick } = steps();
-    page.start(PAT);
+    const { start, elements, written, press, pick } = steps();
+    start(PAT);
     pick('codex');
     const guide = cloudGuide('codex');
     for (const [key, expected] of [...guide.settings.map((s, i) => [String(i), s.text]),
@@ -11070,15 +11146,24 @@ await testAsync('Account page: Copy copies exactly the block and says Copied', a
     const failed = [];
     const refused = steps({ options: { write: async () => { throw new Error('no'); },
         fail: code => failed.push(code) } });
-    refused.page.start(PAT);
-    await refused.press('0');
-    assert.deepEqual(failed, ['the block']);
+    refused.start(PAT);
+    // what is selected must be the block to paste, not a path named in the words above it
+    for (const id of WITH_TOKEN) {
+        refused.pick(id);
+        const shown = cloudGuide(id);
+        for (const [key, expected] of [...shown.settings.map((s, i) => [String(i), s.text]),
+            ['instruction', shown.instruction.text]]) {
+            failed.length = 0;
+            await refused.press(key);
+            assert.deepEqual(failed.map(unescapeHtmlText), [expected], `${id} ${key}`);
+        }
+    }
     assert.match(refused.elements.said.textContent, /didn’t allow copying/);
 });
 
 await testAsync('Account page: leaving forgets the token everywhere it was shown', async () => {
-    const { page, elements, written, press, pick } = steps();
-    page.start(PAT);
+    const { page, start, elements, written, press, pick } = steps();
+    start(PAT);
     pick('claude-code');
     page.forget();
     assert.ok(Object.values(elements).every(e => !`${e.innerHTML}${e.textContent}${e.value}`.includes(PAT)));
@@ -11086,6 +11171,18 @@ await testAsync('Account page: leaving forgets the token everywhere it was shown
     await press('0');
     pick('cursor');
     assert.deepEqual([written, elements.box.innerHTML], [[], ''], 'nothing left to copy or to draw');
+});
+
+test('Account page: a token that arrives after the page was left is not shown', () => {
+    const { page, start, elements } = steps();
+    const arrived = page.awaitToken();
+    page.forget(); // the page was left while the server was answering
+    arrived(PAT);
+    assert.deepEqual([elements.made.hidden, elements.box.innerHTML], [true, '']);
+    start(PAT); // a token asked for afterwards is shown
+    assert.equal(elements.made.hidden, false);
+    assert.match(cloudFile('profile.js'),
+        /const arrived = connect\.awaitToken\(\);[^\n]*\n\s+const \{ token \} = await call\("POST", "\/api\/account\/tokens"/);
 });
 
 test('Account page: the token is stored nowhere and leaves with the page; the controls are named', () => {
@@ -11100,6 +11197,7 @@ test('Account page: the token is stored nowhere and leaves with the page; the co
     assert.match(html, /id="connect-said" class="sr-only" role="status"/);
     assert.match(html, /<div id="made" hidden>/);
     assert.ok(!html.includes('claude mcp add'), 'the commands come from connect-tools.js');
+    assert.match(html.replace(/\s+/g, ' '), /Your clipboard history may keep what you copy\./);
 });
 
 console.log(`\n${passed} passed`);

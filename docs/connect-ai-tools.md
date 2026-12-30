@@ -158,7 +158,7 @@ With PromptBackup installed on Windows, use its own bridge:
 Without the Windows setup (needs Node.js):
 
 ```json
-{ "mcpServers": { "prompt-backup": { "command": "npx", "args": ["-y", "mcp-remote", "http://localhost:18080/mcp"] } } }
+{ "mcpServers": { "prompt-backup": { "command": "npx", "args": ["-y", "mcp-remote@0.21.1", "http://localhost:18080/mcp"] } } }
 ```
 
 Do not add it as a "custom connector". Connectors are called from Anthropic's servers, which
@@ -494,7 +494,7 @@ The same entry with the `/sse` address also connects.
 ## Any other tool
 
 - It speaks streamable HTTP: give it `http://localhost:18080/mcp`, with no sign-in.
-- It only starts programs (stdio): use `npx -y mcp-remote http://localhost:18080/mcp`, or the bridge shown under
+- It only starts programs (stdio): use `npx -y mcp-remote@0.21.1 http://localhost:18080/mcp`, or the bridge shown under
   [Claude Desktop](#claude-desktop).
 - It has no MCP support: it cannot save chats this way. See the [browser extension](../chrome-extension/README.md)
   and [import](features.md).

@@ -27,6 +27,9 @@ The account page imports the module and draws it with `cloud-static/tool-guide.j
 - **Variables and prompts beside the literal token.** Where a tool can read a variable, its settings name
   `PROMPTBACKUP_PAT`: Gemini CLI reads a variable with `TOKEN`, `KEY` or `AUTH` in its name as empty. Claude Code
   leads with the command that saves the token for all projects, as a backup should cover every project.
+- **The bridge is pinned** (`mcp-remote@0.21.1`): it is given the token, so a new version is taken on purpose, not the
+  next time a tool starts. Its own dependencies are not pinned by this. A program that keeps running is given the token
+  in its environment, never on its command line.
 - **The server is `prompt-backup-cloud`**, so it does not replace the desktop app's `prompt-backup`.
 - **The token stays in the page.** It is in memory and in the text on screen, never in storage or an address, and is
   removed on `pagehide`, so Back does not bring it up again. Blocks that hold it say not to share the file.
@@ -40,7 +43,7 @@ Read on 30 December 2026.
 | Tool | With a token | Source |
 | --- | --- | --- |
 | Claude Code | `--header`; `${VAR}` in `.mcp.json` | https://code.claude.com/docs/en/mcp |
-| Claude Desktop | custom connector request header; `mcp-remote --header` | https://claude.com/docs/connectors/custom/add-unlisted, https://github.com/geelen/mcp-remote |
+| Claude Desktop | custom connector request header; `mcp-remote --header` | https://claude.com/docs/connectors/custom/add-unlisted, https://github.com/punkpeye/mcp-remote |
 | GitHub Copilot in VS Code | `${VAR}` in Copilot's file; `${input:}` in VS Code's older file | https://code.visualstudio.com/docs/agents/reference/mcp-configuration |
 | Visual Studio | none shown: see below | https://learn.microsoft.com/en-us/visualstudio/ide/mcp-servers |
 | Cursor | `${env:VAR}` | https://docs.grok.com/build/agents-window/mcp |
