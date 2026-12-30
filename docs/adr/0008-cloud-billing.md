@@ -9,6 +9,12 @@ server settings. A chat counts whether it is in the list or in Recently deleted 
 saving and restoring would pass the limit. Over a limit only new saves stop: nothing is deleted or locked, and
 restoring is never refused. Room is made by deleting and emptying Recently deleted.
 
+**Paying by the year** (2026-12-30, the owner's choice). The same Pro for Rs 3,999 a year: a second Razorpay plan,
+offered only when its id is set. Each subscription stores its period. An unused checkout is offered again only for the
+same period. Moving between monthly and yearly is cancelling and subscribing again: the new one's first charge comes
+when the paid time ends, so nobody pays twice and nothing is worked out pro rata. A yearly subscription runs 10 times,
+as long as 120 months.
+
 **Going back to Free with more than 200 MB.** A lapsed Pro account keeps everything and can read, search, download and
 delete, but the storage rule, as before billing, refuses every other write (new chats and notes, edits, stars, tags)
 until it is under 200 MB or back on Pro. Recently deleted counts, so it must be emptied to make room.

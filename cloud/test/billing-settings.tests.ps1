@@ -30,4 +30,17 @@ Test-Case '-NoBilling stops selling but keeps the keys, so subscribers can still
 Test-Case 'a key without a plan the first time is refused' {
   try { Get-BillingSettings -Existing @{} -KeyId 'rzp_test_a' | Out-Null; $false } catch { $true }
 }
+$both = $live + @{ RAZORPAY_YEARLY_PLAN_ID = 'plan_y' }
+Test-Case 'the yearly plan is added to what is there' {
+  (Get-BillingSettings -Existing $live -YearlyPlanId 'plan_y').Env -like '*;RAZORPAY_PLAN_ID=plan_a;RAZORPAY_YEARLY_PLAN_ID=plan_y;*'
+}
+Test-Case 'a later release keeps the yearly plan' {
+  (Get-BillingSettings -Existing $both).Env -like '*;RAZORPAY_YEARLY_PLAN_ID=plan_y;*'
+}
+Test-Case '-NoBilling stops selling the year too' {
+  (Get-BillingSettings -Existing $both -NoBilling).Env -eq ';RAZORPAY_KEY_ID=rzp_live_a'
+}
+Test-Case 'a yearly plan alone, with no billing there, is refused' {
+  try { Get-BillingSettings -Existing @{} -YearlyPlanId 'plan_y' | Out-Null; $false } catch { $true }
+}
 if ($failed) { throw "$failed failed" }

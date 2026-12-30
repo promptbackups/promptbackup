@@ -65,7 +65,7 @@ async function showPayments() {
 
 function showPlan(plan) {
   shown = plan;
-  byId("plan-name").textContent = plan.plan === "pro" ? "Pro" : "Free";
+  byId("plan-name").textContent = plan.plan === "pro" ? "Pro" + (plan.period ? ", paid " + plan.period : "") : "Free";
   const limited = plan.chatLimit !== null;
   byId("plan-chats").textContent = limited
     ? count(plan.chats) + " of " + count(plan.chatLimit) + " prompts used, counting Recently deleted"
@@ -98,11 +98,33 @@ function showPlan(plan) {
   if (plan.fixUrl) byId("plan-fix").href = plan.fixUrl;
   byId("cancel").hidden = !plan.canCancel;
   byId("upgrade").textContent = plan.endsOn ? "Subscribe again" : "Upgrade to Pro";
-  byId("upgrade-price").textContent = rupees(plan.pricePaise) + " a month, taxes included."
-    + (plan.endsOn ? " The first charge is on " + day(plan.endsOn) + ", when your paid time ends." : "");
+  byId("periods").hidden = !plan.yearlyPricePaise;
+  if (plan.yearlyPricePaise) {
+    const saved = Math.floor(100 - (100 * plan.yearlyPricePaise) / (12 * plan.pricePaise));
+    byId("price-monthly").textContent = "Monthly: " + rupees(plan.pricePaise);
+    byId("price-yearly").textContent = "Yearly: " + rupees(plan.yearlyPricePaise)
+      + (saved > 0 ? " (" + saved + "% less than 12 months)" : "");
+  }
+  showTermsOf(plan);
   byId("upgrade-includes").textContent = "Any number of prompts and "
     + count(Math.round(plan.proStorageBytes / (1024 ** 3))) + " GB of storage.";
 }
+
+const period = () => shown?.yearlyPricePaise && document.querySelector("[name=period]:checked")?.value === "yearly"
+  ? "yearly" : "monthly";
+
+/** What the picked period costs and how it ends. */
+function showTermsOf(plan) {
+  const yearly = period() === "yearly";
+  byId("upgrade-price").textContent = (yearly ? rupees(plan.yearlyPricePaise) + " a year" : rupees(plan.pricePaise)
+    + " a month") + ", taxes included."
+    + (plan.endsOn ? " The first charge is on " + day(plan.endsOn) + ", when your paid time ends." : "");
+  byId("upgrade-renews").textContent = "It renews by itself every " + (yearly ? "year" : "month") + " until you cancel.";
+  byId("upgrade-cancel").textContent = "Cancel any time here, under Your plan. Pro then stays until the paid "
+    + (yearly ? "year" : "month") + " ends.";
+}
+
+byId("periods").onchange = () => showTermsOf(shown);
 
 function showTerms(open) {
   byId("upgrade-terms").hidden = !open;
@@ -110,7 +132,8 @@ function showTerms(open) {
   byId("upgrade").hidden = open || !shown?.canSubscribe;
 }
 
-byId("upgrade").onclick = () => { showTerms(true); byId("pay").focus(); };
+byId("upgrade").onclick = () => { showTerms(true); (shown.yearlyPricePaise
+  ? document.querySelector("[name=period]:checked") : byId("pay")).focus(); };
 byId("not-now").onclick = () => { showTerms(false); byId("upgrade").focus(); };
 
 byId("cancel").onclick = () => attempt(async () => {
@@ -146,14 +169,15 @@ async function awaitPro() {
 
 byId("pay").onclick = () => attempt(async () => {
   byId("pay").disabled = true;
+  const picked = period(); // what the terms said when the button was pressed
   try {
     await razorpay();
-    const checkout = await call("POST", "/api/account/billing/checkout", {});
+    const checkout = await call("POST", "/api/account/billing/checkout", { period: picked });
     const page = new window.Razorpay({
       key: checkout.keyId,
       subscription_id: checkout.subscriptionId,
       name: "PromptBackup",
-      description: "PromptBackup Pro, monthly",
+      description: "PromptBackup Pro, " + picked,
       prefill: { email: byId("who").textContent },
       handler: (paid) => attempt(async () => {
         showTerms(false);

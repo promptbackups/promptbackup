@@ -1,26 +1,30 @@
 # Cloud billing: setting it up
 
-Free holds 1,000 chats and 200 MB; Pro is Rs 499 a month, tax included, with unlimited chats and 2 GB. Design:
+Free holds 1,000 chats and 200 MB; Pro is Rs 499 a month or Rs 3,999 a year,
+tax included, with unlimited chats and 2 GB. Design:
 [`adr/0008-cloud-billing.md`](adr/0008-cloud-billing.md). Billing is off until all four Razorpay values are set:
 then nothing can be bought and nobody is held to a number of chats.
 
 ## Test mode (no real money)
 
 1. In the Razorpay dashboard, in **Test mode**: create API keys, and a plan (monthly, every 1 month, Rs 499, INR).
-   Upgrading is refused while the plan's amount differs from the price setting.
+   For paying by the year, a second plan (yearly, every 1 year, Rs 3,999, INR).
+   Upgrading is refused while a plan's amount or period differs from the settings.
 2. Add a webhook to `https://app.promptbackups.com/internal/razorpay` with a new secret, for every `subscription.*`
    event.
 3. Put the two secrets in Secret Manager, never in a file or a command line you keep:
    `promptbackup-razorpay-key-secret` and `promptbackup-razorpay-webhook-secret`. Give the service account
    `promptbackup-cloud@promptbackups.iam.gserviceaccount.com` the role `roles/secretmanager.secretAccessor` on both.
-4. Deploy with `cloud/deploy.ps1 -RazorpayKeyId rzp_test_... -RazorpayPlanId plan_...`.
+4. Deploy with `cloud/deploy.ps1 -RazorpayKeyId rzp_test_... -RazorpayPlanId plan_... -RazorpayYearlyPlanId plan_...`.
+   Without the yearly plan, only monthly is offered.
    Later releases keep these from the running service; give a parameter only to change it.
 
 ## Check in test mode before relying on it
 
 Automated tests use a stand-in for Razorpay. With real test keys, check:
 
-- Upgrade, pay, and see Pro, the next charge date and a receipt.
+- Upgrade, pay, and see Pro, the next charge date and a receipt; once monthly and once yearly.
+- UPI and card mandates accept the yearly amount.
 - A webhook arrives and is accepted (Razorpay dashboard shows 200) through the public address.
 - A failed renewal shows the warning; the link on it fixes the payment.
 - Cancel, then subscribe again while still paid: the first charge is dated when the paid time ends.
@@ -48,6 +52,8 @@ deleted.
 |---|---|---|
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_PLAN_ID` | empty | billing |
 | `PROMPTSTORE_PRO_PRICE_PAISE` | 49900 | price shown; the plan must match |
+| `RAZORPAY_YEARLY_PLAN_ID` | empty | the yearly plan; empty: only monthly is sold |
+| `PROMPTSTORE_PRO_YEARLY_PRICE_PAISE` | 399900 | yearly price shown; the plan must match |
 | `PROMPTSTORE_FREE_CHATS` | 1000 | free plan's chats |
 | `PROMPTSTORE_STORAGE_MAX_BYTES` | 209715200 | free plan's storage |
 | `PROMPTSTORE_PRO_STORAGE_BYTES` | 2147483648 | Pro's storage |

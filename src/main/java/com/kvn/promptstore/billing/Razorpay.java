@@ -68,22 +68,22 @@ public class Razorpay {
     }
 
     /** Refuses to sell a plan that would charge anything but the price this service shows. */
-    void requirePlanMatchesPrice() {
-        JsonNode plan = call("GET", "/plans/" + encoded(settings.planId()), null);
+    void requirePlanMatchesPrice(Period period) {
+        JsonNode plan = call("GET", "/plans/" + encoded(settings.planId(period)), null);
         JsonNode item = plan.path("item");
-        if (item.path("amount").asLong() != settings.pricePaise() || !"INR".equals(item.path("currency").asString(""))
-                || !"monthly".equals(plan.path("period").asString("")) || plan.path("interval").asInt() != 1) {
-            log.error("Razorpay plan {} is not {} paise a month in INR: nothing is sold until it matches",
-                    settings.planId(), settings.pricePaise());
+        if (item.path("amount").asLong() != settings.pricePaise(period) || !"INR".equals(item.path("currency").asString(""))
+                || !period.word().equals(plan.path("period").asString("")) || plan.path("interval").asInt() != 1) {
+            log.error("Razorpay plan {} is not {} paise {} in INR: it is not sold until it matches",
+                    settings.planId(period), settings.pricePaise(period), period.word());
             throw new BadGatewayException("Upgrading isn't available just now. Nothing was charged.");
         }
     }
 
     /** {@code startAt}: when the first charge is due, null for now. */
-    Subscription create(long account, Instant startAt) {
+    Subscription create(long account, Instant startAt, Period period) {
         var body = new java.util.LinkedHashMap<String, Object>();
-        body.put("plan_id", settings.planId());
-        body.put("total_count", settings.totalCount());
+        body.put("plan_id", settings.planId(period));
+        body.put("total_count", settings.cycles(period));
         body.put("customer_notify", true);
         body.put("notes", Map.of("account", String.valueOf(account)));
         Instant expires = Instant.now().plus(CHECKOUT_OPEN);

@@ -61,13 +61,13 @@ public class Subscriptions {
     public record Checkout(String keyId, String subscriptionId, Instant startsAt) {
     }
 
-    /** What the account page shows. */
+    /** What the account page shows; {@code period} null for someone who isn't subscribed. */
     public record State(boolean pro, Instant renewsOn, Instant endsOn, boolean paymentFailed, String fixUrl,
-            boolean waiting, boolean canSubscribe, boolean canCancel) {
+            boolean waiting, boolean canSubscribe, boolean canCancel, String period) {
     }
 
     private record Row(String id, String status, int paidCount, Instant paidUntil, Instant chargeAt, Instant startsAt,
-            boolean cancelAtEnd, String shortUrl, Instant createdAt) {
+            boolean cancelAtEnd, String shortUrl, Instant createdAt, String period) {
 
         boolean over() {
             return OVER.contains(status);
@@ -104,15 +104,23 @@ public class Subscriptions {
         Instant endsOn = !pro || rows.stream().anyMatch(Row::running) ? null
                 : rows.stream().map(Row::paidUntil).filter(java.util.Objects::nonNull)
                         .max(Comparator.naturalOrder()).orElse(null);
+        // the one that charges next, else the one whose paid time is running out
+        String period = rows.stream().filter(Row::mayCharge).findFirst()
+                .or(() -> rows.stream().filter(r -> pro && r.paidUntil() != null)
+                        .max(Comparator.comparing(Row::paidUntil)))
+                .map(Row::period).orElse(null);
         return new State(pro, renewsOn, endsOn, failed != null, failed == null ? null : failed.shortUrl(),
                 !pro && renewing != null,
                 settings.on() && rows.stream().noneMatch(Row::running),
-                settings.reachable() && rows.stream().anyMatch(Row::mayCharge));
+                settings.reachable() && rows.stream().anyMatch(Row::mayCharge), period);
     }
 
     /** Upgrade: a subscription for checkout to open. An unused one from a checkout that was closed is offered again. */
-    public Checkout start(long account) {
+    public Checkout start(long account, Period period) {
         requireOn();
+        if (period == Period.YEARLY && !settings.yearlyOn()) {
+            throw new BadRequestException("Paying by the year isn't available. Choose monthly.");
+        }
         return inTurn(account, () -> {
             rows(account).stream().filter(r -> !r.over()).forEach(r -> refresh(r.id()));
             List<Row> rows = rows(account);
@@ -128,17 +136,19 @@ public class Subscriptions {
             // offered again only while there is still time to pay it
             Instant fresh = Instant.now().minus(Razorpay.CHECKOUT_OPEN.minusHours(1));
             for (Row row : rows.stream().filter(r -> r.status().equals("created") && !r.cancelAtEnd()).toList()) {
-                if (java.util.Objects.equals(row.startsAt(), paidUntil) && row.createdAt().isAfter(fresh)) {
+                if (row.period().equals(period.word()) && java.util.Objects.equals(row.startsAt(), paidUntil)
+                        && row.createdAt().isAfter(fresh)) {
                     return new Checkout(settings.keyId(), row.id(), paidUntil);
                 }
-                cancelUnused(row.id()); // wrong day for its first charge, or about to expire
+                cancelUnused(row.id()); // the other period, wrong day for its first charge, or about to expire
             }
-            razorpay.requirePlanMatchesPrice();
-            Razorpay.Subscription made = razorpay.create(account, paidUntil);
+            razorpay.requirePlanMatchesPrice(period);
+            Razorpay.Subscription made = razorpay.create(account, paidUntil, period);
             jdbc.sql("""
-                    insert into cloud.subscription(id, account_id, status, starts_at, short_url)
-                    values (?, ?, ?, ?, ?)""")
-                    .params(made.id(), account, made.status(), utc(paidUntil), made.shortUrl()).update();
+                    insert into cloud.subscription(id, account_id, status, starts_at, short_url, period)
+                    values (?, ?, ?, ?, ?, ?)""")
+                    .params(made.id(), account, made.status(), utc(paidUntil), made.shortUrl(), period.word())
+                    .update();
             return new Checkout(settings.keyId(), made.id(), paidUntil);
         });
     }
@@ -372,7 +382,7 @@ public class Subscriptions {
     private static Row row(ResultSet rs, int n) throws SQLException {
         return new Row(rs.getString("id"), rs.getString("status"), rs.getInt("paid_count"), instant(rs, "paid_until"),
                 instant(rs, "charge_at"), instant(rs, "starts_at"), rs.getBoolean("cancel_at_end"),
-                rs.getString("short_url"), instant(rs, "created_at"));
+                rs.getString("short_url"), instant(rs, "created_at"), rs.getString("period"));
     }
 
     private void requireOn() {

@@ -70,6 +70,8 @@ abstract class CloudBillingSupport {
         RAZORPAY.hold = null;
         RAZORPAY.down = false;
         RAZORPAY.planAmount = 49900;
+        RAZORPAY.yearlyAmount = 399900;
+        RAZORPAY.yearlyPeriod = "yearly";
     }
 
     Person person() {
@@ -124,7 +126,11 @@ abstract class CloudBillingSupport {
 
     /** Upgrade pressed: the id of the subscription the checkout would open. */
     String checkout(Person who) {
-        var response = browser(who, "POST", "/api/account/billing/checkout", "{}");
+        return checkout(who, "{}");
+    }
+
+    String checkout(Person who, String asked) {
+        var response = browser(who, "POST", "/api/account/billing/checkout", asked);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         return json(response, "$.subscriptionId");
     }

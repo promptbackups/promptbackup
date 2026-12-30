@@ -11,6 +11,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 @ConfigurationProperties("promptstore.billing")
 public record BillingSettings(@DefaultValue("") String keyId, @DefaultValue("") String keySecret,
         @DefaultValue("") String webhookSecret, @DefaultValue("") String planId,
+        @DefaultValue("") String yearlyPlanId, @DefaultValue("399900") int yearlyPricePaise,
         @DefaultValue("https://api.razorpay.com/v1") String api, @DefaultValue("49900") int pricePaise,
         @DefaultValue("1000") int freeChats, @DefaultValue("2147483648") long proBytes,
         @DefaultValue("120") int totalCount,
@@ -26,9 +27,27 @@ public record BillingSettings(@DefaultValue("") String keyId, @DefaultValue("") 
                 && (allowLive || keyId.startsWith("rzp_test_"));
     }
 
+    /** Whether the year can be bought too: it needs a Razorpay plan of its own. */
+    public boolean yearlyOn() {
+        return on() && !yearlyPlanId.isBlank();
+    }
+
+    String planId(Period period) {
+        return period == Period.YEARLY ? yearlyPlanId : planId;
+    }
+
+    int pricePaise(Period period) {
+        return period == Period.YEARLY ? yearlyPricePaise : pricePaise;
+    }
+
+    /** {@link #totalCount} is in months: a yearly subscription runs as long as a monthly one. */
+    int cycles(Period period) {
+        return period == Period.YEARLY ? Math.max(1, totalCount / 12) : totalCount;
+    }
+
     /** Never the secrets, wherever this ends up printed. */
     @Override
     public String toString() {
-        return "BillingSettings[on=" + on() + ", planId=" + planId + "]";
+        return "BillingSettings[on=" + on() + ", planId=" + planId + ", yearlyPlanId=" + yearlyPlanId + "]";
     }
 }

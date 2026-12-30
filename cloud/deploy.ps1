@@ -2,7 +2,8 @@
 param([int]$MaxAccounts = 0, [string]$Blocked = '', [string]$Service = 'promptbackup-cloud',
       [string]$HostName = 'app.promptbackups.com',
       # billing (docs/cloud-billing.md): given once, later releases keep it; -NoBilling stops selling
-      [string]$RazorpayKeyId = '', [string]$RazorpayPlanId = '', [switch]$AllowLive, [switch]$NoBilling)
+      [string]$RazorpayKeyId = '', [string]$RazorpayPlanId = '', [string]$RazorpayYearlyPlanId = '',
+      [switch]$AllowLive, [switch]$NoBilling)
 $ErrorActionPreference = 'Continue'  # gcloud reports success on stderr; exit codes are checked
 $p = 'promptbackups'; $r = 'asia-south1'
 Set-Location (Split-Path $PSScriptRoot)
@@ -15,7 +16,7 @@ $existing = @{}
 $running = $listed | Out-String | ConvertFrom-Json
 if ($running) { foreach ($v in $running.spec.template.spec.containers[0].env) { $existing[$v.name] = $v.value } }
 $billing = Get-BillingSettings -Existing $existing -KeyId $RazorpayKeyId -PlanId $RazorpayPlanId `
-  -AllowLive:$AllowLive -NoBilling:$NoBilling
+  -YearlyPlanId $RazorpayYearlyPlanId -AllowLive:$AllowLive -NoBilling:$NoBilling
 $signUp = Get-SignUpSettings -Existing $existing -MaxAccounts $MaxAccounts -Blocked $Blocked
 $secrets = 'DB_PASSWORD=promptbackup-db-password:latest' + $billing.Secrets
 mvn -q -Prelease package

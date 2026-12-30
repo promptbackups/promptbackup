@@ -25,6 +25,7 @@ final class FakeRazorpay {
     static final String KEY_SECRET = "fake-key-secret";
     static final String WEBHOOK_SECRET = "fake-webhook-secret";
     static final String PLAN = "plan_fake";
+    static final String YEARLY_PLAN = "plan_fake_yearly";
 
     static final class Sub {
         String id;
@@ -36,6 +37,8 @@ final class FakeRazorpay {
         Long expireBy;
         boolean scheduled;
         String account;
+        String plan = PLAN;
+        long cycles;
         final List<Map<String, Object>> invoices = new ArrayList<>();
     }
 
@@ -51,6 +54,9 @@ final class FakeRazorpay {
     /** While set, every answer waits for it. */
     volatile java.util.concurrent.CountDownLatch hold;
     volatile int planAmount = 49900;
+    volatile int yearlyAmount = 399900;
+    /** What Razorpay says the yearly plan's period is. */
+    volatile String yearlyPeriod = "yearly";
     private final AtomicInteger ids = new AtomicInteger();
     private final JsonMapper json = JsonMapper.builder().build();
     private final HttpServer server;
@@ -75,10 +81,11 @@ final class FakeRazorpay {
         Sub sub = subs.get(id);
         sub.status = "active";
         sub.paid++;
-        sub.currentEnd = Instant.now().plusSeconds(30L * 86400).getEpochSecond();
+        boolean yearly = sub.plan.equals(YEARLY_PLAN);
+        sub.currentEnd = Instant.now().plusSeconds((yearly ? 365L : 30L) * 86400).getEpochSecond();
         sub.chargeAt = sub.currentEnd;
-        sub.invoices.add(Map.of("id", "inv_" + ids.incrementAndGet(), "status", "paid", "amount", planAmount,
-                "paid_at", Instant.now().getEpochSecond(), "short_url", "https://rzp.io/i/receipt" + sub.paid));
+        sub.invoices.add(Map.of("id", "inv_" + ids.incrementAndGet(), "status", "paid", "amount",
+                yearly ? yearlyAmount : planAmount, "paid_at", Instant.now().getEpochSecond(), "short_url", "https://rzp.io/i/receipt" + sub.paid));
     }
 
     /** A renewal that failed: a new period starts unpaid while Razorpay retries. */
@@ -130,10 +137,15 @@ final class FakeRazorpay {
         } else if (path.equals("/v1/plans/" + PLAN)) {
             answer(exchange, 200, Map.of("id", PLAN, "period", "monthly", "interval", 1,
                     "item", Map.of("amount", planAmount, "currency", "INR")));
+        } else if (path.equals("/v1/plans/" + YEARLY_PLAN)) {
+            answer(exchange, 200, Map.of("id", YEARLY_PLAN, "period", yearlyPeriod, "interval", 1,
+                    "item", Map.of("amount", yearlyAmount, "currency", "INR")));
         } else if (path.equals("/v1/subscriptions")) {
             var asked = json.readTree(body);
             Sub sub = new Sub();
             sub.id = "sub_" + ids.incrementAndGet() + "_" + System.nanoTime();
+            sub.plan = asked.path("plan_id").asString("");
+            sub.cycles = asked.path("total_count").asLong();
             sub.account = asked.path("notes").path("account").asString(null);
             sub.startAt = asked.has("start_at") ? asked.path("start_at").asLong() : null;
             sub.expireBy = asked.has("expire_by") ? asked.path("expire_by").asLong() : null;

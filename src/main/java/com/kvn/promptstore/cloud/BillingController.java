@@ -1,6 +1,7 @@
 package com.kvn.promptstore.cloud;
 
 import com.kvn.promptstore.billing.BillingSettings;
+import com.kvn.promptstore.billing.Period;
 import com.kvn.promptstore.billing.Razorpay;
 import com.kvn.promptstore.billing.Subscriptions;
 import com.kvn.promptstore.secret.AccountLimits;
@@ -29,6 +30,10 @@ class BillingController {
 
     static final String WEBHOOK = "/internal/razorpay";
     static final int WEBHOOK_MAX = 256 * 1024;
+
+    /** {@code period}: monthly (also when left out) or yearly. */
+    record Buy(String period) {
+    }
 
     record Confirm(String paymentId, String subscriptionId, String signature) {
     }
@@ -60,6 +65,8 @@ class BillingController {
             view.put("storageBytes", rules.storedBytes());
             view.put("storageLimit", limits.maxBytes());
             view.put("pricePaise", billing.pricePaise());
+            view.put("yearlyPricePaise", billing.yearlyOn() ? billing.yearlyPricePaise() : null);
+            view.put("period", state.period());
             view.put("proStorageBytes", billing.proBytes());
             view.put("renewsOn", state.renewsOn());
             view.put("endsOn", state.endsOn());
@@ -73,8 +80,9 @@ class BillingController {
     }
 
     @PostMapping("/api/account/billing/checkout")
-    Subscriptions.Checkout checkout(@RequestAttribute(BearerAuthFilter.ACCOUNT) Account me) {
-        return subscriptions.start(me.id());
+    Subscriptions.Checkout checkout(@RequestAttribute(BearerAuthFilter.ACCOUNT) Account me,
+            @RequestBody Buy asked) {
+        return subscriptions.start(me.id(), Period.of(asked.period()));
     }
 
     @PostMapping("/api/account/billing/confirm")
