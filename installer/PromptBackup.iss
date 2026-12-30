@@ -6,7 +6,7 @@
 ; Copilot (VS Code, IntelliJ), Claude Desktop, Codex CLI and Gemini CLI of the installing user. Data lives in %ProgramData%\PromptBackup and survives updates.
 
 #ifndef AppVersion
-  #define AppVersion "1.30.1"
+  #define AppVersion "1.31.0"
 #endif
 ; shown in Settings > Apps; for a signed release use the name on the code-signing certificate (build.ps1 -Publisher)
 #ifndef AppPublisher
