@@ -29,6 +29,8 @@ It is the source for the ready-made files under `integrations/<tool>/`
 ## Consequences
 
 - A change to a tool's settings is made in the module, then the files are written again and the guide is corrected.
+- The page names the Windows setup only where it can help: `/actuator/info` says `windowsSetup` when the setup's script
+  for "Connect AI tools" stands beside the app, and the address the page is open on must be this computer's.
 - The module sits at the root of `static/` because the cloud edition serves only such files without sign-in.
 - `setup/Integrations.java` still has its own copy of the settings for the tools the Windows setup connects; nothing
   checks the two against each other.

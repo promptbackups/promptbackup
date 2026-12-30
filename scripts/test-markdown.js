@@ -10416,7 +10416,7 @@ test('Connect: the Codex table holds no comment, which the Windows setup would r
 test('Connect: says what the Windows setup and the tests did, no more', () => {
     const copilot = connectGuide('copilot', { server: LOCAL }).tested.detail;
     assert.match(copilot, /^The Copilot CLI read these settings/, 'VS Code itself did not read them');
-    const desktop = token => connectGuide('claude-desktop', { server: LOCAL, token }).notes.join(' ');
+    const desktop = token => connectGuide('claude-desktop', { server: LOCAL, token, windowsSetup: true }).notes.join(' ');
     // the setup adds the server only: Claude Desktop's instruction is typed into the app
     assert.match(desktop(''), /The Windows setup adds the server for you: run PromptBackup - Connect AI tools/);
     assert.match(desktop(''), /Add the saving instruction yourself/);
@@ -10435,8 +10435,95 @@ test('Connect: both steps say to add to what a file already holds, not to replac
     }
 });
 
+test('Connect: the Windows setup is mentioned only where it can be true', () => {
+    const says = (id, server, windowsSetup) => connectGuide(id, { server, windowsSetup }).notes
+        .some(note => note.startsWith('The Windows setup'));
+    for (const id of ['claude-code', 'claude-desktop', 'copilot', 'copilot-intellij']) {
+        assert.ok(says(id, LOCAL, true) && says(id, 'http://127.0.0.1:18432', true), id);
+        assert.ok(!says(id, LOCAL, false) && !says(id, LOCAL), `${id}: not installed by the setup, e.g. a container`);
+        assert.ok(!says(id, 'http://192.168.1.43:18080', true), `${id}: the app is on another computer`);
+    }
+});
+
+await testAsync('Connect: the server says whether the Windows setup installed it', async () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    for (const [windowsSetup, expected] of [[true, true], [false, false], [undefined, false]]) {
+        const page = { fetch: async () => ({ json: async () => ({ app: {}, windowsSetup }) }) };
+        vm.runInNewContext(`${functionSource(app, 'async function readEdition(')}\n}\nreadEdition();`, page);
+        await new Promise(done => setTimeout(done, 10));
+        assert.equal(page.windowsSetup, expected, String(windowsSetup));
+    }
+});
+
+test('Connect: Claude Code’s check says a project’s .mcp.json waits to be approved', () => {
+    const [check] = connectGuide('claude-code', { server: LOCAL }).check;
+    assert.match(check, /\.mcp\.json.*`Pending approval`.*run `claude` in that folder and approve/);
+    assert.match(guideSection('claude-code'), /`Pending approval`/);
+});
+
+test('Connect: where to paste, and the paths in it, stand out as much as WCAG AA asks', () => {
+    const named = pattern => {
+        const found = pattern.exec(STYLES);
+        assert.ok(found, String(pattern));
+        return found[1];
+    };
+    const words = named(/\.connect-where \{[^}]*?color: var\((--[\w-]+)\)/);
+    const behindPaths = named(/\.connect :not\(pre\) > code \{[^}]*?background: var\((--[\w-]+)\)/);
+    for (const dark of [false, true]) {
+        const colour = themeColours(dark);
+        for (const back of ['--white', behindPaths]) {
+            const ratio = contrast(colour(words), colour(back));
+            assert.ok(ratio >= 4.5, `${words} on ${back}, ${dark ? 'dark' : 'light'}: ${ratio.toFixed(2)}`);
+        }
+    }
+});
+
+/** A page and its selection as copyByCommand uses them; works: whether the browser allows the copy command. */
+function fakeCopyPage(works) {
+    const seen = { data: [], selected: null, cleared: 0, prevented: 0, listeners: [] };
+    const selection = { selectAllChildren: node => { seen.selected = node; }, removeAllRanges: () => seen.cleared++ };
+    const page = {
+        addEventListener: (type, heard) => seen.listeners.push({ type, heard }),
+        removeEventListener: (type, heard) => seen.listeners.splice(seen.listeners.findIndex(l => l.heard === heard), 1),
+        execCommand: command => {
+            if (works === 'throws') throw new Error('not allowed');
+            if (!works) return false;
+            for (const { heard } of seen.listeners.filter(l => l.type === command)) {
+                heard({ clipboardData: { setData: (kind, value) => seen.data.push([kind, value]) },
+                    preventDefault: () => seen.prevented++, stopImmediatePropagation() {} });
+            }
+            return true;
+        },
+    };
+    return { seen, page, selection };
+}
+
+test('Connect: without a clipboard API the browser’s copy command is given exactly the text', () => {
+    const code = {};
+    const allowed = fakeCopyPage(true);
+    assert.equal(render.copyByCommand('{\n  "a": 1\n}', code, allowed), true);
+    assert.deepEqual(allowed.seen.data, [['text/plain', '{\n  "a": 1\n}']]);
+    assert.deepEqual([allowed.seen.selected === code, allowed.seen.prevented, allowed.seen.cleared,
+        allowed.seen.listeners.length], [true, 1, 1, 0]);
+    for (const works of [false, 'throws']) {
+        const refused = fakeCopyPage(works);
+        assert.equal(render.copyByCommand('x', code, refused), false, String(works));
+        // the block stays selected, to be copied by hand, and no listener is left behind
+        assert.deepEqual([refused.seen.cleared, refused.seen.listeners.length], [0, 0], String(works));
+    }
+});
+
+await testAsync('Connect: Copy says Copied when only the copy command worked', async () => {
+    const word = { textContent: 'Copy' };
+    const given = [];
+    await render.copyConnect({ querySelector: () => word, classList: { add() {}, remove() {} } }, 'the text', 'block',
+        { textContent: '' }, { write: () => { throw new TypeError('no clipboard on plain http'); },
+            command: (text, code) => given.push([text, code]) > 0, later() {}, fail: () => assert.fail('selected only') });
+    assert.deepEqual([given, word.textContent], [[['the text', 'block']], 'Copied']);
+});
+
 /** openConnect with the page's elements faked, as far as it touches them. */
-function openedConnect(origin) {
+function openedConnect(origin, windowsSetup = false) {
     const element = extra => ({ listeners: {}, addEventListener(type, heard) { this.listeners[type] = heard; },
         ...extra });
     const seen = { copies: [], focused: 0 };
@@ -10447,7 +10534,7 @@ function openedConnect(origin) {
     const parts = { '#connect-tool': select, '#connect-tested': tested, '#connect-guide': box, '#connect-said': said };
     const app = lf(readFileSync(resolve(STATIC, 'app.js'), 'utf8'));
     vm.runInNewContext(`${functionSource(app, 'function openConnect(')}\n}\nopenConnect();`, {
-        location: { origin }, CONNECT_TOOLS, connectGuide, connectShellHtml: render.connectShellHtml,
+        location: { origin }, windowsSetup, CONNECT_TOOLS, connectGuide, connectShellHtml: render.connectShellHtml,
         connectGuideHtml: render.connectGuideHtml, connectCopyText: render.connectCopyText,
         fragment: html => {
             select.value = /<option value="([^"]+)"/.exec(html)[1]; // a select starts at its first option
@@ -10480,6 +10567,13 @@ test('Connect: the popup shows the picked tool, copies its blocks and starts at 
     assert.equal(seen.copies.length, 1);
     assert.equal(seen.copies[0].text, connectGuide('kiro', { server: LOCAL }).settings[0].text);
     assert.ok(seen.copies[0].code === code && seen.copies[0].live === said);
+});
+
+test('Connect: the popup names the Windows setup only when the server says it installed the app', () => {
+    for (const windowsSetup of [true, false]) {
+        const { box } = openedConnect(LOCAL, windowsSetup);
+        assert.equal(box.innerHTML.includes('The Windows setup does all of this'), windowsSetup);
+    }
 });
 
 test('Connect: an address that is plain http on another computer is warned about, Kiro in its own words', () => {
@@ -10563,6 +10657,13 @@ test('Connect: only the tools whose connection was tested say so; every other sa
     const table = GUIDE.split('## What has been tested')[1].split('\n## ')[0];
     const rows = [...table.matchAll(/^\| ([^|]+?) \| Connected/gm)].map(m => m[1].replace(/ [\d.]+$/, ''));
     assert.deepEqual(rows, connected.map(g => g.name));
+    // on 30 December Claude Code saved real turns with the page's .mcp.json and instruction; no other tool did
+    const detail = id => connectGuide(id, { server: LOCAL }).tested.detail;
+    assert.match(detail('claude-code'), /30 December 2026.*2\.1\.358.*\.mcp\.json.*instruction.*3 of 3 turns byte for byte/);
+    assert.ok(!detail('claude-code').includes('has not been tried'), detail('claude-code'));
+    assert.match(detail('opencode'), /Saving a chat turn with it has not been tried/);
+    assert.match(table, /30 December 2026[\s\S]*2\.1\.358[\s\S]*3 of 3/);
+    assert.ok(table.includes('`claude-code-mcp`') && !table.includes('No tool was tested saving'), table);
 });
 
 test('Connect: the ready-made files under integrations/ are what the page shows', () => {
@@ -10682,7 +10783,8 @@ await testAsync('Connect: Copy copies exactly the block’s text and says Copied
     const failed = [];
     const said = { textContent: '' };
     await render.copyConnect({ querySelector: () => ({ textContent: 'Copy' }) }, 'x', null, said,
-        { write: () => { throw new TypeError('no clipboard on plain http'); }, fail: code => failed.push(code) });
+        { write: () => { throw new TypeError('no clipboard on plain http'); }, command: () => false,
+            fail: code => failed.push(code) });
     assert.deepEqual([failed, said.textContent], [[null], '']);
 });
 

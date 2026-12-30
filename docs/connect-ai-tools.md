@@ -80,12 +80,14 @@ Code and VS Code Copilot chats can also be [imported](features.md) later.
 ## What has been tested
 
 Tested on 23 December 2026, on Windows 11, with PromptBackup 1.27.0 from source and settings in throwaway folders.
-"Connected" means the tool itself reported a connection. **No tool was tested saving a real chat turn**: no standing
-instruction in this page has been tried with a model.
+"Connected" means the tool itself reported a connection; no chat turn was saved then.
+
+On 30 December 2026, Claude Code 2.1.358 with the `.mcp.json` and the standing instruction shown here saved 3 of 3
+turns byte for byte, as `claude-code-mcp`. No other tool has been tested saving a chat turn.
 
 | Tool | Tested for real | From documentation only |
 |---|---|---|
-| Claude Code 2.1.357 | Connected, `/mcp` and `/sse` | instruction |
+| Claude Code 2.1.357 | Connected, `/mcp` and `/sse` | |
 | Gemini CLI 0.74.1 | `/sse` connected; `/mcp` with `httpUrl`, since deprecated | the `url` and `type` entry for `/mcp`, instruction |
 | OpenCode 1.19.6 | Connected, `/mcp` and `/sse` | instruction |
 | Codex CLI 0.180.0 | Settings accepted and listed | connection, instruction |
@@ -113,7 +115,8 @@ It is saved in `%USERPROFILE%\.claude.json` (macOS and Linux: `~/.claude.json`).
 
 For SSE use `--transport sse` (or `"type": "sse"`) and the `/sse` address.
 
-- **Check:** `claude mcp list` shows `✔ Connected`. Inside Claude Code, `/mcp`.
+- **Check:** `claude mcp list` shows `✔ Connected`. With the project's `.mcp.json` it shows `Pending approval` until
+  you approve the server: run `claude` in that folder and approve it when asked. Inside Claude Code, `/mcp`.
 - **Instruction:** `%USERPROFILE%\.claude\CLAUDE.md` (`~/.claude/CLAUDE.md`). `SOURCE` = `claude-code-mcp`.
 - **No approval prompts:** add `"mcp__prompt-backup"` to `permissions.allow` in `~/.claude/settings.json`.
 - **Docs:** [MCP](https://code.claude.com/docs/en/mcp), [instruction files](https://code.claude.com/docs/en/memory).

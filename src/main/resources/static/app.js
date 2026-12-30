@@ -16943,6 +16943,8 @@ function placeIcons() {
 
 /** True in the hosted edition, which has accounts and none of the features about this PC's folders. */
 let cloudEdition = false;
+/** True where the Windows setup installed this PromptBackup, so that its Start menu items exist. */
+let windowsSetup = false;
 
 /**
  * The words for where something is kept or worked out. The cloud edition does both on the server, so it never says
@@ -16967,7 +16969,9 @@ function placeNotes(cloud) {
 async function readEdition() {
     try {
         const res = await fetch('/actuator/info', { headers: { Accept: 'application/json' } });
-        cloudEdition = (await res.json()).app?.edition === 'cloud';
+        const info = await res.json();
+        cloudEdition = info.app?.edition === 'cloud';
+        windowsSetup = info.windowsSetup === true;
     } catch {
         return; // not reachable: the health check says so
     }
@@ -17033,15 +17037,36 @@ function selectToCopy(code) {
 }
 
 /**
- * Copies one block of the connect page exactly and says "Copied" where a screen reader hears it. Where the browser
- * won't (a page on plain http from another computer has no clipboard), the text is selected to be copied by hand.
+ * Copies with the browser's older command, where there is no clipboard API (a page on plain http from another
+ * computer): the block is selected and the copy is given exactly this text. False where that is refused too; the block
+ * then stays selected, to be copied by hand.
  */
+function copyByCommand(text, code, { page = document, selection = getSelection() } = {}) {
+    selection.selectAllChildren(code);
+    const give = event => {
+        event.clipboardData.setData('text/plain', text);
+        event.preventDefault();
+        event.stopImmediatePropagation();
+    };
+    page.addEventListener('copy', give, true);
+    try {
+        const copied = page.execCommand('copy');
+        if (copied) selection.removeAllRanges();
+        return copied;
+    } catch {
+        return false;
+    } finally {
+        page.removeEventListener('copy', give, true);
+    }
+}
+
+/** Copies one block of the connect page exactly and says "Copied" where a screen reader hears it. */
 async function copyConnect(button, text, code, said, { write = s => navigator.clipboard.writeText(s),
-    later = setTimeout, fail = selectToCopy } = {}) {
+    command = copyByCommand, later = setTimeout, fail = selectToCopy } = {}) {
     try {
         await write(text);
     } catch {
-        return fail(code);
+        if (!command(text, code)) return fail(code);
     }
     const word = button.querySelector('.copy-word');
     word.textContent = 'Copied';
@@ -17064,7 +17089,7 @@ function openConnect() {
     const said = page.querySelector('#connect-said');
     let guide;
     const show = () => {
-        guide = connectGuide(select.value, { server: location.origin });
+        guide = connectGuide(select.value, { server: location.origin, windowsSetup });
         tested.textContent = `${guide.tested.label}. ${guide.tested.detail}`;
         tested.dataset.connected = String(guide.tested.connected);
         box.innerHTML = connectGuideHtml(guide);
@@ -18718,7 +18743,7 @@ export { actionName, addChatImport, isSplitDownload, partsBody, askedLine, backu
     findHighlight, firstDayOfWeek, formatBytes, handoffSize, handoffText, heatLevel, highlightAnchor, highlightPattern,
     highlightRanges, highlightStats, importSummary, insideItems, languageName, parseContains, readableQuote,
     markdown, markdownDocument, monthTitle, movedBackMessage, movedMessage, moveSuggestions, moveThreadChoice,
-    nothingBackedUpHtml, connectShellHtml, connectGuideHtml, connectCopyText, copyConnect,
+    nothingBackedUpHtml, connectShellHtml, connectGuideHtml, connectCopyText, copyByCommand, copyConnect,
     pickDates, plural, promptPreviewHtml, relatedItemHtml, restoreLineEndings,
     restoredMessage, savedSearchState, missingPicturesSearch, pictureSummary,
     searchKey, searchRequest, secretConfirm, secretDone, secretsHeadline, shiftDay, shiftMonth, shortenAnswer,

@@ -778,7 +778,7 @@ dialog.modal.full .template-preview { max-height: none; }
     border-radius: 4px; overflow-wrap: anywhere; }
 .connect-tested { font-size: 13px; font-weight: 600; color: var(--warn-text); }
 .connect-tested[data-connected="true"] { color: var(--teal-800); }
-.connect-where { color: var(--muted); font-size: 13px; }
+.connect-where { color: var(--teal-800); font-size: 13px; } /* --muted is too light for words: 3.9:1 on white */
 .connect-block { display: flex; align-items: flex-start; gap: 8px; }
 .connect-code { flex: 1; min-width: 0; margin: 0; padding: 10px 12px; font: 12.5px/1.55 var(--mono);
     white-space: pre-wrap; overflow-wrap: anywhere; background: var(--teal-50); border: 1px solid var(--teal-200);

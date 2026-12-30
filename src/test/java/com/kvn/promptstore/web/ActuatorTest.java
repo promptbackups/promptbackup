@@ -16,6 +16,8 @@ class ActuatorTest extends ApiTestSupport {
         var info = get("/actuator/info");
         assertThat(info).hasStatusOk();
         assertThat((String) read(info, "$.app.name")).isEqualTo("PromptBackup");
+        // tests run from the build folder, where no Windows setup put its scripts
+        assertThat((Boolean) read(info, "$.windowsSetup")).isFalse();
         assertThat(get("/actuator/env").getResponse().getStatus()).isEqualTo(404);
         assertThat(get("/actuator/beans").getResponse().getStatus()).isEqualTo(404);
     }

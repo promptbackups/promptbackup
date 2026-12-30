@@ -4,12 +4,15 @@
 // no dependencies and no network, so any page that knows the server's address can use it, with a token where the server
 // asks for one.
 //
-//   connectGuide(id, { server, token, serverName }) -> { id, name, source, tested: { connected, label, detail },
-//       settings: [{ title, where, language, text, file? }], instruction: { where, language, text },
-//       merge: { settings, instruction }, check: [], notes: [], files: [{ path, text }] }
+//   connectGuide(id, { server, token, serverName, windowsSetup }) -> { id, name, source,
+//       tested: { connected, label, detail }, settings: [{ title, where, language, text, file? }],
+//       instruction: { where, language, text }, merge: { settings, instruction }, check: [], notes: [],
+//       files: [{ path, text }] }
 //
 // In where, merge, check and notes, `backticks` mark code; `text` is what gets copied, exactly. merge says how to add
 // the settings and the instruction to files that already exist (settings: '' where nothing is pasted into a file).
+// windowsSetup: the Windows setup installed the server (/actuator/info); it is named only when the address is this
+// computer's too, since it connects the tools of the computer the app is on.
 
 export const SERVER_NAME = 'prompt-backup';
 
@@ -29,7 +32,7 @@ const NAME = /^[\w-]+$/;
 const json = value => JSON.stringify(value, null, 2);
 
 /** The server as the settings need it: its address, the headers a token needs, whether it is plain http elsewhere. */
-function target(server, token, serverName) {
+function target(server, token, serverName, windowsSetup) {
     const address = new URL(server);
     if (address.protocol !== 'http:' && address.protocol !== 'https:') throw new TypeError(`Not a web address: ${server}`);
     if (token && !TOKEN.test(token)) throw new TypeError('Not a token');
@@ -45,6 +48,7 @@ function target(server, token, serverName) {
         headers: token ? { headers: { Authorization: bearer } } : {},
         // plain http to another computer: mcp-remote refuses it unless told, and Kiro does not allow it
         plainElsewhere: address.protocol === 'http:' && !THIS_COMPUTER.has(address.hostname),
+        setupHere: Boolean(windowsSetup) && !token && THIS_COMPUTER.has(address.hostname),
     };
 }
 
@@ -69,6 +73,8 @@ const jsonBlock = (c, list, entry, { title, where, file }) =>
 const TOOLS = [
     {
         id: 'claude-code', name: 'Claude Code', source: 'claude-code-mcp', connected: true,
+        detail: 'On 30 December 2026, Claude Code 2.1.358 with this page’s .mcp.json and instruction saved 3 of 3 turns '
+            + 'byte for byte.',
         settings: c => [
             { title: 'Run this command', language: 'shell',
                 where: 'In a terminal. It is saved in `%USERPROFILE%\\.claude.json` (macOS and Linux: `~/.claude.json`), '
@@ -80,10 +86,12 @@ const TOOLS = [
         ],
         where: '`%USERPROFILE%\\.claude\\CLAUDE.md` (macOS and Linux: `~/.claude/CLAUDE.md`), or `CLAUDE.md` in the '
             + 'project.',
-        check: '`claude mcp list` shows `✔ Connected`. Inside Claude Code, type `/mcp`.',
+        check: '`claude mcp list` shows `✔ Connected`. With the project’s `.mcp.json` it shows `Pending approval` '
+            + 'until you approve the server: run `claude` in that folder and approve it when asked. Inside Claude Code, '
+            + 'type `/mcp`.',
         notes: c => [
-            ...(c.token ? [] : ['The Windows setup does all of this: run PromptBackup - Connect AI tools from the Start '
-                + 'menu.']),
+            ...(c.setupHere ? ['The Windows setup does all of this: run PromptBackup - Connect AI tools from the Start '
+                + 'menu.'] : []),
             `No approval prompts: add \`"mcp__${c.name}"\` to \`permissions.allow\` in \`~/.claude/settings.json\`.`,
         ],
     },
@@ -110,8 +118,8 @@ const TOOLS = [
         check: 'Quit Claude Desktop completely and open it again. Under `+ → Connectors → Manage connectors`, the server '
             + 'lists its tools.',
         notes: c => [
-            ...(c.token ? [] : ['The Windows setup adds the server for you: run PromptBackup - Connect AI tools from '
-                + 'the Start menu. Add the saving instruction yourself.']),
+            ...(c.setupHere ? ['The Windows setup adds the server for you: run PromptBackup - Connect AI tools from '
+                + 'the Start menu. Add the saving instruction yourself.'] : []),
             'The settings file is in `%APPDATA%\\Claude` (Microsoft Store app: `%LOCALAPPDATA%\\Claude-Data\\<package>`), '
                 + 'in `~/Library/Application Support/Claude` on macOS and in `~/.config/Claude` on Linux.',
             'Logs: `%APPDATA%\\Claude\\logs` (macOS: `~/Library/Logs/Claude`).',
@@ -138,8 +146,8 @@ const TOOLS = [
             + 'projects, or `.github/copilot-instructions.md` in one project.',
         check: '`MCP: List Servers` → the server → `Start`, and use Agent mode. In the Copilot CLI, `copilot mcp list`.',
         notes: c => [
-            ...(c.token ? [] : ['The Windows setup does all of this: run PromptBackup - Connect AI tools from the Start '
-                + 'menu.']),
+            ...(c.setupHere ? ['The Windows setup does all of this: run PromptBackup - Connect AI tools from the Start '
+                + 'menu.'] : []),
             'Keep the source id `copilot-mcp`: Import from VS Code uses it to avoid saving a chat twice.',
         ],
     },
@@ -287,8 +295,8 @@ const TOOLS = [
         where: '`global-copilot-instructions.md` beside `mcp.json`.',
         instructionFile: 'global-copilot-instructions.md',
         check: 'Use Agent mode: Copilot Chat lists the server’s tools.',
-        notes: c => (c.token ? [] : ['The Windows setup does all of this: run PromptBackup - Connect AI tools from the '
-            + 'Start menu.']),
+        notes: c => (c.setupHere ? ['The Windows setup does all of this: run PromptBackup - Connect AI tools from the '
+            + 'Start menu.'] : []),
     },
     {
         id: 'kiro', name: 'Kiro', source: 'kiro-mcp',
@@ -368,10 +376,10 @@ export function standingInstruction({ source, serverName = SERVER_NAME, workspac
  * a bearer token where the server needs one. files: the ready-made files under integrations/, none when a token is in
  * play, so that none is ever written to a file of ours.
  */
-export function connectGuide(id, { server, token = '', serverName = SERVER_NAME } = {}) {
+export function connectGuide(id, { server, token = '', serverName = SERVER_NAME, windowsSetup = false } = {}) {
     const tool = TOOLS.find(t => t.id === id);
     if (!tool) throw new RangeError(`No such tool: ${id}`);
-    const c = target(server, token, serverName);
+    const c = target(server, token, serverName, windowsSetup);
     const settings = tool.settings(c);
     const instruction = { where: tool.where, language: 'markdown',
         text: standingInstruction({ source: tool.source, serverName, workspace: tool.workspace }) };
@@ -382,7 +390,7 @@ export function connectGuide(id, { server, token = '', serverName = SERVER_NAME 
         source: tool.source,
         tested: tool.connected
             ? { connected: true, label: 'Connection tested',
-                detail: `It connected on ${TESTED_ON}. Saving a chat turn with it has not been tried.` }
+                detail: tool.detail ?? `It connected on ${TESTED_ON}. Saving a chat turn with it has not been tried.` }
             : { connected: false, label: 'Not yet tested',
                 detail: tool.detail ?? 'These settings come from the tool’s documentation.' },
         settings,
