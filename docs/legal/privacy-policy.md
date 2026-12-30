@@ -51,9 +51,9 @@ go to a folder on the same computer.
   - **Stopping:** **Turn off** stops sending. **Sign out** also takes away this computer's access; what was sent
     stays in your cloud account. **Remove the cloud copy** deletes there everything sync sent, where chats wait 30
     days in Recently deleted.
-- **Your AI tools:** the setup can connect Claude Code and GitHub Copilot to PromptBackup by changing their settings
-  files on your computer. Those tools are run by other companies and send your conversations to their own services
-  under their own privacy policies. PromptBackup doesn't change that.
+- **Your AI tools:** the setup can connect Claude Code, Claude Desktop, GitHub Copilot, Codex CLI and Gemini CLI to
+  PromptBackup by changing their settings files on your computer. Those tools are run by other companies and send your
+  conversations to their own services under their own privacy policies. PromptBackup doesn't change that.
 - **A second copy of your backups (if you choose one):** in Backup & restore you can have each backup copied to a
   folder you choose, such as a USB drive or a folder OneDrive or Google Drive syncs. PromptBackup only writes the file
   there. If an app such as OneDrive or Google Drive syncs that folder, that app uploads the copy, with every chat and
@@ -88,9 +88,8 @@ including the Limited Use requirements.
 ## Downloading PromptBackup
 
 PromptBackup is free, and you can download it from https://promptbackups.com without an account. We then keep only
-the download itself (date, version and file name), not who downloaded it, and a count of that day's downloads
-without an account. To protect the site against abuse, there is a limit to those downloads per day; past it, the
-download needs an account (see below). We delete each day's count the next day.
+the download itself (date, version and file name), not who downloaded it. There is no daily limit on downloads.
+Automated programs are asked to sign in.
 
 ## Your account on promptbackups.com
 
@@ -107,9 +106,8 @@ rate PromptBackup and suggest features. You sign in with Google, or with an emai
   Google knows you opened that page and, if you're signed in to Google, can offer a one-click "Continue as …" prompt.
   Our other pages don't load Google's script; while you're signed in, they use Firebase to show your account in the
   page header.
-- **Why:** to let you download PromptBackup when the site asks for an account, to limit downloads to 10 a day per
-  account (this protects the site against abuse), and, only if you ask for it, to email you when a new version is
-  out.
+- **Why:** to let you download PromptBackup when the site asks for an account, and, only if you ask for it, to email
+  you when a new version is out.
 - **Emails:** Firebase sends you account emails, such as the one that confirms your address or resets your
   password. We email you about new versions only if you tick that box on your account page, and you can untick it
   at any time.
@@ -173,6 +171,8 @@ data protection authority.
 
 If we change this policy, we update the date at the top and say what changed on the website.
 
+- **30 December 2026:** the setup can also connect Claude Desktop, Codex CLI and Gemini CLI (under "The PromptBackup
+  app"), and downloads have no daily limit (under "Downloading PromptBackup").
 - **24 December 2026:** what deleting your website account keeps if you also have a PromptBackup Cloud account (under
   "Your account on promptbackups.com").
 - **24 December 2026:** Sync to cloud (under "The PromptBackup app"), and PromptBackup Cloud as a server for the
