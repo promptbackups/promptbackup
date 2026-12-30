@@ -55,13 +55,26 @@ class SubscribeTest extends CloudBillingSupport {
         Person me = person();
         String subscription = checkout(me);
 
-        assertThat(confirm(me, subscription, "guessed").statusCode()).isEqualTo(400);
-        // a right signature while Razorpay has no payment: still free
+        // whatever the signature, Razorpay has no payment: still free
+        assertThat(confirm(me, subscription, "guessed").statusCode()).isEqualTo(200);
+        assertThat(this.<String>account(me, "$.plan")).isEqualTo("free");
         assertThat(confirm(me, subscription, FakeRazorpay.KEY_SECRET).statusCode()).isEqualTo(200);
         assertThat(this.<String>account(me, "$.plan")).isEqualTo("free");
         // nor can anyone confirm someone else's
         RAZORPAY.charge(subscription);
         assertThat(confirm(person(), subscription, FakeRazorpay.KEY_SECRET).statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void aPaymentSignedWithAnotherOfTheAccountsSecretsCountsOnceRazorpayConfirmsIt() {
+        Person me = person();
+        String subscription = checkout(me);
+        RAZORPAY.charge(subscription);
+
+        var confirmed = confirm(me, subscription, "another-secret-of-the-same-account");
+
+        assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(200);
+        assertThat(this.<String>account(me, "$.plan")).isEqualTo("pro");
     }
 
     @Test

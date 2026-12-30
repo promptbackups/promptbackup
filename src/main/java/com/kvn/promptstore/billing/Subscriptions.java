@@ -153,14 +153,17 @@ public class Subscriptions {
         });
     }
 
-    /** The browser says a payment went through: checked, then Razorpay is asked. */
+    /**
+     * The browser says a payment went through: Razorpay is asked, and only its answer counts. The signature decides
+     * nothing: an account may hold several key secrets, and checkout may sign with another one than ours.
+     */
     public void confirm(long account, String paymentId, String subscriptionId, String signature) {
         requireReachable();
         if (rows(account).stream().noneMatch(r -> r.id().equals(subscriptionId))) {
             throw new NotFoundException("That subscription isn't on this account.");
         }
         if (paymentId == null || !razorpay.paymentSigned(paymentId, subscriptionId, signature)) {
-            throw new BadRequestException("That payment didn't check out. You have not been upgraded.");
+            log.warn("The checkout signature of {} is not from our key secret; Razorpay is asked", subscriptionId);
         }
         inTurn(account, () -> {
             refresh(subscriptionId);
