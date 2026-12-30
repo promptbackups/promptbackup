@@ -20,7 +20,7 @@ The website asks the cloud before it deletes a sign-in.
 | The website never deletes the sign-in | Website only | Changes what deleting does for everyone without a cloud account |
 
 1. `GET /api/cloud-account` (cloud) takes a Firebase ID token and answers `{"account": …, "paying": …}`. It creates
-   nothing, ignores the invitation list (an account taken off it is still there) and is never cached. `paying` is a
+   nothing, ignores the block list (a blocked account is still there) and is never cached. `paying` is a
    subscription that can still charge, read from our database, so it needs no Razorpay keys.
 2. The website function forwards the caller's token (`functions/cloud.js`). Only a whole 200 answer counts: an error,
    a timeout, a redirect or any other body means nothing is deleted (503, "try again").
@@ -45,5 +45,5 @@ The website asks the cloud before it deletes a sign-in.
 - A cloud account made between the second answer and the sign-in's removal, a fraction of a second, would still be
   stranded; it takes the person signing in to the cloud while deleting. Closing that needs both apps to agree on a lock,
   which is not worth it.
-- Someone taken off the invitation list keeps the sign-in but cannot sign in to the cloud, so to cancel or delete there
+- Someone whose address is blocked keeps the sign-in but cannot sign in to the cloud, so to cancel or delete there
   they have to write to us. The page says so.

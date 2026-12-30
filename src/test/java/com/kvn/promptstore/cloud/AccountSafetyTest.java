@@ -54,9 +54,7 @@ import org.springframework.test.context.ActiveProfiles;
  * the account's tables from a second connection, standing in for a slow download, a busy database or a failure.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"promptstore.cloud.invited=cut@b.test,busy@b.test,late@b.test,slow@b.test,locks@b.test,"
-                + "saving@b.test,stale@b.test",
-                "promptstore.cloud.firebase-project=demo",
+        properties = {"promptstore.cloud.firebase-project=demo",
                 // the app's statement limit, shortened so the test doesn't wait 20 s
                 "spring.datasource.hikari.connection-init-sql=set statement_timeout = '3s'"})
 @ActiveProfiles("cloud")

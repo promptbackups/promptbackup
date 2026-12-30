@@ -278,8 +278,8 @@ Back to the [README](../README.md).
 
 ## Sync to cloud
 
-Copies your chats and notes to your PromptBackup Cloud account, which is invite-only for now. It is off until you turn
-it on, and nothing is sent while it is off.
+Copies your chats and notes to your PromptBackup Cloud account (a beta). It is off until you turn it on,
+and nothing is sent while it is off.
 
 **Turn it on:** choose **Sign in to sync** at the bottom of the sidebar, or **Sign in** in **Backup & restore**, under
 **Sync to cloud**. Your browser opens the cloud, where you approve this computer; back here you see the account and how

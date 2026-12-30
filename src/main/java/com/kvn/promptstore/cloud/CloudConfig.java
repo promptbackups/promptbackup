@@ -93,18 +93,18 @@ class CloudConfig {
         return FirebaseSignIn.decoder(project);
     }
 
-    /** Who may sign up while the beta is by invitation; empty means nobody. */
+    /** Anyone may sign up except these addresses, whose sessions and tokens stop working too. */
     @Bean
-    Set<String> invitedEmails(@Value("${promptstore.cloud.invited:}") String invited) {
-        return Arrays.stream(invited.split(",")).map(e -> e.strip().toLowerCase(Locale.ROOT))
+    Set<String> blockedEmails(@Value("${promptstore.cloud.blocked:}") String blocked) {
+        return Arrays.stream(blocked.split(",")).map(e -> e.strip().toLowerCase(Locale.ROOT))
                 .filter(e -> !e.isEmpty()).collect(Collectors.toUnmodifiableSet());
     }
 
     @Bean
     FilterRegistrationBean<BearerAuthFilter> bearerAuth(TokenService tokens, SessionService sessions,
-            AccountSchemas schemas, Set<String> invitedEmails) {
+            AccountSchemas schemas, Set<String> blockedEmails) {
         var registration = new FilterRegistrationBean<>(
-                new BearerAuthFilter(tokens, sessions, schemas, invitedEmails));
+                new BearerAuthFilter(tokens, sessions, schemas, blockedEmails));
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 10); // after the Host and Origin check
         return registration;
     }

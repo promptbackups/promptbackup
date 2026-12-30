@@ -16,11 +16,11 @@ Windows 10 and 11:
 
 On macOS or Linux, [run it in Docker](docker/README.md) or [from source](QUICKSTART.md).
 
-### In the cloud (invite-only beta)
+### In the cloud (beta)
 
 Your chats are stored on our server, so you can reach them from any computer:
 
-1. Sign in at https://app.promptbackups.com with your invited address.
+1. Sign in at https://app.promptbackups.com with Google or your email address.
 2. On your account page, create a token and run the command it shows.
 3. Use your AI tool as usual, then search at https://app.promptbackups.com.
 

@@ -39,11 +39,11 @@ class BearerAuthFilter extends OncePerRequestFilter {
     private final TokenService tokens;
     private final AccountSchemas schemas;
 
-    private final Set<String> invited;
+    private final Set<String> blocked;
     private final ConcurrentHashMap<String, long[]> signIns = new ConcurrentHashMap<>();
 
-    BearerAuthFilter(TokenService tokens, SessionService sessions, AccountSchemas schemas, Set<String> invited) {
-        this.invited = invited;
+    BearerAuthFilter(TokenService tokens, SessionService sessions, AccountSchemas schemas, Set<String> blocked) {
+        this.blocked = blocked;
         this.sessions = sessions;
         this.tokens = tokens;
         this.schemas = schemas;
@@ -92,8 +92,8 @@ class BearerAuthFilter extends OncePerRequestFilter {
                 ? (profile ? Optional.empty() : bearer.flatMap(token -> removal
                         ? tokens.verifyComputer(token) : tokens.verify(token, sync)))
                 : sessionCookie(request).flatMap(sessions::verify);
-        // taking an address off the list locks its tokens and sessions out too
-        account = account.filter(a -> invited.contains(a.email().toLowerCase(java.util.Locale.ROOT)));
+        // blocking an address locks its tokens and sessions out too
+        account = account.filter(a -> !blocked.contains(a.email().toLowerCase(java.util.Locale.ROOT)));
         if (account.isEmpty()) {
             response.setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
             response.sendError(HttpServletResponse.SC_UNAUTHORIZED);

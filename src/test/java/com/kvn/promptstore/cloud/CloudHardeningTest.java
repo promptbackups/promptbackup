@@ -21,7 +21,7 @@ import org.springframework.test.context.ActiveProfiles;
 
 /** The findings of the security review, each held shut. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "promptstore.cloud.invited=hard@b.test,full@b.test", "promptstore.storage.max-bytes=100000"})
+        "promptstore.cloud.blocked=Removed@b.test, other@b.test", "promptstore.storage.max-bytes=100000"})
 @ActiveProfiles("cloud")
 @Import(TestcontainersConfiguration.class)
 class CloudHardeningTest {
@@ -127,7 +127,7 @@ class CloudHardeningTest {
     }
 
     @Test
-    void anAddressTakenOffTheInviteListIsLockedOut() throws Exception {
+    void aBlockedAddressIsLockedOut() throws Exception {
         String removed = token("removed");
 
         assertThat(send(removed, "GET", "/api/workspaces", null).statusCode()).isEqualTo(401);

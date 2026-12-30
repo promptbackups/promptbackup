@@ -13,8 +13,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.UUID;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -39,8 +37,6 @@ abstract class CloudBillingSupport {
     @DynamicPropertySource
     static void billing(DynamicPropertyRegistry registry) {
         registry.add("promptstore.billing.api", RAZORPAY::url);
-        registry.add("promptstore.cloud.invited", () -> IntStream.range(0, 200).mapToObj(i -> "u" + i + "@b.test")
-                .collect(Collectors.joining(",")));
     }
 
     private static int people;

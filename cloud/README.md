@@ -1,7 +1,16 @@
 # Running PromptBackup Cloud
 
-`setup.ps1` creates the database once; `deploy.ps1 -Invited <emails>` releases a new version. The public address is
+`setup.ps1` creates the database once; `deploy.ps1` releases a new version. The public address is
 Firebase Hosting (`firebase.json`), which forwards to Cloud Run.
+
+## Who can sign up
+
+Anyone with a verified address, until there are 100 accounts; people who have one can always sign in. Both settings
+are kept by later releases until given again:
+
+- `deploy.ps1 -MaxAccounts 200` changes the limit. Each free account can hold 200 MB, so 100 can fill about 20 GB.
+- `deploy.ps1 -Blocked "a@example.com,b@example.com"` locks those addresses out, their sessions and tokens included.
+  Give the whole list each time; `-Blocked none` empties it.
 
 ## Roll back a release
 

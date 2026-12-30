@@ -249,7 +249,7 @@ describe('deleting an account on /account', () => {
         assert.match(words('delete-cloud'), /PromptBackup Cloud account, which uses the same sign-in/);
         assert.match(words('delete-cloud'), /sign-in, with your email address, is kept/);
         assert.match(words('delete-paying'), /doesn't cancel your Pro subscription.*cancel it on your cloud account page/);
-        // someone taken off the invitation list cannot get in there: they need us
+        // someone whose address is blocked cannot get in there: they need us
         for (const id of ['delete-paying', 'delete-cloud']) {
             assert.match(words(id), /contact us if you can't sign in there|can't sign in there, contact us/, id);
             assert.ok(markup(id).includes('href="/contact"'), id);

@@ -18,8 +18,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
 
 /** A new account's schema is made once, however many sign-ins and requests arrive at once. */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "promptstore.cloud.invited=first@b.test")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("cloud")
 @Import(TestcontainersConfiguration.class)
 class FirstRequestsTest {

@@ -37,8 +37,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /** A desktop database of its own syncing into a real cloud edition over HTTP. */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "promptstore.cloud.invited=sync@b.test")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("cloud")
 @Import(TestcontainersConfiguration.class)
 class SyncEndToEndTest {

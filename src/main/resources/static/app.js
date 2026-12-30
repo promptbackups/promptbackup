@@ -16919,7 +16919,7 @@ function placeIcons() {
     feedback.title = 'Rate PromptBackup on promptbackups.com (opens your browser)';
     feedback.textContent = 'Give feedback';
     const signIn = button('Sign in to sync', 'text-btn', () => signInFromSidebar(location.hostname), {
-        title: 'Copy your chats and notes to a PromptBackup Cloud account (invite-only). '
+        title: 'Copy your chats and notes to a PromptBackup Cloud account (beta). '
             + 'Nothing is uploaded until you confirm.',
     });
     signIn.hidden = true; // until the server says this computer is signed out

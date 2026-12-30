@@ -82,7 +82,7 @@ What is serving:
 gcloud run services describe promptbackup-cloud --region=asia-south1 --project=promptbackups --format="value(status.traffic[].revisionName,status.traffic[].percent)"
 ```
 
-Never run `describe` on this service without `--format`: it prints the settings, with the invited addresses.
+Never run `describe` on this service without `--format`: it prints the settings, with any blocked addresses.
 
 These checks do not show that signed-in features work (saving over MCP, search, sync).
 

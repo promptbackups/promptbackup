@@ -1,6 +1,6 @@
 # Privacy policy
 
-*Last updated: 24 December 2026*
+*Last updated: 30 December 2026*
 
 This policy explains what information PromptBackup handles and what PromptBackup, Hyderabad, India ("we", "us"),
 does with it. Contact: the form at https://promptbackups.com/contact.
@@ -30,7 +30,7 @@ go to a folder on the same computer.
 - **What we can access:** nothing, unless you turn on Sync to cloud. Without it your data is never sent to us, so we
   can't see it or recover it for you.
 - **When it goes online:** never, unless you sign in to use Sync to cloud. You download updates yourself.
-- **Sync to cloud (off until you turn it on):** PromptBackup Cloud is an invite-only beta. If you have an account
+- **Sync to cloud (off until you turn it on):** PromptBackup Cloud is a beta. If you have an account
   there, you can sign in from Backup & restore. None of your chats or notes are sent until you have seen the account
   and how much will be uploaded, and confirmed.
   - **Signing in** opens your browser on app.promptbackups.com and sends your computer's name, so that you can tell

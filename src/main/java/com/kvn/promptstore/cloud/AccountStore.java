@@ -29,6 +29,16 @@ public class AccountStore {
                 .single();
     }
 
+    /**
+     * The person's account, or empty when they have none and the server already holds {@code most}. Two first sign-ins
+     * at the same moment can go one over: the limit is there to cap the bill, not to be exact.
+     */
+    Optional<Account> signIn(String subject, String email, int most) {
+        boolean room = idOf(subject).isPresent()
+                || jdbc.sql("select count(*) from cloud.account").query(Long.class).single() < most;
+        return room ? Optional.of(signedIn(subject, email)) : Optional.empty();
+    }
+
     /** The person's account if they have one; asking makes none. */
     Optional<Long> idOf(String subject) {
         return jdbc.sql("select id from cloud.account where subject = ?").param(subject).query(Long.class).optional();

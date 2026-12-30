@@ -48,7 +48,7 @@ describe('one header for every page', () => {
             ['/#faq', 'Questions'],
             ['/docker', 'Docker'],
             ['/ideas', 'Ideas'],
-            [CLOUD, 'Cloud (invite-only)'],
+            [CLOUD, 'Cloud (beta)'],
             [SOURCE, 'Open source on GitHub'],
             ['/download', 'Download'],
             ['/signin', 'Sign in'],

@@ -1,5 +1,5 @@
-# Each release: build, then deploy. -Invited is who may sign up (comma-separated addresses).
-param([Parameter(Mandatory)][string]$Invited, [string]$Service = 'promptbackup-cloud',
+# Each release: build, then deploy. Who can sign up (cloud/README.md): given once, later releases keep it.
+param([int]$MaxAccounts = 0, [string]$Blocked = '', [string]$Service = 'promptbackup-cloud',
       [string]$HostName = 'app.promptbackups.com',
       # billing (docs/cloud-billing.md): given once, later releases keep it; -NoBilling stops selling
       [string]$RazorpayKeyId = '', [string]$RazorpayPlanId = '', [switch]$AllowLive, [switch]$NoBilling)
@@ -7,6 +7,7 @@ $ErrorActionPreference = 'Continue'  # gcloud reports success on stderr; exit co
 $p = 'promptbackups'; $r = 'asia-south1'
 Set-Location (Split-Path $PSScriptRoot)
 . .\cloud\billing-settings.ps1
+. .\cloud\signup-settings.ps1
 # what billing the service has now, read before anything is built: a release must not drop it unnoticed
 $listed = gcloud run services list --region=$r --project=$p --filter="metadata.name=$Service" --format=json
 if ($LASTEXITCODE) { throw 'could not read the running service: nothing deployed' }
@@ -15,6 +16,7 @@ $running = $listed | Out-String | ConvertFrom-Json
 if ($running) { foreach ($v in $running.spec.template.spec.containers[0].env) { $existing[$v.name] = $v.value } }
 $billing = Get-BillingSettings -Existing $existing -KeyId $RazorpayKeyId -PlanId $RazorpayPlanId `
   -AllowLive:$AllowLive -NoBilling:$NoBilling
+$signUp = Get-SignUpSettings -Existing $existing -MaxAccounts $MaxAccounts -Blocked $Blocked
 $secrets = 'DB_PASSWORD=promptbackup-db-password:latest' + $billing.Secrets
 mvn -q -Prelease package
 if ($LASTEXITCODE) { throw 'build or tests failed: nothing deployed' }
@@ -45,7 +47,7 @@ gcloud run deploy $Service --image=$image --region=$r --project=$p --allow-unaut
   --service-account="promptbackup-cloud@$p.iam.gserviceaccount.com" --network=default --subnet=default `
   --vpc-egress=private-ranges-only --startup-probe='httpGet.path=/actuator/health,periodSeconds=5,timeoutSeconds=4,failureThreshold=48' --min-instances=0 --max-instances=1 --cpu-throttling --cpu-boost --memory=2Gi `
   --set-secrets=$secrets `
-  --set-env-vars="^;^DB_URL=jdbc:postgresql://${ip}:5432/promptbackup?sslmode=require;DB_USERNAME=promptbackup;PROMPTSTORE_ALLOWED_HOSTS=$hosts;PROMPTSTORE_INVITED=$Invited;PROMPTSTORE_JOBS_AUDIENCE=$jobsUrl;PROMPTSTORE_JOBS_CALLER=$jobs$($billing.Env)"
+  --set-env-vars="^;^DB_URL=jdbc:postgresql://${ip}:5432/promptbackup?sslmode=require;DB_USERNAME=promptbackup;PROMPTSTORE_ALLOWED_HOSTS=$hosts$signUp;PROMPTSTORE_JOBS_AUDIENCE=$jobsUrl;PROMPTSTORE_JOBS_CALLER=$jobs$($billing.Env)"
 if ($LASTEXITCODE) { throw 'deploy failed' }
 $verb = if (gcloud scheduler jobs list --location=$r --project=$p --filter="name~promptbackup-hourly" --format='value(name)') { 'update' } else { 'create' }
 gcloud scheduler jobs $verb http promptbackup-hourly --location=$r --project=$p --schedule='0 * * * *' `

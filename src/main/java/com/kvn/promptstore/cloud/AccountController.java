@@ -15,6 +15,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.http.CacheControl;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
@@ -60,7 +61,8 @@ class AccountController {
     private final TokenService tokens;
     private final AccountSchemas schemas;
     private final BackupService backups;
-    private final Set<String> invited;
+    private final Set<String> blocked;
+    private final int maxAccounts;
     private final AccountDeletion deletion;
     private final Subscriptions subscriptions;
     private final java.util.concurrent.Semaphore exporting = new java.util.concurrent.Semaphore(1);
@@ -69,9 +71,14 @@ class AccountController {
     private final ConcurrentHashMap<String, long[]> lookUps = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, long[]> failedLookUps = new ConcurrentHashMap<>();
 
+    static final String BLOCKED = "This address can't use PromptBackup Cloud. If that is a mistake, write to us: "
+            + "https://promptbackups.com/contact";
+
     AccountController(JdbcClient jdbc, JwtDecoder decoder, AccountStore accounts, SessionService sessions,
-            TokenService tokens, AccountSchemas schemas, BackupService backups, Set<String> invitedEmails,
-            AccountDeletion deletion, Subscriptions subscriptions) {
+            TokenService tokens, AccountSchemas schemas, BackupService backups, Set<String> blockedEmails,
+            AccountDeletion deletion, Subscriptions subscriptions,
+            @Value("${promptstore.cloud.max-accounts:100}") int maxAccounts) {
+        this.maxAccounts = maxAccounts;
         this.subscriptions = subscriptions;
         this.deletion = deletion;
         this.jdbc = jdbc;
@@ -81,7 +88,7 @@ class AccountController {
         this.tokens = tokens;
         this.schemas = schemas;
         this.backups = backups;
-        this.invited = invitedEmails;
+        this.blocked = blockedEmails;
     }
 
     @PostMapping("/api/session")
@@ -94,18 +101,23 @@ class AccountController {
         if (email == null || !Boolean.TRUE.equals(jwt.getClaimAsBoolean("email_verified"))) {
             return refuse(HttpStatus.FORBIDDEN, "Confirm your email address first: open the link we sent you.");
         }
-        if (!invited.contains(email.toLowerCase(Locale.ROOT))) {
-            return refuse(HttpStatus.FORBIDDEN, "This beta is by invitation, and this address isn't on the list yet.");
+        if (blocked.contains(email.toLowerCase(Locale.ROOT))) {
+            return refuse(HttpStatus.FORBIDDEN, BLOCKED);
         }
-        Account account = accounts.signedIn(jwt.getSubject(), email);
+        Optional<Account> mine = accounts.signIn(jwt.getSubject(), email, maxAccounts);
+        if (mine.isEmpty()) {
+            return refuse(HttpStatus.FORBIDDEN, "PromptBackup Cloud isn't taking new accounts right now. Try again "
+                    + "later, or use PromptBackup on your own computer: https://promptbackups.com");
+        }
+        Account account = mine.get();
         schemas.prepare(account.id());
         return cookie(sessions.start(account.id()), SessionService.LIFETIME.toSeconds());
     }
 
     /**
      * For promptbackups.com, before it deletes a sign-in that the two share: whether the person this Firebase ID token
-     * names has a cloud account, and a subscription that can still charge. It makes nothing, and answers for people no
-     * longer invited too: their account is still here. Never cached: an old "no" would cost someone their sign-in.
+     * names has a cloud account, and a subscription that can still charge. It makes nothing, and answers for people
+     * who are blocked too: their account is still here. Never cached: an old "no" would cost someone their sign-in.
      *
      * <p>The website's one function asks for everyone, so the limit is the person's, after their token checked out.
      * Only tokens that fail are counted by address, and that count never stops a good one.

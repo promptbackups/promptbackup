@@ -36,7 +36,7 @@ import org.springframework.test.context.ActiveProfiles;
  * can a subscription of theirs still charge? Asking makes nothing, and billing needs no keys to answer.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"promptstore.cloud.invited=member@b.test", "promptstore.cloud.firebase-project=demo"})
+        properties = {"promptstore.cloud.firebase-project=demo", "promptstore.cloud.blocked=blocked@b.test"})
 @ActiveProfiles("cloud")
 @Import({TestcontainersConfiguration.class, CloudAccountLookupTest.Keys.class})
 class CloudAccountLookupTest {
@@ -117,7 +117,7 @@ class CloudAccountLookupTest {
         return statuses;
     }
 
-    /** An account as a sign-in would have made it, also for an address that is no longer invited. */
+    /** An account as a sign-in would have made it, also for an address that is blocked. */
     private long account(String who) {
         return jdbc.sql("""
                 insert into cloud.account(subject, email) values (?, ?)
@@ -142,13 +142,13 @@ class CloudAccountLookupTest {
     }
 
     @Test
-    void anAccountIsSeenAfterSigningInAndAlsoOffTheInvitationList() throws Exception {
+    void anAccountIsSeenAfterSigningInAndAlsoWhenBlocked() throws Exception {
         var signedIn = send("POST", "/api/session", "{\"idToken\":\"" + idToken("member", "demo") + "\"}");
         assertThat(signedIn.statusCode()).isEqualTo(204);
         assertThat(lookUp("member").body()).isEqualTo("{\"account\":true,\"paying\":false}");
 
-        account("uninvited"); // taken off the list: the account and its chats are still there
-        assertThat(lookUp("uninvited").body()).isEqualTo("{\"account\":true,\"paying\":false}");
+        account("blocked"); // blocked since: the account and its chats are still there
+        assertThat(lookUp("blocked").body()).isEqualTo("{\"account\":true,\"paying\":false}");
     }
 
     @Test

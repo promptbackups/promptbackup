@@ -1,9 +1,10 @@
 # PromptBackup Cloud: start in three steps
 
-Invite-only beta. To keep everything on your own computer instead, use the Windows setup at
-https://promptbackups.com.
+A beta, open to everyone while there is room for new accounts. To keep everything on your own computer instead, use
+the Windows setup at https://promptbackups.com.
 
-1. **Sign in** at https://app.promptbackups.com with the Google account or email address that was invited.
+1. **Sign in** at https://app.promptbackups.com with Google, or create an account with your email
+   address.
 2. **Connect your AI tool.** On your account page, create a token and run the command it shows, for example for
    Claude Code:
    `claude mcp add --transport http --scope user prompt-backup-cloud https://app.promptbackups.com/mcp --header "Authorization: Bearer <token>"`

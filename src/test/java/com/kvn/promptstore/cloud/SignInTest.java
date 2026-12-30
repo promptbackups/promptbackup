@@ -38,8 +38,7 @@ import org.springframework.test.context.ActiveProfiles;
 
 /** Signing in with a Firebase ID token (signed here with a test key), then managing the account. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = {"promptstore.cloud.invited=in@b.test,phone@b.test,gone@b.test,old@b.test",
-                "promptstore.cloud.firebase-project=demo"})
+        properties = "promptstore.cloud.firebase-project=demo")
 @ActiveProfiles("cloud")
 @Import({TestcontainersConfiguration.class, SignInTest.Keys.class})
 class SignInTest {
@@ -96,7 +95,7 @@ class SignInTest {
         }
     }
 
-    private static String idToken(String who) {
+    static String idToken(String who) {
         return idToken(who, "demo", true, Map.of());
     }
 
@@ -124,8 +123,8 @@ class SignInTest {
     }
 
     @Test
-    void onlyAVerifiedInvitedAddressWithARealTokenGetsIn() throws Exception {
-        assertThat(signIn(idToken("stranger")).statusCode()).isEqualTo(403);
+    void anyVerifiedAddressWithARealTokenGetsIn() throws Exception {
+        assertThat(signIn(idToken("stranger")).statusCode()).isEqualTo(204);
         assertThat(signIn(idToken("in", "demo", false, Map.of())).statusCode()).isEqualTo(403);
         assertThat(signIn(idToken("in", "other-project", true, Map.of())).statusCode()).isEqualTo(401);
         assertThat(signIn("junk").statusCode()).isEqualTo(401);

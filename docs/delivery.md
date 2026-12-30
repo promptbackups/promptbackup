@@ -13,7 +13,7 @@ approval.
 |---|---|---|
 | Windows setup | People's PCs; the file is in `gs://promptbackups.firebasestorage.app/releases/` | Upload, then a website deploy |
 | Website, https://promptbackups.com | Firebase Hosting, Cloud Function `api` (us-central1), Firestore and Storage rules | `npm run deploy` in `website` |
-| Cloud app, https://app.promptbackups.com (invite-only) | Cloud Run `promptbackup-cloud` (asia-south1), Cloud SQL `promptbackup-db` | `cloud/deploy.ps1` |
+| Cloud app, https://app.promptbackups.com | Cloud Run `promptbackup-cloud` (asia-south1), Cloud SQL `promptbackup-db` | `cloud/deploy.ps1` |
 
 All of it is in the Google Cloud project `promptbackups`.
 
@@ -64,7 +64,8 @@ All of it is in the Google Cloud project `promptbackups`.
    cd ..
    ```
 
-   For the cloud: `powershell -ExecutionPolicy Bypass -File cloud\test\billing-settings.tests.ps1`
+   For the cloud: `powershell -ExecutionPolicy Bypass -File cloud\test\billing-settings.tests.ps1`,
+   and the same with `signup-settings.tests.ps1`
 4. Push the commit and wait for GitHub's Checks to pass: `gh run list --workflow checks.yml --limit 5`. Checks also
    builds the setup, installs it, and updates 1.9.0 to it. Don't run `installer\test\setup-e2e.ps1` on your own PC: it
    installs PromptBackup for real.
@@ -167,8 +168,8 @@ A rollback does not undo:
 
 ## Cloud app
 
-Needs `gcloud` signed in to the project, Maven, Java 21, Docker (the script runs the tests) and the full list of
-invited addresses. `cloud/setup.ps1` made the database and secret once; don't run it again.
+Needs `gcloud` signed in to the project, Maven, Java 21 and Docker (the script runs the tests). `cloud/setup.ps1` made
+the database and secret once; don't run it again.
 
 ### Before
 
@@ -190,12 +191,11 @@ invited addresses. `cloud/setup.ps1` made the database and secret once; don't ru
 ### Deploy
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File cloud\deploy.ps1 -Invited "<address>,<address>"
+powershell -ExecutionPolicy Bypass -File cloud\deploy.ps1
 ```
 
-- **Keep the quotes.** Calling `.\cloud\deploy.ps1 -Invited a,b` without them joins the addresses with a space, and
-  nobody can sign in.
-- **Give the whole list every time.** An address left off can no longer sign in, and its tokens stop working.
+- Anyone can sign up. The account limit and the block list carry over from the running service; to change them, see
+  [who can sign up](../cloud/README.md#who-can-sign-up).
 - The script sets every setting again: one added by hand on the service is lost. Billing settings are carried over
   ([cloud billing](cloud-billing.md)).
 - It builds and tests, builds the image with Cloud Build (tagged with the commit), deploys, and updates the hourly job.
@@ -220,7 +220,7 @@ powershell -ExecutionPolicy Bypass -File cloud\deploy.ps1 -Invited "<address>,<a
 - No new 5xx or `ERROR` lines, and a clean start-up ([logs](monitoring.md#logs-1)).
 - At the next full hour the [hourly job](monitoring.md#hourly-job) answers 204 on the new revision, with no failure
   lines.
-- These checks do not sign in. Try saving, search, Download everything and desktop sign-in with an invited account.
+- These checks do not sign in. Try saving, search, Download everything and desktop sign-in with an account.
 
 ### Roll back
 
@@ -232,7 +232,8 @@ gcloud run services update-traffic promptbackup-cloud --to-revisions=<previous>=
 Then health must be `UP`. The list prints who deployed: don't paste it anywhere.
 
 - Read the release record's rollback note first: what comes back, and what else to do.
-- A revision keeps the settings it was deployed with, the invited list included.
+- A revision keeps the settings it was deployed with, the account limit and block list included. Revisions
+  from before sign-up was opened let only the invited addresses in.
 - A build without `POST /api/sync/remove-made` (before 1.29.0) makes **Remove the cloud copy** fail on updated PCs, and
   does not mark what sync sends while it serves: a later removal leaves those chats and notes there.
 - Database changes stay. There are no new database backups ([cloud/README.md](../cloud/README.md#no-database-backups)),

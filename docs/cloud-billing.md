@@ -13,7 +13,7 @@ then nothing can be bought and nobody is held to a number of chats.
 3. Put the two secrets in Secret Manager, never in a file or a command line you keep:
    `promptbackup-razorpay-key-secret` and `promptbackup-razorpay-webhook-secret`. Give the service account
    `promptbackup-cloud@promptbackups.iam.gserviceaccount.com` the role `roles/secretmanager.secretAccessor` on both.
-4. Deploy with `cloud/deploy.ps1 -Invited <emails> -RazorpayKeyId rzp_test_... -RazorpayPlanId plan_...`.
+4. Deploy with `cloud/deploy.ps1 -RazorpayKeyId rzp_test_... -RazorpayPlanId plan_...`.
    Later releases keep these from the running service; give a parameter only to change it.
 
 ## Check in test mode before relying on it
@@ -37,7 +37,7 @@ Automated tests use a stand-in for Razorpay. With real test keys, check:
 
 ## Stop selling
 
-`cloud/deploy.ps1 -Invited <emails> -NoBilling` removes the plan: nothing new can be bought and the chat limit is off.
+`cloud/deploy.ps1 -NoBilling` removes the plan: nothing new can be bought and the chat limit is off.
 The keys stay, so subscribers can still cancel and delete their accounts, webhooks still arrive and the hourly pass
 still runs. Don't remove the keys while anyone subscribes: their account page can't cancel and their account can't be
 deleted.

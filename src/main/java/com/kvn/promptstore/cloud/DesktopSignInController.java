@@ -48,12 +48,12 @@ class DesktopSignInController {
     private final SecureRandom random = new SecureRandom();
     private final JdbcClient jdbc;
     private final TokenService tokens;
-    private final Set<String> invited;
+    private final Set<String> blocked;
 
-    DesktopSignInController(JdbcClient jdbc, TokenService tokens, Set<String> invitedEmails) {
+    DesktopSignInController(JdbcClient jdbc, TokenService tokens, Set<String> blockedEmails) {
         this.jdbc = jdbc;
         this.tokens = tokens;
-        this.invited = invitedEmails;
+        this.blocked = blockedEmails;
     }
 
     /** Under {@code /api/account}: a signed-in browser only, whose cookie no other site's page can send. */
@@ -93,8 +93,8 @@ class DesktopSignInController {
         }
         String email = jdbc.sql("select email from cloud.account where id = ?").param(code.get().accountId())
                 .query(String.class).single();
-        if (!invited.contains(email.toLowerCase(Locale.ROOT))) {
-            return refuse("This beta is by invitation, and this address isn't on the list.");
+        if (blocked.contains(email.toLowerCase(Locale.ROOT))) {
+            return refuse(AccountController.BLOCKED);
         }
         String token = tokens.issueForSync(code.get().accountId(), "Computer: " + code.get().name());
         return ResponseEntity.ok(Map.of("token", token, "email", email));
