@@ -16958,12 +16958,20 @@ async function readEdition() {
         return; // not reachable: the health check says so
     }
     if (!cloudEdition) return;
-    const account = document.createElement('a');
-    account.className = 'text-btn';
-    account.href = '/profile.html';
-    account.textContent = 'Your account';
-    el.sideFooter.querySelector('button').replaceWith(account);
+    showCloudFooter(el.sideFooter);
     refreshAll();
+}
+
+/**
+ * The sidebar's last entries in the cloud: the account and the website, in place of the buttons for this PC (Sign in to
+ * sync, Backup & restore). Give feedback stays.
+ */
+function showCloudFooter(footer, page = document) {
+    const link = (text, href) => Object.assign(page.createElement('a'),
+        { className: 'text-btn', href, textContent: text });
+    footer.querySelectorAll('button').forEach(entry => entry.remove());
+    footer.prepend(link('Your account', '/profile.html'));
+    footer.append(link('PromptBackup website', 'https://promptbackups.com'));
 }
 
 // ---------------------------------------------------------------- the light and the dark theme

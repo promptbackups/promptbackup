@@ -42,6 +42,15 @@ class LegalPagesTest {
     }
 
     @Test
+    void everyCloudPageLinksToTheWebsite() throws Exception {
+        for (String page : new String[] {"/signin.html", "/profile.html", "/connect.html", "/legal/pricing",
+                "/legal/terms", "/legal/privacy", "/legal/refunds", "/legal/shipping", "/legal/contact", "/legal/about"}) {
+            assertThat(get(page).body()).as(page)
+                    .contains("<a href=\"https://promptbackups.com\">PromptBackup website</a>");
+        }
+    }
+
+    @Test
     void theDailyBackupsAreDisclosed() throws Exception {
         assertThat(get("/legal/privacy.md").body()).contains("We back up the cloud database once a day",
                 "keep the last seven backups", "backups for about a week").doesNotContain("no new backups");

@@ -33,7 +33,8 @@ class LegalController {
             </head>
             <body>
             <main>
-              <nav aria-label="Legal">%s · <a href="/">PromptBackup Cloud</a></nav>
+              <nav aria-label="Legal">%s · <a href="/">PromptBackup Cloud</a> ·
+                <a href="https://promptbackups.com">PromptBackup website</a></nav>
               <article id="text">Loading…</article>
               <noscript><pre class="plain">%s</pre></noscript>
             </main>

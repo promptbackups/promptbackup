@@ -10268,4 +10268,20 @@ test('Sidebar: Sign in to sync stands above Backup & restore', () => {
         /el\.sideFooter\.append\(signIn, button\('Backup & restore'/);
 });
 
+test('Sidebar in the cloud: the account and the website, and no button for this PC', () => {
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    const showCloudFooter = new Function(`${functionSource(app, 'function showCloudFooter(')}\n}\nreturn showCloudFooter;`)();
+    let entries = [{ tag: 'button', textContent: 'Sign in to sync' }, { tag: 'button', textContent: 'Backup & restore' },
+        { tag: 'a', textContent: 'Give feedback' }];
+    entries.forEach(entry => { entry.remove = () => { entries = entries.filter(other => other !== entry); }; });
+    showCloudFooter({
+        querySelectorAll: tag => entries.filter(entry => entry.tag === tag),
+        prepend: entry => entries.unshift(entry),
+        append: entry => entries.push(entry),
+    }, { createElement: tag => ({ tag }) });
+    assert.deepEqual(entries.map(entry => entry.textContent), ['Your account', 'Give feedback', 'PromptBackup website']);
+    assert.equal(entries[0].href, '/profile.html');
+    assert.equal(entries[2].href, 'https://promptbackups.com');
+});
+
 console.log(`\n${passed} passed`);
