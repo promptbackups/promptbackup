@@ -40,9 +40,11 @@ java -jar (Get-Item target\prompt-store-*.war).FullName setup integrations</code
 <p>On macOS or Linux:</p>
 <pre><code>./mvnw -q clean package -DskipTests
 java -jar target/prompt-store-*.war setup integrations</code></pre>
-<p>The first line builds PromptBackup, which takes a few minutes the first time. The second connects Claude Code,
-    GitHub Copilot (VS Code, IntelliJ) and Claude Desktop for your user and asks them to back up every answer; restart
-    them afterwards. To undo it, run the second line with <code>--remove</code> at the end.</p>
+<p>The first line builds PromptBackup, which takes a few minutes the first time. The second connects the AI tools you
+    have for your user and asks them to back up every answer: on Windows Claude Code, GitHub Copilot (VS Code,
+    IntelliJ), Claude Desktop, Codex CLI and Gemini CLI, on macOS and Linux Claude Code, Codex CLI and Gemini CLI.
+    Restart them afterwards. In Claude Desktop, add the saving instruction yourself. To undo it, run the second line
+    with <code>--remove</code> at the end.</p>
 
 <h2>5. Start PromptBackup</h2>
 <p>On Windows:</p>

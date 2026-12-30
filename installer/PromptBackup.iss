@@ -3,7 +3,7 @@
 ;
 ; Installs: the app (prompt-store.war) with its own Java runtime, its own PostgreSQL 17 (127.0.0.1 only), both as
 ; Windows services that start with Windows; the Chrome extension folder; optionally connects Claude Code, GitHub
-; Copilot (VS Code, IntelliJ) and Claude Desktop of the installing user. Data lives in %ProgramData%\PromptBackup and survives updates.
+; Copilot (VS Code, IntelliJ), Claude Desktop, Codex CLI and Gemini CLI of the installing user. Data lives in %ProgramData%\PromptBackup and survives updates.
 
 #ifndef AppVersion
   #define AppVersion "1.30.1"
@@ -57,7 +57,7 @@ CloseApplications=no
 SetupLogging=yes
 
 [Tasks]
-Name: "integrations"; Description: "Connect &Claude Code, GitHub Copilot (VS Code with the Copilot CLI, IntelliJ) and Claude Desktop for my account, so every answer is backed up"
+Name: "integrations"; Description: "Connect &Claude Code, GitHub Copilot (VS Code with the Copilot CLI, IntelliJ), Claude Desktop, Codex CLI and Gemini CLI for my account, so every answer is backed up"
 
 [Files]
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -72,7 +72,7 @@ Filename: "{app}\PromptBackup.url"; Section: "InternetShortcut"; Key: "URL"; Str
 Name: "{autoprograms}\PromptBackup"; Filename: "{app}\PromptBackup.url"; IconFilename: "{app}\PromptBackup.ico"; Comment: "Open PromptBackup in your browser"
 ; connects the AI tools of whoever clicks it (a Microsoft Store install is silent and leaves the "integrations" task out;
 ; AI tools installed later need it too); scripts\connect-ai-tools.ps1 says what it did in a message box
-Name: "{autoprograms}\PromptBackup - Connect AI tools"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\scripts\connect-ai-tools.ps1"" -Server http://localhost:{code:AppPortText}"; IconFilename: "{app}\PromptBackup.ico"; Comment: "Connect Claude Code, GitHub Copilot and Claude Desktop to PromptBackup"
+Name: "{autoprograms}\PromptBackup - Connect AI tools"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\scripts\connect-ai-tools.ps1"" -Server http://localhost:{code:AppPortText}"; IconFilename: "{app}\PromptBackup.ico"; Comment: "Connect Claude Code, GitHub Copilot, Claude Desktop, Codex CLI and Gemini CLI to PromptBackup"
 ; lets the service (its own SID, NT SERVICE\PromptBackup) write the backup copies to the one folder chosen in Backup &
 ; restore, such as a folder OneDrive syncs; scripts\allow-backup-copies.ps1 asks Windows for permission (UAC) and says
 ; what it did in a message box
@@ -316,7 +316,7 @@ begin
   end;
   if WizardIsTaskSelected('integrations') then
   begin
-    WizardForm.StatusLabel.Caption := 'Connecting Claude Code, GitHub Copilot and Claude Desktop...';
+    WizardForm.StatusLabel.Caption := 'Connecting your AI tools...';
     if not ExecAsOriginalUser(ExpandConstant('{app}\jre\bin\java.exe'), '-jar "' + ExpandConstant('{app}\prompt-store.war')
         + '" setup integrations --server http://localhost:' + IntToStr(AppPort) + ' --installer --log', '', SW_HIDE,
         ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
@@ -335,11 +335,11 @@ begin
   else
     Text := 'PromptBackup is running at http://localhost:' + IntToStr(AppPort) + ' and starts with Windows.';
   if WizardIsTaskSelected('integrations') then
-    Text := Text + #13#10#13#10 + 'Claude Code, GitHub Copilot (with VS Code, the Copilot CLI too) and Claude Desktop are connected: restart them (VS Code: Developer: Reload Window; '
-      + 'Claude Desktop: quit it from its icon by the clock and open it again). '
-      + 'What was changed is listed in %LOCALAPPDATA%\PromptBackup\setup-integrations.log.'
+    Text := Text + #13#10#13#10 + 'Claude Code, GitHub Copilot (with VS Code, the Copilot CLI too), Claude Desktop, Codex CLI and Gemini CLI are connected where installed: restart them (VS Code: Developer: Reload Window; '
+      + 'Claude Desktop: quit it from its icon by the clock). '
+      + 'What was changed, and anything left to do by hand, is listed in %LOCALAPPDATA%\PromptBackup\setup-integrations.log.'
   else
-    Text := Text + #13#10#13#10 + 'To connect Claude Code, GitHub Copilot and Claude Desktop later, open PromptBackup - Connect AI tools from the Start menu.';
+    Text := Text + #13#10#13#10 + 'To connect Claude Code, GitHub Copilot, Claude Desktop, Codex CLI or Gemini CLI later, open PromptBackup - Connect AI tools from the Start menu.';
   Text := Text + #13#10#13#10 + 'Chrome: to save answers from ChatGPT, Gemini, Claude, Copilot and Perplexity, open chrome://extensions, '
     + 'switch on Developer mode, click "Load unpacked" and choose ' + ExpandConstant('{app}\chrome-extension') + '.';
   WizardForm.FinishedLabel.Caption := Text;

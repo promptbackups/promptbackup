@@ -46,9 +46,12 @@ To check it is up, open http://localhost:18080/actuator/health: it says `"status
 
 ## Connect your AI tools (optional, once)
 
-With the app stopped (`clean` empties `target`), build it and let it set up Claude Code, GitHub Copilot (VS Code,
-IntelliJ) and Claude Desktop for you. They then back up every answer through the MCP server at
-`http://localhost:18080/mcp`. Restart them afterwards; add `--remove` at the end to undo it.
+With the app stopped (`clean` empties `target`), build it and let it set up the AI tools you have. On Windows: Claude
+Code, GitHub Copilot (VS Code, IntelliJ), Claude Desktop, Codex CLI and Gemini CLI. On macOS and Linux: Claude Code,
+Codex CLI and Gemini CLI; [connect the others by hand](docs/connect-ai-tools.md). They then back up every answer
+through the MCP server at `http://localhost:18080/mcp` (in Claude Desktop, add the
+[saving instruction](docs/connect-ai-tools.md#claude-desktop) yourself). Restart them afterwards; add `--remove` at the
+end to undo it.
 
 ```bash
 ./mvnw -q clean package -DskipTests

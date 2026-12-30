@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
     "PromptBackup - Connect AI tools" in the Start menu: connects Claude Code, GitHub Copilot (VS Code, with it the
-    Copilot CLI, and IntelliJ) and Claude Desktop of the person who clicks it to this PromptBackup, then says what it
-    did in a message box.
+    Copilot CLI, and IntelliJ), Claude Desktop, Codex CLI and Gemini CLI of the person who clicks it to this
+    PromptBackup, then says what it did in a message box.
 
 .DESCRIPTION
     The setup does this too when its "Connect Claude Code..." box is ticked, but a Microsoft Store install is silent
@@ -42,8 +42,8 @@ function Format-ConnectResult([string[]]$Lines, [int]$ExitCode) {
     $todo = @($Lines | Where-Object { $_ -like 'to do: *' } | ForEach-Object { '- ' + $_.Substring(7) })
     $rest = @($Lines | Where-Object { $_ -notlike 'done: *' -and $_ -notlike 'to do: *' } | ForEach-Object {
             if ($_ -like 'No * settings found *') {
-                'No Claude Code, GitHub Copilot or Claude Desktop was found for your account on this PC. Install one, ' +
-                'then open PromptBackup - Connect AI tools again.'
+                'No Claude Code, GitHub Copilot, Claude Desktop, Codex CLI or Gemini CLI was found for your account ' +
+                'on this PC. Install one, then open PromptBackup - Connect AI tools again.'
             } else { $_ }
         })
     $parts = @()

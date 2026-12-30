@@ -58,6 +58,26 @@ class SessionHookSetupCliTest {
     }
 
     @Test
+    void aHookThatCouldNotBeTakenOutIsSaidToTheHookAndStaysRecorded() throws IOException {
+        // the hook reads exit code 0 as "taken out" and tells PromptBackup so; the uninstall goes by the record
+        Files.createDirectories(home.resolve(".claude/settings.json.bak/in the way")); // no copy can be put there
+        String settings = "{\"hooks\": {\"SessionEnd\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"" + HOOK
+                + "\"}]}]}}";
+        Files.writeString(home.resolve(".claude/settings.json"), settings, StandardCharsets.UTF_8);
+        Files.createDirectories(record().getParent());
+        Files.write(record(), List.of("CLAUDE_PERMISSION", "CLAUDE_SESSION_HOOK"));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        int code = run(out, "--remove", "--installer", "--only", "CLAUDE_SESSION_HOOK");
+
+        assertThat(code).isEqualTo(1);
+        assertThat(out.toString(StandardCharsets.UTF_8))
+                .contains("to do: Claude Code: take PromptBackup's permission and hook out of ");
+        assertThat(Files.readString(home.resolve(".claude/settings.json"), StandardCharsets.UTF_8)).isEqualTo(settings);
+        assertThat(Files.readAllLines(record())).containsExactly("CLAUDE_PERMISSION", "CLAUDE_SESSION_HOOK");
+    }
+
+    @Test
     void onlyNamesWhatTheSetupCanRemove() {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
 

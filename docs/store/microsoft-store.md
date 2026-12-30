@@ -98,8 +98,8 @@ How to test:
 1. Install, then open PromptBackup from the Start menu: the browser shows http://localhost:18080 ("Nothing backed up
    yet").
 2. Click "Add prompt & response", type a question and an answer, Save: it appears in the list. Search for a word in it.
-3. Optional, with Claude Code or VS Code with GitHub Copilot installed: open "PromptBackup - Connect AI tools" from the
-   Start menu; it says what it connected.
+3. Optional, with Claude Code, VS Code with GitHub Copilot, Codex CLI or Gemini CLI installed: open
+   "PromptBackup - Connect AI tools" from the Start menu; it says what it connected.
 4. Uninstall from Settings > Apps: both services go, and it asks before deleting the saved chats.
 
 The silent install (/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS="") leaves the user's AI-tool settings alone; the
@@ -120,7 +120,7 @@ and more on your own PC, and makes them searchable. Free, no account needed, not
 PromptBackup saves every prompt and answer from your AI tools on your own PC and makes them searchable. Find the fix Claude Code gave you last month, the script Copilot wrote or the explanation ChatGPT gave you, in seconds.
 
 How it saves your chats
-After installing, open "PromptBackup - Connect AI tools" from the Start menu: Claude Code, GitHub Copilot (VS Code and IntelliJ) and Claude Desktop then save each answer on their own. The included Chrome extension saves chats from ChatGPT, Gemini, Claude, Microsoft Copilot, Perplexity or any web page with one click, and your whole ChatGPT and Claude history comes in from their download files.
+After installing, open "PromptBackup - Connect AI tools" from the Start menu: Claude Code, GitHub Copilot (VS Code and IntelliJ), Claude Desktop, Codex CLI and Gemini CLI then save each answer on their own (a tool may first ask you to allow it). The included Chrome extension saves chats from ChatGPT, Gemini, Claude, Microsoft Copilot, Perplexity or any web page with one click, and your whole ChatGPT and Claude history comes in from their download files.
 
 Find it again
 Search by words, exact phrases, close matches and patterns across every project, and filter by project, AI tool, model, tag and date. Every code block from your answers is in one code library, ready to copy.
@@ -134,7 +134,7 @@ PromptBackup runs in the background as two Windows services, the app and its dat
 **Product features** (one per line; the Store adds the bullets):
 
 ```text
-Saves every prompt and answer from Claude Code, GitHub Copilot and Claude Desktop on its own
+Saves every prompt and answer from Claude Code, GitHub Copilot, Claude Desktop, Codex CLI and Gemini CLI on its own
 Saves chats from ChatGPT, Gemini, Claude, Microsoft Copilot and Perplexity with the included Chrome extension
 Brings in your whole ChatGPT and Claude history from their download files
 Search by words, exact phrases, close matches and patterns across every project at once

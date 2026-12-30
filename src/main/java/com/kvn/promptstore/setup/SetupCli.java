@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit;
  *                                           --user promptbackup --password-file F --database promptbackup [--host H]
  * </pre>
  *
- * {@code integrations} connects Claude Code and GitHub Copilot of the current user ({@link Integrations}). Installers
+ * {@code integrations} connects the AI tools of the current user ({@link Integrations}). Installers
  * pass {@code --installer}: the install then records (per user) what it added, and {@code --remove --installer} removes
  * only that - settings that were there before PromptBackup was installed stay. Without it, {@code --remove} removes all.
  *
@@ -72,10 +72,12 @@ public final class SetupCli {
         Path home = Path.of(sandbox != null ? sandbox : System.getProperty("user.home")).toAbsolutePath();
         Path appData = sandbox != null ? home.resolve("AppData").resolve("Roaming") : env("APPDATA", home.resolve("AppData").resolve("Roaming"));
         Path localAppData = sandbox != null ? home.resolve("AppData").resolve("Local") : env("LOCALAPPDATA", home.resolve("AppData").resolve("Local"));
-        // a sandbox home has its own Copilot folder, never the one this person's COPILOT_HOME names
+        // a sandbox home has its own folders for Copilot, Codex and Gemini, never the ones this person's variables name
         Path copilotFolder = copilotFolder(sandbox != null ? null : System.getenv("COPILOT_HOME"), home);
-        Integrations integrations = new Integrations(home, appData, localAppData, copilotFolder,
-                o.getOrDefault("--server", "http://localhost:18080"), o.containsKey("--all"),
+        Path codexFolder = codexFolder(sandbox != null ? null : System.getenv("CODEX_HOME"), home);
+        Path geminiFolder = geminiFolder(sandbox != null ? null : System.getenv("GEMINI_CLI_HOME"), home);
+        Integrations integrations = new Integrations(home, appData, localAppData, copilotFolder, codexFolder,
+                geminiFolder, o.getOrDefault("--server", "http://localhost:18080"), o.containsKey("--all"),
                 !o.containsKey("--no-claude-mcp"), bridgeCommand(System.getProperty("java.home"),
                         System.getProperty("java.class.path"), File.separatorChar == '\\'),
                 command -> exec(command, home));
@@ -90,7 +92,8 @@ public final class SetupCli {
         Set<Integrations.Item> recorded = installer ? readRecord(record) : Set.of();
         if (only != null) { // e.g. the session hook taking itself out: the rest stays, and so does its record
             report = integrations.remove(only);
-            if (installer && Files.exists(record)) {
+            // while something is left to do by hand, it stays recorded for the uninstall to try again
+            if (installer && Files.exists(record) && report.todo().isEmpty()) {
                 Set<Integrations.Item> rest = EnumSet.noneOf(Integrations.Item.class);
                 rest.addAll(recorded);
                 rest.removeAll(only);
@@ -123,16 +126,17 @@ public final class SetupCli {
         if (only != null) {
             // said above, or nothing was there to remove
         } else if (remove && installer && recorded.isEmpty()) {
-            lines.add("Claude Code / Copilot / Claude Desktop settings left alone: PromptBackup's install did not add "
-                    + "them (they were there before).");
+            lines.add("Claude Code / Copilot / Claude Desktop / Codex CLI / Gemini CLI settings left alone: "
+                    + "PromptBackup's install did not add them (they were there before).");
         } else if (!remove && report.tools().isEmpty()) {
-            lines.add("No Claude Code, VS Code, IntelliJ Copilot or Claude Desktop settings found for " + home
-                    + " - nothing to connect (run this again after installing one; --all sets them up anyway).");
+            lines.add("No Claude Code, VS Code, IntelliJ Copilot, Claude Desktop, Codex CLI or Gemini CLI settings found "
+                    + "for " + home + " - nothing to connect (run this again after installing one; --all sets them up "
+                    + "anyway).");
         } else if (report.done().isEmpty() && report.todo().isEmpty()) {
             lines.add(remove ? "Nothing to remove." : "Everything was already set up (" + String.join(", ", report.tools()) + ").");
         } else if (!remove) {
-            lines.add("Next: restart Claude Code / reload VS Code (Developer: Reload Window) / restart IntelliJ / quit "
-                    + "Claude Desktop (from its icon by the clock) and open it again.");
+            lines.add("Next: restart Claude Code, Codex CLI and Gemini CLI / reload VS Code (Developer: Reload Window) / "
+                    + "restart IntelliJ / quit Claude Desktop (from its icon by the clock) and open it again.");
         }
         lines.forEach(out::println);
         if (o.containsKey("--log")) { // the installer runs this hidden: keep the result where the user can find it
@@ -142,17 +146,33 @@ public final class SetupCli {
                     + "\n" + String.join("\n", lines) + "\n", StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE,
                     java.nio.file.StandardOpenOption.APPEND);
         }
-        return 0;
+        // the session hook, which calls --only, reads 0 as "taken out"
+        return only != null && !report.todo().isEmpty() ? 1 : 0;
+    }
+
+    /** Copilot's folder: what {@code COPILOT_HOME} names, else {@code ~/.copilot}. */
+    static Path copilotFolder(String copilotHome, Path home) {
+        return namedFolder(copilotHome, home.resolve(".copilot"));
+    }
+
+    /** Codex's folder: what {@code CODEX_HOME} names, else {@code ~/.codex}. */
+    static Path codexFolder(String codexHome, Path home) {
+        return namedFolder(codexHome, home.resolve(".codex"));
+    }
+
+    /** Gemini CLI's folder: {@code .gemini}, which it makes in what {@code GEMINI_CLI_HOME} names or in the home folder. */
+    static Path geminiFolder(String geminiHome, Path home) {
+        return namedFolder(geminiHome, home).resolve(".gemini");
     }
 
     /**
-     * Copilot's folder: what {@code COPILOT_HOME} names by its full path, else {@code ~/.copilot}. A value that is no
-     * full path is not followed: what it means would depend on where Copilot is started.
+     * The folder a tool's variable names by its full path, else {@code usual}. A value that is no full path is not
+     * followed: what it means would depend on where the tool is started.
      */
-    static Path copilotFolder(String copilotHome, Path home) {
-        if (copilotHome != null && !copilotHome.isBlank()) {
+    private static Path namedFolder(String value, Path usual) {
+        if (value != null && !value.isBlank()) {
             try {
-                Path folder = Path.of(copilotHome);
+                Path folder = Path.of(value);
                 if (folder.isAbsolute()) {
                     return folder;
                 }
@@ -160,7 +180,7 @@ public final class SetupCli {
                 // no path at all, e.g. one written in quotes: it must not stop the rest of the setup
             }
         }
-        return home.resolve(".copilot");
+        return usual;
     }
 
     /**

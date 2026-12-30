@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 /**
  * One-time setup so every prompt is backed up automatically and "save this as a note" works everywhere, for the
- * current user and all projects: Claude Code (CLI, IntelliJ plugin, VS Code), GitHub Copilot in VS Code and IntelliJ.
+ * current user and all projects: Claude Code (CLI, IntelliJ plugin, VS Code), GitHub Copilot in VS Code and IntelliJ,
+ * Claude Desktop (the server only: its instruction is typed into the app), Codex CLI and Gemini CLI.
  *
  *   node integrations/install-backup-integrations.mjs [--server http://localhost:18080] [--remove]
  *                                                     [--home <sandbox dir>] [--no-claude-mcp]
  *
  * The work is done by the app itself (com.kvn.promptstore.setup.Integrations, which the Windows installer runs with
  * its bundled Java): this runs `java -jar target/prompt-store-*.war setup integrations --all …` from a source checkout,
- * so build first (mvn -q package -DskipTests). --all sets up all three tools even where they look absent.
+ * so build first (mvn -q package -DskipTests). --all sets up every one of them even where it looks absent.
  * Idempotent; every changed file is first copied to *.bak; --remove undoes it.
  */
 import { spawnSync } from 'node:child_process';

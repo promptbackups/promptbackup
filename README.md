@@ -3,7 +3,8 @@
 [![Checks](https://github.com/promptbackups/promptbackup/actions/workflows/checks.yml/badge.svg)](https://github.com/promptbackups/promptbackup/actions/workflows/checks.yml)
 
 Keeps every prompt and answer from your AI tools, word for word, and makes them searchable.
-Works with Claude Code, GitHub Copilot, Claude Desktop, ChatGPT, Gemini, Claude, Copilot and Perplexity.
+Works with Claude Code, GitHub Copilot, Claude Desktop, Codex CLI, Gemini CLI, ChatGPT, Gemini, Claude, Copilot and
+Perplexity.
 
 ## Start in three steps
 

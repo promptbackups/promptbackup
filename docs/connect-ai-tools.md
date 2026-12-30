@@ -41,9 +41,12 @@ Jump to: [Claude Code](#claude-code), [Claude Desktop](#claude-desktop), [VS Cod
 - If the Windows setup gave PromptBackup another port, use that port everywhere below.
 - If a tool cannot connect to `localhost`, try `http://127.0.0.1:18080/mcp`.
 
-**The Windows setup does this for you** for Claude Code, Claude Desktop, GitHub Copilot in VS Code and GitHub Copilot
-in IntelliJ, if they are installed. Run **PromptBackup - Connect AI tools** from the Start menu after you install one
-of them. It keeps a `.bak` copy of each file it changes. See [running.md](running.md#automatic-backup--one-time-setup).
+**The Windows setup does this for you** for Claude Code, GitHub Copilot in VS Code, GitHub Copilot in IntelliJ, Codex
+CLI and Gemini CLI, if they are installed. For Claude Desktop it adds the server only: add the
+[saving instruction](#claude-desktop) yourself. Run **PromptBackup - Connect AI tools** from the Start menu after you
+install one of them. It keeps a `.bak` copy of each file it changes. A copy holds whatever the file held, API keys and
+tokens included; only those who can read the file can read it, and it stays after you uninstall PromptBackup, so delete
+it if you don't want it. See [running.md](running.md#automatic-backup--one-time-setup).
 
 ### Check that it works
 
@@ -73,6 +76,9 @@ Paste this into the file or setting named under your tool. Replace `SOURCE` with
 
 A longer version also covers notes, stars, reminders, checklists and search:
 [copilot-instructions-template.md](../mcp/copilot-instructions-template.md).
+
+The Windows setup puts its copy between two `<!-- prompt-backup -->` lines and changes only what is between them. If
+such lines in a file do not clearly surround the part it wrote, it leaves the file as it is and says so.
 
 An instruction is a request to the model. A model can miss a turn. Check http://localhost:18080 now and then. Claude
 Code and VS Code Copilot chats can also be [imported](features.md) later.
@@ -259,6 +265,11 @@ The older Cascade agent, and its file `~/.codeium/windsurf/mcp_config.json`, wer
 
 ## Codex CLI
 
+The Windows setup does this when Codex CLI is installed: it adds the `[mcp_servers.prompt-backup]` table below at the
+end of `config.toml` and the instruction to `AGENTS.md` (and to `AGENTS.override.md` when that has text), in
+`CODEX_HOME` if you set it. A `config.toml` with comments, or one it cannot read, is left as it is, and the setup says
+what to add. It approves nothing in advance: no approval setting of Codex is written. By hand:
+
 ```bash
 codex mcp add prompt-backup --url http://localhost:18080/mcp
 ```
@@ -282,7 +293,13 @@ Codex documents streamable HTTP and programs (stdio) only, not SSE.
 Google [moved personal accounts to Antigravity CLI](https://developers.googleblog.com/en/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)
 on 18 June 2026. Gemini CLI still works with paid API keys and business licences.
 
-**Gemini CLI**, `%USERPROFILE%\.gemini\settings.json` (`~/.gemini/settings.json`):
+**Gemini CLI**: the Windows setup does this when Gemini CLI is installed, in `GEMINI_CLI_HOME` if you set it. The
+instruction goes into `GEMINI.md`, or into the file your `context.fileName` names instead. A `settings.json` with
+comments, or one it cannot read, is left as it is, and the setup says what to add. It approves nothing in advance, so
+Gemini CLI may ask before it saves. Antigravity also reads `GEMINI.md`.
+
+By hand, in `%USERPROFILE%\.gemini\settings.json` (`~/.gemini/settings.json`), for Gemini CLI 0.21.0 or later (older
+versions need `"httpUrl"` in place of `"url"` and `"type"`):
 
 ```json
 { "mcpServers": { "prompt-backup": { "url": "http://localhost:18080/mcp", "type": "http" } } }
@@ -295,7 +312,10 @@ CLI's [source](https://github.com/google-gemini/gemini-cli/blob/main/packages/co
 - **Check:** `gemini mcp list` shows `Connected`. Inside Gemini, `/mcp`. In a folder you have not trusted, all
   servers show as disabled: trust the folder first.
 - **Instruction:** `~/.gemini/GEMINI.md`. `SOURCE` = `gemini-cli-mcp`.
-- **No approval prompts:** `"trust": true` in the server entry.
+- **Fewer approval prompts:** when Gemini CLI asks about `backup_prompt`, always allow that one tool, not the whole
+  server: **Allow tool for all future sessions** where it offers that (the `security.enablePermanentToolApproval`
+  setting), else **Allow tool for this session**. Do not add `"trust": true` to the server entry: it skips every
+  confirmation, for every PromptBackup tool.
 - **Docs:** [MCP servers](https://geminicli.com/docs/tools/mcp-server/).
 
 **Antigravity CLI**, `~/.gemini/config/mcp_config.json`, or `.agents/mcp_config.json` in a project. It does not
