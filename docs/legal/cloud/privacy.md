@@ -14,7 +14,7 @@ reach us: [Contact](/legal/contact).
 - We run the server, so we are technically able to read them. We don't, unless you ask us to help or the law requires
   it.
 - You can download everything, and delete your account, on your account page at any time.
-- We make no new backups: keep your own copy.
+- We back up the cloud database once a day, but a failure can still lose recent changes: keep your own copy.
 
 ## When the app on your computer contacts the cloud
 
@@ -74,10 +74,11 @@ These send to the cloud directly, without sync, once you give them a token from 
 | Blocked addresses, and the addresses invited before the beta opened to everyone on 30 December 2026, in the settings of the service at Google Cloud | To keep out accounts that broke the terms; before, to let only invited people in | We unblock you | **Not removed automatically.** The invitation list is no longer used. The settings of earlier releases keep it until we delete those releases, and Google Cloud's own record of each release keeps it for 400 days, which we cannot delete |
 | Server logs: time, internet address, browser or app, the address of each page or request (which includes what you type in a search and the names of files you open) and the result. Error messages can add account, subscription, chat or note numbers, technical details and a little of what was being saved | To keep the service working and secure | 30 days | Expire after 30 days |
 
-**We make no new backups of the cloud database.** If it is lost or damaged, what you saved in the cloud may be lost and
-we cannot bring it back. Keep your own copy.
+**We back up the cloud database once a day and keep the last seven backups**, in Google's Mumbai region. We use them only
+to bring the service back after a failure. What you delete, including your account, stays in these backups for about a
+week, until newer ones replace them. A failure can still lose up to a day of changes, so keep your own copy.
 
-Five copies of the database made on 22 and 23 December 2026, before backups were switched off, still exist, in Google's
+Five copies of the database made on 22 and 23 December 2026, before daily backups began, still exist, in Google's
 "asia" location. If your account existed then, they can hold your data, and deleting your account does not remove it
 from them. Three of them do not expire. We will delete them when we no longer need them, and say so here.
 
@@ -119,8 +120,8 @@ We don't sell your data, use it for advertising or train models on it.
 - **Download** your chats, notes and files from your account page. What is in Recently deleted is not in the download:
   restore it first. Neither is the list of what AI tools read.
 - **Delete your account** there. Deleting removes your chats at once and cancels a subscription first. What stays is
-  in the table above (the sign-in record, the block list and old invitation list, logs, Razorpay's records) and, for now, in the old
-  copies of the database.
+  in the table above (the sign-in record, the block list and old invitation list, logs, Razorpay's records), in the daily
+  backups for about a week and, for now, in the old copies of the database.
 - **Deleting your account on promptbackups.com is not the same.** While you have a cloud account, it keeps the sign-in
   the cloud shares, and does not remove your cloud account, its chats or a subscription. To remove the sign-in too,
   delete the cloud account first, then the one on promptbackups.com. If you can't sign in to your cloud account, ask

@@ -150,8 +150,8 @@ whoever is releasing and [roll back](delivery.md). Script names and page sizes c
 - The cloud app keeps no instance running when idle, so the first request after a quiet spell is slow.
 - Connection warnings while the database is being updated, with no 5xx.
 - Traffic is low, so one failed request is a large share.
-- Cloud SQL automated backups and point-in-time recovery are off by the owner's decision. Not an incident. Don't turn
-  them on.
+- Cloud SQL point-in-time recovery is off by the owner's decision. Not an incident. Don't turn it on. Daily backups are
+  on since 30 December 2026 (about 21:30 UTC, the last 7 kept): a day without a successful one is worth a warning.
 
 ## Record
 

@@ -42,6 +42,14 @@ class LegalPagesTest {
     }
 
     @Test
+    void theDailyBackupsAreDisclosed() throws Exception {
+        assertThat(get("/legal/privacy.md").body()).contains("We back up the cloud database once a day",
+                "keep the last seven backups", "backups for about a week").doesNotContain("no new backups");
+        assertThat(get("/legal/terms.md").body()).contains("back up the cloud database once a day")
+                .doesNotContain("no new backups");
+    }
+
+    @Test
     void thePagesRazorpayAsksForAreLinkedWhereASignedOutReviewerLands() throws Exception {
         assertThat(get("/signin.html").body()).contains("/legal/pricing", "/legal/terms", "/legal/privacy",
                 "/legal/refunds", "/legal/shipping", "/legal/contact");

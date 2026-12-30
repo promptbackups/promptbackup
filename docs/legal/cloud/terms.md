@@ -13,8 +13,8 @@ PromptBackup Cloud (https://app.promptbackups.com) stores the chats, notes and f
 them again. It is a beta, and we may limit the number of accounts. It may have faults, be unavailable, change or end. If
 we end it, we give 30 days' notice so that you can download your data, and refund the paid time you cannot use.
 
-**Keep your own copy of anything you cannot afford to lose.** We make no new backups of the cloud database. You can
-download everything from your account page at any time.
+**Keep your own copy of anything you cannot afford to lose.** We back up the cloud database once a day, but a
+failure can still lose recent changes. You can download everything from your account page at any time.
 
 ## Your account
 - You must be 18 or older.
