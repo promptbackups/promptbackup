@@ -4675,8 +4675,9 @@ function suggestion(label, action) {
 function nothingBackedUpHtml(origin, cloud = false) {
     if (cloud) {
         return `<div class="empty-state"><h3>Nothing backed up yet</h3>
-        <p>Connect your AI tool in three steps on <a href="/profile.html">your account page</a>: create a token, run one
-        command, and every answer is saved from then on. Or save an exchange by hand.</p>
+        <p>Connect your AI tool in three steps on <a href="/profile.html">your account page</a>: create a token, pick your
+        tool, and copy its settings and saving instruction. Every answer is saved from then on. Or save an exchange by
+        hand.</p>
         <div class="suggestions">${suggestion('Add prompt & response', 'add')}</div></div>`;
     }
     return `<div class="empty-state"><h3>Nothing backed up yet</h3>

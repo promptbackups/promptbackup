@@ -59,11 +59,13 @@
       <button type="submit">Create token</button>
     </form>
     <div id="made" hidden>
-      <p>2. Copy this command and run it in a terminal. The token is shown only now.</p>
-      <pre id="command" tabindex="0" role="group" aria-label="Command to copy"></pre>
-      <button id="copy" type="button">Copy command</button>
-      <p>3. Start Claude Code and ask it anything. The chat appears under <a href="/">my chats</a>.</p>
+      <p>The token is shown only now: once you reload or leave this page it is gone. Pick your AI tool.</p>
+      <label for="connect-tool">AI tool</label>
+      <select id="connect-tool" aria-describedby="connect-tested"></select>
+      <p id="connect-tested" class="muted" role="status"></p>
+      <div id="connect-guide" class="connect-guide"></div>
     </div>
+    <p id="connect-said" class="sr-only" role="status"></p>
     <ul id="tokens" aria-label="Your tokens"></ul>
   </section>
 

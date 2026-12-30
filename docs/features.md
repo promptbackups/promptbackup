@@ -276,8 +276,8 @@ Back to the [README](../README.md).
   Claude Code, Claude Desktop, GitHub Copilot, Visual Studio, Cursor, Windsurf, Codex, Gemini CLI and the rest of
   [the guide](connect-ai-tools.md) — and get its MCP settings with the address the app is open on, where to paste them,
   the standing instruction with the tool's id, how to check, and "Not yet tested" where the connection has not been
-  tried; **Copy** copies each block exactly. It works before anything is saved, needs no internet and is not in the
-  cloud edition, which has its account page.
+  tried; **Copy** copies each block exactly. It works before anything is saved and needs no internet. The cloud edition
+  has the same on its [account page](cloud.md), with a new token in the settings.
 - **MCP server** `prompt-backup` — streamable HTTP (stateless) at `http://localhost:18080/mcp`, and SSE at
   `http://localhost:18080/sse` (+ `/mcp/message`)
 - **REST API** — `http://localhost:18080/api/...`; **Actuator** — `/actuator/health`, `/actuator/info`

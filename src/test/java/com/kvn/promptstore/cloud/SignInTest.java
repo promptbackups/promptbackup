@@ -245,6 +245,21 @@ class SignInTest {
                 .contains("It leaves out Recently deleted and the Read by AI tools list.");
     }
 
+    /** The account page draws its connect steps with a module of its own and one of the app's: both must be served. */
+    @Test
+    void everyModuleTheAccountPageImportsIsServedAsJavaScript() throws Exception {
+        var script = send("GET", "/profile.js", null).body();
+        var imports = Pattern.compile("from \"(/[^\"]+)\"").matcher(script).results().map(m -> m.group(1)).toList();
+
+        assertThat(imports).contains("/connect-tools.js", "/tool-guide.js");
+        for (String path : imports) {
+            var module = send("GET", path, null);
+            assertThat(module.statusCode()).as(path).isEqualTo(200);
+            // a browser runs a module only when its type says JavaScript, as the answer also says nosniff
+            assertThat(module.headers().firstValue("content-type").orElse("")).as(path).contains("javascript");
+        }
+    }
+
     @Test
     void theAppPageAsksSignedOutVisitorsToSignIn() throws Exception {
         var page = send("GET", "/", null);
