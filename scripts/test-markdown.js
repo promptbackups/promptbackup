@@ -10283,21 +10283,31 @@ const GUIDE = lf(readFileSync(resolve(ROOT, 'docs/connect-ai-tools.md'), 'utf8')
 const LOCAL = 'http://localhost:18080';
 const settingTexts = guide => guide.settings.map(s => s.text);
 
+/** Each tool section of the guide and its entries; Roo Code was shut down and Continue is unmaintained. */
+const SECTIONS = {
+    'Claude Code': ['claude-code'], 'Claude Desktop': ['claude-desktop'], 'GitHub Copilot in VS Code': ['copilot'],
+    'Visual Studio': ['visual-studio'], 'Cursor (now Grok Build)': ['cursor'],
+    'Windsurf (now Devin Desktop)': ['windsurf'], 'Codex CLI': ['codex'],
+    'Gemini CLI and Antigravity CLI': ['gemini-cli', 'antigravity'], Cline: ['cline'], 'Roo Code': [],
+    Continue: [], Zed: ['zed'], 'JetBrains: AI Assistant, Junie and Copilot': [], 'AI Assistant': ['jetbrains'],
+    Junie: ['junie'], 'GitHub Copilot in IntelliJ': ['copilot-intellij'], Kiro: ['kiro'], OpenCode: ['opencode'],
+    'Any other tool': ['other'],
+};
+
+/** The guide's own section for one tool. */
+function guideSection(id) {
+    const heading = Object.keys(SECTIONS).find(h => SECTIONS[h].includes(id));
+    const part = GUIDE.split(/^(?=#{2,3} )/m).find(p => p.split('\n')[0].replace(/^#+ /, '') === heading);
+    if (heading !== 'Gemini CLI and Antigravity CLI') return part;
+    const antigravity = part.indexOf('**Antigravity CLI**');
+    return id === 'gemini-cli' ? part.slice(part.indexOf('**Gemini CLI**'), antigravity) : part.slice(antigravity);
+}
+
 test('Connect: every maintained tool of the guide can be picked, and no other', () => {
-    // each tool section of the guide and its entry; Roo Code was shut down and Continue is unmaintained
-    const sections = {
-        'Claude Code': ['claude-code'], 'Claude Desktop': ['claude-desktop'], 'GitHub Copilot in VS Code': ['copilot'],
-        'Visual Studio': ['visual-studio'], 'Cursor (now Grok Build)': ['cursor'],
-        'Windsurf (now Devin Desktop)': ['windsurf'], 'Codex CLI': ['codex'],
-        'Gemini CLI and Antigravity CLI': ['gemini-cli', 'antigravity'], Cline: ['cline'], 'Roo Code': [],
-        Continue: [], Zed: ['zed'], 'JetBrains: AI Assistant, Junie and Copilot': [], 'AI Assistant': ['jetbrains'],
-        Junie: ['junie'], 'GitHub Copilot in IntelliJ': ['copilot-intellij'], Kiro: ['kiro'], OpenCode: ['opencode'],
-        'Any other tool': ['other'],
-    };
     const part = GUIDE.slice(GUIDE.indexOf('\n## Claude Code\n'), GUIDE.indexOf('\n## The tools the server offers'));
     const headings = [...part.matchAll(/^#{2,3} (.+)$/gm)].map(m => m[1]);
-    assert.deepEqual(headings, Object.keys(sections), 'a tool added to the guide needs its entry here');
-    assert.deepEqual(CONNECT_TOOLS.map(t => t.id), Object.values(sections).flat());
+    assert.deepEqual(headings, Object.keys(SECTIONS), 'a tool added to the guide needs its entry here');
+    assert.deepEqual(CONNECT_TOOLS.map(t => t.id), Object.values(SECTIONS).flat());
     const sources = [...GUIDE.matchAll(/`SOURCE`\s*=\s*`([a-z-]+)`/g)].map(m => m[1])
         .filter(source => !['roo-code-mcp', 'continue-mcp'].includes(source));
     const offered = CONNECT_TOOLS.map(t => t.source).filter(source => source !== 'mcp');
@@ -10342,14 +10352,165 @@ test('Connect: the guide’s standing instruction is the one the page gives', ()
     assert.equal(standingInstruction({ source: 'SOURCE' }), block);
 });
 
-test('Connect: every JSON entry the page shows is the one in the guide', () => {
-    const inGuide = [...GUIDE.matchAll(/```json\n([\s\S]*?)\n```/g)].map(m => JSON.parse(m[1]));
+test('Connect: each tool’s settings and commands are the ones in its own section of the guide', () => {
     for (const { id } of CONNECT_TOOLS) {
-        for (const setting of connectGuide(id, { server: LOCAL }).settings.filter(s => s.language === 'json')) {
-            const shown = JSON.parse(setting.text);
-            assert.ok(inGuide.some(block => isDeepStrictEqual(block, shown)),
-                `${id}: docs/connect-ai-tools.md has no block equal to ${setting.text}`);
+        const part = guideSection(id);
+        const blocks = language => [...part.matchAll(new RegExp(`\`\`\`${language}\\n([\\s\\S]*?)\\n\`\`\``, 'g'))]
+            .map(m => m[1]);
+        for (const { title, language, text } of connectGuide(id, { server: LOCAL }).settings) {
+            const what = `${id}: "${title}" is not in its section of docs/connect-ai-tools.md: ${text}`;
+            if (language === 'json') {
+                assert.ok(blocks('json').some(b => isDeepStrictEqual(JSON.parse(b), JSON.parse(text))), what);
+            } else if (language === 'toml') {
+                assert.ok(blocks('toml').includes(text), what);
+            } else { // a command or an address: a whole line of a block, or a whole code span
+                assert.ok(part.includes(`\n${text}\n`) || part.includes(`\`${text}\``), what);
+            }
         }
+    }
+});
+
+test('Connect: the Codex table holds no comment, which the Windows setup would refuse later', () => {
+    for (const token of ['', 'pbt_test-token']) {
+        const toml = connectGuide('codex', { server: LOCAL, token }).settings.find(s => s.language === 'toml').text;
+        assert.ok(!toml.includes('#') && !toml.includes('approval'), toml);
+    }
+});
+
+test('Connect: says what the Windows setup and the tests did, no more', () => {
+    const copilot = connectGuide('copilot', { server: LOCAL }).tested.detail;
+    assert.match(copilot, /^The Copilot CLI read these settings/, 'VS Code itself did not read them');
+    const desktop = token => connectGuide('claude-desktop', { server: LOCAL, token }).notes.join(' ');
+    // the setup adds the server only: Claude Desktop's instruction is typed into the app
+    assert.match(desktop(''), /The Windows setup adds the server for you: run PromptBackup - Connect AI tools/);
+    assert.match(desktop(''), /Add the saving instruction yourself/);
+    assert.ok(!desktop('pbt_test-token').includes('Windows setup'));
+});
+
+test('Connect: both steps say to add to what a file already holds, not to replace it', () => {
+    for (const { id } of CONNECT_TOOLS) {
+        const html = render.connectGuideHtml(connectGuide(id, { server: LOCAL }));
+        const [settings, rest] = html.split('<h3>2. Add the saving instruction</h3>');
+        assert.equal(settings.includes('If the file already exists, add this entry to it; don’t replace the file.'),
+            id !== 'other', id);
+        assert.match(rest.split('<h3>3.')[0], id === 'claude-desktop'
+            ? /add this after them; don’t replace them/
+            : /add this to it instead of replacing it.*<code>AGENTS\.md<\/code> or <code>CLAUDE\.md<\/code>/, id);
+    }
+});
+
+/** openConnect with the page's elements faked, as far as it touches them. */
+function openedConnect(origin) {
+    const element = extra => ({ listeners: {}, addEventListener(type, heard) { this.listeners[type] = heard; },
+        ...extra });
+    const seen = { copies: [], focused: 0 };
+    const select = element({ focus: () => seen.focused++ });
+    const tested = element({ dataset: {}, textContent: '' });
+    const box = element({ innerHTML: '' });
+    const said = element({ textContent: 'left over' });
+    const parts = { '#connect-tool': select, '#connect-tested': tested, '#connect-guide': box, '#connect-said': said };
+    const app = lf(readFileSync(resolve(STATIC, 'app.js'), 'utf8'));
+    vm.runInNewContext(`${functionSource(app, 'function openConnect(')}\n}\nopenConnect();`, {
+        location: { origin }, CONNECT_TOOLS, connectGuide, connectShellHtml: render.connectShellHtml,
+        connectGuideHtml: render.connectGuideHtml, connectCopyText: render.connectCopyText,
+        fragment: html => {
+            select.value = /<option value="([^"]+)"/.exec(html)[1]; // a select starts at its first option
+            return { querySelector: selector => parts[selector] };
+        },
+        openModal: popup => { seen.title = popup.title; }, button: () => ({}), closeModal() {},
+        copyConnect: (button, text, code, live) => seen.copies.push({ text, code, live }),
+    });
+    const pick = id => {
+        select.value = id;
+        select.listeners.change();
+    };
+    return { seen, tested, box, said, pick };
+}
+
+test('Connect: the popup shows the picked tool, copies its blocks and starts at the choice', () => {
+    const { seen, tested, box, said, pick } = openedConnect(LOCAL);
+    const shown = id => render.connectGuideHtml(connectGuide(id, { server: LOCAL }));
+    assert.deepEqual([seen.title, seen.focused, box.innerHTML], ['Connect your AI tool', 1, shown('claude-code')]);
+    assert.ok(tested.textContent.startsWith('Connection tested. '), tested.textContent);
+    assert.equal(tested.dataset.connected, 'true');
+    said.textContent = 'Copied';
+    pick('kiro');
+    assert.deepEqual([box.innerHTML, tested.dataset.connected, said.textContent], [shown('kiro'), 'false', '']);
+    assert.ok(tested.textContent.startsWith('Not yet tested. '), tested.textContent);
+    const code = {};
+    const copy = { dataset: { connectCopy: '0' }, closest: () => ({ querySelector: () => code }) };
+    box.listeners.click({ target: { closest: () => copy } });
+    box.listeners.click({ target: { closest: () => null } }); // beside a Copy button: nothing
+    assert.equal(seen.copies.length, 1);
+    assert.equal(seen.copies[0].text, connectGuide('kiro', { server: LOCAL }).settings[0].text);
+    assert.ok(seen.copies[0].code === code && seen.copies[0].live === said);
+});
+
+test('Connect: an address that is plain http on another computer is warned about, Kiro in its own words', () => {
+    const warning = 'This address is plain http on another computer';
+    const kiro = 'Kiro allows plain http only for this computer';
+    for (const [origin, warned] of [['http://192.168.1.43:18080', true], [LOCAL, false], ['https://pb.example', false]]) {
+        const { box, pick } = openedConnect(origin);
+        assert.equal(box.innerHTML.includes(warning), warned, origin);
+        pick('kiro');
+        assert.deepEqual([box.innerHTML.includes(warning), box.innerHTML.includes(kiro)], [warned, warned], origin);
+    }
+});
+
+test('Connect: Quick actions finds the page by any tool’s name', () => {
+    const entries = render.finderEntries({ view: 'prompts', chats: 1, today: '2026-12-06', workspaces: [],
+        savedSearches: [], templates: [], sources: [], models: [], tags: [], windowActions: [] });
+    const found = query => render.finderResults(entries, query).some(r => r.entry.action.open === 'connect');
+    for (const { name } of CONNECT_TOOLS) assert.ok(found(name), name);
+    for (const word of ['windsurf', 'devin', 'grok', 'intellij', 'visual studio', 'jetbrains', 'opencode', 'kiro']) {
+        assert.ok(found(word), word);
+    }
+});
+
+/** A popup as the browser has it: close() is heard a moment later, by the listeners in the order they were added. */
+function fakePopup() {
+    const listeners = [];
+    return {
+        open: false,
+        showModal() { this.open = true; },
+        close() {
+            this.open = false;
+            setTimeout(() => {
+                for (const listener of [...listeners]) {
+                    if (listener.once) listeners.splice(listeners.indexOf(listener), 1);
+                    listener.heard();
+                }
+            }, 0);
+        },
+        addEventListener(type, heard, { once = false } = {}) {
+            if (type === 'close') listeners.push({ heard, once });
+        },
+    };
+}
+
+await testAsync('Quick actions over an open popup: what opens a popup of its own is not emptied by the close', async () => {
+    const app = lf(readFileSync(resolve(STATIC, 'app.js'), 'utf8'));
+    // the close empties the popup, which the fake below does in its place
+    assert.match(functionSource(app, 'function bind('),
+        /el\.modal\.addEventListener\('close'[\s\S]*?el\.modalBody\.replaceChildren\(\)/);
+    const source = ['function closeModal(', 'async function leaveModal(', 'function runFinder(', 'function finderAction(']
+        .map(head => `${functionSource(app, head)}\n}`).join('\n');
+    for (const [action, expected] of [[{ open: 'connect' }, 'connect'], [{ create: 'chat' }, 'the chat form']]) {
+        const popup = fakePopup();
+        let body = 'an open chat';
+        popup.addEventListener('close', () => { body = ''; });
+        popup.showModal();
+        const show = content => () => {
+            body = content;
+            popup.showModal();
+        };
+        vm.runInNewContext(`${source}\nrunFinder(0);`, {
+            el: { modal: popup }, modal: {}, finder: { results: [{ entry: { action } }], buttons: [] },
+            closeFinder() {}, trailClosed() {}, isDirty: () => false, openShortcuts() {},
+            openConnect: show('connect'), openPromptForm: show('the chat form'), toast: message => assert.fail(message),
+        });
+        await new Promise(done => setTimeout(done, 20));
+        assert.deepEqual([popup.open, body], [true, expected], JSON.stringify(action));
     }
 });
 
@@ -10458,6 +10619,7 @@ test('Connect: what the guide object holds is shown as text, never as markup', (
     const html = render.connectGuideHtml({
         id: 'x', name: '<img src=1>', settings: [{ title: '<b>t', where: '`<i>` here', text: '"<script>"' }],
         instruction: { where: 'w', text: '</pre><img src=2>' }, check: ['open `http://a/<u>`'], notes: ['<s>n'],
+        merge: { settings: '<b>m', instruction: '`<u>`' },
     });
     assert.ok(!/<(img|b|i|script|u|s)[ >]/.test(html), html);
     assert.ok(html.includes('<code>&lt;i&gt;</code> here'), 'backticks mark code');

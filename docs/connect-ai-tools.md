@@ -8,6 +8,10 @@ Connecting takes two things:
 1. **The server** in the tool's MCP settings.
 2. **A [standing instruction](#the-standing-instruction)** that tells the tool to save every turn.
 
+**Add to the files you have; don't replace them.** The settings below are shown as whole files: if yours already exists,
+add the `prompt-backup` entry to it. Put the instruction into the instruction file your tool already reads: a new
+`AGENTS.md` or `CLAUDE.md` can hide the one in use.
+
 **The app gives you both, ready to copy.** Open **Connect your AI tool** (at the bottom of the sidebar, on the first
 screen, or in Quick actions, Ctrl+K), pick your tool, and it shows the settings with the address the app is open on,
 where to paste them, the standing instruction with the tool's id, how to check, and whether that tool's connection has
@@ -116,7 +120,8 @@ For SSE use `--transport sse` (or `"type": "sse"`) and the `/sse` address.
 
 ## Claude Desktop
 
-The Windows setup does this. Claude Desktop's settings file starts a program; it does not take a local web address.
+The Windows setup adds the server for you; add the saving instruction yourself. Claude Desktop's settings file starts
+a program; it does not take a local web address.
 
 Open **Settings → Developer → Edit Config**. The file is `claude_desktop_config.json`:
 
@@ -260,7 +265,6 @@ That writes to `%USERPROFILE%\.codex\config.toml` (`~/.codex/config.toml`):
 ```toml
 [mcp_servers.prompt-backup]
 url = "http://localhost:18080/mcp"
-# default_tools_approval_mode = "approve"   # remove the first # to stop approval prompts for these tools
 ```
 
 Codex documents streamable HTTP and programs (stdio) only, not SSE.
@@ -421,9 +425,15 @@ The documentation used here is for the Junie CLI. In the IDE plugin, add the sam
 
 ### GitHub Copilot in IntelliJ
 
-The Windows setup writes `%LOCALAPPDATA%\github-copilot\intellij\mcp.json` (the `servers` shape shown under
-[VS Code](#github-copilot-in-vs-code)) and the instruction in `global-copilot-instructions.md` beside it. Use Agent
-mode.
+The Windows setup does all of this. By hand, on Windows, `%LOCALAPPDATA%\github-copilot\intellij\mcp.json` (elsewhere,
+open `mcp.json` from the MCP settings of Copilot Chat):
+
+```json
+{ "servers": { "prompt-backup": { "type": "http", "url": "http://localhost:18080/mcp" } } }
+```
+
+- **Check:** use Agent mode: Copilot Chat lists the server's tools.
+- **Instruction:** `global-copilot-instructions.md` beside `mcp.json`. `SOURCE` = `copilot-mcp`.
 
 ## Kiro
 

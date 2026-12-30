@@ -5,14 +5,20 @@
 // asks for one.
 //
 //   connectGuide(id, { server, token, serverName }) -> { id, name, source, tested: { connected, label, detail },
-//       settings: [{ title, where, language, text, file? }], instruction: { where, language, text }, check: [], notes: [],
-//       files: [{ path, text }] }
+//       settings: [{ title, where, language, text, file? }], instruction: { where, language, text },
+//       merge: { settings, instruction }, check: [], notes: [], files: [{ path, text }] }
 //
-// In where, check and notes, `backticks` mark code; `text` is what gets copied, exactly.
+// In where, merge, check and notes, `backticks` mark code; `text` is what gets copied, exactly. merge says how to add
+// the settings and the instruction to files that already exist (settings: '' where nothing is pasted into a file).
 
 export const SERVER_NAME = 'prompt-backup';
 
 const TESTED_ON = '23 December 2026';
+// each block is a whole file: said beside it, so that pasting one does not wipe what a file already holds
+const KEEP_SETTINGS = 'If the file already exists, add this entry to it; don’t replace the file.';
+const KEEP_INSTRUCTION = 'If you already have an instruction file, add this to it instead of replacing it or starting '
+    + 'another: a new `AGENTS.md` or `CLAUDE.md` can hide the one in use.';
+const KEEP_INSTRUCTION_FIELD = 'If there are instructions there already, add this after them; don’t replace them.';
 /** Where the Windows setup puts the app: Claude Desktop's own bridge lives there. */
 const INSTALLED = 'C:\\Program Files\\PromptBackup';
 const THIS_COMPUTER = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -100,9 +106,12 @@ const TOOLS = [
         },
         where: 'Claude Desktop’s `Settings`, the field for instructions for Claude.',
         instructionFile: 'instructions.md',
+        instructionIsField: true,
         check: 'Quit Claude Desktop completely and open it again. Under `+ → Connectors → Manage connectors`, the server '
             + 'lists its tools.',
         notes: c => [
+            ...(c.token ? [] : ['The Windows setup adds the server for you: run PromptBackup - Connect AI tools from '
+                + 'the Start menu. Add the saving instruction yourself.']),
             'The settings file is in `%APPDATA%\\Claude` (Microsoft Store app: `%LOCALAPPDATA%\\Claude-Data\\<package>`), '
                 + 'in `~/Library/Application Support/Claude` on macOS and in `~/.config/Claude` on Linux.',
             'Logs: `%APPDATA%\\Claude\\logs` (macOS: `~/Library/Logs/Claude`).',
@@ -112,7 +121,7 @@ const TOOLS = [
     },
     {
         id: 'copilot', name: 'GitHub Copilot in VS Code', source: 'copilot-mcp',
-        detail: 'VS Code and the Copilot CLI read these settings in a test, but a connection was not tried.',
+        detail: 'The Copilot CLI read these settings in a test, but a connection was not tried.',
         settings: c => [
             jsonBlock(c, 'mcpServers', { type: 'http', url: c.url, tools: ['*'], ...c.headers }, {
                 title: 'Copilot’s own file: all projects, and the Copilot CLI',
@@ -183,11 +192,11 @@ const TOOLS = [
             ...(c.token ? [] : [{ title: 'Run this command', language: 'shell', where: 'In a terminal.',
                 text: `codex mcp add ${c.name} --url ${c.url}` }]),
             { title: c.token ? 'Add to config.toml' : 'Or edit config.toml', language: 'toml', file: '.codex/config.toml',
-                where: '`%USERPROFILE%\\.codex\\config.toml` (`~/.codex/config.toml`). Remove the `#` on the last line to '
-                    + 'stop approval prompts.',
+                where: '`%USERPROFILE%\\.codex\\config.toml` (`~/.codex/config.toml`).',
+                // no # comment: the Windows setup leaves a config.toml that holds one as it is
                 text: [`[mcp_servers.${c.name}]`, `url = ${JSON.stringify(c.url)}`,
-                    ...(c.token ? [`http_headers = { "Authorization" = ${JSON.stringify(c.bearer)} }`] : []),
-                    '# default_tools_approval_mode = "approve"'].join('\n') },
+                    ...(c.token ? [`http_headers = { "Authorization" = ${JSON.stringify(c.bearer)} }`] : [])]
+                    .join('\n') },
         ],
         where: '`~/.codex/AGENTS.md` (all projects), or `AGENTS.md` in the project.',
         instructionFile: 'AGENTS.md',
@@ -378,6 +387,10 @@ export function connectGuide(id, { server, token = '', serverName = SERVER_NAME 
                 detail: tool.detail ?? 'These settings come from the tool’s documentation.' },
         settings,
         instruction,
+        merge: {
+            settings: settings.some(s => s.file) ? KEEP_SETTINGS : '',
+            instruction: tool.instructionIsField ? KEEP_INSTRUCTION_FIELD : KEEP_INSTRUCTION,
+        },
         check: [
             ...(tool.check ? [tool.check] : []),
             `Ask your AI tool: “List my ${c.name} workspaces.” It should call \`list_workspaces\`; approve the call if `

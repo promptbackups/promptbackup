@@ -17007,9 +17007,11 @@ function connectGuideHtml(guide) {
         <button type="button" class="btn btn-outline btn-sm" data-connect-copy="${key}"><span
             class="copy-word">Copy</span><span class="sr-only"> ${what}</span></button></div>`;
     return `<h3>1. Add PromptBackup to ${name}</h3>
+        ${guide.merge.settings ? `<p>${withCode(guide.merge.settings)}</p>` : ''}
         ${guide.settings.map((s, i) => `<h4>${withCode(s.title)}</h4>${block(i, s.where, s.text,
             `settings for ${name}: ${escapeHtml(s.title)}`)}`).join('')}
         <h3>2. Add the saving instruction</h3>
+        <p>${withCode(guide.merge.instruction)}</p>
         ${block('instruction', guide.instruction.where, guide.instruction.text, `saving instruction for ${name}`)}
         <h3>3. Check it</h3>
         <ol>${guide.check.map(step => `<li>${withCode(step)}</li>`).join('')}</ol>
@@ -17643,7 +17645,8 @@ function finderEntries(s) {
         hint: libraryFull(s.templates ?? []) ? 'the library is full' : '' });
     add('Tags', 'Manage tags', { open: 'tags' }, { words: 'tags labels rename merge delete remove tidy clean up' });
     if (!cloudEdition) add('Set up', 'Connect your AI tool', { open: 'connect' }, {
-        words: 'mcp server settings instruction add integrate ide editor agent claude copilot cursor codex gemini' });
+        words: `mcp server settings instruction add integrate ide editor agent ${
+            CONNECT_TOOLS.map(tool => tool.name).join(' ')}` });
     if (!cloudEdition) add('Backup and import', 'Backup & restore', { open: 'backup' }, { words: 'export download restore copy' });
     if (!cloudEdition) add('Backup and import', 'Import a ChatGPT or Claude export', { open: 'import-chats' },
         { words: 'zip json conversations file' });
@@ -17830,8 +17833,10 @@ function runFinder(index) {
     if (action.open === 'shortcuts') return openShortcuts();
     const run = () => Promise.resolve().then(() => finderAction(action)).catch(e => toast(e.message, 'error'));
     if (el.modal.open) return leaveModal(() => {
+        // the browser says "close" a moment after close(), and the popup is emptied then: an action that opens a
+        // popup of its own has to wait for that, or what it put there goes too
+        el.modal.addEventListener('close', run, { once: true });
         closeModal();
-        run();
     });
     return run();
 }
