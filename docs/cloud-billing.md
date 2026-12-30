@@ -45,11 +45,16 @@ Automated tests use a stand-in for Razorpay. With real test keys, check:
 | Terms | https://app.promptbackups.com/legal/terms |
 | Privacy | https://app.promptbackups.com/legal/privacy |
 | Contact | https://app.promptbackups.com/legal/contact |
-| Pricing, refunds, delivery | drafts in `docs/legal/drafts`: fill the gaps, move them to `docs/legal/cloud`, and add them to `LegalController.PAGES` |
+| Pricing | https://app.promptbackups.com/legal/pricing |
+| Cancellation and refunds | https://app.promptbackups.com/legal/refunds |
+| Shipping | https://app.promptbackups.com/legal/shipping |
+
+One Razorpay account can hold more websites: Account & Settings, Business website detail, Add additional website/app
+details. It asks for the links above, a sample invoice and a reason of at least 50 words, and is reviewed by hand.
 
 ## Before real payments (the owner's decisions)
 
-- Approved and published price, terms, refund and privacy pages (PBACKUP-43); Razorpay account verification.
+- Razorpay has approved https://app.promptbackups.com for the account whose keys are used.
 - Remove the test subscriptions, or live keys can't read them and test accounts stay Pro:
   `delete from cloud.subscription;`
 - Then set live secrets, webhook and plan, and deploy once with `-AllowLive` and the live key and plan ids.

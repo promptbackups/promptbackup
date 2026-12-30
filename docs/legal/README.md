@@ -8,7 +8,7 @@ These texts are not legal advice.
 | [`LICENSE`](../../LICENSE) | the setup's license page; installed next to the app as `LICENSE.txt`; in the Docker image |
 | [`license.md`](license.md) | the website's `license.html` (made by `website/build.mjs`): what the license allows, in plain words |
 | [`privacy-policy.md`](privacy-policy.md) | the website's `privacy.html` (made by `website/build.mjs`); also the privacy-policy link in store listings |
-| [`cloud/`](cloud) | PromptBackup Cloud: `https://app.promptbackups.com/legal/<terms, privacy, contact or about>`, linked from its sign-in and account pages. [`drafts/`](drafts) holds pricing, refunds and delivery, not published until Pro goes on sale |
+| [`cloud/`](cloud) | PromptBackup Cloud: `https://app.promptbackups.com/legal/<pricing, terms, privacy, refunds, shipping, contact or about>`, linked from its sign-in and account pages. Razorpay asks for the first six |
 | [`installer/THIRD-PARTY-NOTICES.txt`](../../installer/THIRD-PARTY-NOTICES.txt) | installed next to the app; published on the website. The parts PromptBackup bundles, their licenses, and the LGPL source offer |
 
 The source code is at https://github.com/promptbackups/promptbackup: `license.md`, the website's pages and `THIRD-PARTY-NOTICES.txt` link it.

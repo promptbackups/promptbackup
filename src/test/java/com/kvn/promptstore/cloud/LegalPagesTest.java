@@ -39,11 +39,17 @@ class LegalPagesTest {
         }
         assertThat(get("/legal/privacy.md").body()).contains("Razorpay", "Sync", "30 days", "Recently deleted");
         assertThat(get("/legal/nothing").statusCode()).isEqualTo(404);
-        // still waiting for the owner
-        for (String waiting : new String[] {"pricing", "refunds", "delivery", "cloud-pricing"}) {
-            assertThat(get("/legal/" + waiting).statusCode()).as(waiting).isEqualTo(404);
-            assertThat(get("/legal/" + waiting + ".md").statusCode()).as(waiting).isEqualTo(404);
-        }
-        assertThat(get("/signin.html").body()).contains("/legal/terms", "/legal/privacy");
+    }
+
+    @Test
+    void thePagesRazorpayAsksForAreLinkedWhereASignedOutReviewerLands() throws Exception {
+        assertThat(get("/signin.html").body()).contains("/legal/pricing", "/legal/terms", "/legal/privacy",
+                "/legal/refunds", "/legal/shipping", "/legal/contact");
+        // a checker that runs no script reads the text too
+        assertThat(get("/legal/pricing").body()).contains("<title>Pricing · PromptBackup Cloud</title>", "Rs 499 a month");
+        assertThat(get("/legal/refunds").body()).contains("Asking for a refund");
+        // the prices on the page are the ones charged
+        assertThat(get("/legal/pricing.md").body()).contains("Rs 499 a month", "Rs 3,999 a year");
+        assertThat(get("/legal/refunds.md").body()).contains("within 7 days", "5 to 7 working days");
     }
 }

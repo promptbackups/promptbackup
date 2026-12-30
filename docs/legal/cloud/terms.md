@@ -11,7 +11,7 @@ They cover PromptBackup Cloud only. The PromptBackup app for your own computer i
 ## The service
 PromptBackup Cloud (https://app.promptbackups.com) stores the chats, notes and files you send to it so you can find
 them again. It is a beta, and we may limit the number of accounts. It may have faults, be unavailable, change or end. If
-we end it, we give 30 days' notice so that you can download your data.
+we end it, we give 30 days' notice so that you can download your data, and refund the paid time you cannot use.
 
 **Keep your own copy of anything you cannot afford to lose.** We make no new backups of the cloud database. You can
 download everything from your account page at any time.
@@ -28,17 +28,26 @@ The [privacy page](/legal/privacy) says what we keep and for how long.
 
 ## What you must not do
 Store other people's data without the right to, break the law, attack the service or other accounts, or use it as
-general file storage. We may block an account that does. A blocked account cannot sign in: write to us and we send you
-a copy of your data, unless the law stops us, or delete the account.
+general file storage. We may block an account that does. A blocked account cannot sign in: write to us and we cancel
+its subscription, and send you a copy of your data, unless the law stops us, or delete the account.
 
 ## Price and limits
-The service is free today, with 200 MB of storage for each account and 4 MB for one file. Chats in Recently deleted
-count toward the limit until you empty it or they are removed after 30 days. At the limit nothing can be added or
-changed; you can still read, search, download and delete. Nothing is deleted for reaching it.
+The prices and what each plan holds are on [Pricing](/legal/pricing). Nothing can be charged until your account page
+offers Pro and you choose to buy it. Nothing is deleted for reaching a limit.
 
-We plan a paid plan, Pro. When it starts, a free account will hold 1,000 chats; one that already has more keeps them all
-but cannot add new ones. Nothing can be charged until you choose to upgrade, and we will publish the prices and the
-refund rules, and update these terms, before anyone can.
+If Pro ends while you hold more than the free plan allows: with more than 1,000 chats you keep them all and new chats
+are not saved; with more than 200 MB, you can read, search, download and delete, but not add or change anything until
+you are under 200 MB (what is in Recently deleted counts) or on Pro again.
+
+## Paying for Pro
+- Pro is charged in advance, every month or every year as you chose, until you cancel, for at most 10 years.
+- Razorpay takes the payment on its own page, under its own terms. We never see or store your card or UPI details.
+- If a renewal fails, Razorpay tries again over the next few days. Pro continues meanwhile; if every try fails, the
+  account goes back to Free. If you subscribed again while paid time was left and the first new charge fails, Pro lasts
+  up to 5 days past the day it was due.
+- We may change the price. We tell you at least 30 days before it applies to you, so that you can cancel first.
+- [Cancellation and refunds](/legal/refunds) says how to cancel and when we give money back. Pro starts online, at once:
+  see [Shipping and delivery](/legal/shipping).
 
 ## Liability
 The service comes without a warranty. As far as the law allows, we are not liable for lost data or indirect loss, and

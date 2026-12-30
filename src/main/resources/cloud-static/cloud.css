@@ -24,3 +24,5 @@ fieldset label { display:flex; gap:.6rem; align-items:center; min-height:2.75rem
 /* legal pages: ordinary lists and tables, not the account page's rows */
 article ul { list-style:disc; padding-left:1.25rem; } article li { display:list-item; border:0; } article table { display:block; overflow-x:auto; border-collapse:collapse; } article th, article td { border:1px solid var(--line); padding:.4rem .5rem; text-align:left; vertical-align:top; min-width:9rem; } main:has(article) { max-width:52rem; }
 .muted { color:var(--muted); } p.bad { color:var(--bad); font-weight:600; } meter { width:100%; } ul.points { list-style:disc; padding-left:1.25rem; } ul.points li { display:list-item; border:0; }
+
+.plain { white-space: pre-wrap; font: inherit; }
