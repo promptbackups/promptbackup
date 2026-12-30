@@ -42,11 +42,11 @@ describe('one header for every page', () => {
     it('the same entries in the same order: the site, its pages, then Open source, Download and the account', () => {
         assert.deepEqual(row(HEADER), [
             ['/', 'PromptBackup home'],
+            ['/#chrome', 'Chrome extension'],
             ['/#install', 'Install'],
             ['/#how', 'How it works'],
             ['/#specs', 'Features'],
             ['/#faq', 'Questions'],
-            ['/docker', 'Docker'],
             ['/ideas', 'Ideas'],
             [CLOUD, 'Cloud (beta)'],
             [SOURCE, 'Open source on GitHub'],

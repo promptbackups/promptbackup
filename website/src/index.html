@@ -11,6 +11,7 @@
     <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
     <link rel="preload" href="/assets/inter-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/styles.css">
+    <link rel="stylesheet" href="/home.css">
 {{HIT}}
 </head>
 <body>
@@ -18,371 +19,709 @@
 {{HEADER}}
 
 <main id="main">
-    <section class="hero">
+
+    <section class="section section--dark hero" aria-labelledby="hero-title">
         <div class="wrap hero-grid">
-            <div class="hero-text">
-                <h1>Never lose an AI answer again.</h1>
-                <p class="lede">PromptBackup saves every prompt and answer from your AI tools on your own PC, and makes
-                    them searchable. It works with Claude Code, GitHub Copilot, ChatGPT and more.</p>
-                <div class="hero-actions">
-                    <a class="button" href="/download">
-                        <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 19h16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <div class="hero-copy">
+                <h1 id="hero-title">Never lose an AI answer again.</h1>
+                <p class="lead">
+                    PromptBackup saves every prompt and answer from your AI tools on your own PC, and
+                    makes them searchable. It works with Claude Code, GitHub Copilot, ChatGPT and more.
+                </p>
+                <div class="button-row">
+                    <a class="btn btn-primary btn-lg" href="/download">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                            <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v3h16v-3" />
+                        </svg>
                         Download for Windows
                     </a>
-                    <a class="button ghost" href="/docker">Run in Docker</a>
+                    <a class="btn btn-outline btn-lg" href="#chrome">
+                        See the Chrome extension
+                    </a>
                 </div>
-                <p class="fineprint">Free, with no account needed. The setup is for Windows 10 and 11; on Mac or
-                    Linux, run it in Docker.</p>
+                <p class="small-print">
+                    Free, with no account needed. The setup is for Windows 10 and 11; on Mac or Linux,
+                    <a href="/docker">run it in Docker</a>.
+                </p>
             </div>
-
-            <div class="hero-visual" role="img"
-                 aria-label="Claude Code answers a question about retrying Kafka messages in a terminal, and PromptBackup saves it. Three weeks later, searching PromptBackup for “kafka retry” finds that answer.">
-                <div class="term" aria-hidden="true">
-                    <div class="term-bar"><span class="dots"><i></i><i></i><i></i></span><span class="term-title">~/checkout-service</span></div>
-<pre class="term-body"><span class="t-dim">$</span> claude
-<span class="t-dim">&gt;</span> <span class="t-user">How do I retry a failed Kafka message without
-  blocking the rest of the partition?</span>
-
-<span class="t-ai">●</span> Send it to a retry topic and let a delayed
-  consumer try again:
-
-  <span class="t-code">@RetryableTopic(attempts = "4",
-      backoff = @Backoff(delay = 1000))</span>
-
-<span class="t-ok">✓ prompt-backup: saved to checkout-service</span></pre>
-                </div>
-
-                <p class="later" aria-hidden="true">3 weeks later</p>
-
-                <div class="demo" aria-hidden="true">
-                    <div class="demo-bar">
-                        <svg viewBox="0 0 24 24" width="17" height="17"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="m16 16 4.5 4.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
-                        <span class="demo-query">kafka retry<span class="caret"></span></span>
+            <figure class="demo">
+                <div class="demo-picture" aria-hidden="true">
+                    <div class="term">
+                        <div class="term-bar" aria-hidden="true">
+                            <span class="dot"></span>
+                            <span class="dot"></span>
+                            <span class="dot"></span>
+                            <span class="term-title">~/checkout-service</span>
+                        </div>
+                        <div class="term-body">
+                            <p><span class="t-prompt">$</span> claude</p>
+                            <p class="t-ask">
+                                <span class="t-prompt">&gt;</span> How do I retry a failed Kafka message
+                                without blocking the rest of the partition?
+                            </p>
+                            <p>
+                                <span class="t-bullet">●</span> Send it to a retry topic and let a delayed
+                                consumer try again:
+                            </p>
+                            <p class="t-code">
+                                <code>@RetryableTopic(attempts = "4", backoff = @Backoff(delay = 1000))</code>
+                            </p>
+                            <p class="t-saved">
+                                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                                    <path d="M5 12.5l4.5 4.5L19 7.5" />
+                                </svg>
+                                prompt-backup: saved to checkout-service
+                            </p>
+                        </div>
                     </div>
-                    <div class="demo-body">
-                        <div class="result">
-                            <p class="result-meta"><span class="badge">Claude Code</span> checkout-service, 3 weeks ago</p>
-                            <p class="result-q">How do I <mark>retry</mark> a failed <mark>Kafka</mark> message without
-                                blocking the rest of the partition?</p>
-                            <p class="result-a">Send it to a <mark>retry</mark> topic and let a delayed consumer try
-                                again…</p>
+                    <div class="later">
+                        <span>3 weeks later</span>
+                    </div>
+                    <div class="finder">
+                        <div class="finder-search">
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                                <circle cx="11" cy="11" r="6" />
+                                <path d="M20 20l-4.5-4.5" />
+                            </svg>
+                            <span>kafka retry</span>
+                        </div>
+                        <div class="finder-result">
+                            <p class="finder-meta"><span class="badge">Claude Code</span> checkout-service, 3 weeks ago</p>
+                            <p class="finder-prompt">
+                                How do I <mark>retry</mark> a failed <mark>Kafka</mark> message without blocking
+                                the rest of the partition?
+                            </p>
+                            <p class="finder-answer">
+                                Send it to a <mark>retry</mark> topic and let a delayed consumer try again…
+                            </p>
                         </div>
                     </div>
                 </div>
+                <figcaption class="visually-hidden">
+                    A Claude Code answer about retrying a Kafka message is saved. Three weeks later, a
+                    search for “kafka retry” finds it, with the matching words highlighted.
+                </figcaption>
+            </figure>
+        </div>
+    </section>
+
+    <section
+        id="chrome"
+        class="section section--bold chrome"
+        aria-labelledby="chrome-title"
+        >
+        <div class="wrap">
+            <div class="chrome-head">
+                <h2 id="chrome-title">Save any AI chat with one click</h2>
+                <p class="lead">
+                    The Chrome extension adds a Save note button under the answers on ChatGPT, Gemini,
+                    Claude, Microsoft Copilot and Perplexity. It works in Microsoft Edge too.
+                </p>
+            </div>
+            <div class="chrome-grid">
+                <figure class="browser-figure">
+                    <div class="browser" aria-hidden="true">
+                        <div class="browser-bar">
+                            <span class="dot"></span>
+                            <span class="dot"></span>
+                            <span class="dot"></span>
+                            <span class="address">
+                                <svg class="icon" viewBox="0 0 24 24" focusable="false">
+                                    <rect x="5" y="11" width="14" height="9" rx="2" />
+                                    <path d="M8 11V8a4 4 0 018 0v3" />
+                                </svg>
+                                chatgpt.com
+                            </span>
+                        </div>
+                        <div class="browser-page">
+                            <p class="bubble">
+                                How do I retry a failed Kafka message without blocking the partition?
+                            </p>
+                            <div class="answer">
+                                <p>Send it to a retry topic and let a delayed consumer try again:</p>
+                                <p class="answer-code">
+                                    @RetryableTopic(attempts = "4", backoff = @Backoff(delay = 1000))
+                                </p>
+                                <div class="answer-actions">
+                                    <span class="icon-btn">
+                                        <svg class="icon" viewBox="0 0 24 24" focusable="false">
+                                            <rect x="9" y="9" width="11" height="11" rx="2" />
+                                            <path d="M5 15V6a2 2 0 012-2h9" />
+                                        </svg>
+                                    </span>
+                                    <span class="icon-btn">
+                                        <svg class="icon" viewBox="0 0 24 24" focusable="false">
+                                            <path d="M7 11v9H4v-9zM7 11l4-7a2 2 0 012 2v4h5a2 2 0 012 2.3l-1 6A2 2 0 0117 20H7" />
+                                        </svg>
+                                    </span>
+                                    <span class="save-btn">
+                                        <svg class="icon" viewBox="0 0 24 24" focusable="false">
+                                            <path d="M6 4h12v17l-6-4-6 4z" />
+                                        </svg>
+                                        Save note
+                                    </span>
+                                </div>
+                            </div>
+                            <div class="save-panel">
+                                <p class="save-panel-title">Save to PromptBackup notes</p>
+                                <div class="save-field">
+                                    <span class="save-field-label">Workspace</span>
+                                    <span class="save-field-value select">checkout-service</span>
+                                </div>
+                                <div class="save-field">
+                                    <span class="save-field-label">Notebook</span>
+                                    <span class="save-field-value select">Kafka</span>
+                                </div>
+                                <div class="save-field">
+                                    <span class="save-field-label">Title</span>
+                                    <span class="save-field-value">Retry a failed Kafka message</span>
+                                </div>
+                                <div class="save-field">
+                                    <span class="save-field-label">Tags</span>
+                                    <span class="save-field-value tags">
+                                        <span class="tag">kafka</span>
+                                        <span class="tag">retry</span>
+                                    </span>
+                                </div>
+                                <div class="save-panel-actions">
+                                    <span class="save-btn">Save note</span>
+                                    <span class="cancel">Cancel</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <figcaption class="visually-hidden">
+                        A chat answer in a browser window with a teal Save note button under it. The save
+                        panel is open and asks for a workspace, a notebook, a title and tags.
+                    </figcaption>
+                </figure>
+                <ul class="benefits">
+                    <li>
+                        <span class="benefit-icon">
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                                <rect x="3" y="4" width="18" height="16" rx="2" />
+                                <circle cx="9" cy="10" r="1.5" />
+                                <path d="M3 17l5-5 4 4 3-3 6 6" />
+                            </svg>
+                        </span>
+                        <p>Pictures, code and sources come along</p>
+                    </li>
+                    <li>
+                        <span class="benefit-icon">
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                                <path d="M5 4h14M12 4v16M9 20h6" />
+                            </svg>
+                        </span>
+                        <p>Save any text: select it on any page and right-click</p>
+                    </li>
+                    <li>
+                        <span class="benefit-icon">
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                                <rect x="2" y="6" width="20" height="12" rx="2" />
+                                <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10" />
+                            </svg>
+                        </span>
+                        <p>
+                            Insert prompts from your library into the chat box, with
+                            <kbd>Alt+Shift+L</kbd>
+                        </p>
+                    </li>
+                    <li>
+                        <span class="benefit-icon">
+                            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                                <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />
+                                <path d="M9 12l2 2 4-4" />
+                            </svg>
+                        </span>
+                        <p>Nothing is sent without your click</p>
+                    </li>
+                </ul>
+            </div>
+            <div class="install-panel">
+                <h3>Add it to Chrome or Edge</h3>
+                {{CHROME_STEP}}
+                <p class="install-note">
+                    The extension comes with the Windows setup.
+                    <a href="/download">Download for Windows</a>
+                </p>
             </div>
         </div>
     </section>
 
-    <section id="install" class="block alt">
+    <section id="install" class="section section--paper" aria-labelledby="install-title">
         <div class="wrap">
-            <h2>Start in three steps</h2>
-            <ol class="steps three">
+            <h2 id="install-title">Start in three steps</h2>
+            <ol class="steps">
                 <li>
                     <h3>Run the setup</h3>
-                    <p><a href="/download">Download the setup</a> and open it. The setup isn't code-signed yet, so
-                        Windows SmartScreen may ask: choose <strong>More info</strong>, then
-                        <strong>Run anyway</strong>. Windows then asks for permission, because PromptBackup runs
-                        quietly in the background.</p>
+                    <p>
+                        <a href="/download">Download the setup</a> and open it. The setup isn't code-signed yet, so Windows
+                        SmartScreen may ask: choose <strong>More info</strong>, then
+                        <strong>Run anyway</strong>. Windows then asks for
+                        permission, because PromptBackup runs quietly in the background.
+                    </p>
                 </li>
                 <li>
                     <h3>Restart your AI tools</h3>
-                    <p>The setup connects Claude Code, GitHub Copilot and Claude Desktop. New answers are then saved
-                        as you work.</p>
+                    <p>
+                        The setup connects Claude Code, GitHub Copilot and Claude Desktop. New answers are
+                        then saved as you work.
+                    </p>
                 </li>
                 <li>
                     <h3>Search your chats</h3>
-                    <p>Open PromptBackup from the Start menu, or go to <code>http://localhost:18080</code>.</p>
+                    <p>
+                        Open PromptBackup from the Start menu, or go to
+                        <code>http://localhost:18080</code>. For chat sites, add the
+                        <a href="#chrome">Chrome extension</a>.
+                    </p>
                 </li>
             </ol>
-            <p class="needs"><strong>For chat sites, add the Chrome extension.</strong> {{CHROME_STEP}}</p>
-            <p class="needs">Needs Windows 10 or 11 (64-bit) and about 300 MB of free space. The extension works in
-                Google Chrome and Microsoft Edge. On Linux or macOS, run it in <a href="/docker">Docker</a> or on
-                <a href="/kubernetes">Kubernetes</a>.</p>
+            <p class="requirements">
+                Needs Windows 10 or 11 (64-bit) and about 300 MB of free space. On Linux or macOS, run it in
+                <a href="/docker">Docker</a> or on <a href="/kubernetes">Kubernetes</a>.
+            </p>
         </div>
     </section>
 
-    <section id="how" class="block">
+    <section
+        id="how"
+        class="section section--dark"
+        aria-labelledby="how-title"
+        >
         <div class="wrap">
-            <h2>How it works</h2>
-            <p class="section-lede">Your AI tools hand each answer to PromptBackup, which runs on your PC and keeps it
-                in a database on your own disk. Nothing goes to the cloud unless you turn on Sync to cloud.</p>
-
-            <div class="flow" role="img"
-                 aria-label="Diagram: Claude Code and GitHub Copilot save answers automatically, and chat sites save with one click in Chrome. Both go to PromptBackup on your PC, which stores them in a database on your disk and lets you search them in your browser.">
-                <div class="flow-col" aria-hidden="true">
-                    <p class="flow-head">Your AI tools</p>
-                    <div class="flow-stack">
+            <h2 id="how-title">How it works</h2>
+            <p class="lead">
+                Your AI tools hand each answer to PromptBackup, which runs on your PC and keeps it in a
+                database on your own disk. Nothing goes to the cloud unless you turn on Sync to cloud.
+            </p>
+            <ol class="flow">
+                <li class="flow-col">
+                    <h3 class="flow-label">Your AI tools</h3>
                     <div class="flow-box">
-                        <strong>Claude Code, GitHub Copilot</strong>
-                        <span>terminal, VS Code, IntelliJ</span>
-                        <em>saved automatically</em>
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                            <path d="M4 5h16v14H4zM8 10l3 2-3 2M13 15h4" />
+                        </svg>
+                        <p class="flow-title">Claude Code, GitHub Copilot</p>
+                        <p>Terminal, VS Code, IntelliJ</p>
+                        <p class="flow-how">Saved automatically</p>
                     </div>
                     <div class="flow-box">
-                        <strong>ChatGPT, Gemini, Claude, Copilot, Perplexity</strong>
-                        <span>in Chrome or Edge</span>
-                        <em>one click: Save note</em>
-                    </div>                    </div>
-                </div>
-                <div class="flow-arrow" aria-hidden="true"><svg viewBox="0 0 48 16"><path d="M0 8h44m-6-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2"/></svg></div>
-                <div class="flow-col" aria-hidden="true">
-                    <p class="flow-head">On your PC</p>
-                    <div class="flow-stack">
-                    <div class="flow-box main">
-                        <img src="/assets/favicon.svg" alt="" width="34" height="34">
-                        <strong>PromptBackup</strong>
-                        <span>runs in the background</span>
-                        <code>localhost:18080</code>
-                    </div>                    </div>
-                </div>
-                <div class="flow-arrow" aria-hidden="true"><svg viewBox="0 0 48 16"><path d="M0 8h44m-6-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2"/></svg></div>
-                <div class="flow-col" aria-hidden="true">
-                    <p class="flow-head">On your disk</p>
-                    <div class="flow-stack">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                            <rect x="3" y="4" width="18" height="16" rx="2" />
+                            <path d="M3 9h18" />
+                        </svg>
+                        <p class="flow-title">ChatGPT, Gemini, Claude, Copilot, Perplexity</p>
+                        <p>In Chrome or Edge</p>
+                        <p class="flow-how">One click: Save note</p>
+                    </div>
+                </li>
+                <li class="flow-arrow" aria-hidden="true">
+                    <svg class="icon" viewBox="0 0 24 24" focusable="false">
+                        <path d="M5 12h14m-6-6l6 6-6 6" />
+                    </svg>
+                </li>
+                <li class="flow-col">
+                    <h3 class="flow-label">On your PC</h3>
+                    <div class="flow-box flow-box--core">
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                            <rect x="3" y="4" width="18" height="12" rx="2" />
+                            <path d="M8 20h8M12 16v4" />
+                        </svg>
+                        <p class="flow-title">PromptBackup</p>
+                        <p>Runs in the background</p>
+                        <p class="flow-how"><code>localhost:18080</code></p>
+                    </div>
+                </li>
+                <li class="flow-arrow" aria-hidden="true">
+                    <svg class="icon" viewBox="0 0 24 24" focusable="false">
+                        <path d="M5 12h14m-6-6l6 6-6 6" />
+                    </svg>
+                </li>
+                <li class="flow-col">
+                    <h3 class="flow-label">On your disk</h3>
                     <div class="flow-box">
-                        <strong>Database</strong>
-                        <span>every prompt and answer, word for word</span>
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                            <ellipse cx="12" cy="6" rx="7" ry="3" />
+                            <path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3" />
+                        </svg>
+                        <p class="flow-title">Database</p>
+                        <p>Every prompt and answer, word for word</p>
                     </div>
                     <div class="flow-box">
-                        <strong>Nightly backup</strong>
-                        <span>kept until you delete it</span>
-                    </div>                    </div>
-                </div>
-            </div>
-
-            <ol class="steps three">
-                <li>
-                    <h3>Install it once</h3>
-                    <p>The setup takes a few minutes and connects Claude Code, GitHub Copilot and Claude Desktop for you.</p>
-                </li>
-                <li>
-                    <h3>Keep working as usual</h3>
-                    <p>Answers are saved as you go. On chat sites, click <strong>Save note</strong> under the answers
-                        you want to keep.</p>
-                </li>
-                <li>
-                    <h3>Search when you need it</h3>
-                    <p>Type a few words you remember. PromptBackup finds the chat, even months later.</p>
+                        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                            <path d="M4 12a8 8 0 108-8M4 4v5h5M12 8v4l3 2" />
+                        </svg>
+                        <p class="flow-title">Nightly backup</p>
+                        <p>Kept until you delete it</p>
+                    </div>
                 </li>
             </ol>
+            <p class="flow-optional">
+                Optional: if you turn on Sync to cloud, your chats and notes are also copied to your
+                PromptBackup Cloud account (a beta). It stays off until you sign in and confirm.
+            </p>
         </div>
     </section>
 
-    <section id="specs" class="block alt">
-        <div class="wrap specs-grid">
-            <div>
-                <h2>What you get</h2>
-                <p class="section-lede">One place for everything your AI tools told you.</p>
-            </div>
-            <dl class="spec">
-                <div><dt>Search</dt><dd>Words, exact phrases, close matches and patterns, across every project at
-                    once</dd></div>
-                <div><dt>Filters</dt><dd>Project, AI tool, model, tag and date</dd></div>
-                <div><dt>Calendar</dt><dd>See on which days you asked about something, then open a day or a week of
-                    chats in one click</dd></div>
-                <div><dt>Highlights</dt><dd>Mark the lines that matter in any answer and add a note. Find them all
-                    again in one list, each one click from its chat, or save them as one note to study from, with a
-                    link back to each chat</dd></div>
-                <div><dt>Recently deleted</dt><dd>Deleted a chat by mistake? Undo it at once, or bring it back any time
-                    within 30 days, star and highlights included</dd></div>
-                <div><dt>Move chats</dt><dd>Put chats, or a whole conversation, in the right project in one go, with
-                    the projects where similar chats already are one click away</dd></div>
-                <div><dt>Compare answers</dt><dd>Asked the same question twice, or in two AI tools? See the answers
-                    side by side, with the words that differ marked</dd></div>
-                <div><dt>What's inside</dt><dd>Each chat shows what it holds: code and its languages, pictures, videos,
-                    voice notes, highlights. Find the one with the screenshot in one click</dd></div>
-                <div><dt>Select all</dt><dd>Clean up a big history: select every chat a search finds, not just one
-                    page, then move, export or delete them in one go. Starred chats stay unless you say so</dd></div>
-                <div><dt>Your year</dt><dd>Your year with AI at a glance, counted on your PC: how many chats, your
-                    busiest days and hours, your AI tools, models and topics. Every number opens its chats</dd></div>
-                <div><dt>Quick actions</dt><dd>Press Ctrl+K and type where to go or what to do: a project, a saved
-                    search, last month's chats, one AI tool, or a button of the open chat. Press ? for every
-                    keyboard shortcut</dd></div>
-                <div><dt>Dark theme</dt><dd>Easy on the eyes at night: it follows your computer's light or dark
-                    setting, and the moon at the top switches it</dd></div>
-                <div><dt>Math</dt><dd>Formulas in your chats show as math, the way ChatGPT, Claude and Gemini showed
-                    them: fractions, roots, sums, matrices. Your browser draws them, with nothing downloaded, and a
-                    formula you copy comes out as its LaTeX</dd></div>
-                <div><dt>Saved searches</dt><dd>Keep a search with all its filters in the sidebar and run it again
-                    in one click</dd></div>
-                <div><dt>Code library</dt><dd>Every code block from your answers in one place: search inside the
-                    code, pick a language, copy it in one click</dd></div>
-                <div><dt>Prompt library</dt><dd>Keep the prompts you reuse on one page: search, tag and star them,
-                    fill in the parts that change and copy. Claude Code also gets each one as a slash command</dd></div>
-                <div><dt>Continue in a new chat</dt><dd>Copy an earlier conversation as one message and paste it
-                    into a new chat in any AI tool. The AI picks up where you left off</dd></div>
-                <div><dt>Keys and passwords</dt><dd>Finds API keys, tokens and passwords pasted into your chats and
-                    blanks them out when you say so, on your PC</dd></div>
-                <div><dt>Answers</dt><dd>Kept word for word, with code, pictures and videos</dd></div>
-                <div><dt>Export</dt><dd>Save a whole conversation, an answer or a note as a Markdown file for
-                    Obsidian, Notion or any editor, or as a PDF</dd></div>
-                <div><dt>Past chats</dt><dd>Bring in your whole ChatGPT and Claude history from their download
-                    file, and your Claude Code sessions before Claude Code deletes them after 30 days. Each
-                    conversation keeps its name, and you can rename it</dd></div>
-                <div><dt>Stars</dt><dd>Star the answers you'll want again, then find them in one click. Claude Code
-                    can star one for you</dd></div>
-                <div><dt>Related</dt><dd>Open an answer to see your earlier answers to similar questions</dd></div>
-                <div><dt>Threads</dt><dd>Step through a conversation's follow-up questions in order, from any
-                    answer</dd></div>
-                <div><dt>Find in a conversation</dt><dd>Find the words you remember anywhere in a long conversation,
-                    hundreds of questions back, and jump from one place to the next</dd></div>
-                <div><dt>Conversations</dt><dd>See every conversation once, by its name, with how long it went on.
-                    Open it at its first question or its last</dd></div>
-                <div><dt>Read on one page</dt><dd>Read a whole conversation the way you had it, with its questions
-                    listed beside it by day, to jump to any of them. Or read only the questions: every answer folds
-                    away to one line until you open it</dd></div>
-                <div><dt>Chapters</dt><dd>Name the question where a long conversation turns to a new topic. Its
-                    chapters list beside it, each with how many questions it has, to jump to any of them</dd></div>
-                <div><dt>Reminders</dt><dd>Come back to an answer on the day you pick: tomorrow, in a week or
-                    any day. From then on it waits at the top of your reminders until you are done with it</dd></div>
-                <div><dt>Pick up where you left off</dt><dd>Ask Claude Code or GitHub Copilot to continue an earlier
-                    conversation, even one you had in ChatGPT: it finds the conversation by its name and reads it word
-                    for word</dd></div>
-                <div><dt>Tidy up with your AI tool</dt><dd>Ask Claude Code or GitHub Copilot to sort out your chats.
-                    It suggests where chats belong, names for conversations and chats to delete, each with its reason.
-                    Nothing changes until you apply a suggestion, and you can leave out any chat</dd></div>
-                <div><dt>Notes</dt><dd>Keep the best answers in your own notebooks</dd></div>
-                <div><dt>Backups</dt><dd>Every night, kept until you delete them</dd></div>
-                <div><dt>Works with</dt><dd>Claude Code, GitHub Copilot, ChatGPT, Gemini, Claude, Microsoft Copilot,
-                    Perplexity, any web page</dd></div>
-                <div><dt>Runs on</dt><dd>Windows 10 and 11 (64-bit), about 300 MB</dd></div>
-            </dl>
-        </div>
-    </section>
-
-    <section class="block">
+    <section class="section section--paper" aria-labelledby="see-title">
         <div class="wrap">
-            <h2>See it</h2>
-            <p class="section-lede">Search everything at once, then open any answer exactly as the AI wrote it.</p>
+            <h2 id="see-title">See it</h2>
+            <p class="lead">Search everything at once, then open any answer exactly as the AI wrote it.</p>
             <div class="shots">
                 <figure class="shot">
                     <img src="/assets/app-search.webp" width="2242" height="1367" loading="lazy"
-                         alt="PromptBackup in the browser: a search for “kafka retry” finds two Claude Code answers from earlier weeks, with the matching words highlighted.">
+                        alt="PromptBackup in the browser: a search for “kafka retry” finds two Claude Code answers from earlier weeks, with the matching words highlighted.">
                 </figure>
                 <figure class="shot">
                     <img src="/assets/app-answer.webp" width="1925" height="1033" loading="lazy"
-                         alt="An answer opened in PromptBackup: the original question, and Claude's answer with its Java code and notes, exactly as it was written.">
+                        alt="An answer opened in PromptBackup: the original question, and Claude's answer with its Java code and notes, exactly as it was written.">
                 </figure>
             </div>
         </div>
     </section>
 
-    <section class="block private">
-        <div class="wrap private-grid">
-            <div>
-                <h2>Your chats stay on your PC</h2>
-                <p class="section-lede">PromptBackup listens only on <code>127.0.0.1</code>. Websites and other
-                    computers can't reach it.</p>
-            </div>
-            <dl class="facts">
-                <div>
-                    <dt>Nothing is uploaded unless you ask</dt>
-                    <dd>Your chats are saved in a database on your own computer. We get a copy only if you turn on
-                        Sync to cloud.</dd>
-                </div>
-                <div>
-                    <dt>No tracking</dt>
-                    <dd>The app connects to the internet only if you turn on Sync to cloud, and has no ads or
-                        analytics.</dd>
-                </div>
-                <div>
-                    <dt>Yours to keep</dt>
-                    <dd>Export everything at any time. If you uninstall, it asks before deleting anything.</dd>
-                </div>
-            </dl>
-        </div>
-    </section>
-
-    <section id="faq" class="block faq">
+    <section id="specs" class="section section--white" aria-labelledby="features-title">
         <div class="wrap">
-            <h2>Questions</h2>
-            <details>
-                <summary>Is it really free?</summary>
-                <p>Yes. PromptBackup is free and open source: use it at home and at work, with no time limit, and
-                    read, change or share its <a href="https://github.com/promptbackups/promptbackup">source code</a> under the
-                    <a href="/license">GNU General Public License</a>.</p>
-            </details>
-            <details>
-                <summary>Do I need an account?</summary>
-                <p>No, you can download PromptBackup without one. A free account on this website lets you ask for an
-                    email when a new version is out, rate PromptBackup and suggest features: sign in with Google, or
-                    with your email and a password. On a day with very many downloads, the site may ask you to sign in
-                    to download. The app itself needs no account and never talks to this website. Only if you turn on
-                    Sync to cloud does it talk to PromptBackup Cloud (app.promptbackups.com), which has its own
-                    account.</p>
-            </details>
-            <details>
-                <summary>Does PromptBackup send my chats anywhere?</summary>
-                <p>Not unless you turn on Sync to cloud, which is off until you sign in and confirm. Then your chats
-                    and notes are copied to your PromptBackup Cloud account (a beta). The Chrome extension
-                    sends what you save only to the PromptBackup you set as its server: the one on the same computer,
-                    unless you change it. The <a href="/privacy">privacy policy</a> has the details.</p>
-            </details>
-            <details>
-                <summary>Which AI tools does it work with?</summary>
-                <p>Saved on their own: Claude Code (terminal, VS Code, IntelliJ), Claude Desktop and GitHub Copilot Chat (VS Code,
-                    IntelliJ). Saved with one click in Chrome: ChatGPT, Gemini, Claude, Microsoft Copilot and
-                    Perplexity, plus any text you select on a web page.</p>
-            </details>
-            <details>
-                <summary>Is there a Mac or Linux version?</summary>
-                <p>Not as a setup yet: the setup is for Windows 10 and 11. On a Mac or Linux you can
-                    run PromptBackup in <a href="/docker">Docker</a>, on <a href="/kubernetes">Kubernetes</a>, or
-                    <a href="/source">from its source code</a> with Java. If you want a native version, vote for it on
-                    the <a href="/ideas">ideas board</a>.</p>
-            </details>
-            <details>
-                <summary>Can I suggest a feature?</summary>
-                <p>Yes. Post it on the <a href="/ideas">ideas board</a>, and vote for the ideas you want most. The
-                    votes help us decide what to build next.</p>
-            </details>
-            <details>
-                <summary>Windows shows a warning when I open the setup</summary>
-                <p>PromptBackup is new and its setup isn't code-signed yet, so Windows may say "Windows protected your
-                    PC". Check the download as shown below, then choose <strong>More info</strong> and
-                    <strong>Run anyway</strong>.</p>
-            </details>
-            <details>
-                <summary>The setup stops with "An Application Control policy has blocked this file"</summary>
-                <p>That's Smart App Control, a Windows 11 security feature. It blocks programs that aren't code-signed
-                    and that Microsoft doesn't know yet, and PromptBackup's setup isn't signed yet. The full message
-                    starts with "Unable to execute file in the temporary directory".</p>
-                <p>Smart App Control can't make an exception for one app. You can wait for the signed setup we're
-                    working on, or turn Smart App Control off in <strong>Windows Security → App &amp; browser control →
-                    Smart App Control settings</strong> and run the setup again; an up-to-date Windows 11 lets you turn
-                    it back on later. You can also run PromptBackup in <a href="/docker">Docker</a>, or
-                    <a href="/source">from its source code</a> as a Spring Boot app, which needs only Java. On a work
-                    computer the block may come from your company's own policy: ask your IT department.</p>
-            </details>
-            <details>
-                <summary>How do I check the download?</summary>
-                <p>In PowerShell, run <code>Get-FileHash .\{{FILE_NAME}}</code>. The result must be:</p>
-                <p class="hash"><code>{{SHA256}}</code></p>
-            </details>
-            <details>
-                <summary>How do I update it?</summary>
-                <p>Download the new setup and run it. It installs over the version you have and keeps your saved chats,
-                    notes, backups and settings, including AI tools you connected to a PromptBackup on another
-                    computer.</p>
-            </details>
-            <details>
-                <summary>How do I uninstall it?</summary>
-                <p>Open <strong>Settings → Apps → Installed apps</strong>, find PromptBackup and choose
-                    <strong>Uninstall</strong>. It asks whether to keep your saved chats.</p>
-            </details>
+            <div class="section-head">
+                <h2 id="features-title">One place for everything your AI tools told you</h2>
+                <ul class="jump" aria-label="Feature groups">
+                    <li><a href="#find">Find it again</a></li>
+                    <li><a href="#read">Read and compare</a></li>
+                    <li><a href="#keep">Keep and reuse</a></li>
+                    <li><a href="#tidy">Tidy up</a></li>
+                    <li><a href="#safe">Safe and yours</a></li>
+                </ul>
+            </div>
+            <div class="highlights">
+                <article class="hl hl--search">
+                    <h3>Search</h3>
+                    <p>Words, exact phrases, close matches and patterns, across every project at once</p>
+                    <div class="hl-demo" aria-hidden="true">
+                        <p class="hl-query">
+                            <svg class="icon" viewBox="0 0 24 24" focusable="false"><circle cx="11" cy="11" r="6" /><path d="M20 20l-4.5-4.5" /></svg>
+                            kafka retry
+                        </p>
+                        <p>How do I <mark>retry</mark> a failed <mark>Kafka</mark> message?</p>
+                        <p>Which <mark>Kafka</mark> errors are safe to <mark>retry</mark>?</p>
+                    </div>
+                    <ul class="hl-kinds">
+                        <li>Words</li>
+                        <li>Exact phrases</li>
+                        <li>Close matches</li>
+                        <li>Patterns</li>
+                    </ul>
+                </article>
+                <article class="hl hl--code">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16" />
+                    </svg>
+                    <h3>Code library</h3>
+                    <p>Every code block from your answers in one place: search inside the code, pick a language, copy it in one click</p>
+                </article>
+                <article class="hl hl--prompt">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="M5 6h14M5 12h14M5 18h9" />
+                    </svg>
+                    <h3>Prompt library</h3>
+                    <p>Keep the prompts you reuse on one page: search, tag and star them, fill in the parts that change and copy. Claude Code also gets each one as a slash command</p>
+                </article>
+                <article class="hl hl--continue">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="M4 5h16v11H9l-5 4z" />
+                    </svg>
+                    <h3>Continue in a new chat</h3>
+                    <p>Copy an earlier conversation as one message and paste it into a new chat in any AI tool. The AI picks up where you left off</p>
+                </article>
+            </div>
+            <div class="groups">
+                <div id="find" class="group">
+                    <h3>Find it again</h3>
+                    <dl class="feat-list">
+                        <div>
+                            <dt>Filters</dt>
+                            <dd>Project, AI tool, model, tag and date</dd>
+                        </div>
+                        <div>
+                            <dt>Saved searches</dt>
+                            <dd>Keep a search with all its filters in the sidebar and run it again in one click</dd>
+                        </div>
+                        <div>
+                            <dt>Calendar</dt>
+                            <dd>See on which days you asked about something, then open a day or a week of chats in one click</dd>
+                        </div>
+                        <div>
+                            <dt>What's inside</dt>
+                            <dd>Each chat shows what it holds: code and its languages, pictures, videos, voice notes, highlights. Find the one with the screenshot in one click</dd>
+                        </div>
+                        <div>
+                            <dt>Find in a conversation</dt>
+                            <dd>Find the words you remember anywhere in a long conversation, hundreds of questions back, and jump from one place to the next</dd>
+                        </div>
+                        <div>
+                            <dt>Related</dt>
+                            <dd>Open an answer to see your earlier answers to similar questions</dd>
+                        </div>
+                        <div>
+                            <dt>Quick actions</dt>
+                            <dd>Press Ctrl+K and type where to go or what to do: a project, a saved search, last month's chats, one AI tool, or a button of the open chat. Press ? for every keyboard shortcut</dd>
+                        </div>
+                        <div>
+                            <dt>Your year</dt>
+                            <dd>Your year with AI at a glance, counted on your PC: how many chats, your busiest days and hours, your AI tools, models and topics. Every number opens its chats</dd>
+                        </div>
+                    </dl>
+                </div>
+                <div id="read" class="group">
+                    <h3>Read and compare</h3>
+                    <dl class="feat-list">
+                        <div>
+                            <dt>Compare answers</dt>
+                            <dd>Asked the same question twice, or in two AI tools? See the answers side by side, with the words that differ marked</dd>
+                        </div>
+                        <div>
+                            <dt>Read on one page</dt>
+                            <dd>Read a whole conversation the way you had it, with its questions listed beside it by day, to jump to any of them. Or read only the questions: every answer folds away to one line until you open it</dd>
+                        </div>
+                        <div>
+                            <dt>Threads</dt>
+                            <dd>Step through a conversation's follow-up questions in order, from any answer</dd>
+                        </div>
+                        <div>
+                            <dt>Conversations</dt>
+                            <dd>See every conversation once, by its name, with how long it went on. Open it at its first question or its last</dd>
+                        </div>
+                        <div>
+                            <dt>Chapters</dt>
+                            <dd>Name the question where a long conversation turns to a new topic. Its chapters list beside it, each with how many questions it has, to jump to any of them</dd>
+                        </div>
+                        <div>
+                            <dt>Math</dt>
+                            <dd>Formulas in your chats show as math, the way ChatGPT, Claude and Gemini showed them: fractions, roots, sums, matrices. Your browser draws them, with nothing downloaded, and a formula you copy comes out as its LaTeX</dd>
+                        </div>
+                        <div>
+                            <dt>Dark theme</dt>
+                            <dd>Easy on the eyes at night: it follows your computer's light or dark setting, and the moon at the top switches it</dd>
+                        </div>
+                    </dl>
+                </div>
+                <div id="keep" class="group">
+                    <h3>Keep and reuse</h3>
+                    <dl class="feat-list">
+                        <div>
+                            <dt>Stars</dt>
+                            <dd>Star the answers you'll want again, then find them in one click. Claude Code can star one for you</dd>
+                        </div>
+                        <div>
+                            <dt>Highlights</dt>
+                            <dd>Mark the lines that matter in any answer and add a note. Find them all again in one list, each one click from its chat, or save them as one note to study from, with a link back to each chat</dd>
+                        </div>
+                        <div>
+                            <dt>Notes</dt>
+                            <dd>Keep the best answers in your own notebooks</dd>
+                        </div>
+                        <div>
+                            <dt>Reminders</dt>
+                            <dd>Come back to an answer on the day you pick: tomorrow, in a week or any day. From then on it waits at the top of your reminders until you are done with it</dd>
+                        </div>
+                        <div>
+                            <dt>Export</dt>
+                            <dd>Save a whole conversation, an answer or a note as a Markdown file for Obsidian, Notion or any editor, or as a PDF</dd>
+                        </div>
+                        <div>
+                            <dt>Pick up where you left off</dt>
+                            <dd>Ask Claude Code or GitHub Copilot to continue an earlier conversation, even one you had in ChatGPT: it finds the conversation by its name and reads it word for word</dd>
+                        </div>
+                    </dl>
+                </div>
+                <div id="tidy" class="group">
+                    <h3>Tidy up</h3>
+                    <dl class="feat-list">
+                        <div>
+                            <dt>Move chats</dt>
+                            <dd>Put chats, or a whole conversation, in the right project in one go, with the projects where similar chats already are one click away</dd>
+                        </div>
+                        <div>
+                            <dt>Select all</dt>
+                            <dd>Clean up a big history: select every chat a search finds, not just one page, then move, export or delete them in one go. Starred chats stay unless you say so</dd>
+                        </div>
+                        <div>
+                            <dt>Recently deleted</dt>
+                            <dd>Deleted a chat by mistake? Undo it at once, or bring it back any time within 30 days, star and highlights included</dd>
+                        </div>
+                        <div>
+                            <dt>Tidy up with your AI tool</dt>
+                            <dd>Ask Claude Code or GitHub Copilot to sort out your chats. It suggests where chats belong, names for conversations and chats to delete, each with its reason. Nothing changes until you apply a suggestion, and you can leave out any chat</dd>
+                        </div>
+                        <div>
+                            <dt>Past chats</dt>
+                            <dd>Bring in your whole ChatGPT and Claude history from their download file, and your Claude Code sessions before Claude Code deletes them after 30 days. Each conversation keeps its name, and you can rename it</dd>
+                        </div>
+                    </dl>
+                </div>
+                <div id="safe" class="group">
+                    <h3>Safe and yours</h3>
+                    <dl class="feat-list">
+                        <div>
+                            <dt>Keys and passwords</dt>
+                            <dd>Finds API keys, tokens and passwords pasted into your chats and blanks them out when you say so, on your PC</dd>
+                        </div>
+                        <div>
+                            <dt>Answers</dt>
+                            <dd>Kept word for word, with code, pictures and videos</dd>
+                        </div>
+                        <div>
+                            <dt>Backups</dt>
+                            <dd>Every night, kept until you delete them</dd>
+                        </div>
+                        <div>
+                            <dt>Works with</dt>
+                            <dd>Claude Code, GitHub Copilot, ChatGPT, Gemini, Claude, Microsoft Copilot, Perplexity, any web page</dd>
+                        </div>
+                        <div>
+                            <dt>Runs on</dt>
+                            <dd>Windows 10 and 11 (64-bit), about 300 MB</dd>
+                        </div>
+                    </dl>
+                </div>
+            </div>
         </div>
     </section>
 
-    <section class="closing">
-        <div class="wrap closing-row">
+    <section class="section section--dark privacy" aria-labelledby="privacy-title">
+        <div class="wrap privacy-grid">
             <div>
-                <h2>Keep your next good answer.</h2>
-                <p>PromptBackup {{VERSION}} for Windows 10 and 11, {{SIZE_MB}} MB. Free. On Mac or Linux,
-                    <a href="/docker">run it in Docker</a>.</p>
+                <h2 id="privacy-title">Your chats stay on your PC</h2>
+                <p class="privacy-address">
+                    <code>127.0.0.1</code>
+                </p>
+                <p class="lead">
+                    PromptBackup listens only on 127.0.0.1. Websites and other computers can't reach
+                    it.
+                </p>
             </div>
-            <a class="button" href="/download">
-                <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 19h16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                Download for Windows
-            </a>
+            <ul class="promises">
+                <li>
+                    <h3>Nothing is uploaded unless you ask</h3>
+                    <p>
+                        Your chats are saved in a database on your own computer. We get a copy only if you
+                        turn on Sync to cloud.
+                    </p>
+                </li>
+                <li>
+                    <h3>No tracking</h3>
+                    <p>
+                        The app connects to the internet only if you turn on Sync to cloud, and has no ads
+                        or analytics.
+                    </p>
+                </li>
+                <li>
+                    <h3>Yours to keep</h3>
+                    <p>
+                        Export everything at any time. If you uninstall, it asks before deleting anything.
+                    </p>
+                </li>
+            </ul>
+        </div>
+    </section>
+
+    <section id="faq" class="section section--paper" aria-labelledby="faq-title">
+        <div class="wrap faq-grid">
+            <h2 id="faq-title">Questions</h2>
+            <div class="faq">
+                <details>
+                    <summary>Is it really free?</summary>
+                    <p>Yes. PromptBackup is free and open source: use it at home and at work, with no time limit, and
+                        read, change or share its <a href="https://github.com/promptbackups/promptbackup">source code</a> under the
+                        <a href="/license">GNU General Public License</a>.</p>
+                </details>
+                <details>
+                    <summary>Do I need an account?</summary>
+                    <p>No, you can download PromptBackup without one. A free account on this website lets you ask for an
+                        email when a new version is out, rate PromptBackup and suggest features: sign in with Google, or
+                        with your email and a password. On a day with very many downloads, the site may ask you to sign in
+                        to download. The app itself needs no account and never talks to this website. Only if you turn on
+                        Sync to cloud does it talk to PromptBackup Cloud (app.promptbackups.com), which has its own
+                        account.</p>
+                </details>
+                <details>
+                    <summary>Does PromptBackup send my chats anywhere?</summary>
+                    <p>Not unless you turn on Sync to cloud, which is off until you sign in and confirm. Then your chats
+                        and notes are copied to your PromptBackup Cloud account (a beta). The Chrome extension
+                        sends what you save only to the PromptBackup you set as its server: the one on the same computer,
+                        unless you change it. The <a href="/privacy">privacy policy</a> has the details.</p>
+                </details>
+                <details>
+                    <summary>Which AI tools does it work with?</summary>
+                    <p>Saved on their own: Claude Code (terminal, VS Code, IntelliJ), Claude Desktop and GitHub Copilot Chat (VS Code,
+                        IntelliJ). Saved with one click in Chrome: ChatGPT, Gemini, Claude, Microsoft Copilot and
+                        Perplexity, plus any text you select on a web page.</p>
+                </details>
+                <details>
+                    <summary>Is there a Mac or Linux version?</summary>
+                    <p>Not as a setup yet: the setup is for Windows 10 and 11. On a Mac or Linux you can
+                        run PromptBackup in <a href="/docker">Docker</a>, on <a href="/kubernetes">Kubernetes</a>, or
+                        <a href="/source">from its source code</a> with Java. If you want a native version, vote for it on
+                        the <a href="/ideas">ideas board</a>.</p>
+                </details>
+                <details>
+                    <summary>Can I suggest a feature?</summary>
+                    <p>Yes. Post it on the <a href="/ideas">ideas board</a>, and vote for the ideas you want most. The
+                        votes help us decide what to build next.</p>
+                </details>
+                <details>
+                    <summary>Windows shows a warning when I open the setup</summary>
+                    <p>PromptBackup is new and its setup isn't code-signed yet, so Windows may say "Windows protected your
+                        PC". Check the download as shown below, then choose <strong>More info</strong> and
+                        <strong>Run anyway</strong>.</p>
+                </details>
+                <details>
+                    <summary>The setup stops with "An Application Control policy has blocked this file"</summary>
+                    <p>That's Smart App Control, a Windows 11 security feature. It blocks programs that aren't code-signed
+                        and that Microsoft doesn't know yet, and PromptBackup's setup isn't signed yet. The full message
+                        starts with "Unable to execute file in the temporary directory".</p>
+                    <p>Smart App Control can't make an exception for one app. You can wait for the signed setup we're
+                        working on, or turn Smart App Control off in <strong>Windows Security → App &amp; browser control →
+                            Smart App Control settings</strong> and run the setup again; an up-to-date Windows 11 lets you turn
+                        it back on later. You can also run PromptBackup in <a href="/docker">Docker</a>, or
+                        <a href="/source">from its source code</a> as a Spring Boot app, which needs only Java. On a work
+                        computer the block may come from your company's own policy: ask your IT department.</p>
+                </details>
+                <details>
+                    <summary>How do I check the download?</summary>
+                    <p>In PowerShell, run <code>Get-FileHash .\{{FILE_NAME}}</code>. The result must be:</p>
+                    <p class="hash"><code>{{SHA256}}</code></p>
+                </details>
+                <details>
+                    <summary>How do I update it?</summary>
+                    <p>Download the new setup and run it. It installs over the version you have and keeps your saved chats,
+                        notes, backups and settings, including AI tools you connected to a PromptBackup on another
+                        computer.</p>
+                </details>
+                <details>
+                    <summary>How do I uninstall it?</summary>
+                    <p>Open <strong>Settings → Apps → Installed apps</strong>, find PromptBackup and choose
+                        <strong>Uninstall</strong>. It asks whether to keep your saved chats.</p>
+                </details>
+            </div>
+        </div>
+    </section>
+
+    <section class="section section--deep cta" aria-labelledby="cta-title">
+        <div class="wrap">
+            <h2 id="cta-title">Keep your next good answer.</h2>
+            <p class="lead">
+                PromptBackup {{VERSION}} for Windows 10 and 11, {{SIZE_MB}} MB. Free. On Mac or Linux,
+                <a href="/docker">run it in Docker</a>.
+            </p>
+            <div class="button-row">
+                <a class="btn btn-primary btn-lg" href="/download">
+                    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v3h16v-3" />
+                    </svg>
+                    Download for Windows
+                </a>
+            </div>
         </div>
     </section>
 </main>

@@ -115,9 +115,12 @@ function contentSecurityPolicy() {
 
 // ------------------------------------------------------------------------------------------------ page values
 const chromeStep = args.chrome
-    ? `Add it from the <a href="${escapeHtml(args.chrome)}">Chrome Web Store</a>. It works in Microsoft Edge too.`
-    : 'In Chrome, go to <code>chrome://extensions</code>, turn on <strong>Developer mode</strong>, click '
-        + '<strong>Load unpacked</strong> and choose the folder <code>C:\\Program Files\\PromptBackup\\chrome-extension</code>.';
+    ? `<p><a class="btn btn-primary" href="${escapeHtml(args.chrome)}">Add it from the Chrome Web Store</a></p>`
+    : '<ol class="install-steps">'
+        + '<li><p>Open <code>chrome://extensions</code> and turn on <strong>Developer mode</strong></p></li>'
+        + '<li><p>Click <strong>Load unpacked</strong></p></li>'
+        + '<li><p>Choose the folder <code class="path">C:\\<wbr>Program Files\\<wbr>PromptBackup\\<wbr>chrome-extension</code></p></li>'
+        + '</ol>';
 if (!args.chrome) warnings.push('no --chrome: the install steps explain "Load unpacked" instead of linking the Chrome Web Store');
 
 const values = {
@@ -149,6 +152,7 @@ mkdirSync(dist, { recursive: true });
 for (const entry of readdirSync(dist)) rmSync(join(dist, entry), { recursive: true, force: true });
 cpSync(join(src, 'assets'), join(dist, 'assets'), { recursive: true });
 copyFileSync(join(src, 'styles.css'), join(dist, 'styles.css'));
+copyFileSync(join(src, 'home.css'), join(dist, 'home.css'));
 copyFileSync(join(root, 'installer', 'THIRD-PARTY-NOTICES.txt'), join(dist, 'third-party-notices.txt'));
 
 // the sign-in scripts: one module per page, sharing the Firebase code; hashed names, so the week-long cache is safe
