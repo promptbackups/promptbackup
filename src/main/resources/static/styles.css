@@ -767,6 +767,25 @@ dialog.modal.full .template-preview { max-height: none; }
 .template-command code { color: var(--teal-800); overflow-wrap: anywhere; }
 .template-note { margin: 2px 0 0; }
 
+/* ---------- Connect your AI tool: what to paste, where, each with its Copy button ---------- */
+.connect, .connect-guide { display: flex; flex-direction: column; gap: 8px; }
+.connect p, .connect h3, .connect h4, .connect ol, .connect ul { margin: 0; }
+.connect ol, .connect ul { padding-left: 22px; }
+.connect h3 { margin-top: 8px; font-size: 15px; color: var(--teal-800); }
+.connect h4 { font-size: 13px; }
+.connect select { width: 100%; } /* no .form-field: its background would take the arrow away */
+.connect :not(pre) > code { font-family: var(--mono); font-size: 12px; background: var(--teal-50); padding: 1px 4px;
+    border-radius: 4px; overflow-wrap: anywhere; }
+.connect-tested { font-size: 13px; font-weight: 600; color: var(--warn-text); }
+.connect-tested[data-connected="true"] { color: var(--teal-800); }
+.connect-where { color: var(--teal-800); font-size: 13px; } /* --muted is too light for words: 3.9:1 on white */
+.connect-block { display: flex; align-items: flex-start; gap: 8px; }
+.connect-code { flex: 1; min-width: 0; margin: 0; padding: 10px 12px; font: 12.5px/1.55 var(--mono);
+    white-space: pre-wrap; overflow-wrap: anywhere; background: var(--teal-50); border: 1px solid var(--teal-200);
+    border-left: 3px solid var(--teal-500); border-radius: 6px; }
+.connect-code code { font: inherit; }
+.connect-block .btn.copied { border-color: var(--teal-600); font-weight: 600; }
+
 /* ---------- backup & restore ---------- */
 .backup-meta { margin: 0; line-height: 1.55; }
 .backup-meta code { font-family: var(--mono); font-size: 12px; background: var(--teal-50); padding: 1px 5px; border-radius: 4px; }

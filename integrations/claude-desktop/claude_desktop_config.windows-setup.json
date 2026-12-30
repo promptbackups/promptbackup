@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "prompt-backup": {
+      "command": "C:\\Program Files\\PromptBackup\\jre\\bin\\java.exe",
+      "args": [
+        "-jar",
+        "C:\\Program Files\\PromptBackup\\prompt-store.war",
+        "mcp-stdio",
+        "--server",
+        "http://localhost:18080"
+      ]
+    }
+  }
+}

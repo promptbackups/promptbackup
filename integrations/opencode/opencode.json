@@ -1,0 +1,11 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "prompt-backup": {
+        "type": "remote",
+        "url": "http://localhost:18080/mcp"
+      }
+    }
+  }
+}

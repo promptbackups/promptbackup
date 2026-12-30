@@ -9,8 +9,9 @@
          depends on the database, has restart-after-failure actions that also count a stop with an error, and a SID
          of its own (NT SERVICE\PromptBackup, which "Allow backup copies" grants); only Administrators and SYSTEM may
          change the program folder
-      3. the app answers on http://127.0.0.1:18080; after an update the chat (byte for byte) and the setting are still
-         there, and the app's service runs this version's service host (1.9.0 and older ran WinSW)
+      3. the app answers on http://127.0.0.1:18080 and /actuator/info says windowsSetup, which the page needs to name
+         "PromptBackup - Connect AI tools"; after an update the chat (byte for byte) and the setting are still there,
+         and the app's service runs this version's service host (1.9.0 and older ran WinSW)
       4. stopping the service lets the app shut down cleanly (no forced end); it starts again
       5. when the app dies, Windows restarts the service and the app answers again
       6. silent uninstall removes both services and the program files; the data stays
@@ -144,6 +145,9 @@ Assert (Wait-Healthy 180) 'the app did not answer within 3 minutes'
 $page = Invoke-WebRequest -Uri 'http://127.0.0.1:18080/' -UseBasicParsing -TimeoutSec 10
 Assert ($page.StatusCode -eq 200 -and $page.Content -match 'Prompt') "the start page answered $($page.StatusCode)"
 Pass 'the app answers: health UP, start page 200'
+$info = Invoke-Api Get '/actuator/info'
+Assert ($info.windowsSetup -eq $true) "the installed app does not say the Windows setup installed it: $($info | ConvertTo-Json -Compress)"
+Pass 'the installed app says the Windows setup installed it (/actuator/info windowsSetup)'
 if ($Previous) {
     $again = Invoke-Api Get "/api/prompts/$($kept.id)"
     Assert ($again.prompt -ceq $keptText -and $again.response -ceq "answer: $keptText") "the chat saved before the update came back as: $($again.prompt)"
