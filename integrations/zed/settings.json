@@ -1,0 +1,7 @@
+{
+  "context_servers": {
+    "prompt-backup": {
+      "url": "http://localhost:18080/mcp"
+    }
+  }
+}

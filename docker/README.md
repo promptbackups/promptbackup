@@ -1,7 +1,8 @@
 # PromptBackup in Docker
 
 For Linux and macOS, or anyone who prefers containers. The image is `connctedkart/promptbackup` on Docker Hub; the user guide is https://promptbackups.com/docker. On Windows the setup from https://promptbackups.com is
-simpler: it also connects Claude Code, Copilot and Claude Desktop for you.
+simpler: it also connects Claude Code, GitHub Copilot, Claude Desktop, Codex CLI and Gemini CLI for you, those you
+have.
 
 The image holds the app only; `compose.yml` runs it with its own PostgreSQL 17. Both stay on this computer: the app's
 port is published on 127.0.0.1 only, and the database isn't published at all.

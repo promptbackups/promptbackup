@@ -272,6 +272,12 @@ Back to the [README](../README.md).
   **web page** (.html): one file laid out as the PDF with the stored pictures inside (up to 100 MB of them), so it
   opens in any browser, offline and without PromptBackup; it loads nothing and runs no script, and videos and sound
   link to the app)
+- **Connect your AI tool** (at the bottom of the sidebar, on the first screen and in Quick actions): pick your tool —
+  Claude Code, Claude Desktop, GitHub Copilot, Visual Studio, Cursor, Windsurf, Codex, Gemini CLI and the rest of
+  [the guide](connect-ai-tools.md) — and get its MCP settings with the address the app is open on, where to paste them,
+  the standing instruction with the tool's id, how to check, and "Not yet tested" where the connection has not been
+  tried; **Copy** copies each block exactly. It works before anything is saved, needs no internet and is not in the
+  cloud edition, which has its account page.
 - **MCP server** `prompt-backup` — streamable HTTP (stateless) at `http://localhost:18080/mcp`, and SSE at
   `http://localhost:18080/sse` (+ `/mcp/message`)
 - **REST API** — `http://localhost:18080/api/...`; **Actuator** — `/actuator/health`, `/actuator/info`

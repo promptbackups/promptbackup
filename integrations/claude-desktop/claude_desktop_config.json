@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "prompt-backup": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "http://localhost:18080/mcp"
+      ]
+    }
+  }
+}

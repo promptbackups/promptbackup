@@ -8,6 +8,17 @@ Connecting takes two things:
 1. **The server** in the tool's MCP settings.
 2. **A [standing instruction](#the-standing-instruction)** that tells the tool to save every turn.
 
+**Add to the files you have; don't replace them.** The settings below are shown as whole files: if yours already exists,
+add the `prompt-backup` entry to it. Put the instruction into the instruction file your tool already reads: a new
+`AGENTS.md` or `CLAUDE.md` can hide the one in use.
+
+**The app gives you both, ready to copy.** Open **Connect your AI tool** (at the bottom of the sidebar, on the first
+screen, or in Quick actions, Ctrl+K), pick your tool, and it shows the settings with the address the app is open on,
+where to paste them, the standing instruction with the tool's id, how to check, and whether that tool's connection has
+been tested. It offers every tool below except Roo Code and Continue, which are no longer maintained. The same
+settings are kept as ready-made files, for `http://localhost:18080`, in [integrations/](../integrations/README.md).
+The cloud edition has its own [account page](cloud.md) instead.
+
 Jump to: [Claude Code](#claude-code), [Claude Desktop](#claude-desktop), [VS Code](#github-copilot-in-vs-code),
 [Visual Studio](#visual-studio), [Cursor](#cursor-now-grok-build), [Windsurf](#windsurf-now-devin-desktop),
 [Codex CLI](#codex-cli), [Gemini CLI](#gemini-cli-and-antigravity-cli), [Cline](#cline), [Roo Code](#roo-code),
@@ -30,9 +41,12 @@ Jump to: [Claude Code](#claude-code), [Claude Desktop](#claude-desktop), [VS Cod
 - If the Windows setup gave PromptBackup another port, use that port everywhere below.
 - If a tool cannot connect to `localhost`, try `http://127.0.0.1:18080/mcp`.
 
-**The Windows setup does this for you** for Claude Code, Claude Desktop, GitHub Copilot in VS Code and GitHub Copilot
-in IntelliJ, if they are installed. Run **PromptBackup - Connect AI tools** from the Start menu after you install one
-of them. It keeps a `.bak` copy of each file it changes. See [running.md](running.md#automatic-backup--one-time-setup).
+**The Windows setup does this for you** for Claude Code, GitHub Copilot in VS Code, GitHub Copilot in IntelliJ, Codex
+CLI and Gemini CLI, if they are installed. For Claude Desktop it adds the server only: add the
+[saving instruction](#claude-desktop) yourself. Run **PromptBackup - Connect AI tools** from the Start menu after you
+install one of them. It keeps a `.bak` copy of each file it changes. A copy holds whatever the file held, API keys and
+tokens included; only those who can read the file can read it, and it stays after you uninstall PromptBackup, so delete
+it if you don't want it. See [running.md](running.md#automatic-backup--one-time-setup).
 
 ### Check that it works
 
@@ -63,19 +77,24 @@ Paste this into the file or setting named under your tool. Replace `SOURCE` with
 A longer version also covers notes, stars, reminders, checklists and search:
 [copilot-instructions-template.md](../mcp/copilot-instructions-template.md).
 
+The Windows setup puts its copy between two `<!-- prompt-backup -->` lines and changes only what is between them. If
+such lines in a file do not clearly surround the part it wrote, it leaves the file as it is and says so.
+
 An instruction is a request to the model. A model can miss a turn. Check http://localhost:18080 now and then. Claude
 Code and VS Code Copilot chats can also be [imported](features.md) later.
 
 ## What has been tested
 
 Tested on 23 December 2026, on Windows 11, with PromptBackup 1.27.0 from source and settings in throwaway folders.
-"Connected" means the tool itself reported a connection. **No tool was tested saving a real chat turn**: no standing
-instruction in this page has been tried with a model.
+"Connected" means the tool itself reported a connection; no chat turn was saved then.
+
+On 30 December 2026, Claude Code 2.1.358 with the `.mcp.json` and the standing instruction shown here saved 3 of 3
+turns byte for byte, as `claude-code-mcp`. No other tool has been tested saving a chat turn.
 
 | Tool | Tested for real | From documentation only |
 |---|---|---|
-| Claude Code 2.1.357 | Connected, `/mcp` and `/sse` | instruction |
-| Gemini CLI 0.74.1 | Connected, `/mcp` and `/sse` | instruction |
+| Claude Code 2.1.357 | Connected, `/mcp` and `/sse` | |
+| Gemini CLI 0.74.1 | `/sse` connected; `/mcp` with `httpUrl`, since deprecated | the `url` and `type` entry for `/mcp`, instruction |
 | OpenCode 1.19.6 | Connected, `/mcp` and `/sse` | instruction |
 | Codex CLI 0.180.0 | Settings accepted and listed | connection, instruction |
 | Cline CLI 3.0.77 | Settings read and listed | connection, editor extension, instruction |
@@ -102,14 +121,16 @@ It is saved in `%USERPROFILE%\.claude.json` (macOS and Linux: `~/.claude.json`).
 
 For SSE use `--transport sse` (or `"type": "sse"`) and the `/sse` address.
 
-- **Check:** `claude mcp list` shows `✔ Connected`. Inside Claude Code, `/mcp`.
+- **Check:** `claude mcp list` shows `✔ Connected`. With the project's `.mcp.json` it shows `Pending approval` until
+  you approve the server: run `claude` in that folder and approve it when asked. Inside Claude Code, `/mcp`.
 - **Instruction:** `%USERPROFILE%\.claude\CLAUDE.md` (`~/.claude/CLAUDE.md`). `SOURCE` = `claude-code-mcp`.
 - **No approval prompts:** add `"mcp__prompt-backup"` to `permissions.allow` in `~/.claude/settings.json`.
 - **Docs:** [MCP](https://code.claude.com/docs/en/mcp), [instruction files](https://code.claude.com/docs/en/memory).
 
 ## Claude Desktop
 
-The Windows setup does this. Claude Desktop's settings file starts a program; it does not take a local web address.
+The Windows setup adds the server for you; add the saving instruction yourself. Claude Desktop's settings file starts
+a program; it does not take a local web address.
 
 Open **Settings → Developer → Edit Config**. The file is `claude_desktop_config.json`:
 
@@ -232,12 +253,8 @@ Windsurf is now Devin Desktop, and its current documentation describes the **Dev
 
 For SSE use `"transport": "sse"` and the `/sse` address.
 
-An older Windsurf, with the Cascade agent, reads `~/.codeium/windsurf/mcp_config.json` instead
-(`%USERPROFILE%\.codeium\windsurf`). The current documentation no longer describes this file, so it is unconfirmed:
-
-```json
-{ "mcpServers": { "prompt-backup": { "serverUrl": "http://localhost:18080/mcp" } } }
-```
+The older Cascade agent, and its file `~/.codeium/windsurf/mcp_config.json`, were
+[removed on 8 September 2026](https://docs.devin.ai/desktop/changelog).
 
 - **Check:** **Customize → MCPs** in the Agents window. To stop the approval prompts, allow
   `mcp__prompt-backup__*`.
@@ -248,6 +265,11 @@ An older Windsurf, with the Cascade agent, reads `~/.codeium/windsurf/mcp_config
 
 ## Codex CLI
 
+The Windows setup does this when Codex CLI is installed: it adds the `[mcp_servers.prompt-backup]` table below at the
+end of `config.toml` and the instruction to `AGENTS.md` (and to `AGENTS.override.md` when that has text), in
+`CODEX_HOME` if you set it. A `config.toml` with comments, or one it cannot read, is left as it is, and the setup says
+what to add. It approves nothing in advance: no approval setting of Codex is written. By hand:
+
 ```bash
 codex mcp add prompt-backup --url http://localhost:18080/mcp
 ```
@@ -257,7 +279,6 @@ That writes to `%USERPROFILE%\.codex\config.toml` (`~/.codex/config.toml`):
 ```toml
 [mcp_servers.prompt-backup]
 url = "http://localhost:18080/mcp"
-default_tools_approval_mode = "approve"   # optional, add by hand: no approval prompts for these tools
 ```
 
 Codex documents streamable HTTP and programs (stdio) only, not SSE.
@@ -272,18 +293,29 @@ Codex documents streamable HTTP and programs (stdio) only, not SSE.
 Google [moved personal accounts to Antigravity CLI](https://developers.googleblog.com/en/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)
 on 18 June 2026. Gemini CLI still works with paid API keys and business licences.
 
-**Gemini CLI**, `%USERPROFILE%\.gemini\settings.json` (`~/.gemini/settings.json`). Note `httpUrl`, not `url`:
+**Gemini CLI**: the Windows setup does this when Gemini CLI is installed, in `GEMINI_CLI_HOME` if you set it. The
+instruction goes into `GEMINI.md`, or into the file your `context.fileName` names instead. A `settings.json` with
+comments, or one it cannot read, is left as it is, and the setup says what to add. It approves nothing in advance, so
+Gemini CLI may ask before it saves. Antigravity also reads `GEMINI.md`.
+
+By hand, in `%USERPROFILE%\.gemini\settings.json` (`~/.gemini/settings.json`), for Gemini CLI 0.21.0 or later (older
+versions need `"httpUrl"` in place of `"url"` and `"type"`):
 
 ```json
-{ "mcpServers": { "prompt-backup": { "httpUrl": "http://localhost:18080/mcp" } } }
+{ "mcpServers": { "prompt-backup": { "url": "http://localhost:18080/mcp", "type": "http" } } }
 ```
 
-For SSE: `{ "url": "http://localhost:18080/sse", "type": "sse" }`.
+For SSE: `{ "url": "http://localhost:18080/sse", "type": "sse" }`. The older `httpUrl` property is deprecated: Gemini
+CLI's [source](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/tools/mcp-client.ts) asks for
+`url` with `type` instead, though its documentation still shows `httpUrl`.
 
 - **Check:** `gemini mcp list` shows `Connected`. Inside Gemini, `/mcp`. In a folder you have not trusted, all
   servers show as disabled: trust the folder first.
 - **Instruction:** `~/.gemini/GEMINI.md`. `SOURCE` = `gemini-cli-mcp`.
-- **No approval prompts:** `"trust": true` in the server entry.
+- **Fewer approval prompts:** when Gemini CLI asks about `backup_prompt`, always allow that one tool, not the whole
+  server: **Allow tool for all future sessions** where it offers that (the `security.enablePermanentToolApproval`
+  setting), else **Allow tool for this session**. Do not add `"trust": true` to the server entry: it skips every
+  confirmation, for every PromptBackup tool.
 - **Docs:** [MCP servers](https://geminicli.com/docs/tools/mcp-server/).
 
 **Antigravity CLI**, `~/.gemini/config/mcp_config.json`, or `.agents/mcp_config.json` in a project. It does not
@@ -416,9 +448,15 @@ The documentation used here is for the Junie CLI. In the IDE plugin, add the sam
 
 ### GitHub Copilot in IntelliJ
 
-The Windows setup writes `%LOCALAPPDATA%\github-copilot\intellij\mcp.json` (the `servers` shape shown under
-[VS Code](#github-copilot-in-vs-code)) and the instruction in `global-copilot-instructions.md` beside it. Use Agent
-mode.
+The Windows setup does all of this. By hand, on Windows, `%LOCALAPPDATA%\github-copilot\intellij\mcp.json` (elsewhere,
+open `mcp.json` from the MCP settings of Copilot Chat):
+
+```json
+{ "servers": { "prompt-backup": { "type": "http", "url": "http://localhost:18080/mcp" } } }
+```
+
+- **Check:** use Agent mode: Copilot Chat lists the server's tools.
+- **Instruction:** `global-copilot-instructions.md` beside `mcp.json`. `SOURCE` = `copilot-mcp`.
 
 ## Kiro
 
