@@ -10273,6 +10273,42 @@ test('Sidebar: Sign in to sync stands above Backup & restore', () => {
         /el\.sideFooter\.append\(signIn, button\('Backup & restore'/);
 });
 
+/** What the sidebar's footer ends up with: placeIcons, then what readEdition changes once the server answers. */
+async function sidebarFooter(edition) {
+    const children = [];
+    const element = tag => ({ tag, attributes: {}, textContent: '',
+        setAttribute(name, value) { this.attributes[name] = value; },
+        remove() { children.splice(children.indexOf(this), 1); },
+        replaceWith(other) { children.splice(children.indexOf(this), 1, other); } });
+    const app = readFileSync(resolve(STATIC, 'app.js'), 'utf8');
+    vm.runInNewContext(`${functionSource(app, 'function placeIcons(')}\n}
+        ${functionSource(app, 'async function readEdition(')}\n}
+        placeIcons(); readEdition();`, {
+        el: { sideFooter: {
+            append: (...added) => children.push(...added),
+            querySelector: selector => children.find(child => (selector === 'button' ? child.tag === 'button'
+                : selector.slice(1, -1) in child.attributes)) ?? null,
+        } },
+        document: { createElement: element },
+        button: (label, className, onClick, attributes = {}) => {
+            const made = Object.assign(element('button'), { textContent: label });
+            for (const [name, value] of Object.entries(attributes)) made.setAttribute(name, value);
+            return made;
+        },
+        location: { hostname: 'localhost' }, offerSignIn() {}, refreshAll() {},
+        fetch: async () => ({ json: async () => ({ app: { edition } }) }),
+    });
+    await new Promise(done => setTimeout(done, 10));
+    return children.map(child => child.textContent);
+}
+
+await testAsync('Sidebar: the cloud edition’s footer has Your account and Give feedback, nothing about this PC',
+    async () => {
+        assert.deepEqual(await sidebarFooter('cloud'), ['Your account', 'Give feedback']);
+        assert.deepEqual(await sidebarFooter(undefined),
+            ['Sign in to sync', 'Backup & restore', 'Connect your AI tool', 'Give feedback']);
+    });
+
 // ---------------------------------------------------------------- Connect your AI tool (connect-tools.js, one source)
 
 const connect = await import(pathToFileURL(resolve(STATIC, 'connect-tools.js')).href);
