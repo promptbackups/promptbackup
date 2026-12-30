@@ -2,6 +2,8 @@ import {
   PhoneAuthProvider, RecaptchaVerifier, linkWithCredential, onAuthStateChanged, signOut, updatePhoneNumber,
 } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js";
 import { auth, call, say } from "/firebase.js";
+import { CONNECT_TOOLS, connectGuide } from "/connect-tools.js";
+import { connectSteps } from "/tool-guide.js";
 
 const byId = (id) => document.getElementById(id);
 
@@ -284,24 +286,24 @@ async function load() {
   }));
 }
 
+const connect = connectSteps(
+  { made: byId("made"), select: byId("connect-tool"), tested: byId("connect-tested"), box: byId("connect-guide"),
+    said: byId("connect-said") },
+  { tools: CONNECT_TOOLS, connectGuide, server: location.origin },
+);
+// the token is not to come back with the Back button either, which may restore the page as it was
+addEventListener("pagehide", () => connect.forget());
+
 byId("token-form").onsubmit = (event) => {
   event.preventDefault();
   attempt(async () => {
     const { token } = await call("POST", "/api/account/tokens", { name: byId("token-name").value });
-    // a name of its own, beside the desktop app's "prompt-backup"
-    byId("command").textContent = "claude mcp add --transport http --scope user prompt-backup-cloud "
-      + location.origin + "/mcp --header \"Authorization: Bearer " + token + "\"";
-    byId("made").hidden = false;
-    byId("command").focus();
+    connect.start(token);
+    byId("connect-tool").focus();
     await load();
     say("Token created.");
   });
 };
-
-byId("copy").onclick = () => attempt(async () => {
-  await navigator.clipboard.writeText(byId("command").textContent);
-  say("Copied.");
-});
 
 let verifier;
 let verification;

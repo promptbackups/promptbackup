@@ -17,7 +17,7 @@ screen, or in Quick actions, Ctrl+K), pick your tool, and it shows the settings 
 where to paste them, the standing instruction with the tool's id, how to check, and whether that tool's connection has
 been tested. It offers every tool below except Roo Code and Continue, which are no longer maintained. The same
 settings are kept as ready-made files, for `http://localhost:18080`, in [integrations/](../integrations/README.md).
-The cloud edition has its own [account page](cloud.md) instead.
+In the cloud edition the [account page](cloud.md) does this when you create a token, with the token in the settings.
 
 Jump to: [Claude Code](#claude-code), [Claude Desktop](#claude-desktop), [VS Code](#github-copilot-in-vs-code),
 [Visual Studio](#visual-studio), [Cursor](#cursor-now-grok-build), [Windsurf](#windsurf-now-devin-desktop),

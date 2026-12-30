@@ -22,7 +22,7 @@ On macOS or Linux, [run it in Docker](docker/README.md) or [from source](QUICKST
 Your chats are stored on our server, so you can reach them from any computer:
 
 1. Sign in at https://app.promptbackups.com with Google or your email address.
-2. On your account page, create a token and run the command it shows.
+2. On your account page, create a token, pick your AI tool, and copy its settings and saving instruction.
 3. Use your AI tool as usual, then search at https://app.promptbackups.com.
 
 The app on your PC can also copy its chats and notes there: Backup & restore, Sync to cloud.
