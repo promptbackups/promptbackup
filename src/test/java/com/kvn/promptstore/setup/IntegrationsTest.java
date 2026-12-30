@@ -270,7 +270,8 @@ class IntegrationsTest {
         // VS Code already had the server and the instructions (set up before); updating them is not adding them
         write("AppData/Roaming/Code/User/mcp.json",
                 "{\"servers\":{\"prompt-backup\":{\"type\":\"http\",\"url\":\"http://localhost:18080/mcp\"}}}");
-        write(".copilot/copilot-instructions.md", Integrations.MARK + "\nolder instructions\n" + Integrations.MARK + "\n");
+        write(".copilot/copilot-instructions.md", Integrations.MARK + "\n# Prompt Backup (MCP server `prompt-backup`)\n"
+                + "older instructions\n" + Integrations.MARK + "\n");
         write(".claude/settings.json", "{}");
 
         Integrations.Report report = integrations().install();

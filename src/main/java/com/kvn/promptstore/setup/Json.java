@@ -29,23 +29,25 @@ final class Json {
      */
     static Object parse(String text) {
         try {
-            return STRICT.readValue(text, Object.class);
-        } catch (JacksonException strict) {
-            try {
-                LENIENT.readValue(text, Object.class);
-            } catch (JacksonException lenient) {
-                throw new IllegalArgumentException("not valid JSON");
-            }
+            return read(STRICT, text);
+        } catch (IllegalArgumentException strict) {
+            read(LENIENT, text); // says why when this can't read it either
             throw new Unwritable();
         }
     }
 
     /** The parsed value of a file that is only read, so comments and trailing commas are fine. */
     static Object parseWithComments(String text) {
+        return read(LENIENT, text.startsWith("\uFEFF") ? text.substring(1) : text);
+    }
+
+    private static Object read(JsonMapper mapper, String text) {
         try {
-            return LENIENT.readValue(text.startsWith("\uFEFF") ? text.substring(1) : text, Object.class);
+            return mapper.readValue(text, Object.class);
         } catch (JacksonException e) {
             throw new IllegalArgumentException("not valid JSON");
+        } catch (NumberFormatException e) { // a number no BigDecimal can hold: the message quotes it
+            throw new IllegalArgumentException("not JSON the setup can read");
         }
     }
 

@@ -1,6 +1,10 @@
 package com.kvn.promptstore.setup;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -11,7 +15,9 @@ import java.util.stream.Stream;
 /**
  * Reads the structure of a TOML file (Codex's settings): each table header and each key with its value, and where in the
  * text they are, so that {@link CodexConfig} can change one table without touching anything else. It does not write
- * TOML. What it can't read is rejected, never with any of the text: these files hold keys.
+ * TOML. What it can't read, and what Codex would refuse (something defined twice, a date that is none), is rejected,
+ * never with any of the text: these files hold keys. Inline tables may run over lines, as in TOML 1.1, which Codex
+ * reads.
  */
 final class Toml {
 
@@ -19,10 +25,39 @@ final class Toml {
     static final Object OTHER = new Object();
     private static final int MAX_DEPTH = 100;
     private static final Pattern BARE_KEY = Pattern.compile("[A-Za-z0-9_-]+");
+    /** An hour and minute, with seconds and their fraction or without. */
+    private static final String TIME = "(?:[01]\\d|2[0-3]):[0-5]\\d(?::(?:[0-5]\\d|60)(?:\\.\\d+)?)?";
+    /** A number, boolean, date or time; group 1 is a date, which still has to be one the calendar has. */
     private static final Pattern SCALAR = Pattern.compile("true|false|[+-]?(?:inf|nan)"
-            + "|\\d{4}-\\d\\d-\\d\\d(?:[Tt ]\\d\\d:\\d\\d(?::\\d\\d(?:\\.\\d+)?)?(?:[Zz]|[+-]\\d\\d:\\d\\d)?)?"
-            + "|\\d\\d:\\d\\d(?::\\d\\d(?:\\.\\d+)?)?|0x[0-9A-Fa-f_]+|0o[0-7_]+|0b[01_]+"
-            + "|[+-]?\\d[\\d_]*(?:\\.\\d[\\d_]*)?(?:[eE][+-]?\\d[\\d_]*)?");
+            + "|(\\d{4}-\\d\\d-\\d\\d)(?:[Tt ]" + TIME + "(?:[Zz]|[+-](?:[01]\\d|2[0-3]):[0-5]\\d)?)?"
+            + "|" + TIME
+            + "|0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*"
+            + "|[+-]?(?:0|[1-9](?:_?\\d)*)(?:\\.\\d(?:_?\\d)*)?(?:[eE][+-]?\\d(?:_?\\d)*)?");
+
+    private enum Kind {
+        /** Given with "=": nothing can be added to it. */
+        VALUE,
+        /** A table only named on the way to one below it. */
+        ABOVE,
+        /** A table with its own {@code [header]}. */
+        HEADER,
+        /** A table made by a dotted key: only keys of the table it was made in add to it. */
+        DOTTED,
+        /** A list of tables, {@code [[header]]}. */
+        LIST
+    }
+
+    /** What a name stands for, so that a second definition of it is seen. */
+    private static final class Name {
+        private Kind kind;
+        private final Map<String, Name> names = new HashMap<>();
+        /** Of a list of tables: the one being written. */
+        private Name last;
+
+        private Name(Kind kind) {
+            this.kind = kind;
+        }
+    }
 
     /**
      * A table header ({@code path} = the table's keys) or a key with its value ({@code path} = its table's keys and its
@@ -53,6 +88,8 @@ final class Toml {
     private Document document() {
         List<Statement> statements = new ArrayList<>();
         List<String> table = List.of();
+        Name root = new Name(Kind.HEADER);
+        Name current = root;
         if (text.startsWith("\uFEFF")) {
             at = 1;
         }
@@ -66,21 +103,63 @@ final class Toml {
                 table = key();
                 expect(array ? "]]" : "]");
                 endOfLine();
+                current = declare(root, table, array);
                 statements.add(new Statement(table, table, null, true, array, start, at, -1, -1));
             } else if (at < text.length() && !peek('#') && !peek('\n') && !peek('\r')) {
-                List<String> path = Stream.concat(table.stream(), key().stream()).toList();
+                List<String> key = key();
+                List<String> path = Stream.concat(table.stream(), key.stream()).toList();
                 expect("=");
                 space();
                 int valueStart = at;
                 Object value = value();
                 int valueEnd = at;
                 endOfLine();
+                define(current, key);
                 statements.add(new Statement(table, path, value, false, false, start, at, valueStart, valueEnd));
             } else {
                 endOfLine();
             }
         }
         return new Document(List.copyOf(statements), comments);
+    }
+
+    /** The table a header starts: each is declared once, a list's {@code [[header]]} again for its next table. */
+    private static Name declare(Name root, List<String> path, boolean list) {
+        Name table = root;
+        for (String part : path.subList(0, path.size() - 1)) {
+            Name next = table.names.computeIfAbsent(part, p -> new Name(Kind.ABOVE));
+            if (next.kind == Kind.VALUE) {
+                throw invalid();
+            }
+            table = next.kind == Kind.LIST ? next.last : next;
+        }
+        Name there = table.names.computeIfAbsent(path.getLast(), p -> new Name(list ? Kind.LIST : Kind.ABOVE));
+        if (there.kind != (list ? Kind.LIST : Kind.ABOVE)) {
+            throw invalid();
+        }
+        if (list) {
+            there.last = new Name(Kind.HEADER);
+            return there.last;
+        }
+        there.kind = Kind.HEADER;
+        return there;
+    }
+
+    /** A key of {@code table}: the tables a dotted one names must be its own to add to, and its last part new. */
+    private static void define(Name table, List<String> key) {
+        for (String part : key.subList(0, key.size() - 1)) {
+            Name next = table.names.computeIfAbsent(part, p -> new Name(Kind.DOTTED));
+            if (next.kind == Kind.ABOVE) {
+                next.kind = Kind.DOTTED;
+            }
+            if (next.kind != Kind.DOTTED) {
+                throw invalid();
+            }
+            table = next;
+        }
+        if (table.names.putIfAbsent(key.getLast(), new Name(Kind.VALUE)) != null) {
+            throw invalid();
+        }
     }
 
     /** A dotted key, with the space after it. */
@@ -92,7 +171,7 @@ final class Toml {
             } else if (peek('\'')) {
                 parts.add(string('\''));
             } else {
-                parts.add(match(BARE_KEY));
+                parts.add(match(BARE_KEY).group());
             }
             space();
             if (!peek('.')) {
@@ -122,7 +201,14 @@ final class Toml {
         if (peek('{')) {
             return inlineTable();
         }
-        match(SCALAR);
+        String date = match(SCALAR).group(1);
+        if (date != null) {
+            try {
+                LocalDate.parse(date);
+            } catch (DateTimeParseException e) {
+                throw invalid();
+            }
+        }
         return OTHER;
     }
 
@@ -204,11 +290,14 @@ final class Toml {
     }
 
     private void unicode(StringBuilder out, int digits) {
-        try {
-            out.appendCodePoint(Integer.parseInt(text, at, at + digits, 16));
-        } catch (IllegalArgumentException | IndexOutOfBoundsException e) {
+        if (at + digits > text.length() || !text.substring(at, at + digits).chars().allMatch(HexFormat::isHexDigit)) {
             throw invalid();
         }
+        long code = Long.parseLong(text, at, at + digits, 16);
+        if (code > Character.MAX_CODE_POINT || code >= Character.MIN_SURROGATE && code <= Character.MAX_SURROGATE) {
+            throw invalid();
+        }
+        out.appendCodePoint((int) code);
         at += digits;
     }
 
@@ -235,37 +324,36 @@ final class Toml {
 
     private Map<String, Object> inlineTable() {
         Map<String, Object> table = new LinkedHashMap<>();
+        Name names = new Name(Kind.HEADER);
         deeper();
         at++;
-        space();
+        blank();
         while (!peek('}')) {
             List<String> path = key();
             expect("=");
             space();
-            put(table, path, value());
-            space();
+            Object value = value();
+            define(names, path);
+            put(table, path, value);
+            blank();
             if (!peek(',')) {
                 break;
             }
             at++;
-            space();
+            blank();
         }
         expect("}");
         depth--;
         return table;
     }
 
+    /** {@code path} has passed {@link #define}, so each part before its last is a table of dotted keys. */
     @SuppressWarnings("unchecked")
-    private void put(Map<String, Object> table, List<String> path, Object value) {
+    private static void put(Map<String, Object> table, List<String> path, Object value) {
         for (String part : path.subList(0, path.size() - 1)) {
-            if (!(table.computeIfAbsent(part, p -> new LinkedHashMap<String, Object>()) instanceof Map<?, ?> inner)) {
-                throw invalid();
-            }
-            table = (Map<String, Object>) inner;
+            table = (Map<String, Object>) table.computeIfAbsent(part, p -> new LinkedHashMap<String, Object>());
         }
-        if (table.put(path.getLast(), value) != null) {
-            throw invalid();
-        }
+        table.put(path.getLast(), value);
     }
 
     private void deeper() {
@@ -335,13 +423,13 @@ final class Toml {
         at += token.length();
     }
 
-    private String match(Pattern pattern) {
+    private Matcher match(Pattern pattern) {
         Matcher matcher = pattern.matcher(text).region(at, text.length());
         if (!matcher.lookingAt()) {
             throw invalid();
         }
         at = matcher.end();
-        return matcher.group();
+        return matcher;
     }
 
     /** A character a string or a comment may hold: no control character but the tab. */

@@ -65,6 +65,9 @@ Paste this into the file or setting named under your tool. Replace `SOURCE` with
 A longer version also covers notes, stars, reminders, checklists and search:
 [copilot-instructions-template.md](../mcp/copilot-instructions-template.md).
 
+The Windows setup puts its copy between two `<!-- prompt-backup -->` lines and changes only what is between them. If
+such lines in a file do not clearly surround the part it wrote, it leaves the file as it is and says so.
+
 An instruction is a request to the model. A model can miss a turn. Check http://localhost:18080 now and then. Claude
 Code and VS Code Copilot chats can also be [imported](features.md) later.
 

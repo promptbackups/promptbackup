@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -92,8 +93,13 @@ final class Integrations {
     static final String SERVER = "prompt-backup";
     static final String PERMISSION = "mcp__prompt-backup";
     private static final String LEADS_NOWHERE = "it is a link to a file that isn't there";
-    private static final Pattern SECTION = Pattern.compile(Pattern.quote(MARK) + "[\\s\\S]*?" + Pattern.quote(MARK)
-            + "(?:\\r?\\n)?");
+    /** The marker at the end of a line, with that line's break. */
+    private static final Pattern MARK_END = Pattern.compile(Pattern.quote(MARK) + "[ \\t]*(?:\\r\\n|\\r|\\n|\\z)");
+    /** The heading that every section the setup has written starts with. */
+    private static final Pattern SECTION_HEADING = Pattern.compile("(?:[ \\t]*\\r?\\n)*#{1,6}[ \\t]+Prompt Backup"
+            + "(?:[ \\t]+\\(MCP server `prompt-backup`\\))?[ \\t]*(?=[\\r\\n]|\\z)");
+    private static final String UNCLEAR_MARKS = "its " + MARK
+            + " lines don't clearly mark the section the setup writes, so it was not changed";
     /** "claude mcp get" also reports a project's .mcp.json or a local entry; only the user-scope one serves every project. */
     private static final Pattern USER_SCOPE = Pattern.compile("(?im)^\\s*Scope:\\s*User\\b");
     private static final Pattern CLI_URL = Pattern.compile("(?im)^\\s*URL:\\s*(\\S+)");
@@ -1264,18 +1270,23 @@ final class Integrations {
                 return false;
             }
         }
-        sections.put(file, section);
         String current = read(file);
-        String nl = lineEnd(current == null ? "" : SECTION.matcher(current).replaceFirst(""));
+        Section there = current == null ? null : section(current);
+        if (there == Section.UNCLEAR) {
+            todo.add("add or update the backup instructions in " + file + " by hand (" + UNCLEAR_MARKS + ")");
+            return false;
+        }
+        sections.put(file, section);
+        boolean existed = there != null;
+        String nl = lineEnd(current == null ? "" : existed ? without(current, there) : current);
         String lines = MARK + "\n" + section.strip() + "\n" + MARK + "\n";
         String block = lines.replace("\n", nl);
-        Matcher there = current == null ? null : SECTION.matcher(current);
-        boolean existed = there != null && there.find();
         String next;
-        if (existed && there.group().replace("\r\n", "\n").strip().equals(lines.strip())) {
+        if (existed && current.substring(there.start(), there.end()).replace("\r\n", "\n").strip()
+                .equals(lines.strip())) {
             return false; // there already, however its lines end
         } else if (existed) {
-            next = SECTION.matcher(current).replaceFirst(Matcher.quoteReplacement(block));
+            next = current.substring(0, there.start()) + block + current.substring(there.end());
         } else {
             next = (current == null || current.isEmpty() ? "" : current.stripTrailing() + nl + nl) + block;
         }
@@ -1288,12 +1299,51 @@ final class Integrations {
 
     private boolean removeSection(Path file) {
         String current = read(file);
-        if (current == null || !SECTION.matcher(current).find()) {
+        Section there = current == null ? null : section(current);
+        if (there == null) {
             return false;
         }
-        String theirs = SECTION.matcher(current).replaceFirst("");
+        if (there == Section.UNCLEAR) {
+            todo.add("take the backup instructions out of " + file + " by hand (" + UNCLEAR_MARKS + ")");
+            return false;
+        }
+        String theirs = without(current, there);
         String next = theirs.stripTrailing();
         return writeOrDelete(file, next.isEmpty() ? "" : next + lineEnd(theirs));
+    }
+
+    /** Where the section the setup wrote stands in a file's text, from its first marker to the end of its last line. */
+    private record Section(int start, int end) {
+        /** The markers don't say for sure: replacing what is between two of them could take the person's text. */
+        static final Section UNCLEAR = new Section(-1, -1);
+    }
+
+    /**
+     * The section the setup wrote: a marker, its heading, and the next marker, which opens no section itself. Null when
+     * there is none, though one stray marker may be there. A section that is never closed, or markers around other text
+     * only, are {@link Section#UNCLEAR}.
+     */
+    private static Section section(String text) {
+        List<MatchResult> marks = MARK_END.matcher(text).results().toList();
+        List<Boolean> opens = marks.stream()
+                .map(mark -> SECTION_HEADING.matcher(text).region(mark.end(), text.length()).lookingAt()).toList();
+        Section ours = null;
+        for (int i = 0; i < marks.size(); i++) {
+            if (!opens.get(i)) {
+                continue;
+            }
+            if (i + 1 == marks.size() || opens.get(i + 1)) {
+                return Section.UNCLEAR;
+            }
+            if (ours == null) {
+                ours = new Section(marks.get(i).start(), marks.get(i + 1).end());
+            }
+        }
+        return ours == null && marks.size() > 1 ? Section.UNCLEAR : ours;
+    }
+
+    private static String without(String text, Section section) {
+        return text.substring(0, section.start()) + text.substring(section.end());
     }
 
     /** How the person's own lines in a file end (ours aside), so that what is added ends the same way. */

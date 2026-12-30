@@ -140,7 +140,7 @@ final class CodexConfig {
         String line = "url = " + value + nl;
         if (header == null) {
             String before = text.isEmpty() ? "" : text + (text.endsWith("\n") ? "" : nl) + nl;
-            return before + "[" + String.join(".", OURS) + "]" + nl + line;
+            return readable(before + "[" + String.join(".", OURS) + "]" + nl + line);
         }
         if (server.containsKey("command") && STARTED_ONLY.stream().anyMatch(server::containsKey)) {
             throw ByHand.writtenAnotherWay();
@@ -226,6 +226,16 @@ final class CodexConfig {
         StringBuilder out = new StringBuilder(text);
         edits.stream().sorted(Comparator.comparingInt(Edit::start).reversed())
                 .forEach(e -> out.replace(e.start(), e.end(), e.with()));
-        return out.toString();
+        return readable(out.toString());
+    }
+
+    /** {@code edited} when it still reads as TOML: the setup never writes a file it couldn't read itself. */
+    private static String readable(String edited) {
+        try {
+            Toml.read(edited);
+        } catch (IllegalArgumentException e) {
+            throw ByHand.writtenAnotherWay();
+        }
+        return edited;
     }
 }

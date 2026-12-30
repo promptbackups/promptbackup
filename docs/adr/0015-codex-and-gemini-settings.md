@@ -28,6 +28,13 @@ Option 2 (`CodexConfig`, with a small reader of TOML's structure, `Toml`):
 - The file is left, with what to add by hand, when it has comments, is not TOML or UTF-8, or has `mcp_servers` or
   `prompt-backup` written another way (an inline table, dotted keys, a list). Comments would survive an addition at the
   end; they are refused because the story says so.
+- "Not TOML" covers what Codex would refuse to load, such as a key or table defined twice or a date that does not
+  exist. Inline tables over several lines (TOML 1.1) are read, as Codex reads them. An edit is read back before it is
+  written.
+- In an instruction file, only a marker line followed by the "Prompt Backup" heading and closed by the next marker line
+  is replaced or removed. Markers that do not clearly say that leave the file, with a to-do. Taking whatever lay
+  between the first two markers, as before, let one stray marker cost the person the text below it. This holds for
+  every tool's instruction file.
 - `AGENTS.md` gets the instruction, and `AGENTS.override.md` too when it has text, since Codex then reads it instead.
   An empty override is left empty: filling it would hide `AGENTS.md`.
 - Codex counts as installed when its folder (`~/.codex`, or `CODEX_HOME`) is there, or npm's `codex.cmd`.

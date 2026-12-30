@@ -509,7 +509,8 @@ class CodexGeminiIntegrationsTest {
     @Test
     void anUpdatedSectionKeepsTheFilesLineEndingsAndAnUnchangedOneIsNotRewritten() throws IOException {
         bothInstalled();
-        write(AGENTS, "a\r\n\r\n" + Integrations.MARK + "\r\nOUTDATED\r\n" + Integrations.MARK + "\r\nb\r\n");
+        write(AGENTS, "a\r\n\r\n" + Integrations.MARK + "\r\n# Prompt Backup (MCP server `prompt-backup`)\r\nOUTDATED\r\n"
+                + Integrations.MARK + "\r\nb\r\n");
         // as an earlier version wrote it: LF lines inside a CRLF file
         String mixed = "a\r\n\r\n" + Integrations.MARK + "\n" + Integrations.geminiInstructions().strip().replace("\r\n", "\n")
                 + "\n" + Integrations.MARK + "\n";
@@ -692,6 +693,118 @@ class CodexGeminiIntegrationsTest {
     }
 
     // ------------------------------------------------------------------------------- where each tool looks
+
+    // ------------------------------------------------------------------------------------------------ files it can't trust
+
+    @Test
+    void aCodexConfigThatCodexCantLoadIsLeftAsItIs() throws IOException {
+        Files.createDirectories(codex);
+        String older = "[mcp_servers.prompt-backup]\nurl = \"http://localhost:1/mcp\"\n";
+        for (String broken : List.of(older + older, "model = \"a\"\nmodel = \"b\"\n", "x = 007\n",
+                "x = 2026-13-45\n")) {
+            write(CONFIG, broken);
+
+            Integrations.Report install = integrations().install();
+            Integrations.Report remove = integrations().remove(EnumSet.of(Integrations.Item.CODEX_MCP));
+
+            assertThat(read(CONFIG)).as(broken).isEqualTo(broken);
+            assertThat(home.resolve(CONFIG + ".bak")).doesNotExist();
+            assertThat(install.todo()).as(broken).anyMatch(t -> t.startsWith("Codex CLI: ")
+                    && t.contains("it is not valid TOML"));
+            assertThat(install.added()).doesNotContain(Integrations.Item.CODEX_MCP);
+            assertThat(said(install)).noneMatch(s -> s.contains("prompt-backup added") || s.contains("now points"));
+            if (broken.contains("prompt-backup")) {
+                assertThat(remove.todo()).anyMatch(t -> t.contains("it is not valid TOML"));
+            }
+        }
+    }
+
+    private static final String OUR_HEADING = "# Prompt Backup (MCP server `prompt-backup`)\n";
+
+    @Test
+    void aStrayMarkerLineNeverCostsThePersonTheirText() throws IOException {
+        bothInstalled();
+        String mine = "# Mine\n" + Integrations.MARK + "\nkeep this line\n";
+        write(AGENTS, mine);
+        write(GEMINI_MD, mine);
+
+        integrations().install(); // adds our section below
+        Integrations.Report second = integrations().install();
+
+        for (String file : List.of(AGENTS, GEMINI_MD)) {
+            assertThat(read(file)).as(file).startsWith(mine + "\n" + Integrations.MARK + "\n" + OUR_HEADING);
+        }
+        assertThat(second.done()).noneMatch(d -> d.contains("backup instructions"));
+
+        // an update rewrites our section alone
+        write(AGENTS, mine + "\n" + Integrations.MARK + "\n" + OUR_HEADING + "OUTDATED\n" + Integrations.MARK + "\n");
+        integrations().install();
+        assertThat(read(AGENTS)).startsWith(mine).contains(Integrations.codexInstructions().strip())
+                .doesNotContain("OUTDATED");
+
+        integrations().remove(CODEX_AND_GEMINI);
+        assertThat(read(AGENTS)).isEqualTo(mine);
+        assertThat(read(GEMINI_MD)).isEqualTo(mine);
+    }
+
+    @Test
+    void markerLinesThatDontClearlyMarkOurSectionLeaveTheFileAndSaySo() throws IOException {
+        Files.createDirectories(codex);
+        String section = Integrations.MARK + "\n" + OUR_HEADING + "OUTDATED\n";
+        for (String unclear : List.of(
+                // its closing line was deleted, and their own text follows
+                section + "my own text\n",
+                // closed by nothing but the next section's opening
+                section + "my own text\n" + section + Integrations.MARK + "\n",
+                // a pair around text that is not ours
+                Integrations.MARK + "\nmy own text\n" + Integrations.MARK + "\n",
+                Integrations.MARK + "\n# Prompt Backup notes\nmy own text\n" + Integrations.MARK + "\n")) {
+            write(AGENTS, unclear);
+
+            Integrations.Report install = integrations().install();
+            Integrations.Report remove = integrations().remove(EnumSet.of(Integrations.Item.CODEX_INSTRUCTIONS));
+
+            assertThat(read(AGENTS)).as(unclear).isEqualTo(unclear);
+            assertThat(install.todo()).as(unclear).anyMatch(t -> t.startsWith("add or update the backup instructions in ")
+                    && t.contains("AGENTS.md by hand") && t.contains(Integrations.MARK));
+            assertThat(install.added()).doesNotContain(Integrations.Item.CODEX_INSTRUCTIONS);
+            assertThat(said(install)).noneMatch(s -> s.contains("backup instructions added to"));
+            assertThat(remove.todo()).as(unclear).anyMatch(t -> t.startsWith("take the backup instructions out of ")
+                    && t.contains("AGENTS.md by hand"));
+            assertThat(remove.done()).noneMatch(d -> d.contains("instructions removed"));
+        }
+    }
+
+    @Test
+    void aSectionSavedWithAByteOrderMarkIsStillOurs() throws IOException {
+        Files.createDirectories(codex);
+        write(AGENTS, "\uFEFF" + Integrations.MARK + "\r\n" + OUR_HEADING.replace("\n", "\r\n") + "OUTDATED\r\n"
+                + Integrations.MARK + "\r\nmine\r\n");
+
+        integrations().install();
+
+        assertThat(read(AGENTS)).startsWith("\uFEFF" + Integrations.MARK + "\r\n").endsWith("\r\nmine\r\n")
+                .doesNotContain("OUTDATED");
+        integrations().remove(EnumSet.of(Integrations.Item.CODEX_INSTRUCTIONS));
+        assertThat(read(AGENTS)).isEqualTo("\uFEFFmine\r\n");
+    }
+
+    @Test
+    void aNumberTooLargeToReadIsNotQuotedInTheMessages() throws IOException {
+        for (String number : List.of("1e9999999999", "-7.5e-9999999999", "9".repeat(5_000))) {
+            write(SETTINGS, "{\"mcpServers\": {\"prompt-backup\": {\"url\": \"http://localhost:1/mcp\"}}, \"n\": "
+                    + number + "}");
+            String before = read(SETTINGS);
+
+            Integrations.Report install = integrations().install();
+            Integrations.Report remove = integrations().remove(EnumSet.of(Integrations.Item.GEMINI_MCP));
+
+            assertThat(read(SETTINGS)).isEqualTo(before);
+            assertThat(install.todo()).anyMatch(t -> t.contains("settings.json"));
+            assertThat(Stream.concat(said(install).stream(), said(remove).stream()))
+                    .noneMatch(s -> s.contains("9999999999") || s.contains("BigDecimal"));
+        }
+    }
 
     @Test
     void codexHomeSaysWhereCodexsFilesAre() throws IOException {
