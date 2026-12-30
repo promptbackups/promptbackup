@@ -25,14 +25,18 @@ export const CLOUD_SERVER_NAME = 'prompt-backup-cloud';
 export const TOKEN_VARIABLE = 'PROMPTBACKUP_PAT';
 
 const TESTED_ON = '23 December 2026';
-const FROM_DOCUMENTATION = 'These settings come from the tool’s documentation.';
+const FROM_DOCUMENTATION = 'These settings come from the tool’s documentation or source code.';
 const FILE_WARNING = 'This file holds your token: never commit or share it.';
 const VALUE_WARNING = 'This holds your token: never share it, or commit a file it is saved in.';
 // each block is a whole file: said beside it, so that pasting one does not wipe what a file already holds
 const KEEP_SETTINGS = 'If the file already exists, add this entry to it; don’t replace the file.';
+const KEEP_SETTINGS_FIELD = 'If there are settings there already, add this entry to them; don’t replace them.';
 const KEEP_INSTRUCTION = 'If you already have an instruction file, add this to it instead of replacing it or starting '
     + 'another: a new `AGENTS.md` or `CLAUDE.md` can hide the one in use.';
 const KEEP_INSTRUCTION_FIELD = 'If there are instructions there already, add this after them; don’t replace them.';
+// Neovim, Warp and Goose all read this file
+const SHARED_INSTRUCTION = 'Other tools read `~/.agents/AGENTS.md` too. Keep one PromptBackup instruction in it: with two, '
+    + 'chats may be saved twice.';
 /** Where the Windows setup puts the app: Claude Desktop's own bridge lives there. */
 const INSTALLED = 'C:\\Program Files\\PromptBackup';
 const THIS_COMPUTER = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -565,10 +569,11 @@ const TOOLS = [
         check: 'A message says that the server is connected, or what is wrong. In the agent’s chat, `/mcp` lists the tools.',
         notes: () => ['These are the settings of Android Studio’s own agent. If you use the GitHub Copilot plugin there, pick '
             + 'GitHub Copilot in IntelliJ instead, and open its `mcp.json` from Copilot Chat.',
-            'When the agent asks about `backup_prompt`, choose `Always allow`.'],
+            'When the agent asks about `backup_prompt`, choose `Always allow`.',
+            'A `GEMINI.md` in the same folder is read instead of `AGENTS.md`: if you have one, put the instruction there.'],
     },
     {
-        id: 'eclipse', name: 'Eclipse (GitHub Copilot)', source: 'copilot-mcp',
+        id: 'eclipse', name: 'Eclipse (GitHub Copilot)', source: 'copilot-mcp', settingsIsField: true,
         settings: c => [jsonBlock(c, 'servers', { url: c.url }, {
             title: 'Add to Server Configurations',
             where: 'The Copilot icon in the status bar → `Edit preferences → GitHub Copilot → MCP → Server Configurations`, '
@@ -628,7 +633,10 @@ const TOOLS = [
         notes: c => ['Neovim needs two plugins, set up as their documentation says: `ravitemer/mcphub.nvim`, with its '
             + 'CodeCompanion extension, and `olimorris/codecompanion.nvim`.',
             `A chat has the tools only once you type \`@{${c.name.replaceAll('-', '_')}}\` in it, or list that name in `
-                + 'CodeCompanion’s `default_tools`.'],
+                + 'CodeCompanion’s `default_tools`.',
+            ...(c.token ? ['MCP Hub keeps running for a while after Neovim closes. If it does not see the variable, press `R` in '
+                + '`:MCPHub`.'] : []),
+            'Needs Neovim 0.12 and Node.js 22, or later.', SHARED_INSTRUCTION],
     },
     {
         id: 'theia', name: 'Theia IDE', source: 'theia-mcp',
@@ -652,6 +660,7 @@ const TOOLS = [
     {
         id: 'emacs', name: 'Emacs (gptel, mcp.el)', source: 'emacs-mcp', workspace: 'emacs',
         detail: 'These settings are put together from the documentation of gptel and mcp.el.',
+        tokenDetail: 'These settings are put together from the documentation of gptel and mcp.el.',
         settings: c => [emacsBlock(c)],
         signedIn: c => [emacsBlock(c, ` :token ${JSON.stringify(c.token)}`)],
         where: 'Your system prompt in gptel: add it to the `default` entry of `gptel-directives`.',
@@ -659,7 +668,10 @@ const TOOLS = [
         instructionIsField: true,
         check: '`M-x mcp-hub` lists the server with its state and number of tools.',
         notes: () => ['Needs Emacs 30.1 or later and gptel, installed first. `mcp` comes from MELPA.',
-            'Then run `M-x gptel-mcp-connect`: it gives gptel the server’s tools.'],
+            'Run `M-x gptel-mcp-connect` each time you start Emacs: it gives gptel the server’s tools. Without it nothing '
+                + 'is saved, even if `M-x mcp-hub` shows the server connected.',
+            'By default gptel uses the server’s tools without asking. To be asked each time, set '
+                + '`gptel-confirm-tool-calls` to `t`.'],
     },
     {
         id: 'warp', name: 'Warp', source: 'warp-mcp',
@@ -676,7 +688,9 @@ const TOOLS = [
         where: '`%USERPROFILE%\\.agents\\AGENTS.md` (`~/.agents/AGENTS.md`) for all projects, or `AGENTS.md` in the project.',
         instructionFile: 'AGENTS.md',
         check: '`Settings → Agents → MCP servers` shows the server running, with its tools.',
-        notes: () => ['Warp’s command-line agent has a file of its own for the same entry: type `/mcp` in it to see which.'],
+        notes: () => ['Warp’s command-line agent has a file of its own for the same entry: type `/mcp` in it to see which.',
+            'If the file keeps its servers under another name, such as `servers`, add the entry there: don’t add a second '
+                + 'list.', SHARED_INSTRUCTION],
     },
     {
         id: 'qwen-code', name: 'Qwen Code', source: 'qwen-code-mcp',
@@ -700,6 +714,7 @@ const TOOLS = [
         where: '`~/.qwen/QWEN.md` (all projects), or `QWEN.md` in the project.',
         instructionFile: 'QWEN.md',
         check: '`qwen mcp list` shows `Connected`. Inside Qwen Code, `/mcp` lists the tools.',
+        notes: () => ['On Linux, Qwen Code’s tool sandbox does not start while any MCP server is set up.'],
     },
     {
         id: 'kilo-code', name: 'Kilo Code', source: 'kilo-code-mcp',
@@ -749,11 +764,14 @@ const TOOLS = [
         id: 'goose', name: 'Goose', source: 'goose-mcp',
         settings: c => [gooseYaml(c, '{}')],
         signedIn: c => [gooseYaml(c, `\n      Authorization: ${JSON.stringify(c.bearer)}`)],
-        where: '`~/.config/goose/.goosehints` (all projects), or `AGENTS.md` in the project.',
+        where: '`%APPDATA%\\Block\\goose\\config\\.goosehints` (`~/.config/goose/.goosehints`) for all projects, or '
+            + '`AGENTS.md` in the project.',
         instructionFile: 'AGENTS.md',
         check: '`goose info -v` shows the enabled extensions. In Goose Desktop, the `Extensions` page lists it.',
-        notes: () => ['Goose reads instruction files only while its Developer extension is on.',
-            'Start a new session after you change the file.'],
+        notes: c => ['Goose reads instruction files only while its Developer extension is on.',
+            'Start a new session after you change the file.',
+            ...(c.token ? ['Goose’s documentation advises against keeping tokens in `config.yaml`; it documents no other way '
+                + 'for this one.'] : [])],
     },
     {
         id: 'factory-droid', name: 'Factory Droid', source: 'factory-droid-mcp',
@@ -801,8 +819,9 @@ const TOOLS = [
         instructionFile: 'AGENTS.md',
         check: '`amp mcp doctor` reports on the servers.',
         notes: c => [c.token
-            ? 'Amp’s web threads run on another computer and don’t read this file: their chats are not saved with it.'
-            : 'Amp’s web threads run on another computer: they can’t reach this one, so their chats are not saved.'],
+            ? 'Threads in an Amp orb run on Amp’s computers and don’t read this file: their chats are not saved with it.'
+            : 'Threads in an Amp orb run on Amp’s computers: they can’t reach this one, so their chats are not saved. '
+                + 'Under WSL, `localhost` may not reach PromptBackup on Windows either.'],
     },
     {
         id: 'crush', name: 'Crush', source: 'crush-mcp',
@@ -913,7 +932,7 @@ export function connectGuide(id, { server, token = '', serverName = token ? CLOU
         settings,
         instruction,
         merge: {
-            settings: settings.some(s => s.file) ? KEEP_SETTINGS : '',
+            settings: tool.settingsIsField ? KEEP_SETTINGS_FIELD : settings.some(s => s.file) ? KEEP_SETTINGS : '',
             instruction: tool.instructionIsField ? KEEP_INSTRUCTION_FIELD : KEEP_INSTRUCTION,
         },
         check: [

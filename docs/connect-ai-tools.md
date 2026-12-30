@@ -512,7 +512,7 @@ Here `url` means SSE: for SSE use it with the `/sse` address.
 - **Check:** a message says that the server is connected, or what is wrong. In the agent's chat, `/mcp` lists the
   tools. Choose **Always allow** when the agent asks about `backup_prompt`.
 - **Instruction:** **Settings → Tools → AI → Prompt Library → Rules** with the IDE scope (all projects), or
-  `AGENTS.md` in the project. `SOURCE` = `android-studio-mcp`.
+  `AGENTS.md` in the project, or its `GEMINI.md` if it has one: that is read instead. `SOURCE` = `android-studio-mcp`.
 - **Docs:** [MCP](https://developer.android.com/studio/gemini/add-mcp-server),
   [AGENTS.md](https://developer.android.com/studio/gemini/agent-files),
   [rules](https://developer.android.com/studio/gemini/rules).
@@ -553,7 +553,8 @@ settings, but not the file that holds such servers.
 ## Neovim
 
 Through two plugins, set up as their documentation says: [MCP Hub](https://github.com/ravitemer/mcphub.nvim) with its
-CodeCompanion extension, and [CodeCompanion](https://github.com/olimorris/codecompanion.nvim).
+CodeCompanion extension, and [CodeCompanion](https://github.com/olimorris/codecompanion.nvim). Needs Neovim 0.12 and
+Node.js 22, or later.
 `~/.config/mcphub/servers.json`:
 
 ```json
@@ -597,7 +598,10 @@ Through [gptel](https://github.com/karthink/gptel), installed first, and
 (require 'gptel-integrations)
 ```
 
-- **Check:** `M-x mcp-hub` lists the server. Then `M-x gptel-mcp-connect` gives gptel its tools.
+- **Check:** `M-x mcp-hub` lists the server.
+- **Each time you start Emacs:** run `M-x gptel-mcp-connect`. It gives gptel the server's tools; without it nothing is
+  saved, even if the server shows as connected. By default gptel then uses them without asking; set
+  `gptel-confirm-tool-calls` to `t` to be asked.
 - **Instruction:** your system prompt in gptel, the `default` entry of `gptel-directives`. `SOURCE` = `emacs-mcp`. A
   chat has no project folder, so replace "the name of the project's root folder" with a fixed name such as `emacs`.
 
@@ -609,11 +613,12 @@ Through [gptel](https://github.com/karthink/gptel), installed first, and
 { "mcpServers": { "prompt-backup": { "url": "http://localhost:18080/mcp" } } }
 ```
 
-Warp's command-line agent has [a file of its own](https://docs.warp.dev/agents/cli/configuration/) for the same entry.
+If the file keeps its servers under another name, such as `servers`, add the entry there. Warp's command-line agent has
+[a file of its own](https://docs.warp.dev/agents/cli/configuration/) for the same entry.
 
 - **Check:** **Settings → Agents → MCP servers** shows the server running, with its tools.
 - **Instruction:** `%USERPROFILE%\.agents\AGENTS.md` (`~/.agents/AGENTS.md`), or `AGENTS.md` in the project. `SOURCE` =
-  `warp-mcp`.
+  `warp-mcp`. Neovim and Goose can read the first file too: keep one PromptBackup instruction in it.
 - **Docs:** [MCP](https://docs.warp.dev/agents/capabilities/mcp/), [rules](https://docs.warp.dev/agents/capabilities/rules/).
 
 ## Qwen Code
@@ -628,7 +633,8 @@ That writes to `%USERPROFILE%\.qwen\settings.json` (`~/.qwen/settings.json`):
 { "mcpServers": { "prompt-backup": { "httpUrl": "http://localhost:18080/mcp" } } }
 ```
 
-Here `url` means SSE: for SSE use it with the `/sse` address.
+Here `url` means SSE: for SSE use it with the `/sse` address. On Linux, Qwen Code's tool sandbox does not start while any
+MCP server is set up.
 
 - **Check:** `qwen mcp list` shows `Connected`. Inside Qwen Code, `/mcp`.
 - **Instruction:** `~/.qwen/QWEN.md` (all projects), or `QWEN.md` in the project. `SOURCE` = `qwen-code-mcp`.
@@ -691,8 +697,8 @@ Goose does not support SSE.
 
 - **Check:** `goose info -v` shows the enabled extensions. In Goose Desktop, the **Extensions** page lists it. Start a
   new session after a change.
-- **Instruction:** `~/.config/goose/.goosehints` (all projects), or `AGENTS.md` in the project. Goose reads them only
-  while its Developer extension is on. `SOURCE` = `goose-mcp`.
+- **Instruction:** `%APPDATA%\Block\goose\config\.goosehints` (`~/.config/goose/.goosehints`) for all projects, or
+  `AGENTS.md` in the project. Goose reads them only while its Developer extension is on. `SOURCE` = `goose-mcp`.
 - **Docs:** [extensions](https://github.com/aaif-goose/goose/blob/main/documentation/docs/getting-started/using-extensions.md),
   [config file](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/config-files.md).
 
@@ -724,7 +730,8 @@ Or edit `%USERPROFILE%\.config\amp\settings.json` (`~/.config/amp/settings.json`
 { "amp.mcpServers": { "prompt-backup": { "url": "http://localhost:18080/mcp" } } }
 ```
 
-Amp's web threads run on another computer: they cannot reach this one, so their chats are not saved.
+Threads in an Amp orb run on Amp's computers: they cannot reach this one, so their chats are not saved. Under WSL,
+`localhost` may not reach PromptBackup on Windows either.
 
 - **Check:** `amp mcp doctor` reports on the servers.
 - **Instruction:** `~/.config/amp/AGENTS.md` (all projects), or `AGENTS.md` in the project. `SOURCE` = `amp-mcp`.

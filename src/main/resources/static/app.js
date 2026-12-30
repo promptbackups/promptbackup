@@ -4682,7 +4682,7 @@ function nothingBackedUpHtml(origin, cloud = false) {
     }
     return `<div class="empty-state"><h3>Nothing backed up yet</h3>
         <p>On Windows, open <strong>PromptBackup - Connect AI tools</strong> from the Start menu: it connects Claude
-        Code, GitHub Copilot and Claude Desktop, and every answer is saved from then on. For any other AI tool,
+        Code, GitHub Copilot, Claude Desktop, Codex CLI and Gemini CLI, and every answer is saved from then on. For any other AI tool,
         <strong>Connect your AI tool</strong> gives the settings for the MCP server
         <code>${escapeHtml(origin)}/mcp</code>. Or save an exchange by hand.</p>
         <p>Used Claude Code on this PC before? It deletes its sessions after 30 days: import the ones it still keeps.</p>
@@ -16983,7 +16983,7 @@ async function readEdition() {
 
 /**
  * The sidebar's last entries in the cloud: the account and the website, in place of the buttons for this PC (Sign in to
- * sync, Backup & restore). Give feedback stays.
+ * sync, Connect your AI tool, Backup & restore). Give feedback stays.
  */
 function showCloudFooter(footer, page = document) {
     const link = (text, href) => Object.assign(page.createElement('a'),

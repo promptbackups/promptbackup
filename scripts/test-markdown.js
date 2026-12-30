@@ -10455,7 +10455,9 @@ test('Connect: both steps say to add to what a file already holds, not to replac
         const html = render.connectGuideHtml(connectGuide(id, { server: LOCAL }));
         const [settings, rest] = html.split('<h3>2. Add the saving instruction</h3>');
         assert.equal(settings.includes('If the file already exists, add this entry to it; don’t replace the file.'),
-            id !== 'other', id);
+            !['other', 'eclipse'].includes(id), id);
+        // Eclipse has a field for the settings, not a file
+        assert.equal(settings.includes('add this entry to them; don’t replace them.'), id === 'eclipse', id);
         assert.match(rest.split('<h3>3.')[0], ['claude-desktop', 'emacs'].includes(id)
             ? /add this after them; don’t replace them/
             : /add this to it instead of replacing it.*<code>AGENTS\.md<\/code> or <code>CLAUDE\.md<\/code>/, id);
@@ -10991,8 +10993,12 @@ test('Connect: Goose, Crush and Emacs get their own kind of file, with the token
 
 test('Connect: says what a tool cannot do: Amp’s web threads, Xcode’s own assistant, a variable in Kilo’s project', () => {
     const notes = id => connectGuide(id, { server: LOCAL }).notes.join(' ');
-    assert.match(notes('amp'), /web threads run on another computer: they can’t reach this one/);
-    assert.match(cloudGuide('amp').notes.join(' '), /web threads run on another computer/);
+    assert.match(notes('amp'), /orb run on Amp’s computers: they can’t reach this one/);
+    assert.match(cloudGuide('amp').notes.join(' '), /orb run on Amp’s computers/);
+    assert.match(notes('emacs'), /each time you start Emacs/);
+    assert.match(cloudGuide('emacs').tested.detail, /put together/);
+    assert.ok(connectGuide('goose', { server: LOCAL }).instruction.where.includes('%APPDATA%\\Block\\goose\\config\\.goosehints'));
+    assert.match(connectGuide('eclipse', { server: LOCAL }).merge.settings, /settings there already/);
     assert.match(notes('xcode'), /Not for Xcode’s built-in coding assistant/);
     assert.ok(cloudGuide('kilo-code').settings.filter(s => s.file).every(s => s.where.includes('not the one in a project')));
 });
