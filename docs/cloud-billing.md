@@ -10,8 +10,13 @@ then nothing can be bought and nobody is held to a number of chats.
 1. In the Razorpay dashboard, in **Test mode**: create API keys, and a plan (monthly, every 1 month, Rs 499, INR).
    For paying by the year, a second plan (yearly, every 1 year, Rs 3,999, INR).
    Upgrading is refused while a plan's amount or period differs from the settings.
-2. Add a webhook to `https://app.promptbackups.com/internal/razorpay` with a new secret, for every `subscription.*`
-   event.
+2. Add a webhook (Account & Settings, Webhooks) in the same mode as the keys:
+   - URL: `https://app.promptbackups.com/internal/razorpay`
+   - Secret: a new long random one, the same as in Secret Manager (step 3)
+   - Events: `subscription.authenticated`, `.activated`, `.charged`, `.pending`, `.halted`, `.paused`, `.resumed`,
+     `.cancelled`, `.completed` and `.updated`
+
+   Until the keys are deployed it answers 404 "Billing isn't set up on this server".
 3. Put the two secrets in Secret Manager, never in a file or a command line you keep:
    `promptbackup-razorpay-key-secret` and `promptbackup-razorpay-webhook-secret`. Give the service account
    `promptbackup-cloud@promptbackups.iam.gserviceaccount.com` the role `roles/secretmanager.secretAccessor` on both.
@@ -31,6 +36,16 @@ Automated tests use a stand-in for Razorpay. With real test keys, check:
 - Delete an account that has only opened checkout and closed it: Razorpay must accept cancelling a subscription in
   the `created` state, or that account can't be deleted.
 - Delete an account that has cancelled: deletion succeeds.
+
+## Links Razorpay asks for
+
+| For | Link |
+|---|---|
+| Website | https://app.promptbackups.com |
+| Terms | https://app.promptbackups.com/legal/terms |
+| Privacy | https://app.promptbackups.com/legal/privacy |
+| Contact | https://app.promptbackups.com/legal/contact |
+| Pricing, refunds, delivery | drafts in `docs/legal/drafts`: fill the gaps, move them to `docs/legal/cloud`, and add them to `LegalController.PAGES` |
 
 ## Before real payments (the owner's decisions)
 

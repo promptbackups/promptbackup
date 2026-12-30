@@ -26,7 +26,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 /** Everything the {@code cloud} profile adds; the desktop edition has none of it. */
 @Configuration(proxyBeanMethods = false)
 @Profile("cloud")
-@Import({AccountController.class, JobsController.class, BillingController.class, DesktopSignInController.class})
+@Import({AccountController.class, JobsController.class, BillingController.class, DesktopSignInController.class,
+        LegalController.class})
 @EnableConfigurationProperties(BillingSettings.class)
 class CloudConfig {
 

@@ -13,7 +13,8 @@ does with it. Contact: the form at https://promptbackups.com/contact.
 - **No tracking:** the software has no analytics, tracking or advertising, and it doesn't report how you use it.
 - **What we keep about you:** nothing when you download PromptBackup without an account. If you make an account on
   our website: your email address and your downloads, your rating of PromptBackup if you give one, and the ideas you
-  suggest and your votes on them. If you use PromptBackup Cloud: what you save or sync there. Also the messages you
+  suggest and your votes on them. If you use PromptBackup Cloud: what you save or sync there
+  ([its own privacy page](https://app.promptbackups.com/legal/privacy) has the details). Also the messages you
   send us, and the standard logs any website keeps.
 
 ## The PromptBackup app

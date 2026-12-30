@@ -74,6 +74,7 @@ class BearerAuthFilter extends OncePerRequestFilter {
         // the website's question carries the person's Firebase ID token, checked and limited there
         if (path.equals("/api/session") || path.equals("/internal/jobs") || path.equals(BillingController.WEBHOOK)
                 || path.equals(DesktopSignInController.TOKEN) || path.equals(AccountController.LOOKUP)
+                || (path.startsWith("/legal/") && !path.contains("..")) // for anyone to read
                 || (PUBLIC_PATHS.matcher(path).matches() && !path.contains(".."))) {
             chain.doFilter(request, response);
             return;
