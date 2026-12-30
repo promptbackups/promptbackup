@@ -35,8 +35,8 @@ export function guideHtml(guide) {
 }
 
 /**
- * Runs the connect steps on the page's elements. start(token) shows them for a new token; forget() takes the token out
- * of everything they hold. write, later and fail are the browser's, but for tests.
+ * Runs the connect steps on the page's elements. awaitToken() shows them for the token about to be asked for;
+ * forget() takes the token out of everything they hold. write, later and fail are the browser's, but for tests.
  */
 export function connectSteps({ made, select, tested, box, said }, { tools, connectGuide, server,
     write = text => navigator.clipboard.writeText(text), later = setTimeout,
@@ -64,7 +64,8 @@ export function connectSteps({ made, select, tested, box, said }, { tools, conne
         try {
             await write(text);
         } catch {
-            fail(button.closest('.connect-block').querySelector('code'));
+            // the block to paste: the words above it have code of their own, such as a file's path
+            fail(button.closest('.connect-block').querySelector('pre code'));
             word = 'Press Ctrl+C';
             words = 'The browser didn’t allow copying. The text is selected: press Ctrl+C, or Cmd+C on a Mac.';
         }
@@ -82,13 +83,23 @@ export function connectSteps({ made, select, tested, box, said }, { tools, conne
         return button ? copy(button) : undefined;
     });
 
+    let forgets = 0;
     return {
-        start(newToken) {
-            token = newToken;
-            made.hidden = false;
-            show();
+        /**
+         * To be called before asking for a token; what it returns takes the reply. A reply that comes after forget(),
+         * when the page was left while the server was answering, is not shown.
+         */
+        awaitToken() {
+            const asked = forgets;
+            return newToken => {
+                if (asked !== forgets) return;
+                token = newToken;
+                made.hidden = false;
+                show();
+            };
         },
         forget() {
+            forgets++;
             token = '';
             guide = undefined;
             box.innerHTML = '';

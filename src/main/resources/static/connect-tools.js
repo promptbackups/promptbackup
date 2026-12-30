@@ -63,8 +63,12 @@ function target(server, token, serverName, windowsSetup) {
     };
 }
 
-/** For tools that only start programs. */
-const remoteArgs = c => ['-y', 'mcp-remote', c.url, ...(c.plainElsewhere ? ['--allow-http'] : [])];
+/**
+ * The bridge for tools that only start programs. Pinned, as it is given the token: npx would otherwise run whatever was
+ * published last.
+ */
+const MCP_REMOTE = 'mcp-remote@0.21.1';
+const remoteArgs = c => ['-y', MCP_REMOTE, c.url, ...(c.plainElsewhere ? ['--allow-http'] : [])];
 
 /** The same as a settings entry. No space after the header's colon: some tools split an argument at spaces. */
 function remoteEntry(c) {
@@ -95,11 +99,12 @@ const openCodeBlock = (c, entry, { title, where }) => ({ title, where, language:
 /** For a tool that reads the token from the environment: the two blocks that put it there. */
 const setVariable = (c, title = 'Save the token in a variable') => [
     { title: `${title}: Windows`, language: 'shell',
-        where: 'In a terminal, once. Only programs started afterwards see it, so restart your AI tool.',
+        where: 'In a terminal, once. Every program you start afterwards can read it, so restart your AI tool. After you '
+            + 'revoke the token, delete the variable: search Windows for “environment variables”.',
         text: `setx ${TOKEN_VARIABLE} "${c.token}"` },
     { title: `${title}: macOS and Linux`, language: 'shell', inFile: true,
         where: 'Add this line to your shell profile, such as `~/.zshrc` or `~/.bashrc`, then start your AI tool from a '
-            + 'new terminal.',
+            + 'new terminal. Every program started there can read it. Remove the line after you revoke the token.',
         text: `export ${TOKEN_VARIABLE}="${c.token}"` },
 ];
 
@@ -126,7 +131,7 @@ const TOOLS = [
                     + '`~/.claude.json`).',
                 text: `claude mcp add --scope user --transport http ${c.name} ${c.url} `
                     + `--header "Authorization: ${c.bearer}"` },
-            ...setVariable(c, 'Or, for one project only, save the token in a variable'),
+            ...setVariable(c, 'Or, for a project’s `.mcp.json`, first save the token in a variable'),
             jsonBlock(c, 'mcpServers', { type: 'http', url: c.url, ...headers(`Bearer \${${TOKEN_VARIABLE}}`) }, {
                 title: 'Then add it to `.mcp.json` in your project',
                 where: '`.mcp.json` in the project’s root folder. It holds no token, so it can be committed.',
@@ -167,10 +172,9 @@ const TOOLS = [
                     text: c.url },
                 { title: 'Give it the request header `authorization`', language: 'text',
                     where: 'In the same dialog, under `Request headers` (it may be under `Advanced`), choose '
-                        + '`authorization` and enter this value. Where it asks for an API key to send as `Authorization: '
-                        + 'Bearer`, enter the token without `Bearer`. Claude stores it and does not show it again. Not on '
-                        + 'Team and Enterprise plans: everyone in the organisation would use your token and reach your '
-                        + 'chats.',
+                        + '`authorization` and enter this value. If it asks only for a key and adds `Bearer` itself, '
+                        + 'enter the part after `Bearer`. Claude stores it and does not show it again. Not on Team and '
+                        + 'Enterprise plans: everyone in the organisation would use your token and reach your chats.',
                     text: c.bearer },
             ] : []),
             jsonBlock(c, 'mcpServers', remoteEntry(c), {
@@ -247,7 +251,7 @@ const TOOLS = [
     {
         id: 'visual-studio', name: 'Visual Studio', source: 'copilot-mcp',
         noToken: 'Microsoft’s documentation for Visual Studio shows no way to send a token to a server, and none has been '
-            + 'confirmed, so there are no settings for it here. GitHub Copilot in VS Code can connect.',
+            + 'confirmed, so there are no settings for it here. There are settings for GitHub Copilot in VS Code.',
         settings: c => [jsonBlock(c, 'servers', { url: c.url }, {
             title: 'Add to .mcp.json',
             where: '`%USERPROFILE%\\.mcp.json` (all solutions), or `.mcp.json` next to the solution. Needs Visual Studio '
@@ -531,8 +535,10 @@ const TOOLS = [
             { title: 'The header to send', language: 'text',
                 where: 'With every request. A tool that offers only OAuth or no sign-in cannot connect.',
                 text: `Authorization: ${c.bearer}` },
-            { title: 'It only starts programs (stdio)', language: 'shell', where: 'Needs Node.js.',
-                text: ['npx', ...remoteArgs(c), '--header', `"Authorization: ${c.bearer}"`].join(' ') },
+            // an entry rather than a command: a running program's command line can be read by others on the computer
+            jsonBlock(c, 'mcpServers', remoteEntry(c), { title: 'It only starts programs (stdio)',
+                where: 'Needs Node.js. Add this entry to its MCP settings, in the shape your tool uses.',
+                file: 'mcp.json' }),
         ],
         where: 'The file or setting where your tool keeps its standing instructions.',
         check: 'Your tool lists the server’s tools.',
@@ -577,9 +583,13 @@ function testedState(tool, token) {
     return { connected: false, label: 'Not yet tested', detail: detail ?? FROM_DOCUMENTATION };
 }
 
-/** A block that holds the token says never to pass it on. */
-const warned = token => setting => (setting.text.includes(token)
-    ? { ...setting, warning: setting.file || setting.inFile ? FILE_WARNING : VALUE_WARNING } : setting);
+/** A block that holds the token says never to pass it on, and a command that the terminal may remember it. */
+const warned = token => setting => {
+    if (!setting.text.includes(token)) return setting;
+    if (setting.file || setting.inFile) return { ...setting, warning: FILE_WARNING };
+    const typed = setting.language === 'shell' ? ' Your terminal may keep this command in its history.' : '';
+    return { ...setting, warning: VALUE_WARNING + typed };
+};
 
 /**
  * Everything about connecting one tool to the server at {@code server} (the address the app is open on). token: sent as

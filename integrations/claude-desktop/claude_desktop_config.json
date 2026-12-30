@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "mcp-remote",
+        "mcp-remote@0.21.1",
         "http://localhost:18080/mcp"
       ]
     }
