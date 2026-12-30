@@ -33,6 +33,20 @@ class YearlyPlanTest extends CloudBillingSupport {
     }
 
     @Test
+    void whatFreeHoldsIsShownOnEveryPlan() {
+        Person free = person();
+        Person pro = yearly();
+
+        for (Person me : new Person[] {free, pro}) {
+            assertThat(this.<Integer>account(me, "$.freeChatLimit")).isEqualTo(3);
+            assertThat(this.<Number>account(me, "$.freeStorageBytes").longValue()).isPositive();
+        }
+        assertThat(browser(free, "GET", "/profile.html", null).body())
+                .contains("card-free", "card-monthly", "card-yearly", "/legal/refunds", "/profile.css");
+        assertThat(browser(free, "GET", "/profile.css", null).statusCode()).isEqualTo(200);
+    }
+
+    @Test
     void payingForAYearGivesProForAYear() {
         Person me = yearly();
 

@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -42,8 +43,11 @@ class BillingController {
     private final Subscriptions subscriptions;
     private final SaveRules rules;
     private final AccountSchemas schemas;
+    private final long freeBytes;
 
-    BillingController(BillingSettings billing, Subscriptions subscriptions, SaveRules rules, AccountSchemas schemas) {
+    BillingController(BillingSettings billing, Subscriptions subscriptions, SaveRules rules, AccountSchemas schemas,
+            @Value("${promptstore.storage.max-bytes:0}") long freeBytes) {
+        this.freeBytes = freeBytes;
         this.schemas = schemas;
         this.billing = billing;
         this.subscriptions = subscriptions;
@@ -67,6 +71,9 @@ class BillingController {
             view.put("pricePaise", billing.pricePaise());
             view.put("yearlyPricePaise", billing.yearlyOn() ? billing.yearlyPricePaise() : null);
             view.put("period", state.period());
+            // what Free holds, whichever plan this account has: the page shows the plans side by side
+            view.put("freeChatLimit", billing.on() ? billing.freeChats() : null);
+            view.put("freeStorageBytes", freeBytes);
             view.put("proStorageBytes", billing.proBytes());
             view.put("renewsOn", state.renewsOn());
             view.put("endsOn", state.endsOn());

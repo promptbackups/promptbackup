@@ -1,0 +1,60 @@
+/* The account page, in the desktop app's font and teal. The other cloud pages use cloud.css alone. */
+@font-face { font-family:"Inter Variable"; font-display:swap; font-weight:100 900; src:url(/webjars/fontsource-variable__inter/files/inter-latin-wght-normal.woff2) format("woff2-variations"); }
+:root { --deep:#004d40; --on-deep:#fff; --on-deep-soft:#b2dfdb; --tint:#e0f2f1; }
+@media (prefers-color-scheme: dark) { :root { --deep:#0b4a43; --tint:#1c3a38; } }
+body { font-family:"Inter Variable",system-ui,sans-serif; }
+
+.bar { display:flex; align-items:center; gap:.5rem 1rem; flex-wrap:wrap; max-width:66rem; margin:0 auto; padding:1rem 1rem 0; }
+.brand { display:flex; align-items:center; gap:.6rem; margin-right:auto; color:var(--ink); font-weight:650; text-decoration:none; }
+.bar button { margin:0; }
+#who { overflow-wrap:anywhere; }
+main.account { max-width:66rem; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; }
+main.account > * { grid-column:1/-1; margin:0; }
+main.account > section { padding:1.5rem; }
+main.account > [aria-labelledby=phone-title], main.account > [aria-labelledby=data-title] { grid-column:auto; }
+.title { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.5rem 1rem; }
+.title h1 { margin:0; font-size:2rem; letter-spacing:-.02em; }
+.button { padding:.6rem 1rem; border-radius:8px; background:var(--teal); color:var(--card); font-weight:600; text-decoration:none; }
+#message:empty, #plan-message:empty, #plan-dates:empty { display:none; }
+
+.now { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 2.5rem; }
+.now > p { grid-column:1/-1; margin:1rem 0 0; }
+.now h2 { margin:0; font-size:1rem; font-weight:500; color:var(--muted); }
+#plan-name { margin:.1rem 0 .25rem; font-size:1.6rem; font-weight:650; letter-spacing:-.01em; }
+#plan-dates { margin:0; }
+main.account input { border-color:var(--muted); }
+.usage meter::-webkit-meter-bar { background:var(--line); border-color:var(--line); }
+.usage meter::-webkit-meter-optimum-value { background:var(--teal); } .usage meter:-moz-meter-optimum::-moz-meter-bar { background:var(--teal); }
+.usage p { margin:0; } .usage meter { height:1rem; margin-bottom:.75rem; }
+
+main.account > section.plans { padding:0; border:0; background:none; }
+.plans h2 { font-size:1.35rem; margin:1rem 0 .75rem; }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(16rem,1fr)); border:1px solid var(--line); border-radius:16px; background:var(--card); overflow:hidden; }
+.cards article { display:flex; flex-direction:column; padding:1.75rem 1.5rem 1.5rem; }
+.cards article + article { border-left:1px solid var(--line); }
+.cards article[hidden] { display:none; }
+.cards h3 { margin:0; font-size:1.1rem; }
+.price { margin:.5rem 0 0; } .price strong { font-size:2.25rem; font-weight:650; letter-spacing:-.03em; line-height:1.15; }
+.per { margin:.1rem 0 1rem; color:var(--muted); }
+.cards ul { margin:0 0 1.25rem; padding:0; list-style:none; }
+.cards li { display:block; position:relative; padding:.3rem 0 .3rem 1.6rem; border:0; }
+.cards li[hidden] { display:none; }
+.cards li::before { content:""; position:absolute; left:.2rem; top:.7rem; width:.75rem; height:.4rem; border:solid var(--teal); border-width:0 0 2px 2px; transform:rotate(-45deg); }
+.cards .buy { width:100%; min-height:2.75rem; margin:auto 0 0; }
+.yours { margin:auto 0 0; padding:.6rem; border-radius:8px; background:var(--tint); font-weight:600; text-align:center; }
+.yours:not([hidden]) + .buy { margin-top:.5rem; }
+.note { margin:auto 0 0; } .yours:not([hidden]) ~ .note { margin-top:.5rem; }
+.best { background:var(--deep); color:var(--on-deep); }
+.best .per, .best .note { color:var(--on-deep-soft); }
+.best li::before { border-color:var(--on-deep-soft); }
+.best .buy { background:#fff; border-color:#fff; color:#004d40; } .best .buy:focus-visible { outline-color:#fff; outline-offset:-6px; outline-color:#004d40; }
+.best .yours { background:var(--on-deep-soft); color:#004d40; }
+#upgrade-terms { margin-top:1rem; padding:1.5rem; border:2px solid var(--teal); border-radius:16px; background:var(--card); }
+#upgrade-terms h3 { margin:0; font-size:1.2rem; } #upgrade-terms h3:focus { outline:none; }
+
+@media (max-width:50rem) {
+  .cards { grid-template-columns:minmax(0,1fr); }
+  .cards article + article { border-left:0; border-top:1px solid var(--line); }
+  main.account > section { grid-column:1/-1 !important; }
+  .now { grid-template-columns:minmax(0,1fr); gap:1.25rem; }
+}

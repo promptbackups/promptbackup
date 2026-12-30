@@ -70,6 +70,15 @@ function showPlan(plan) {
   byId("plan-chats").textContent = limited
     ? count(plan.chats) + " of " + count(plan.chatLimit) + " prompts used, counting Recently deleted"
     : count(plan.chats) + " prompts saved, no limit";
+  const stored = byId("storage-meter");
+  stored.hidden = !(plan.storageLimit > 0);
+  if (!stored.hidden) {
+    stored.max = plan.storageLimit;
+    stored.optimum = 0;
+    stored.low = plan.storageLimit * 0.9;
+    stored.high = plan.storageLimit - 1;
+    stored.value = Math.min(plan.storageBytes, plan.storageLimit);
+  }
   const meter = byId("plan-meter");
   meter.hidden = !limited;
   if (limited) {
@@ -85,11 +94,10 @@ function showPlan(plan) {
   warning.textContent = !limited ? "" : plan.chats >= plan.chatLimit
     ? "You have reached the limit: new chats are not saved to the cloud. Nothing is deleted or locked."
     : "You are close to the limit. At " + count(plan.chatLimit) + ", new chats stop being saved to the cloud.";
-  byId("plan-storage").textContent = "Storage: " + megabytes(plan.storageBytes) + " of " + megabytes(plan.storageLimit);
+  byId("plan-storage").textContent = megabytes(plan.storageBytes) + " of " + megabytes(plan.storageLimit) + " storage used";
   byId("plan-dates").textContent = plan.waiting ? "Waiting for Razorpay to confirm your payment."
     : plan.renewsOn && !plan.paymentFailed ? "Next charge on " + day(plan.renewsOn) + "."
       : plan.endsOn ? "Pro ends on " + day(plan.endsOn) + ". You will not be charged again." : "";
-  byId("upgrade").hidden = !plan.canSubscribe || !byId("upgrade-terms").hidden;
   byId("plan-failed").hidden = !plan.paymentFailed;
   byId("plan-failed-text").textContent = plan.plan === "pro"
     ? "Your last payment failed. Pro continues while Razorpay tries again."
@@ -97,25 +105,58 @@ function showPlan(plan) {
   byId("plan-fix").hidden = !plan.fixUrl;
   if (plan.fixUrl) byId("plan-fix").href = plan.fixUrl;
   byId("cancel").hidden = !plan.canCancel;
-  byId("upgrade").textContent = plan.endsOn ? "Subscribe again" : "Upgrade to Pro";
-  byId("periods").hidden = !plan.yearlyPricePaise;
-  if (plan.yearlyPricePaise) {
-    const saved = Math.floor(100 - (100 * plan.yearlyPricePaise) / (12 * plan.pricePaise));
-    byId("price-monthly").textContent = "Monthly: " + rupees(plan.pricePaise);
-    byId("price-yearly").textContent = "Yearly: " + rupees(plan.yearlyPricePaise)
-      + (saved > 0 ? " (" + saved + "% less than 12 months)" : "");
-  }
-  showTermsOf(plan);
-  byId("upgrade-includes").textContent = "Any number of prompts and "
-    + count(Math.round(plan.proStorageBytes / (1024 ** 3))) + " GB of storage.";
+  showCards(plan);
+  if (!plan.canSubscribe) showTerms(null);
+  else if (picked) showTermsOf(plan);
 }
 
-const period = () => shown?.yearlyPricePaise && document.querySelector("[name=period]:checked")?.value === "yearly"
-  ? "yearly" : "monthly";
+/** The plans side by side: what each holds, which one this account has, and a button on those it can take. */
+function showCards(plan) {
+  byId("plans").hidden = false;
+  byId("free-chats").textContent = plan.freeChatLimit === null ? "Any number of prompts for now"
+    : count(plan.freeChatLimit) + " prompts with their answers";
+  byId("free-storage").textContent = (plan.freeStorageBytes > 0 ? megabytes(plan.freeStorageBytes) : "Any amount") + " of storage";
+  for (const item of document.querySelectorAll(".pro-storage")) {
+    item.textContent = count(Math.round(plan.proStorageBytes / (1024 ** 3))) + " GB of storage";
+  }
+  byId("price-monthly").textContent = rupees(plan.pricePaise);
+  if (plan.yearlyPricePaise) {
+    const saved = 12 * plan.pricePaise - plan.yearlyPricePaise;
+    byId("price-yearly").textContent = rupees(plan.yearlyPricePaise);
+    byId("per-yearly").textContent = "About " + rupees(Math.round(plan.yearlyPricePaise / 1200) * 100)
+      + " a month, taxes included";
+    byId("yearly-saves").hidden = saved <= 0;
+    byId("yearly-saves").textContent = "Costs " + rupees(saved) + " less than 12 monthly payments";
+  }
+  const mine = plan.plan === "pro" ? plan.period ?? "monthly" : "free";
+  byId("card-yearly").hidden = !plan.yearlyPricePaise;
+  for (const name of ["free", "monthly", "yearly"]) {
+    const card = byId("card-" + name);
+    const own = name === mine;
+    card.classList.toggle("mine", own);
+    const yours = card.querySelector(".yours");
+    yours.hidden = !own;
+    yours.textContent = own && plan.endsOn ? "Your plan until " + day(plan.endsOn) : "Your plan";
+    const buy = card.querySelector(".buy");
+    if (!buy) continue;
+    buy.hidden = !plan.canSubscribe;
+    buy.textContent = plan.endsOn ? "Subscribe again" : "Upgrade to Pro";
+    buy.setAttribute("aria-label", buy.textContent + ", " + name);
+    const note = card.querySelector(".note");
+    note.textContent = !plan.billing ? "Not on sale yet"
+      : plan.plan === "pro" && plan.canCancel && !plan.paymentFailed && !own
+        ? "To change to " + name + ", cancel Pro and subscribe again. The first charge comes when your paid time ends."
+        : "";
+    note.hidden = !note.textContent;
+  }
+}
+
+let picked = null; // the period whose terms are open: monthly, yearly, or null
 
 /** What the picked period costs and how it ends. */
 function showTermsOf(plan) {
-  const yearly = period() === "yearly";
+  const yearly = picked === "yearly";
+  byId("terms-title").textContent = "Pro, paid " + picked;
   byId("upgrade-price").textContent = (yearly ? rupees(plan.yearlyPricePaise) + " a year" : rupees(plan.pricePaise)
     + " a month") + ", taxes included."
     + (plan.endsOn ? " The first charge is on " + day(plan.endsOn) + ", when your paid time ends." : "");
@@ -124,17 +165,27 @@ function showTermsOf(plan) {
     + (yearly ? "year" : "month") + " ends.";
 }
 
-byId("periods").onchange = () => showTermsOf(shown);
-
-function showTerms(open) {
-  byId("upgrade-terms").hidden = !open;
-  byId("upgrade").setAttribute("aria-expanded", String(open));
-  byId("upgrade").hidden = open || !shown?.canSubscribe;
+function showTerms(period) {
+  picked = period;
+  byId("upgrade-terms").hidden = !period;
+  for (const buy of document.querySelectorAll(".buy")) {
+    buy.setAttribute("aria-expanded", String(buy.dataset.period === period));
+  }
+  if (period) showTermsOf(shown);
 }
 
-byId("upgrade").onclick = () => { showTerms(true); (shown.yearlyPricePaise
-  ? document.querySelector("[name=period]:checked") : byId("pay")).focus(); };
-byId("not-now").onclick = () => { showTerms(false); byId("upgrade").focus(); };
+for (const buy of document.querySelectorAll(".buy")) {
+  buy.onclick = () => {
+    showTerms(buy.dataset.period);
+    byId("terms-title").focus();
+    byId("upgrade-terms").scrollIntoView({ block: "nearest" });
+  };
+}
+byId("not-now").onclick = () => {
+  const from = document.querySelector(".buy[data-period=" + picked + "]");
+  showTerms(null);
+  from.focus();
+};
 
 byId("cancel").onclick = () => attempt(async () => {
   const keeps = shown.renewsOn && !shown.paymentFailed && !shown.waiting
@@ -169,18 +220,18 @@ async function awaitPro() {
 
 byId("pay").onclick = () => attempt(async () => {
   byId("pay").disabled = true;
-  const picked = period(); // what the terms said when the button was pressed
+  const period = picked; // what the terms said when the button was pressed
   try {
     await razorpay();
-    const checkout = await call("POST", "/api/account/billing/checkout", { period: picked });
+    const checkout = await call("POST", "/api/account/billing/checkout", { period });
     const page = new window.Razorpay({
       key: checkout.keyId,
       subscription_id: checkout.subscriptionId,
       name: "PromptBackup",
-      description: "PromptBackup Pro, " + picked,
+      description: "PromptBackup Pro, " + period,
       prefill: { email: byId("who").textContent },
       handler: (paid) => attempt(async () => {
-        showTerms(false);
+        showTerms(null);
         planSays("Confirming your payment…");
         const plan = await call("POST", "/api/account/billing/confirm", {
           paymentId: paid.razorpay_payment_id,
@@ -196,7 +247,7 @@ byId("pay").onclick = () => attempt(async () => {
     page.open();
   } catch (error) {
     // refused, for one because the account is on Pro by now: show how things stand
-    showTerms(false);
+    showTerms(null);
     await loadPlan();
     throw error;
   } finally {
