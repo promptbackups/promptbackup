@@ -7,8 +7,8 @@ Operator: [OWNER TO FILL IN: legal name of the business or person], [OWNER TO FI
 
 ## The service
 PromptBackup Cloud (https://app.promptbackups.com) stores the chats, notes and files you send to it so you can find
-them again. It is a beta, open by invitation only. It may have faults, be unavailable, change or end. If we end it, we
-give 30 days' notice to download your data, and refund the part of a Pro month you paid for and cannot use.
+them again. It is a beta, and we may limit the number of accounts. It may have faults, be unavailable, change or
+end. If we end it, we give 30 days' notice to download your data, and refund the part of a Pro month or year you paid for and cannot use.
 
 ## Your account
 - You must be 18 or older. [OWNER TO FILL IN: confirm the age limit.]
@@ -38,7 +38,8 @@ you are under 200 MB (what is in Recently deleted counts) or on Pro again.
 
 ## Paying
 - Pro can be bought only when your account page offers it.
-- Pro is charged in advance, every month, through Razorpay, until you cancel, for at most 120 months.
+- Pro is charged in advance, every month or every year as you chose, through Razorpay, until you cancel, for at most 10
+  years.
 - If a renewal fails, Razorpay tries again over the next few days. Pro continues meanwhile; if every try fails, the
   account goes back to Free. If you subscribed again while paid time was left and the first new charge fails, Pro lasts
   up to 5 days past the day it was due.

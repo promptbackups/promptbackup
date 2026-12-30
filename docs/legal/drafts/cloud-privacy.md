@@ -62,7 +62,7 @@ These send to the cloud directly, without sync, once you give them a token from 
 | Your subscription: Razorpay's subscription number, its state, how many payments it has had, when paid time ends, the next charge and start dates, whether it is cancelled, Razorpay's link for fixing a payment, when made and changed | To give you Pro and let you cancel | You delete your account | Removed from our database at once. Razorpay keeps its own records |
 | Payment notices from Razorpay: their identifier and time | To act on each only once | 30 days | Not linked to you |
 | Your sign-in record at Google Firebase: email, sign-in method, mobile number if verified, and with Google sign-in your name and picture link (we don't use them) | To sign you in; the same sign-in serves promptbackups.com | You ask us to remove it, or you delete your account on promptbackups.com while you have no cloud account | **Not removed** with your cloud account. Ask us and we remove it |
-| The invitation list: the email addresses invited to the beta, in the settings of the service at Google Cloud | To let only invited people in | We take you off the list | **Not removed automatically.** Ask us and we take you off the list. The settings of earlier releases keep it until we delete those releases, and Google Cloud's own record of each release keeps it for 400 days, which we cannot delete |
+| Blocked addresses, and the addresses invited before the beta opened to everyone on 30 December 2026, in the settings of the service at Google Cloud | To keep out accounts that broke the terms; before, to let only invited people in | We unblock you | **Not removed automatically.** The invitation list is no longer used. The settings of earlier releases keep it until we delete those releases, and Google Cloud's own record of each release keeps it for 400 days, which we cannot delete |
 | Server logs: time, internet address, browser or app, the address of each page or request (which includes what you type in a search and the names of files you open) and the result. Error messages can add account, subscription, chat or note numbers, technical details and a little of what was being saved | To keep the service working and secure | 30 days | Expire after 30 days |
 
 [OWNER TO FILL IN: an earlier draft said Indian rules (CERT-In) require these logs to be kept for 180 days. They are
@@ -121,7 +121,7 @@ We don't sell your data, use it for advertising or train models on it.
 - **Download** your chats, notes and files from your account page. What is in Recently deleted is not in the download:
   restore it first. Neither is the list of what AI tools read.
 - **Delete your account** there. Deleting removes your chats at once and cancels a subscription first. What stays is
-  in the table above (the sign-in record, the invitation list, logs, Razorpay's records) and, for now, in the old
+  in the table above (the sign-in record, the block list and old invitation list, logs, Razorpay's records) and, for now, in the old
   copies of the database.
 - **Deleting your account on promptbackups.com is not the same.** While you have a cloud account, it keeps the sign-in
   the cloud shares, and does not remove your cloud account, its chats or a subscription. To remove the sign-in too,
