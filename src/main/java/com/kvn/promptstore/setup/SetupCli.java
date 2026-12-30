@@ -92,7 +92,8 @@ public final class SetupCli {
         Set<Integrations.Item> recorded = installer ? readRecord(record) : Set.of();
         if (only != null) { // e.g. the session hook taking itself out: the rest stays, and so does its record
             report = integrations.remove(only);
-            if (installer && Files.exists(record)) {
+            // while something is left to do by hand, it stays recorded for the uninstall to try again
+            if (installer && Files.exists(record) && report.todo().isEmpty()) {
                 Set<Integrations.Item> rest = EnumSet.noneOf(Integrations.Item.class);
                 rest.addAll(recorded);
                 rest.removeAll(only);
@@ -145,7 +146,8 @@ public final class SetupCli {
                     + "\n" + String.join("\n", lines) + "\n", StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE,
                     java.nio.file.StandardOpenOption.APPEND);
         }
-        return 0;
+        // the session hook, which calls --only, reads 0 as "taken out"
+        return only != null && !report.todo().isEmpty() ? 1 : 0;
     }
 
     /** Copilot's folder: what {@code COPILOT_HOME} names, else {@code ~/.copilot}. */

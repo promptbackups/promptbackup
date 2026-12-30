@@ -192,16 +192,29 @@ class CodexConfigTest {
 
     @Test
     void aNumberOrDateThatIsNoneIsNotRead() {
-        for (String broken : List.of("007", "+01", "-00.5", "1__0", "1_", "1.", ".5", "1.e3", "0x", "+0x1",
+        for (String broken : List.of("007", "+01", "-00.5", "1__0", "1_", "1.", ".5", "1.e3", "0x", "+0x1", "_1", "0_1",
+                "0x_1", "0x1_", "0b_1", "1_.5", "1._5", "1_e3", "1e_3", "1e3_",
                 "2026-13-45", "2026-02-30", "2025-02-29", "2026-00-10", "24:00:00", "12:60:00", "12:00:61",
                 "2026-01-01T25:00:00Z", "2026-01-01T00:00:00+24:00", "\"\\uD800\"", "\"\\u+041\"")) {
             assertThatThrownBy(() -> CodexConfig.read("x = " + broken + "\n")).as(broken)
                     .isInstanceOf(IllegalArgumentException.class).hasMessage("not valid TOML");
         }
         for (String fine : List.of("0", "-0", "+0.5", "0e00", "1_000", "6.02e+23", "0o17", "0b1_0", "-inf", "nan",
+                "0xe_1", "+1_0", "1_000.000_1e1_0", "0o7_7",
                 "2024-02-29", "1979-05-27T07:32:00.999999-07:00", "1979-05-27 07:32", "23:59:60", "\"\\U0001F600\"",
                 "[1979-05-27, 1]")) {
             assertThatCode(() -> CodexConfig.read("x = " + fine + "\n")).as(fine).doesNotThrowAnyException();
+        }
+    }
+
+    @Test
+    void aNumberHoweverLongIsReadWithoutRunningOutOfStack() {
+        // an error here would end the setup with no report and no record of what it had added
+        for (String number : List.of("1." + "1".repeat(100_000), "1" + "_1".repeat(100_000),
+                "1e" + "1".repeat(100_000), "0x" + "F".repeat(100_000), "0o" + "7".repeat(100_000),
+                "0b" + "1".repeat(100_000))) {
+            assertThatCode(() -> CodexConfig.read("x = " + number + "\n")).as(number.substring(0, 8))
+                    .doesNotThrowAnyException();
         }
     }
 

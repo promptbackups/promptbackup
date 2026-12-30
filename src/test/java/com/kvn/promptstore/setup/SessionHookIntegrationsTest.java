@@ -1,6 +1,7 @@
 package com.kvn.promptstore.setup;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.abort;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -170,5 +171,32 @@ class SessionHookIntegrationsTest {
         assertThat(report.sessionHook()).isNull();
         assertThat(report.todo()).singleElement().asString().contains("SessionEnd hook").contains(COMMAND)
                 .contains("by hand");
+    }
+
+    @Test
+    void aHookThatCouldNotBeWrittenStartsNoKeeping() throws IOException {
+        settings(OTHERS);
+        Files.createDirectories(home.resolve(".claude/settings.json.bak/in the way")); // no copy can be put there
+
+        Integrations.Report report = integrations().install();
+
+        assertThat(report.sessionHook()).isNull();
+        assertThat(report.added()).doesNotContain(Integrations.Item.CLAUDE_SESSION_HOOK);
+        assertThat(report.todo()).anyMatch(t -> t.contains("SessionEnd hook") && t.contains("settings.json"));
+    }
+
+    @Test
+    void aSettingsLinkThatLeadsNowhereStartsNoKeeping() throws IOException {
+        Files.createDirectories(home.resolve(".claude"));
+        try {
+            Files.createSymbolicLink(home.resolve(".claude/settings.json"), home.resolve("dotfiles/gone"));
+        } catch (IOException | UnsupportedOperationException e) {
+            abort("This account can't make symbolic links: " + e.getMessage());
+        }
+
+        Integrations.Report report = integrations().install();
+
+        assertThat(report.sessionHook()).isNull();
+        assertThat(report.todo()).anyMatch(t -> t.contains("SessionEnd hook"));
     }
 }

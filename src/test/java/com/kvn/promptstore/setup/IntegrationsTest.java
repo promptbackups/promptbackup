@@ -265,6 +265,71 @@ class IntegrationsTest {
         assertThat(calls).containsExactly("claude mcp remove --scope user prompt-backup");
     }
 
+    /** The files the setup changes that have no step of their own to say they couldn't be: what each holds before. */
+    private Map<String, String> filesWithoutAStepOfTheirOwn() throws IOException {
+        Map<String, String> theirs = new LinkedHashMap<>();
+        theirs.put(".claude/settings.json", "{}");
+        theirs.put(".claude/CLAUDE.md", "# Mine\n");
+        theirs.put(".claude.json", "{}");
+        theirs.put("AppData/Roaming/Code/User/mcp.json", "{}");
+        theirs.put("AppData/Local/github-copilot/intellij/mcp.json", "{}");
+        theirs.put("AppData/Local/github-copilot/intellij/global-copilot-instructions.md", "# Mine\n");
+        theirs.put("AppData/Roaming/Claude/claude_desktop_config.json", "{}");
+        for (Map.Entry<String, String> file : theirs.entrySet()) {
+            write(file.getKey(), file.getValue());
+        }
+        Files.createDirectories(home.resolve(".codex"));
+        mcpGet = null; // no claude CLI: its server goes into ~/.claude.json
+        return theirs;
+    }
+
+    /** A folder where the copy of each file would go, so that the copy can't be put there. */
+    private void blockCopies(Iterable<String> files) throws IOException {
+        for (String file : files) {
+            Files.deleteIfExists(home.resolve(file + ".bak"));
+            Files.createDirectories(home.resolve(file + ".bak/in the way"));
+        }
+    }
+
+    @Test
+    void aFileWhoseCopyCantBeMadeIsSaidAndTheOtherStepsGoOn() throws IOException {
+        Map<String, String> theirs = filesWithoutAStepOfTheirOwn();
+        blockCopies(theirs.keySet());
+
+        Integrations.Report report = integrations().install();
+
+        for (Map.Entry<String, String> file : theirs.entrySet()) {
+            assertThat(read(file.getKey())).as(file.getKey()).isEqualTo(file.getValue());
+            assertThat(report.todo()).as(file.getKey())
+                    .anyMatch(t -> t.contains(home.resolve(file.getKey()).toString()));
+        }
+        assertThat(report.added()).contains(Integrations.Item.CODEX_MCP, Integrations.Item.CODEX_INSTRUCTIONS)
+                .doesNotContain(Integrations.Item.CLAUDE_INSTRUCTIONS, Integrations.Item.CLAUDE_MCP,
+                        Integrations.Item.CLAUDE_PERMISSION, Integrations.Item.VSCODE_MCP,
+                        Integrations.Item.INTELLIJ_MCP, Integrations.Item.INTELLIJ_INSTRUCTIONS,
+                        Integrations.Item.CLAUDE_DESKTOP_MCP);
+    }
+
+    @Test
+    void removingGoesOnPastAFileWhoseCopyCantBeMade() throws IOException {
+        Map<String, String> theirs = filesWithoutAStepOfTheirOwn();
+        integrations().install();
+        Map<String, String> installed = new LinkedHashMap<>();
+        for (String file : theirs.keySet()) {
+            installed.put(file, read(file));
+        }
+        blockCopies(theirs.keySet());
+
+        Integrations.Report report = integrations().remove();
+
+        for (Map.Entry<String, String> file : installed.entrySet()) {
+            assertThat(read(file.getKey())).as(file.getKey()).isEqualTo(file.getValue());
+            assertThat(report.todo()).as(file.getKey())
+                    .anyMatch(t -> t.contains(home.resolve(file.getKey()).toString()));
+        }
+        assertThat(home.resolve(".codex/config.toml")).doesNotExist(); // the steps after them ran
+    }
+
     @Test
     void installReportsOnlyWhatItAdded() throws IOException {
         // VS Code already had the server and the instructions (set up before); updating them is not adding them

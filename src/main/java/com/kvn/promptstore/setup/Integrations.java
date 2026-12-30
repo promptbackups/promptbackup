@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
@@ -96,7 +97,7 @@ final class Integrations {
     /** The marker at the end of a line, with that line's break. */
     private static final Pattern MARK_END = Pattern.compile(Pattern.quote(MARK) + "[ \\t]*(?:\\r\\n|\\r|\\n|\\z)");
     /** The heading that every section the setup has written starts with. */
-    private static final Pattern SECTION_HEADING = Pattern.compile("(?:[ \\t]*\\r?\\n)*#{1,6}[ \\t]+Prompt Backup"
+    private static final Pattern SECTION_HEADING = Pattern.compile("#{1,6}[ \\t]+Prompt Backup"
             + "(?:[ \\t]+\\(MCP server `prompt-backup`\\))?[ \\t]*(?=[\\r\\n]|\\z)");
     private static final String UNCLEAR_MARKS = "its " + MARK
             + " lines don't clearly mark the section the setup writes, so it was not changed";
@@ -106,6 +107,8 @@ final class Integrations {
     private static final Pattern CLI_COMMAND = Pattern.compile("(?im)^\\s*Command:\\s*(.+?)\\s*$");
     private static final Pattern CLI_ARGS = Pattern.compile("(?im)^\\s*Args:\\s*(.*?)\\s*$");
     private static final Set<String> LOOPBACK = Set.of("localhost", "127.0.0.1", "[::1]", "::1");
+    /** The mcp-remote bridge as npx is given it: bare, or pinned to a version. */
+    private static final Pattern MCP_REMOTE = Pattern.compile("mcp-remote(@.+)?");
     private static final Pattern PROGRAM_NAME = Pattern.compile("[\\w.+-]{1,64}");
     private static final Pattern PROGRAM_FILE = Pattern.compile("(?i)\\.(exe|cmd|bat|com|ps1|sh)$");
     private static final List<String> OLD_HOOK_FILES = List.of("promptbackup-hook.mjs", "claude-code-hook.json",
@@ -190,8 +193,9 @@ final class Integrations {
             mcpEntry(intellijDir().resolve("mcp.json"), "servers", ordered("type", "http", "url", server + "/mcp"),
                     "IntelliJ Copilot: prompt-backup added to github-copilot/intellij/mcp.json", "IntelliJ Copilot",
                     Item.INTELLIJ_MCP);
-            if (upsertSection(intellijDir().resolve("global-copilot-instructions.md"), copilotInstructions(),
-                    Item.INTELLIJ_INSTRUCTIONS)) {
+            Path instructions = intellijDir().resolve("global-copilot-instructions.md");
+            if (orSay("IntelliJ Copilot: add the backup instructions to " + instructions,
+                    () -> upsertSection(instructions, copilotInstructions(), Item.INTELLIJ_INSTRUCTIONS))) {
                 done.add("IntelliJ Copilot: backup instructions added to global-copilot-instructions.md");
             }
         }
@@ -219,7 +223,10 @@ final class Integrations {
         boolean[] removedHook = {false};
         boolean[] approved = {false};
         int[] keeping = {-1}; // the session hook: -1 not handled, 0 already there, 1 added, 2 updated
-        if (mergeJson(home.resolve(".claude").resolve("settings.json"), s -> {
+        Path settings = home.resolve(".claude").resolve("settings.json");
+        String byHand = hook == null ? "allow \"" + PERMISSION + "\" in permissions.allow of"
+                : "allow \"" + PERMISSION + "\" in permissions.allow, and add a SessionEnd hook that runs " + hook + ", to";
+        boolean written = orSay("Claude Code: " + byHand + " " + settings, () -> mergeJson(settings, s -> {
             removedHook[0] = removeOldHook(s);
             Map<String, Object> permissions = object(s, "permissions");
             List<Object> allow = list(permissions, "allow");
@@ -231,8 +238,8 @@ final class Integrations {
                 keeping[0] = putSessionHook(s, hook);
             }
             return s;
-        }, null, hook == null ? "allow \"" + PERMISSION + "\" in permissions.allow of"
-                : "allow \"" + PERMISSION + "\" in permissions.allow, and add a SessionEnd hook that runs " + hook + ", to")) {
+        }, null, byHand));
+        if (written) {
             if (removedHook[0]) {
                 done.add("Claude Code: old PromptBackup Stop hook removed from ~/.claude/settings.json");
             }
@@ -247,11 +254,14 @@ final class Integrations {
                 done.add("Claude Code: the session hook now hands sessions to " + server);
             }
         }
-        if (keeping[0] >= 0) {
+        // only a hook that is in the file starts keeping: there already, or added or changed and written
+        if (keeping[0] == 0 || keeping[0] > 0 && written) {
             sessionHook = script;
         }
         removeOldHookFiles();
-        if (upsertSection(home.resolve(".claude").resolve("CLAUDE.md"), claudeInstructions(), Item.CLAUDE_INSTRUCTIONS)) {
+        Path instructions = home.resolve(".claude").resolve("CLAUDE.md");
+        if (orSay("Claude Code: add the backup instructions to " + instructions,
+                () -> upsertSection(instructions, claudeInstructions(), Item.CLAUDE_INSTRUCTIONS))) {
             done.add("Claude Code: backup + notes instructions written to ~/.claude/CLAUDE.md");
         }
         if (claudeMcp) {
@@ -723,7 +733,8 @@ final class Integrations {
         for (Path config : configs) {
             boolean[] existed = {false};
             String[] other = {null};
-            if (mergeJson(config, s -> {
+            String byHand = "add prompt-backup (command " + bridge.get(0) + ") to mcpServers in";
+            if (orSay("Claude Desktop: " + byHand + " " + config, () -> mergeJson(config, s -> {
                 Map<String, Object> servers = object(s, "mcpServers");
                 if ((other[0] = elsewhere(servers.get(SERVER))) != null) {
                     return s; // it reaches another computer: the person's choice
@@ -731,7 +742,7 @@ final class Integrations {
                 existed[0] = servers.containsKey(SERVER);
                 servers.put(SERVER, new LinkedHashMap<>(entry)); // whole: an older url or mcp-remote entry must not linger
                 return s;
-            }, null, "add prompt-backup (command " + bridge.get(0) + ") to mcpServers in")) {
+            }, null, byHand))) {
                 done.add(existed[0] ? "Claude Desktop: prompt-backup now starts PromptBackup's own bridge to " + server
                         : "Claude Desktop: prompt-backup added to " + DESKTOP_CONFIG);
                 if (!existed[0]) {
@@ -771,7 +782,7 @@ final class Integrations {
         String program = command.replace('\\', '/');
         program = program.substring(program.lastIndexOf('/') + 1).toLowerCase(Locale.ROOT);
         String target = null;
-        if (args.contains("mcp-remote")) {
+        if (args.stream().anyMatch(arg -> MCP_REMOTE.matcher(arg).matches())) {
             target = args.stream().filter(a -> a.startsWith("http://") || a.startsWith("https://")).findFirst()
                     .orElse(null);
         } else if (program.matches("javaw?(\\.exe)?") && args.contains(StdioBridge.COMMAND)) {
@@ -881,9 +892,12 @@ final class Integrations {
 
     // ------------------------------------------------------------------------------------------------ remove
 
-    /** Removes everything the setup can add. */
+    /**
+     * Removes everything the setup can add. Not a settings file it made: only the installer's record says that it did,
+     * and without that an empty one may well be the person's.
+     */
     Report remove() {
-        return remove(EnumSet.allOf(Item.class));
+        return remove(EnumSet.complementOf(EnumSet.of(Item.GEMINI_SETTINGS_FILE)));
     }
 
     /** Removes only {@code items} (e.g. what an installer's install added); the rest stays as it is. */
@@ -893,18 +907,20 @@ final class Integrations {
         if (permission || keeping) {
             boolean[] unapproved = {false};
             boolean[] unhooked = {false};
-            if (mergeJson(home.resolve(".claude").resolve("settings.json"), s -> {
-                if (permission) {
-                    if (s.get("permissions") instanceof Map<?, ?> p && p.get("allow") instanceof List<?> allow) {
-                        unapproved[0] = allow.remove(PERMISSION);
-                    }
-                    removeOldHook(s);
-                }
-                if (keeping) {
-                    unhooked[0] = removeHooks(s, "SessionEnd", Integrations::isKeepHook);
-                }
-                return s;
-            }, null, null)) {
+            Path settings = home.resolve(".claude").resolve("settings.json");
+            if (orSay("Claude Code: take PromptBackup's permission and hook out of " + settings,
+                    () -> mergeJson(settings, s -> {
+                        if (permission) {
+                            if (s.get("permissions") instanceof Map<?, ?> p && p.get("allow") instanceof List<?> allow) {
+                                unapproved[0] = allow.remove(PERMISSION);
+                            }
+                            removeOldHook(s);
+                        }
+                        if (keeping) {
+                            unhooked[0] = removeHooks(s, "SessionEnd", Integrations::isKeepHook);
+                        }
+                        return s;
+                    }, null, null))) {
                 if (unapproved[0]) {
                     done.add("Claude Code: prompt-backup tools no longer pre-approved");
                 }
@@ -913,7 +929,9 @@ final class Integrations {
                 }
             }
         }
-        if (items.contains(Item.CLAUDE_INSTRUCTIONS) && removeSection(home.resolve(".claude").resolve("CLAUDE.md"))) {
+        Path claudeMd = home.resolve(".claude").resolve("CLAUDE.md");
+        if (items.contains(Item.CLAUDE_INSTRUCTIONS) && orSay(
+                "Claude Code: take the backup instructions out of " + claudeMd, () -> removeSection(claudeMd))) {
             done.add("Claude Code: instructions removed from ~/.claude/CLAUDE.md");
         }
         if (items.contains(Item.CLAUDE_MCP)) {
@@ -923,20 +941,11 @@ final class Integrations {
                     done.add("Claude Code: MCP server prompt-backup removed");
                 }
             }
-            mergeJson(home.resolve(".claude.json"), s -> {
-                if (s.get("mcpServers") instanceof Map<?, ?> m) {
-                    m.remove(SERVER);
-                }
-                return s;
-            }, "Claude Code: prompt-backup removed from ~/.claude.json", null);
+            takeServerOut("Claude Code", home.resolve(".claude.json"), "mcpServers",
+                    "Claude Code: prompt-backup removed from ~/.claude.json");
         }
         if (items.contains(Item.VSCODE_MCP)) {
-            mergeJson(vsCodeMcp(), s -> {
-                if (s.get("servers") instanceof Map<?, ?> m) {
-                    m.remove(SERVER);
-                }
-                return s;
-            }, "VS Code: prompt-backup removed from the user MCP config", null);
+            takeServerOut("VS Code", vsCodeMcp(), "servers", "VS Code: prompt-backup removed from the user MCP config");
         }
         if (items.contains(Item.COPILOT_MCP)) {
             removeKeyedMcp("Copilot", copilotFolder.resolve(COPILOT_CONFIG));
@@ -961,30 +970,44 @@ final class Integrations {
             deleteIfLeftEmpty("Gemini CLI", geminiFolder.resolve(GEMINI_SETTINGS));
         }
         if (items.contains(Item.INTELLIJ_MCP)) {
-            mergeJson(intellijDir().resolve("mcp.json"), s -> {
-                if (s.get("servers") instanceof Map<?, ?> m) {
-                    m.remove(SERVER);
-                }
-                return s;
-            }, "IntelliJ Copilot: prompt-backup removed from mcp.json", null);
+            takeServerOut("IntelliJ Copilot", intellijDir().resolve("mcp.json"), "servers",
+                    "IntelliJ Copilot: prompt-backup removed from mcp.json");
         }
         if (items.contains(Item.CLAUDE_DESKTOP_MCP)) {
             for (Path config : claudeDesktopConfigs()) {
                 if (Files.exists(config)) {
-                    mergeJson(config, s -> {
-                        if (s.get("mcpServers") instanceof Map<?, ?> m) {
-                            m.remove(SERVER);
-                        }
-                        return s;
-                    }, "Claude Desktop: prompt-backup removed from " + DESKTOP_CONFIG, null);
+                    takeServerOut("Claude Desktop", config, "mcpServers",
+                            "Claude Desktop: prompt-backup removed from " + DESKTOP_CONFIG);
                 }
             }
         }
-        if (items.contains(Item.INTELLIJ_INSTRUCTIONS)
-                && removeSection(intellijDir().resolve("global-copilot-instructions.md"))) {
+        Path intellijInstructions = intellijDir().resolve("global-copilot-instructions.md");
+        if (items.contains(Item.INTELLIJ_INSTRUCTIONS) && orSay(
+                "IntelliJ Copilot: take the backup instructions out of " + intellijInstructions,
+                () -> removeSection(intellijInstructions))) {
             done.add("IntelliJ Copilot: backup instructions removed");
         }
         return new Report(List.copyOf(done), List.copyOf(todo), List.of(), Set.of(), null);
+    }
+
+    /** Takes prompt-backup out of {@code section} of a JSON settings file. */
+    private void takeServerOut(String tool, Path file, String section, String removedMessage) {
+        orSay(tool + ": take prompt-backup out of " + file, () -> mergeJson(file, s -> {
+            if (s.get(section) instanceof Map<?, ?> servers) {
+                servers.remove(SERVER);
+            }
+            return s;
+        }, removedMessage, null));
+    }
+
+    /** Makes one change; a file it can't read or write becomes {@code byHand}, and the setup goes on. */
+    private boolean orSay(String byHand, BooleanSupplier change) {
+        try {
+            return change.getAsBoolean();
+        } catch (UncheckedIOException e) {
+            todo.add(byHand + " by hand (it couldn't be read or written)");
+            return false;
+        }
     }
 
     // ------------------------------------------------------------------------------------------------ helpers
@@ -1220,13 +1243,14 @@ final class Integrations {
             Item item) {
         boolean[] existed = {false};
         String[] other = {null};
-        if (mergeJson(file, s -> {
+        String byHand = "point the prompt-backup server at " + entry.get("url") + " in";
+        if (orSay(tool + ": " + byHand + " " + file, () -> mergeJson(file, s -> {
             if (s.get(section) instanceof Map<?, ?> servers && (other[0] = elsewhere(servers.get(SERVER))) != null) {
                 return s; // it reaches another computer: the person's choice
             }
             existed[0] = pointAt(object(s, section), SERVER, entry);
             return s;
-        }, null, "point the prompt-backup server at " + entry.get("url") + " in")) {
+        }, null, byHand))) {
             done.add(existed[0] ? tool + ": prompt-backup now points at " + entry.get("url") : addedMessage);
             if (!existed[0]) {
                 added.add(item);
@@ -1309,7 +1333,20 @@ final class Integrations {
         }
         String theirs = without(current, there);
         String next = theirs.stripTrailing();
+        if (next.isEmpty() && hasAnotherName(file)) {
+            return writeWithBackup(file, ""); // deleting one name would leave our section under another, or a dead link
+        }
         return writeOrDelete(file, next.isEmpty() ? "" : next + lineEnd(theirs));
+    }
+
+    /** Whether an instruction file is a link, or another instruction file is the same file. */
+    private boolean hasAnotherName(Path file) {
+        Stream<Path> others = Stream.of(
+                Stream.of(home.resolve(".claude").resolve("CLAUDE.md"),
+                        intellijDir().resolve("global-copilot-instructions.md"), codexFolder.resolve(AGENTS_FILE),
+                        codexFolder.resolve(CODEX_OVERRIDE_FILE)),
+                instructionFiles().stream(), geminiInstructionFiles().stream()).flatMap(Function.identity());
+        return Files.isSymbolicLink(file) || others.anyMatch(other -> !other.equals(file) && sameFile(file, other));
     }
 
     /** Where the section the setup wrote stands in a file's text, from its first marker to the end of its last line. */
@@ -1325,8 +1362,7 @@ final class Integrations {
      */
     private static Section section(String text) {
         List<MatchResult> marks = MARK_END.matcher(text).results().toList();
-        List<Boolean> opens = marks.stream()
-                .map(mark -> SECTION_HEADING.matcher(text).region(mark.end(), text.length()).lookingAt()).toList();
+        List<Boolean> opens = marks.stream().map(mark -> headingFollows(text, mark.end())).toList();
         Section ours = null;
         for (int i = 0; i < marks.size(); i++) {
             if (!opens.get(i)) {
@@ -1340,6 +1376,20 @@ final class Integrations {
             }
         }
         return ours == null && marks.size() > 1 ? Section.UNCLEAR : ours;
+    }
+
+    /**
+     * Whether the first line from {@code from} that isn't blank is the section's heading. The blank lines are passed by
+     * hand: a repeated group in the pattern would overflow the stack on a long run of them.
+     */
+    private static boolean headingFollows(String text, int from) {
+        int line = from;
+        for (int at = from; at < text.length() && " \t\r\n".indexOf(text.charAt(at)) >= 0; at++) {
+            if (text.charAt(at) == '\n') {
+                line = at + 1;
+            }
+        }
+        return SECTION_HEADING.matcher(text).region(line, text.length()).lookingAt();
     }
 
     private static String without(String text, Section section) {
@@ -1401,16 +1451,28 @@ final class Integrations {
                 || file.equals(geminiFolder.resolve(GEMINI_SETTINGS));
     }
 
-    /**
-     * Writes a new file beside {@code file} and moves it over it, so that a full disk or a stopped setup leaves the old
-     * text, never a part of the new one. A linked file stays a link: what it leads to is replaced.
-     */
+    /** Replaces {@code file}'s text. A linked file stays a link: what it leads to is replaced. */
     private static void replace(Path file, String content) throws IOException {
         Path target = Files.exists(file) ? file.toRealPath() : file.toAbsolutePath();
+        putInPlace(target, Files.exists(target) ? target : null,
+                StandardCharsets.UTF_8.newEncoder().encode(CharBuffer.wrap(content)));
+    }
+
+    /** Keeps {@code file} as it is now in {@code <file>.bak}, for no more people to read than the file. */
+    private static void keepCopy(Path file) throws IOException {
+        putInPlace(file.toAbsolutePath().resolveSibling(file.getFileName() + ".bak"), file,
+                ByteBuffer.wrap(Files.readAllBytes(file)));
+    }
+
+    /**
+     * Writes a new file beside {@code target}, with the access list of {@code original} (null: none to follow), and
+     * moves it over the target: a full disk, a refused access list or a stopped setup leaves what was there, never a
+     * part of the new content.
+     */
+    private static void putInPlace(Path target, Path original, ByteBuffer content) throws IOException {
         Path beside = Files.createTempFile(target.getParent(), target.getFileName() + ".", ".tmp");
         try {
-            ByteBuffer bytes = StandardCharsets.UTF_8.newEncoder().encode(CharBuffer.wrap(content));
-            fill(beside, Files.exists(target) ? target : null, bytes);
+            fill(beside, original, content);
             try {
                 Files.move(beside, target, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException e) {
@@ -1419,13 +1481,6 @@ final class Integrations {
         } finally {
             Files.deleteIfExists(beside); // nothing to delete once it was moved
         }
-    }
-
-    /** Keeps {@code file} as it is now in {@code <file>.bak}, for no more people to read than the file. */
-    private static void keepCopy(Path file) throws IOException {
-        Path copy = file.resolveSibling(file.getFileName() + ".bak");
-        Files.deleteIfExists(copy);
-        fill(Files.createFile(copy), file, ByteBuffer.wrap(Files.readAllBytes(file)));
     }
 
     /**

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assumptions.abort;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.EnumSet;
@@ -14,11 +15,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryFlag;
 import java.nio.file.attribute.AclEntryPermission;
 import java.nio.file.attribute.AclEntryType;
 import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.UserPrincipal;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -487,6 +490,17 @@ class CodexGeminiIntegrationsTest {
     }
 
     @Test
+    void removingByHandKeepsASettingsFileNothingSaysTheSetupMade() throws IOException {
+        // only the installer records what it made; by hand, a file holding an empty list may well be the person's
+        write(SETTINGS, "{\"mcpServers\": {}}");
+
+        Integrations.Report removed = integrations().remove();
+
+        assertThat(read(SETTINGS)).isEqualTo("{\"mcpServers\": {}}");
+        assertThat(removed.done()).noneMatch(d -> d.contains("settings.json removed"));
+    }
+
+    @Test
     void theInstructionFilesKeepTheirOwnLineEndings() throws IOException {
         bothInstalled();
         String mine = "# Mine\r\n\r\nBe brief.\r\n";
@@ -549,6 +563,64 @@ class CodexGeminiIntegrationsTest {
 
         for (String file : List.of(CONFIG, CONFIG + ".bak", SETTINGS, SETTINGS + ".bak")) {
             assertThat(access(home.resolve(file))).as(file + " after removing").isEqualTo(guarded);
+        }
+    }
+
+    @Test
+    void aCopyThatCantBeGivenItsAccessListKeepsTheCopyFromBefore() throws IOException {
+        // the person may write in the folder, but not say who may read a new file there (Windows only: elsewhere the
+        // maker of a file can always set its permissions)
+        write(CONFIG, "model = \"x\"\n");
+        write(CONFIG + ".bak", "the copy from before\n");
+        AclFileAttributeView folder = Files.getFileAttributeView(codex, AclFileAttributeView.class);
+        if (folder == null) {
+            abort("No access lists here");
+        }
+        List<AclEntry> usual = folder.getAcl();
+        Set<AclEntryPermission> modify = EnumSet.complementOf(EnumSet.of(AclEntryPermission.WRITE_ACL,
+                AclEntryPermission.WRITE_OWNER, AclEntryPermission.DELETE_CHILD));
+        try {
+            folder.setAcl(List.of(
+                    entry(Files.getOwner(codex), modify, AclEntryFlag.FILE_INHERIT, AclEntryFlag.DIRECTORY_INHERIT),
+                    entry(ownerRights(), Set.of(AclEntryPermission.READ_ACL), AclEntryFlag.FILE_INHERIT,
+                            AclEntryFlag.DIRECTORY_INHERIT, AclEntryFlag.INHERIT_ONLY)));
+            requireThatANewFilesAccessListCantBeSet();
+
+            Integrations.Report report = integrations().install();
+
+            assertThat(read(CONFIG + ".bak")).isEqualTo("the copy from before\n");
+            assertThat(read(CONFIG)).isEqualTo("model = \"x\"\n");
+            assertThat(report.todo()).anyMatch(t -> t.startsWith("Codex CLI: ") && t.contains("couldn't be written"));
+            try (Stream<Path> files = Files.list(codex)) {
+                assertThat(files).noneMatch(file -> file.toString().endsWith(".tmp"));
+            }
+        } finally {
+            folder.setAcl(usual);
+        }
+    }
+
+    private static AclEntry entry(UserPrincipal who, Set<AclEntryPermission> may, AclEntryFlag... flags) {
+        return AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(who).setPermissions(may).setFlags(flags)
+                .build();
+    }
+
+    /** Windows's name for "whoever owns it": an entry for it takes away what an owner could otherwise always do. */
+    private UserPrincipal ownerRights() {
+        try {
+            return home.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName("OWNER RIGHTS");
+        } catch (IOException e) {
+            return abort("No \"OWNER RIGHTS\" here: " + e.getMessage());
+        }
+    }
+
+    private void requireThatANewFilesAccessListCantBeSet() throws IOException {
+        Path probe = Files.createFile(codex.resolve("probe"));
+        AclFileAttributeView view = Files.getFileAttributeView(probe, AclFileAttributeView.class);
+        try {
+            view.setAcl(view.getAcl());
+            abort("This account can set it all the same");
+        } catch (AccessDeniedException e) {
+            Files.delete(probe);
         }
     }
 
@@ -787,6 +859,104 @@ class CodexGeminiIntegrationsTest {
                 .doesNotContain("OUTDATED");
         integrations().remove(EnumSet.of(Integrations.Item.CODEX_INSTRUCTIONS));
         assertThat(read(AGENTS)).isEqualTo("\uFEFFmine\r\n");
+    }
+
+    @Test
+    void aVeryLongRunInAFileDoesNotStopTheSetup() throws IOException {
+        bothInstalled();
+        String mine = "# Mine\n" + Integrations.MARK + "\n" + "\n".repeat(100_000) + "the end\n";
+        write(".claude/CLAUDE.md", mine);
+        write(AGENTS, mine);
+        write(CONFIG, "x = 1." + "1".repeat(100_000) + "\n");
+
+        Integrations.Report report = integrations().install();
+
+        assertThat(report.added()).contains(Integrations.Item.CLAUDE_INSTRUCTIONS, Integrations.Item.CODEX_MCP,
+                Integrations.Item.CODEX_INSTRUCTIONS);
+        assertThat(read(CONFIG)).endsWith("\n\n" + TABLE);
+        integrations().remove(report.added());
+        assertThat(read(".claude/CLAUDE.md")).isEqualTo(mine);
+        assertThat(read(AGENTS)).isEqualTo(mine);
+    }
+
+    @Test
+    void blankLinesBetweenTheMarkerAndOurHeadingDontHideOurSection() throws IOException {
+        Files.createDirectories(codex);
+        write(AGENTS, Integrations.MARK + "\r\n\r\n \t\r\n" + OUR_HEADING + "OUTDATED\n" + Integrations.MARK + "\n");
+
+        integrations().install();
+
+        assertThat(read(AGENTS)).doesNotContain("OUTDATED");
+        assertThat(read(AGENTS).split(Pattern.quote(Integrations.MARK), -1)).hasSize(3);
+    }
+
+    @Test
+    void takingOurSectionOutOfAFileWithTwoNamesEmptiesItAndKeepsBoth() throws IOException {
+        // deleting one name would leave our section under the other
+        write(".claude/CLAUDE.md", "");
+        Files.createDirectories(codex);
+        Files.createLink(home.resolve(AGENTS), home.resolve(".claude/CLAUDE.md"));
+        Integrations.Report installed = integrations().install();
+
+        integrations().remove(installed.added()); // the uninstall: only CLAUDE.md is recorded as ours
+
+        assertThat(read(".claude/CLAUDE.md")).isEmpty();
+        assertThat(read(AGENTS)).isEmpty();
+    }
+
+    @Test
+    void takingOurSectionOutLeavesLinksAsTheyWere() throws IOException {
+        // AGENTS.md leads to CLAUDE.md, and GEMINI.md to a file among their own
+        write(".claude/CLAUDE.md", "");
+        write("dotfiles/gemini.md", "");
+        write("AppData/Roaming/npm/gemini.cmd", "@echo off");
+        Files.createDirectories(codex);
+        Files.createDirectories(gemini);
+        try {
+            Files.createSymbolicLink(home.resolve(AGENTS), home.resolve(".claude/CLAUDE.md"));
+            Files.createSymbolicLink(home.resolve(GEMINI_MD), home.resolve("dotfiles/gemini.md"));
+        } catch (IOException | UnsupportedOperationException e) {
+            abort("This account can't make symbolic links: " + e.getMessage());
+        }
+        Integrations.Report installed = integrations().install();
+
+        integrations().remove(installed.added());
+
+        assertThat(read(AGENTS)).isEmpty(); // not a dead link
+        assertThat(home.resolve(GEMINI_MD)).isSymbolicLink();
+        assertThat(read("dotfiles/gemini.md")).isEmpty();
+    }
+
+    @Test
+    void aBridgeThroughMcpRemoteIsKnownWithOrWithoutItsVersion() throws IOException {
+        bothInstalled();
+        for (String bridge : List.of("mcp-remote", "mcp-remote@0.21.1", "mcp-remote@latest")) {
+            String config = "[mcp_servers.prompt-backup]\ncommand = \"npx\"\nargs = [\"-y\", \"" + bridge + "\", \"%s\"]\n";
+            String settings = "{\"mcpServers\": {\"prompt-backup\": {\"command\": \"npx\", \"args\": [\"-y\", \""
+                    + bridge + "\", \"%s\"]}}}";
+            write(CONFIG, config.formatted("http://localhost:18080/mcp"));
+            write(SETTINGS, settings.formatted("http://localhost:18080/mcp"));
+
+            integrations().install();
+
+            assertThat(read(CONFIG)).as(bridge).isEqualTo(TABLE);
+            assertThat(geminiServers()).as(bridge).isEqualTo(Map.of("prompt-backup",
+                    Map.of("url", "http://localhost:18080/mcp", "type", "http")));
+
+            write(CONFIG, config.formatted("http://192.168.1.43:31880/mcp"));
+            write(SETTINGS, settings.formatted("http://192.168.1.43:31880/mcp"));
+
+            Integrations.Report kept = integrations().install();
+
+            assertThat(read(CONFIG)).as(bridge).isEqualTo(config.formatted("http://192.168.1.43:31880/mcp"));
+            assertThat(read(SETTINGS)).as(bridge).isEqualTo(settings.formatted("http://192.168.1.43:31880/mcp"));
+            assertThat(kept.done()).as(bridge).contains(
+                    "Codex CLI: prompt-backup kept as it is: it reaches 192.168.1.43, another computer",
+                    "Gemini CLI: prompt-backup kept as it is: it reaches 192.168.1.43, another computer");
+        }
+        // another package is another program, whatever it is called
+        assertThat(Integrations.elsewhere(Map.of("command", "npx", "args",
+                List.of("-y", "mcp-remote-proxy", "http://localhost:18080/mcp")))).startsWith("starts npx");
     }
 
     @Test

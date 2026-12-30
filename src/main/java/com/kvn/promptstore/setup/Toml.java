@@ -27,12 +27,16 @@ final class Toml {
     private static final Pattern BARE_KEY = Pattern.compile("[A-Za-z0-9_-]+");
     /** An hour and minute, with seconds and their fraction or without. */
     private static final String TIME = "(?:[01]\\d|2[0-3]):[0-5]\\d(?::(?:[0-5]\\d|60)(?:\\.\\d+)?)?";
-    /** A number, boolean, date or time; group 1 is a date, which still has to be one the calendar has. */
+    /**
+     * A number, boolean, date or time; group 1 is a date, which still has to be one the calendar has. No group in it
+     * repeats: Java's engine goes a call deeper each time one does, and a long number would overflow the stack. So a
+     * number's underscores are checked apart ({@link #underscoresBetweenDigits}).
+     */
     private static final Pattern SCALAR = Pattern.compile("true|false|[+-]?(?:inf|nan)"
             + "|(\\d{4}-\\d\\d-\\d\\d)(?:[Tt ]" + TIME + "(?:[Zz]|[+-](?:[01]\\d|2[0-3]):[0-5]\\d)?)?"
             + "|" + TIME
-            + "|0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*"
-            + "|[+-]?(?:0|[1-9](?:_?\\d)*)(?:\\.\\d(?:_?\\d)*)?(?:[eE][+-]?\\d(?:_?\\d)*)?");
+            + "|0x[0-9A-Fa-f][0-9A-Fa-f_]*|0o[0-7][0-7_]*|0b[01][01_]*"
+            + "|[+-]?(?:0|[1-9][\\d_]*)(?:\\.\\d[\\d_]*)?(?:[eE][+-]?\\d[\\d_]*)?");
 
     private enum Kind {
         /** Given with "=": nothing can be added to it. */
@@ -201,7 +205,11 @@ final class Toml {
         if (peek('{')) {
             return inlineTable();
         }
-        String date = match(SCALAR).group(1);
+        Matcher scalar = match(SCALAR);
+        String date = scalar.group(1);
+        if (!underscoresBetweenDigits(scalar.group())) {
+            throw invalid();
+        }
         if (date != null) {
             try {
                 LocalDate.parse(date);
@@ -210,6 +218,19 @@ final class Toml {
             }
         }
         return OTHER;
+    }
+
+    /** Whether every underscore of a number stands between two of its digits. */
+    private static boolean underscoresBetweenDigits(String number) {
+        int radix = number.startsWith("0x") ? 16 : 10;
+        for (int i = number.indexOf('_'); i >= 0; i = number.indexOf('_', i + 1)) {
+            // no scalar starts with one
+            if (i + 1 == number.length() || Character.digit(number.charAt(i - 1), radix) < 0
+                    || Character.digit(number.charAt(i + 1), radix) < 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private String string(char quote) {

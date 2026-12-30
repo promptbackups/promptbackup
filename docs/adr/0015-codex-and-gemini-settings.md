@@ -58,7 +58,8 @@ is recorded, and uninstalling deletes it when nothing but an empty list of serve
 Gemini CLI look installed.
 
 As for Copilot's file: a file that can hold keys is replaced, never written into, and no text of it goes into the log.
-Neither tool's approval prompts are switched off; [connect-ai-tools.md](../connect-ai-tools.md) says how to.
+Neither tool's approval prompts are switched off. [connect-ai-tools.md](../connect-ai-tools.md) says how to switch
+them off for Gemini CLI.
 
 ## Consequences
 
