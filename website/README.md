@@ -1,10 +1,8 @@
 # promptbackups.com
 
-The PromptBackup download site, on Google Cloud through Firebase. PromptBackup
-is free, and downloading needs no account: anyone gets 100 downloads a day for the whole site
-(`ANONYMOUS_DOWNLOADS_PER_DAY` in `functions/api.js`), and past that the download page asks people to sign in, which
-has its own 10 a day per account. An account (**Continue with Google**, or an email address and password, confirmed
-by email) is for update emails, ratings and ideas.
+The PromptBackup download site, on Google Cloud through Firebase. PromptBackup is free, and downloading needs no
+account and has no daily limit; only automated programs are asked to sign in (`BOT` in `functions/api.js`). An account
+(**Continue with Google**, or an email address and password, confirmed by email) is for update emails, ratings and ideas.
 
 | Part | Firebase / Google Cloud | In this folder |
 |------|-------------------------|----------------|

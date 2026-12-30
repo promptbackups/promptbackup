@@ -1,6 +1,6 @@
 // The promptbackups.com API, called by the site's own pages, with the Firebase ID token when someone is signed in:
 //
-//   POST   /api/download   a short-lived link to the setup in Cloud Storage (no sign-in needed; the limits are in download())
+//   POST   /api/download   a short-lived link to the setup in Cloud Storage (no sign-in needed, no limit)
 //   GET    /api/me         who is signed in and their role (for the page header)
 //   GET    /api/account    the account page's details
 //   PUT    /api/account    { "wantsUpdates": true|false }: emails about new versions, on or off
@@ -30,8 +30,7 @@
 // console; read on every check, so a change applies at once). Each route names the role it needs.
 //
 // Firestore: users/{uid} (email, sign-in method, download count, update-email choice) and downloads/{id} (uid, or
-// null without an account; file, version, time; no IP address), plus limits/downloads_{day} (the day's downloads
-// without an account) and page-view counters: stats_daily/{day} (views per page) and
+// null without an account; file, version, time; no IP address), plus page-view counters: stats_daily/{day} (views per page) and
 // stats_referrers/{day}_{host} (views per referring site); messages/{id} from the contact form (email, topic, message,
 // uid of a signed-in sender or null, time, done) and limits/contact_{day} (the day's message counts: in total and per
 // address, keyed by a hash of the address); feedback/{uid} (email, rating, comment, first and last time; deleted with
@@ -41,8 +40,6 @@
 import { createHash } from 'node:crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 
-export const DOWNLOADS_PER_DAY = 10;            // downloads per confirmed account per day (UTC)
-export const ANONYMOUS_DOWNLOADS_PER_DAY = 100; // downloads without an account, for the whole site per day (UTC)
 export const ROLES = Object.freeze({ USER: 'user', ADMIN: 'admin' });
 export const CONTACT_PER_ADDRESS = 5; // contact messages per email address per day (UTC)
 export const CONTACT_PER_DAY = 100;   // contact messages for the whole site per day (UTC)
@@ -153,10 +150,10 @@ export function createApi({ auth, db, release, signUrl, cloudAccount, now = () =
     }
 
     /**
-     * The setup's link, with or without a sign-in. A confirmed account has its own daily limit, and the download is
-     * recorded with it. Everyone else (no sign-in, or an address not confirmed yet) shares a daily number for the
-     * whole site, and nothing about them is kept. Past that number, and for bots, they're asked to sign in (or to
-     * confirm their address). The link is always made first, so a download that can't happen isn't counted.
+     * The setup's link, with or without a sign-in, as often as people like. A confirmed account's download is recorded
+     * with it; of anyone else (no sign-in, or an address not confirmed yet) nothing is kept. Only automated programs are
+     * asked to sign in (or to confirm their address). The link is always made first, so a download that can't happen
+     * isn't recorded.
      */
     async function download(_, __, headers) {
         const user = await optionalCaller(headers);
@@ -164,46 +161,31 @@ export function createApi({ auth, db, release, signUrl, cloudAccount, now = () =
     }
 
     async function anonymousDownload(user, headers) {
-        // another site could otherwise use up the day's downloads through its visitors' browsers
+        // another site could otherwise start downloads, which we pay for, through its visitors' browsers
         if (!fromOwnPage(headers)) {
             throw new HttpError(403, 'Download PromptBackup from its own page: https://promptbackups.com/download', 'origin');
         }
         const signInFirst = () => (user ? notConfirmed() : new HttpError(429,
-            'PromptBackup has been downloaded a lot today, so for now the download needs a free account. Sign in to download it.', 'busy'));
+            'This looks like an automated download, which needs a free account. Sign in to download PromptBackup.', 'busy'));
         if (BOT.test(headers['user-agent'] ?? '')) throw signInFirst();
         const url = await signUrl(release);
         const at = now();
-        const day = isoDay(at);
-        const counts = limits.doc(`downloads_${day}`);
-        await db.runTransaction(async tx => {
-            if (((await tx.get(counts)).data()?.total ?? 0) >= ANONYMOUS_DOWNLOADS_PER_DAY) throw signInFirst();
-            tx.set(counts, { day, total: FieldValue.increment(1) }, { merge: true });
-            tx.create(downloads.doc(), { uid: null, file: release.file, version: release.version, createdAt: at });
-        });
-        await dropOldCounts(day);
+        await downloads.doc().create({ uid: null, file: release.file, version: release.version, createdAt: at });
         return { url, file: release.file, version: release.version };
     }
 
     async function accountDownload(user) {
         const url = await signUrl(release);
         const at = now();
-        const day = at.toISOString().slice(0, 10); // UTC
         const ref = users.doc(user.uid);
         await db.runTransaction(async tx => {
             const snap = await tx.get(ref);
-            const saved = snap.exists ? snap.data() : null;
-            const today = saved?.downloadDay === day ? saved.downloadsToday ?? 0 : 0;
-            if (today >= DOWNLOADS_PER_DAY) {
-                throw new HttpError(429, `You've downloaded PromptBackup ${DOWNLOADS_PER_DAY} times today. Try again tomorrow.`, 'limit');
-            }
             tx.set(ref, {
                 email: user.email,
                 signInMethod: user.firebase?.sign_in_provider ?? null,
                 lastDownloadAt: at,
                 downloadCount: FieldValue.increment(1),
-                downloadDay: day,
-                downloadsToday: today + 1,
-                ...(saved ? {} : { createdAt: at, wantsUpdates: false }),
+                ...(snap.exists ? {} : { createdAt: at, wantsUpdates: false }),
             }, { merge: true });
             tx.create(downloads.doc(), { uid: user.uid, file: release.file, version: release.version, createdAt: at });
         });

@@ -8,7 +8,7 @@ const { initializeApp } = require('firebase-admin/app');
 const { getAuth } = require('firebase-admin/auth');
 const { getFirestore } = require('firebase-admin/firestore');
 const {
-    createApi, ANONYMOUS_DOWNLOADS_PER_DAY, CONTACT_PER_ADDRESS, CONTACT_PER_DAY, DOWNLOADS_PER_DAY, IDEAS_PER_DAY,
+    createApi, CONTACT_PER_ADDRESS, CONTACT_PER_DAY, IDEAS_PER_DAY,
 } = await import('../functions/api.js');
 
 const PROJECT = 'demo-promptbackups';
@@ -116,7 +116,7 @@ describe('POST /api/download', () => {
         assert.equal(row.version, '9.9.9');
         assert.equal(row.createdAt.toDate().toISOString(), clock.toISOString());
         assert.equal((await db.collection('users').get()).size, 0);
-        assert.deepEqual((await db.collection('limits').doc('downloads_2026-11-25').get()).data(), { day: '2026-11-25', total: 1 });
+        assert.deepEqual(await limitIds(), []);
     });
 
     test('treats a token that does not verify like no sign-in', async () => {
@@ -131,43 +131,18 @@ describe('POST /api/download', () => {
         assert.equal((await db.collection('users').doc(uid).get()).exists, false);
     });
 
-    test(`allows ${ANONYMOUS_DOWNLOADS_PER_DAY} a day without an account, then asks people to sign in`, async () => {
-        await db.collection('limits').doc('downloads_2026-11-25').set({ day: '2026-11-25', total: ANONYMOUS_DOWNLOADS_PER_DAY - 1 });
-        assert.equal((await getSetup()).status, 200);
-        const busy = await getSetup();
-        assert.equal(busy.status, 429);
-        assert.equal(busy.body.code, 'busy');
-        assert.match(busy.body.error, /sign in/i);
-        assert.equal((await downloadRows()).length, 1);
-
-        clock = new Date('2026-11-26T00:00:01Z');
-        assert.equal((await getSetup()).status, 200);
-        assert.deepEqual(await limitIds(), ['downloads_2026-11-26']); // the earlier day's count is gone
-    });
-
-    test('once those run out, a confirmed account still downloads and an unconfirmed one is asked to confirm', async () => {
-        await db.collection('limits').doc('downloads_2026-11-25').set({ day: '2026-11-25', total: ANONYMOUS_DOWNLOADS_PER_DAY });
-        const member = await passwordUser('member@example.com');
-        assert.deepEqual(await getSetup(member.token), { status: 200, body: LINK });
-        const late = await passwordUser('late@example.com', { verified: false });
-        const out = await getSetup(late.token);
-        assert.equal(out.status, 403);
-        assert.equal(out.body.code, 'unverified');
-        assert.deepEqual((await downloadRows()).map(r => r.uid), [member.uid]);
-    });
-
-    test('downloads by confirmed accounts are not counted with the ones without an account', async () => {
-        const member = await passwordUser('member@example.com');
-        await getSetup(member.token);
-        assert.deepEqual(await limitIds(), []);
-        await getSetup();
-        assert.equal((await db.collection('limits').doc('downloads_2026-11-25').get()).data().total, 1);
+    test('has no daily limit without an account, and counts nothing', async () => {
+        await db.collection('limits').doc('downloads_2026-11-25').set({ day: '2026-11-25', total: 100_000 }); // from before
+        for (let i = 0; i < 12; i++) assert.deepEqual(await getSetup(), { status: 200, body: LINK });
+        assert.equal((await downloadRows()).length, 12);
+        assert.equal((await db.collection('limits').doc('downloads_2026-11-25').get()).data().total, 100_000);
     });
 
     test('bots and other websites get no download without an account', async () => {
         const bot = await getSetup(undefined, { ua: 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)' });
         assert.equal(bot.status, 429);
         assert.equal(bot.body.code, 'busy');
+        assert.match(bot.body.error, /automated/);
         for (const origin of [null, 'https://evil.example', 'not a url']) {
             const out = await getSetup(undefined, { origin });
             assert.equal(out.status, 403, String(origin));
@@ -205,19 +180,12 @@ describe('POST /api/download', () => {
         assert.equal((await db.collection('users').doc(uid).get()).data().signInMethod, 'google.com');
     });
 
-    test(`allows ${DOWNLOADS_PER_DAY} downloads a day, then refuses until the next day`, async () => {
+    test('has no daily limit for an account either', async () => {
         const { uid, token } = await passwordUser('busy@example.com');
-        for (let i = 0; i < DOWNLOADS_PER_DAY; i++) assert.equal((await call('POST', '/api/download', token)).status, 200);
-        const refused = await call('POST', '/api/download', token);
-        assert.equal(refused.status, 429);
-        assert.equal(refused.body.code, 'limit');
-        assert.equal((await db.collection('downloads').get()).size, DOWNLOADS_PER_DAY);
-
-        clock = new Date('2026-11-26T00:00:01Z');
-        assert.equal((await call('POST', '/api/download', token)).status, 200);
-        const user = (await db.collection('users').doc(uid).get()).data();
-        assert.equal(user.downloadCount, DOWNLOADS_PER_DAY + 1);
-        assert.equal(user.downloadsToday, 1);
+        await db.collection('users').doc(uid).set({ downloadDay: '2026-11-25', downloadsToday: 10, downloadCount: 10 }); // from before
+        for (let i = 0; i < 12; i++) assert.equal((await call('POST', '/api/download', token)).status, 200);
+        assert.equal((await downloadRows()).length, 12);
+        assert.equal((await db.collection('users').doc(uid).get()).data().downloadCount, 22);
     });
 
     test('does not count a download when the link cannot be made', async () => {

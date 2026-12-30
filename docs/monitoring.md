@@ -52,8 +52,8 @@ the first command is not confirmed: if it comes out empty, open the entry in the
 ### Numbers
 
 https://promptbackups.com/admin, for an admin account only: page views, downloads, accounts, ratings, contact messages
-and ideas waiting for approval. No read-only way for an agent is recorded. Limits: 100 downloads a day without an
-account for the whole site, 10 a day for each account.
+and ideas waiting for approval. No read-only way for an agent is recorded. Downloads have
+no daily limit, so many of them cost money: look at the storage traffic when the budget alert comes.
 
 ## Cloud app
 

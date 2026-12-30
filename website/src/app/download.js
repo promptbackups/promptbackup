@@ -1,5 +1,5 @@
-// /download: starts the download from a short-lived link, signed in or not. When the day's downloads without an
-// account have run out, the API asks visitors to sign in first (and an account to confirm its address).
+// /download: starts the download from a short-lived link, signed in or not. The API asks only automated programs to
+// sign in first (and an account to confirm its address).
 import { sendEmailVerification } from '@firebase/auth';
 import { $, api, auth, authMessage, currentUser, needsConfirming, refresh, show } from './firebase.js';
 
