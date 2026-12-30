@@ -105,6 +105,7 @@ function contentSecurityPolicy() {
         `connect-src ${connect.join(' ')} https://accounts.google.com/gsi/`,
         `frame-src ${frames.join(' ')} https://accounts.google.com/gsi/`,
         "img-src 'self' data:",
+        "media-src 'self'", // the video on the home page, and its captions
         // Google's One Tap script sets one fixed inline style; allow exactly that (by hash), not inline styles in general
         "style-src 'self' https://accounts.google.com/gsi/style 'unsafe-hashes' 'sha256-88QphsXJQwxKP9xXR175ZSMzpaq6Swzj9u3QQ+G2Wig='",
         "font-src 'self'",

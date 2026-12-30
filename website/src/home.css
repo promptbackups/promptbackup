@@ -1260,3 +1260,20 @@ kbd {
 .hl--search .hl-demo .hl-query { display: flex; align-items: center; gap: 0.6rem; border-top: 0; }
 .hl-demo .icon { width: 1.2rem; height: 1.2rem; margin: 0; color: var(--teal-dark); }
 @media (min-width: 980px) { .flow-col:nth-child(3) { grid-template-rows: auto 1fr; } .flow-box--core { align-content: center; } }
+
+/* The video, under the hero ------------------------------------------------ */
+
+.promo {
+  margin-top: clamp(3rem, 7vw, 5rem);
+}
+
+.promo video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  margin-top: 1.5rem;
+  border: 1px solid var(--rule-dark);
+  border-radius: var(--radius);
+  background: var(--panel);
+}

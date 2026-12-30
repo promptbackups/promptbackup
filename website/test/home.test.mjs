@@ -2,7 +2,7 @@
 // features, answers, links or promises. The style sheet and the page must also keep to the site's own content policy
 // (no inline styles or scripts, nothing from other sites).
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { describe, it } from 'node:test';
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -34,6 +34,29 @@ describe('the Chrome extension on the home page', () => {
 
     it('takes its install steps from the build, which links the Chrome Web Store once it is there', () => {
         assert.match(section('chrome'), /\{\{CHROME_STEP\}\}/);
+    });
+});
+
+describe('the video on the home page', () => {
+    const video = MAIN.match(/<video\b[\s\S]*?<\/video>/)[0];
+
+    it('stands under the hero, has a name, and loads nothing until somebody plays it', () => {
+        assert.ok(MAIN.indexOf('<video') < MAIN.indexOf('id="chrome"'));
+        assert.match(video, /^<video controls preload="none" playsinline/);
+        assert.doesNotMatch(video, /autoplay/);
+        assert.match(video, /aria-labelledby="video"/);
+        assert.match(MAIN, /<h2 id="video">/);
+    });
+
+    it('comes from this site with its poster and captions, small enough for a page', () => {
+        for (const path of [...video.matchAll(/(?:src|poster|href)="([^"]+)"/g)].map(m => m[1])) {
+            assert.match(path, /^\/assets\//);
+            assert.ok(statSync(new URL(`../src${path}`, import.meta.url)).size < 7_000_000, path);
+        }
+        assert.match(read('../build.mjs'), /"media-src 'self'"/); // or the browser refuses to play it
+        const captions = read('../src/assets/promo-captions.vtt');
+        assert.match(captions, /^WEBVTT\n/);
+        assert.match(captions, /Claude Code, GitHub Copilot, ChatGPT/);
     });
 });
 
