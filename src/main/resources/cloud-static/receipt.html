@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Receipt · PromptBackup</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/cloud.css">
+  <link rel="stylesheet" href="/receipt.css">
+</head>
+<body>
+<main>
+  <p id="message" role="status" aria-live="polite">Getting your receipt…</p>
+  <section id="receipt" aria-labelledby="receipt-title" hidden>
+    <p class="from"><img src="/favicon.svg" alt="" width="40" height="40">
+      <span><strong>PromptBackup</strong><br>Hyderabad, India<br><a href="https://promptbackups.com">promptbackups.com</a></span></p>
+    <h1 id="receipt-title">Receipt</h1>
+    <p id="test" class="bad" hidden>Test payment: no money was taken.</p>
+    <dl id="lines"></dl>
+    <p class="muted">This is a receipt for your payment, not a GST tax invoice. Questions?
+      <a href="https://promptbackups.com/contact">promptbackups.com/contact</a></p>
+  </section>
+  <p class="actions"><button id="print" type="button" hidden>Print or save as PDF</button>
+    <a href="/profile.html">Your account</a></p>
+</main>
+<script type="module" src="/receipt.js"></script>
+</body>
+</html>

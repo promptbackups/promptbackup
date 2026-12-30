@@ -24,7 +24,12 @@ public record BillingSettings(@DefaultValue("") String keyId, @DefaultValue("") 
 
     public boolean on() {
         return reachable() && !webhookSecret.isBlank() && !planId.isBlank()
-                && (allowLive || keyId.startsWith("rzp_test_"));
+                && (allowLive || testKey());
+    }
+
+    /** Payments made with a test key take no money. */
+    boolean testKey() {
+        return keyId.startsWith("rzp_test_");
     }
 
     /** Whether the year can be bought too: it needs a Razorpay plan of its own. */

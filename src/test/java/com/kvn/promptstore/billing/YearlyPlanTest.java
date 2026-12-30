@@ -33,6 +33,14 @@ class YearlyPlanTest extends CloudBillingSupport {
     }
 
     @Test
+    void aYearsReceiptSaysYearly() {
+        var payments = browser(yearly(), "GET", "/api/account/billing/payments", null);
+
+        assertThat(CloudBillingSupport.<List<String>>json(payments, "$[*].period")).containsExactly("yearly");
+        assertThat(CloudBillingSupport.<List<Integer>>json(payments, "$[*].amountPaise")).containsExactly(399900);
+    }
+
+    @Test
     void whatFreeHoldsIsShownOnEveryPlan() {
         Person free = person();
         Person pro = yearly();

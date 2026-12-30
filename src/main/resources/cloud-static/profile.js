@@ -56,9 +56,11 @@ async function showPayments() {
     const text = document.createElement("span");
     text.textContent = (payment.paidAt ? day(payment.paidAt) + " · " : "") + rupees(payment.amountPaise);
     item.append(text);
-    if (payment.receiptUrl) {
+    if (payment.id) {
+      // our own page; the number is after the #, so it reaches no server log
       const receipt = Object.assign(document.createElement("a"),
-        { href: payment.receiptUrl, textContent: "Receipt", target: "_blank", rel: "noopener noreferrer" });
+        { href: "/receipt.html#" + encodeURIComponent(payment.id), textContent: "Receipt", target: "_blank", rel: "noopener" });
+      if (payment.paidAt) receipt.setAttribute("aria-label", "Receipt for " + day(payment.paidAt));
       item.append(receipt);
     }
     return item;

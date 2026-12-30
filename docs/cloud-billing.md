@@ -37,6 +37,13 @@ Automated tests use a stand-in for Razorpay. With real test keys, check:
   the `created` state, or that account can't be deleted.
 - Delete an account that has cancelled: deletion succeeds.
 
+## Receipts
+
+**Receipt** on the account page opens our own `/receipt.html`, not Razorpay's invoice: Razorpay puts one brand name on
+every invoice of an account, and that account is shared with other websites. Razorpay's own emails still carry it; only a
+Razorpay account of PromptBackup's own changes that. The page reads the payment from Razorpay each time and keeps nothing.
+It is a receipt, not a GST tax invoice.
+
 ## Links Razorpay asks for
 
 | For | Link |

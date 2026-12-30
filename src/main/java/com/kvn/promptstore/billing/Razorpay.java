@@ -55,8 +55,16 @@ public class Razorpay {
     static final Duration CHECKOUT_OPEN = Duration.ofHours(24);
     private static final int PAGE = 100;
 
-    /** A paid invoice, with Razorpay's own receipt page. */
-    public record Payment(Instant paidAt, long amountPaise, String receiptUrl) {
+    /**
+     * A payment, with what our own receipt page shows. Razorpay's invoice page is not linked: it carries the name of the
+     * Razorpay account, which other websites share.
+     *
+     * @param id Razorpay's payment number (the invoice's when it names no payment)
+     * @param from the start of the time paid for, null when Razorpay doesn't say; so is {@code to}
+     * @param test made with a test key: no money was taken
+     */
+    public record Payment(String id, Instant paidAt, long amountPaise, String period, Instant from, Instant to,
+            boolean test) {
     }
 
     private final BillingSettings settings;
@@ -103,7 +111,7 @@ public class Razorpay {
         call("POST", "/subscriptions/" + encoded(id) + "/cancel", Map.of("cancel_at_cycle_end", atCycleEnd));
     }
 
-    List<Payment> payments(String subscription) {
+    List<Payment> payments(String subscription, String period) {
         List<Payment> paid = new ArrayList<>();
         // ten a page unless asked: read them all
         for (int skip = 0;; skip += PAGE) {
@@ -111,8 +119,10 @@ public class Razorpay {
                     + "&skip=" + skip, null).path("items");
             for (JsonNode invoice : items) {
                 if ("paid".equals(invoice.path("status").asString(""))) {
-                    paid.add(new Payment(time(invoice, "paid_at"), invoice.path("amount").asLong(),
-                            secureUrl(invoice, "short_url")));
+                    String payment = invoice.path("payment_id").asString("");
+                    paid.add(new Payment(payment.isEmpty() ? invoice.path("id").asString("") : payment,
+                            time(invoice, "paid_at"), invoice.path("amount").asLong(), period,
+                            time(invoice, "billing_start"), time(invoice, "billing_end"), settings.testKey()));
                 }
             }
             // never more pages than there can be billing cycles

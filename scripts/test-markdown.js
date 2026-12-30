@@ -11249,4 +11249,33 @@ test('Account page: the token is stored nowhere and leaves with the page; the co
     assert.match(html.replace(/\s+/g, ' '), /Your clipboard history may keep what you copy\./);
 });
 
+// ---------------------------------------------------------------- the receipt of a payment (receipt.js)
+
+const { receiptLines } = await import(pathToFileURL(resolve(CLOUD_STATIC, 'receipt.js')).href);
+
+test('Receipt: names what was paid for, when, how much and by whom; leaves out what is unknown', () => {
+    const payment = { id: 'pay_1', paidAt: '2026-12-30T06:00:00Z', amountPaise: 399900, period: 'yearly',
+        from: '2026-12-30T06:00:00Z', to: '2027-12-30T06:00:00Z', test: false };
+    const lines = Object.fromEntries(receiptLines(payment, 'me@example.com'));
+    assert.equal(lines['Amount paid'], 'Rs 3,999');
+    assert.equal(lines.For, 'PromptBackup Cloud Pro, yearly');
+    assert.equal(lines['Payment number'], 'pay_1');
+    assert.equal(lines.Account, 'me@example.com');
+    assert.match(lines['Time paid for'], /2026.* to .*2027/);
+    assert.equal(Object.fromEntries(receiptLines({ ...payment, amountPaise: 49950 }, 'x'))['Amount paid'], 'Rs 499.50');
+    const names = receiptLines({ ...payment, from: null, paidAt: null }, 'x').map(([name]) => name);
+    assert.ok(!names.includes('Time paid for') && !names.includes('Paid'), names.join());
+});
+
+test('Receipt: carries our name, links no invoice of Razorpay, and claims no GST invoice', () => {
+    const html = cloudFile('receipt.html');
+    assert.match(html, /<strong>PromptBackup<\/strong>/);
+    assert.match(html, /href="https:\/\/promptbackups\.com"/);
+    assert.match(html, /not a GST tax invoice/);
+    assert.match(html, /id="test"[^>]*hidden>Test payment: no money was taken\./);
+    assert.ok(!/innerHTML/.test(cloudFile('receipt.js')), 'what Razorpay says is shown as text');
+    assert.match(cloudFile('profile.js'), /href: "\/receipt\.html#" \+ encodeURIComponent\(payment\.id\)/);
+    assert.ok(!/receiptUrl/.test(cloudFile('profile.js')));
+});
+
 console.log(`\n${passed} passed`);

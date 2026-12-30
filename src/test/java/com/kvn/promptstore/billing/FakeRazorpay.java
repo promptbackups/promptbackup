@@ -84,8 +84,11 @@ final class FakeRazorpay {
         boolean yearly = sub.plan.equals(YEARLY_PLAN);
         sub.currentEnd = Instant.now().plusSeconds((yearly ? 365L : 30L) * 86400).getEpochSecond();
         sub.chargeAt = sub.currentEnd;
-        sub.invoices.add(Map.of("id", "inv_" + ids.incrementAndGet(), "status", "paid", "amount",
-                yearly ? yearlyAmount : planAmount, "paid_at", Instant.now().getEpochSecond(), "short_url", "https://rzp.io/i/receipt" + sub.paid));
+        int number = ids.incrementAndGet();
+        sub.invoices.add(Map.of("id", "inv_" + number, "payment_id", "pay_" + number, "status", "paid", "amount",
+                yearly ? yearlyAmount : planAmount, "paid_at", Instant.now().getEpochSecond(),
+                "billing_start", Instant.now().getEpochSecond(), "billing_end", sub.currentEnd,
+                "short_url", "https://rzp.io/i/receipt" + sub.paid));
     }
 
     /** A renewal that failed: a new period starts unpaid while Razorpay retries. */

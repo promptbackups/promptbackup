@@ -156,11 +156,21 @@ class BillingRulesTest extends CloudBillingSupport {
 
         var payments = browser(me, "GET", "/api/account/billing/payments", null);
 
-        assertThat(this.<List<String>>read(payments, "$[*].receiptUrl")).hasSize(105);
+        assertThat(this.<List<String>>read(payments, "$[*].id")).hasSize(105).doesNotHaveDuplicates();
     }
 
     private <T> T read(java.net.http.HttpResponse<String> response, String path) {
         return CloudBillingSupport.json(response, path);
+    }
+
+    @Test
+    void theReceiptPageLoadsNothingFromElsewhereAndHoldsNoData() {
+        var page = browser(person(), "GET", "/receipt.html", null);
+
+        assertThat(page.statusCode()).isEqualTo(200);
+        assertThat(page.body()).contains("default-src 'self'", "https://promptbackups.com")
+                .doesNotContainIgnoringCase("razorpay.com").doesNotContain("unsafe-inline");
+        assertThat(browser(person(), "GET", "/receipt.js", null).statusCode()).isEqualTo(200);
     }
 
     @Test

@@ -1,0 +1,10 @@
+/* The receipt of one payment, on screen and on paper. */
+.from { display:flex; gap:.75rem; align-items:flex-start; margin:0 0 1.25rem; } .from strong { font-size:1.2rem; }
+h1 { margin:0 0 .5rem; }
+dl { margin:0 0 1.25rem; } dl div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:0 1rem; padding:.5rem 0; border-bottom:1px solid var(--line); }
+dt { color:var(--muted); } dd { margin:0; font-weight:600; overflow-wrap:anywhere; }
+.actions { display:flex; flex-wrap:wrap; gap:1rem; align-items:center; } .actions button { margin:0; } .actions button[hidden] { display:none; }
+@media print {
+  :root { --bg:#fff; --card:#fff; --ink:#000; --muted:#333; --teal:#0f766e; --line:#bbb; --bad:#a11d1d; }
+  .actions, #message { display:none; } main { max-width:none; padding:0; } section { border:0; padding:0; }
+}

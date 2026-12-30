@@ -34,7 +34,14 @@ class SubscribeTest extends CloudBillingSupport {
         assertThat(this.<String>account(me, "$.renewsOn")).isNotNull();
         assertThat(save(me, "fourth").statusCode()).isEqualTo(201);
         var payments = browser(me, "GET", "/api/account/billing/payments", null);
-        assertThat(CloudBillingSupport.<List<String>>json(payments, "$[*].receiptUrl")).containsExactly("https://rzp.io/i/receipt1");
+        assertThat(CloudBillingSupport.<String>json(payments, "$[0].id")).startsWith("pay_");
+        assertThat(CloudBillingSupport.<List<String>>json(payments, "$[*].period")).containsExactly("monthly");
+        assertThat(CloudBillingSupport.<String>json(payments, "$[0].from")).isNotNull();
+        assertThat(CloudBillingSupport.<String>json(payments, "$[0].to")).isNotNull();
+        assertThat(CloudBillingSupport.<Boolean>json(payments, "$[0].test")).isTrue();
+        // Razorpay's invoice page carries another business's name
+        assertThat(payments.body()).doesNotContain("rzp.io");
+        assertThat(browser(person(), "GET", "/api/account/billing/payments", null).body()).isEqualTo("[]");
         assertThat(CloudBillingSupport.<List<Integer>>json(payments, "$[*].amountPaise")).containsExactly(49900);
     }
 
